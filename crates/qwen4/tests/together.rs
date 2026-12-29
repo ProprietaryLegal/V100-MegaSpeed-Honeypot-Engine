@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: Apache-2.0
+#![cfg(feature = "registered")]
+
+use desk::{Pos, Rows};
+use layers::dice::Route;
+use model::{Family, Launch, Part, Step, Wishes};
+use pack::Pack;
+use qwen4::{Batch, End, Qwen4, Shape};
+use std::path::PathBuf;
+
+fn writers(widths: &[(usize, usize)]) -> Batch {
+    Batch(
+        widths
+            .iter()
+            .map(|&(slot, rows)| {
+                let mut g = Shape::new(rows, End::Verify);
+                g.slot = slot;
+                g
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn one_trunk_even_when_slots_change() {
+    let root = PathBuf::from(std::env::var_os("QWEN4_TEST_PACK").unwrap());
+    let packs: Vec<_> = (0..4).map(|i| Pack::open(root.parent().unwrap().join(format!("tp4/rank{i}.hpk"))).unwrap()).collect();
+    let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
+    let fit =
+        family.fit(16144 << 20, &Wishes { chats: Some(8), pass: Some(Rows(8)), longest: Some(Pos(8192)), ..Default::default() }).unwrap();
+    for part in fit.parts {
+        let mut kept = None;
+        for batch in [
+            writers(&[(7, 1), (3, 7)]),
+            writers(&[(3, 2), (0, 7)]),
+            writers(&[(0, 8), (1, 8), (2, 8), (3, 8), (4, 8), (5, 8), (6, 8), (7, 8)]),
+        ] {
+            let steps = part.steps(&batch);
+            part.plan().audit(&steps).unwrap();
+            let rows = batch.rows() as i32;
+            let mut projections = 0;
+            let mut sends = Vec::new();
+            let mut greedy = 0;
+            let mut deltas = Vec::new();
+            let mut indexed = Vec::new();
+            for step in &steps {
+                match step {
+                    Step::Run(Launch::StateExpand(d)) => assert_eq!(d.rows, rows),
+                    Step::Run(Launch::AttentionIndexedProject(d)) => {
+                        assert_eq!((d.cards, d.rows), (4, rows));
+                        projections += 1;
+                    }
+                    Step::Run(Launch::LinksQwenSum(_) | Launch::LinksTable(_) | Launch::StateDeltaPart(_) | Launch::StateDelta(_)) => {
+                        panic!("a written round has these within its launches")
+                    }
+                    Step::Run(Launch::ExpertsQwenMoe(d)) => sends.push((d.hidden, d.rows)),
+                    Step::Run(Launch::StateQwenDelta(d)) => deltas.push(d),
+                    Step::Run(Launch::AttentionIndexedPart(d)) => indexed.push(d),
+                    Step::Run(Launch::HeadGreedyHalf(d)) => greedy += d.rows,
+                    _ => {}
+                }
+            }
+            assert_eq!((projections, greedy), (10, rows));
+            // Every layer's experts but the first's take all rows, eight at a time, whosever they are.
+            for layer in sends.chunks_exact((rows as usize).div_ceil(8)) {
+                assert_eq!(layer.iter().map(|(_, n)| n).sum::<i32>(), rows);
+                assert!(layer.windows(2).all(|w| w[0].1 == 8 && w[0].0.end() == w[1].0.at));
+            }
+            assert_eq!(sends.len(), 39 * (rows as usize).div_ceil(8));
+            let chats = batch.0.len();
+            assert_eq!((deltas.len(), indexed.len()), (30 * chats, 10 * chats));
+            for group in deltas.chunks_exact(chats) {
+                let mut first = 0;
+                for (d, shape) in group.iter().zip(&batch.0) {
+                    assert_eq!(d.rows, shape.rows() as i32);
+                    assert_eq!(d.hidden.at, group[0].hidden.at + first * 2048 * 2);
+                    assert_eq!(d.wide.at, group[0].wide.at + first * 8192 * 4);
+                    first += shape.rows() as u64;
+                }
+            }
+            for group in indexed.chunks_exact(chats) {
+                let mut first = 0;
+                for (d, shape) in group.iter().zip(&batch.0) {
+                    assert_eq!(d.projected.at, group[0].projected.at + first * 3200 * 2);
+                    assert_eq!(d.output.at, group[0].output.at + first * 1024 * 2);
+                    first += shape.rows() as u64;
+                }
+            }
+            let i = batch.0.iter().position(|g| g.slot == 3).unwrap();
+            let state = (deltas[i].before, indexed[i].table, indexed[i].past);
+            assert_eq!(*kept.get_or_insert(state), state);
+        }
+        let mut mixed = writers(&[(4, 2), (2, 8), (7, 3)]);
+        mixed.0[0].route = Route::Full;
+        mixed.0[0].logs = 2;
+        mixed.0[2].route = Route::Bounded;
+        mixed.0[2].changes = 1;
+        mixed.0[2].masks = 1;
+        let steps = part.steps(&mixed);
+        part.plan().audit(&steps).unwrap();
+        let heads: Vec<_> = steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Run(Launch::MultiplyHalfRows(d)) if d.columns == 62080 => Some(d.rows),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heads, [5]);
+    }
+}
+
+#[test]
+fn join_leave_and_reuse_while_an_answer_is_in_flight() {
+    use desk::{Ask, Desk, Draw, Order, Question, Time, Word};
+    use model::Letter;
+    use qwen4::Policy;
+
+    let root = PathBuf::from(std::env::var_os("QWEN4_TEST_PACK").unwrap());
+    let ids = |file: &str, key: &str| {
+        let bytes = std::fs::read(root.parent().unwrap().join("hf-cases").join(file)).unwrap();
+        json::parse(&bytes)
+            .unwrap()
+            .at("")
+            .field(key)
+            .unwrap()
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|id| Word(id.whole().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let prompt = ids("words.json", "prompt");
+    let expected = ids("expected.json", "ids");
+    let question = Ask {
+        question: Question {
+            more: None,
+            prompt: prompt.clone().into(),
+            most: Rows(32),
+            ends: vec![Word(248046)].into(),
+            draw: Draw::Greedy,
+        },
+        alone: false,
+        every_row: false,
+    };
+    let pack = Pack::open(root.join("rank0.hpk")).unwrap();
+    let family = Qwen4::read(&[pack.head()]).unwrap();
+    let mut fit = family
+        .fit(32 << 30, &Wishes { chats: Some(2), drafts: Some(Rows(0)), pass: Some(Rows(prompt.len() as u32)), ..Default::default() })
+        .unwrap();
+    let part = &mut fit.parts[0];
+    part.bind(&root).unwrap();
+    let mut bytes = vec![0; part.plan().letter as usize];
+    let mut desk = Desk::new(Policy(fit.batching), fit.settings);
+    let a = desk.arrive(question.clone(), Time(0)).unwrap();
+    let mut offset = std::collections::BTreeMap::from([(a, 0usize)]);
+    let mut now = 1;
+    let mut turn = |desk: &mut Desk<Policy>, cancel| {
+        now += 1;
+        let order = desk.next(Time(now)).unwrap();
+        let shape = part.letter(&order, &mut Letter::new(&mut bytes));
+        let steps = part.steps(&shape);
+        part.plan().audit(&steps).unwrap();
+        let mut answer = vec![0xff; part.answer_bytes(&shape) as usize];
+        for (chat, g) in order.answers().iter().zip(&shape.0) {
+            let i = *offset.entry(*chat).or_default();
+            let slot = g.slot * part.plan().answer.bytes as usize / 2;
+            answer[slot..slot + 4].copy_from_slice(&expected[i].0.to_le_bytes());
+            if let Order::Write { rounds, .. } = &order {
+                let r = rounds.iter().find(|r| r.chat == *chat).unwrap();
+                assert_eq!(r.words, [expected[i - 1]]);
+                assert_eq!(r.from, Pos::of(prompt.len() + i - 1));
+            }
+        }
+        if let Some(chat) = cancel {
+            assert!(order.answers().contains(&chat));
+            assert!(desk.leave(chat));
+        }
+        let got = desk.done(order.piece(), part.said(&order, &answer).unwrap());
+        for item in &got {
+            let i = offset.get_mut(&item.chat).unwrap();
+            assert_eq!(item.words, [expected[*i]]);
+            *i += 1;
+        }
+        (order, got.into_iter().map(|item| item.chat).collect::<Vec<_>>())
+    };
+    assert_eq!(turn(&mut desk, None).1, [a]);
+    assert_eq!(turn(&mut desk, None).1, [a]);
+    let b = desk.arrive(question.clone(), Time(3)).unwrap();
+    assert_eq!(turn(&mut desk, None).1, [b]);
+    let (both, got) = turn(&mut desk, Some(a));
+    assert_eq!(both.answers().len(), 2);
+    assert_eq!(got, [b]);
+    assert_eq!(turn(&mut desk, None).1, [b]);
+    let c = desk.arrive(question, Time(6)).unwrap();
+    assert_eq!(turn(&mut desk, None).1, [c]);
+    let (_, got) = turn(&mut desk, None);
+    assert!(got.len() == 2 && got.contains(&b) && got.contains(&c));
+}
+
+#[test]
+fn all_sixty_four_sampled_rows_and_per_slot_scores_fit_one_card() {
+    let root = PathBuf::from(std::env::var_os("QWEN4_TEST_PACK").unwrap());
+    let pack = Pack::open(root.join("rank0.hpk")).unwrap();
+    let family = Qwen4::read(&[pack.head()]).unwrap();
+    let fit =
+        family.fit(32 << 30, &Wishes { chats: Some(8), pass: Some(Rows(8)), longest: Some(Pos(8192)), ..Default::default() }).unwrap();
+    // MEASURED 2026-12-28 on one 200 W V100. Compare the two copy
+    // settings over full HTTP replies, then audit the maximum possible order.
+    assert_eq!(fit.batching.drafts, [0, 0, 7, 7, 7, 7, 7, 7].map(Rows));
+    assert_eq!(fit.batching.write.last().unwrap().cost.0, 81_000);
+    let part = &fit.parts[0];
+    let mut batch = writers(&[(7, 8), (1, 8), (2, 8), (6, 8), (4, 8), (0, 8), (5, 8), (3, 8)]);
+    for g in &mut batch.0 {
+        g.route = if g.slot % 2 == 0 { Route::Full } else { Route::Bounded };
+        g.logs = 8;
+        g.masks = 8;
+        g.changes = 8;
+    }
+    let steps = part.steps(&batch);
+    part.plan().audit(&steps).unwrap();
+    let mut heads = Vec::new();
+    let mut masks = Vec::new();
+    let mut changes = Vec::new();
+    let mut replies = Vec::new();
+    let mut choices = (0, 0);
+    for step in steps {
+        match step {
+            Step::Run(Launch::MultiplyHalfRows(d)) if d.columns == 248320 => {
+                assert_eq!(d.rows, 64);
+                heads.push(d.output);
+            }
+            Step::Run(Launch::DrawMask(d)) => masks.push(d.scores),
+            Step::Run(Launch::DrawAdjust(d)) => changes.push(d.scores),
+            Step::Run(Launch::DrawPick(_)) => choices.0 += 1,
+            Step::Run(Launch::DrawChoose(_)) => choices.1 += 1,
+            Step::Run(Launch::DrawLogprobs(d)) => replies.push((d.drawn, d.scores)),
+            _ => {}
+        }
+    }
+    assert_eq!(heads.len(), 1);
+    assert_eq!(choices, (4, 4));
+    assert_eq!((changes.len(), masks.len(), replies.len()), (8, 8, 8));
+    let answer = part.plan().answer;
+    for (i, g) in batch.0.iter().enumerate() {
+        let bytes = 8 * 248320 * 2;
+        let scores = heads[0].part(i as u64 * bytes, bytes);
+        assert_eq!((changes[i], masks[i], replies[i].1), (scores, scores, scores));
+        assert_eq!(replies[i].0.at, answer.at + g.slot as u64 * (answer.bytes / 8));
+    }
+}
+
+#[test]
+fn desk_charges_one_pass_for_all_writers() {
+    let root = PathBuf::from(std::env::var_os("QWEN4_TEST_PACK").unwrap());
+    let packs: Vec<_> = (0..4).map(|i| Pack::open(root.parent().unwrap().join(format!("tp4/rank{i}.hpk"))).unwrap()).collect();
+    let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
+    // MEASURED 2026-12-28 on four 200 W V100s, 21 laps, behind 1000.
+    // The three shorter groups had more states than full eight-row writers.
+    let measured = [(8, 23_915), (9, 19_914), (28, 34_765), (32, 31_779), (64, 54_300)];
+    for cap in [None, Some(Rows(0)), Some(Rows(2)), Some(Rows(7))] {
+        let wishes = Wishes { chats: Some(8), drafts: cap, pass: Some(Rows(64)), longest: Some(Pos(8192)), ..Default::default() };
+        let b = family.fit(16144 << 20, &wishes).unwrap().batching;
+        let full = b.write.last().unwrap();
+        assert_eq!(full.rows, Rows(64));
+        assert!(full.cost.0 <= 55_000, "charged {} us for one parallel pass", full.cost.0);
+        for (rows, micros) in measured {
+            let bound = b.write.iter().find(|pass| pass.rows >= Rows(rows)).unwrap();
+            assert!(bound.cost.0 >= micros, "{rows} rows took {micros} us");
+        }
+        assert_eq!(b.max_wait.0 - full.cost.0, 170_000);
+        assert_eq!(b.drafts.len(), 8);
+        if let Some(limit) = cap {
+            assert_eq!(b.drafts, vec![limit; 8]);
+        } else {
+            // MEASURED one full 400-word HTTP answer per writer on four linked V100s.
+            // Highest summed rates with caps 0/1/3/7. Three tied seven at six writers.
+            assert_eq!(b.drafts, [7, 7, 7, 3, 3, 3, 7, 7].map(Rows));
+        }
+    }
+}

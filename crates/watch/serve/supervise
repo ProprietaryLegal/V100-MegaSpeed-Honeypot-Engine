@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# supervise LOG_DIRECTORY honeypot serve PACK ...
+set -euo pipefail
+(( $# >= 2 )) || { echo "usage: $0 LOG_DIRECTORY PROGRAM [ARG ...]" >&2; exit 64; }
+umask 077
+logs=$1
+shift
+mkdir -p -- "$logs"
+last=
+count=0
+while :; do
+    log=$(mktemp -- "$logs/engine.XXXXXXXX")
+    echo "engine stderr in $log" >&2
+    status=0
+    "$@" 2>"$log" || status=$?
+    case $status in
+        0|130|143) exit "$status" ;;
+    esac
+    # Only the watch writes this marker. Timestamps, order numbers and
+    # changing tick counts are deliberately outside the key.
+    key=$(awk '/^HONEYPOT-FAULT / {print; exit}' "$log")
+    if [[ -z $key ]]; then
+        key="exit $status without a watch report"
+    fi
+    if [[ $key == "$last" ]]; then
+        count=$((count + 1))
+    else
+        last=$key
+        count=1
+    fi
+    if (( count == 3 )); then
+        echo "staying down after $key three times in a row. See $log" >&2
+        exit "$status"
+    fi
+    delay=$((5 * count))
+    echo "$key ($count). Restart in $delay seconds" >&2
+    sleep "$delay"
+done

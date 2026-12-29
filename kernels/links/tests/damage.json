@@ -1,0 +1,137 @@
+{
+  "build": [
+    "bash",
+    "{dir}/tests/broken.sh",
+    "{dir}",
+    "{src}",
+    "{out}"
+  ],
+  "code": [
+    "bash",
+    "{dir}/../test/one_kind.sh",
+    "code",
+    "{out}"
+  ],
+  "faults": [
+    {
+      "name": "deal",
+      "file": "../deal.cu",
+      "what": "lose the last row of the final prompt tile",
+      "where": "card",
+      "old": "if (row < left)",
+      "new": "if (row + 1 < left)"
+    },
+    {
+      "name": "push",
+      "file": "../round.cuh",
+      "what": "lose the last eighth of a card's share",
+      "where": "card",
+      "old": "for (int i = 0; i < BlockWarps; ++i) {",
+      "new": "for (int i = 0; i < BlockWarps - 1; ++i) {"
+    },
+    {
+      "name": "mail",
+      "file": "../mail.cuh",
+      "what": "take a neighbour's words before they have come",
+      "where": "card",
+      "old": "if (!any) return;",
+      "new": "return;"
+    },
+    {
+      "name": "bit",
+      "file": "../mail.cuh",
+      "what": "add the bit that says whether a neighbour's word has come",
+      "where": "card",
+      "old": "const float2 more = as_floats(of(k) & ~1u);",
+      "new": "const float2 more = as_floats(of(k));"
+    },
+    {
+      "name": "sandwich",
+      "file": "../take.cuh",
+      "what": "omit the residual addition",
+      "where": "card",
+      "old": "r = plus(times<true>(x, post, first), r);",
+      "new": "r = times<true>(x, post, first);"
+    },
+    {
+      "name": "before",
+      "file": "../draft.cu",
+      "what": "take each row's own numbers for those of the row before it, on the filter's first side",
+      "where": "card",
+      "old": "fours_of(a.input + size_t(row - k) * (H / 8), piece)",
+      "new": "fours_of(a.input + size_t(row) * (H / 8), piece)"
+    },
+    {
+      "name": "again",
+      "file": "../draft.cu",
+      "what": "do not count that a row was read beside the row behind it",
+      "where": "card",
+      "old": "if (two) before.again[piece] = again + 1;",
+      "new": "if (two) before.again[piece] = again;"
+    },
+    {
+      "name": "sum",
+      "file": "../exchange.cu",
+      "what": "write zero instead of the sum",
+      "where": "card",
+      "old": "a.hidden[i] = total(a.group, a.hidden, i);",
+      "new": "a.hidden[i] = uint4{};"
+    },
+    {
+      "name": "best",
+      "file": "../vocabulary.cu",
+      "what": "break global ties backwards",
+      "where": "card",
+      "old": "candidate.word < best.word",
+      "new": "candidate.word > best.word"
+    },
+    {
+      "name": "tiles",
+      "file": "../vocabulary.cu",
+      "what": "drop the final two candidate keys",
+      "where": "card",
+      "old": "i < a.vectors && !a.group.here()->fault",
+      "new": "i + 1 < a.vectors && !a.group.here()->fault"
+    },
+    {
+      "name": "scores",
+      "file": "../vocabulary.cu",
+      "what": "repeat local scores for every rank",
+      "where": "card",
+      "old": "a.group.source(blockIdx.y, a.input)[i]",
+      "new": "a.input[i]"
+    },
+    {
+      "name": "table",
+      "file": "../vocabulary.cu",
+      "what": "discard the last valid ID",
+      "where": "card",
+      "old": "word < a.words ?",
+      "new": "word + 1 < a.words ?"
+    },
+    {
+      "name": "place",
+      "file": "../../draft/search.cuh",
+      "what": "take the noise of the place before",
+      "where": "card",
+      "old": "uint64_t(step) + 1 + (d.extra",
+      "new": "uint64_t(step) + (d.extra"
+    },
+    {
+      "name": "warm",
+      "file": "../../draft/search.cuh",
+      "what": "forget what the temperature does to the chances",
+      "where": "card",
+      "old": "fmaf(d.warm, dice.greedy() ? 0 : dice.temperature, d.miss)",
+      "new": "d.miss"
+    },
+    {
+      "name": "sure",
+      "file": "../../draft/search.cuh",
+      "what": "say a chance a little too high",
+      "where": "card",
+      "old": "chances[row] = probability;",
+      "new": "chances[row] = probability * 1.001f;"
+    }
+  ]
+}

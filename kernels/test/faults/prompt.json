@@ -1,0 +1,130 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "window-edge",
+   "file": "../../attention/prompt.cu",
+   "what": "a row of a window sees one key more",
+   "where": "card",
+   "old": "~lowest(Window ? n - Back : 0)",
+   "new": "~lowest(Window ? n - Back - 1 : 0)"
+  },
+  {
+   "name": "sees-the-next",
+   "file": "../../attention/prompt.cu",
+   "what": "a row sees the one behind it",
+   "where": "card",
+   "old": "sees = before + row_of(warp * Mine) + 1 - step,",
+   "new": "sees = before + row_of(warp * Mine) + 2 - step,"
+  },
+  {
+   "name": "free-slots",
+   "file": "../../attention/prompt.cu",
+   "what": "slots that no row has are read",
+   "where": "card",
+   "old": "page[i] = row >= first && row < end ? __ldg(a.table + row / Page) : Nobody;",
+   "new": "page[i] = row >= 0 && row / Page < 1 << 30 ? __ldg(a.table + min(row, end - 1) / Page) : Nobody;"
+  },
+  {
+   "name": "last-row",
+   "file": "../../attention/prompt.cu",
+   "what": "the last row of a pass gets nothing",
+   "where": "card",
+   "old": "if (row_of(n) >= a.rows) return;",
+   "new": "if (row_of(n) >= a.rows - 1) return;"
+  },
+  {
+   "name": "no-turn-of-q",
+   "file": "../../attention/prompt.cu",
+   "what": "every query is turned as the first of its warp",
+   "where": "card",
+   "old": "n = warp * Mine + half_of_them + i, row = row_of(n);",
+   "new": "n = warp * Mine + half_of_them + i, row = row_of(warp * Mine);"
+  },
+  {
+   "name": "weights-unsummed",
+   "file": "../../attention/prompt.cu",
+   "what": "the second half of a step's weights is not summed",
+   "where": "card",
+   "old": "+ weigh(1, upper[i], y.v0, y.v1, y.v4, y.v5, weights + 32));",
+   "new": "+ 0.f * weigh(1, upper[i], y.v0, y.v1, y.v4, y.v5, weights + 32));"
+  },
+  {
+   "name": "no-rescale",
+   "file": "../../attention/prompt.cu",
+   "what": "what was summed before keeps its scale when the peak rises",
+   "where": "card",
+   "old": "out[i].scale(u[i], l[i]);",
+   "new": "out[i].scale(1.f, l[i]);"
+  },
+  {
+   "name": "other-place",
+   "file": "../../attention/keep.cu",
+   "what": "K of a row goes to the slot of the one before it",
+   "where": "card",
+   "old": "const int place = __ldg(a.places + row);",
+   "new": "const int place = __ldg(a.places + max(0, row - 1));"
+  },
+  {
+   "name": "dropped-row",
+   "file": "../../attention/keep.cu",
+   "what": "a row that has a slot is not kept if the slot is the first",
+   "where": "card",
+   "old": "if (place < 0) return;",
+   "new": "if (place < 1) return;"
+  },
+  {
+   "name": "border-lost",
+   "file": "../../attention/prompt.cu",
+   "what": "the first 64 keys behind a border between two blocks are left out",
+   "where": "card",
+   "old": "begin = max(begin, low + steps * part / a.parts * Step);",
+   "new": "begin = max(begin, low + (steps * part / a.parts + (part > 0)) * Step);"
+  },
+  {
+   "name": "border-twice",
+   "file": "../../attention/prompt.cu",
+   "what": "the 64 keys behind a border are seen by both blocks",
+   "where": "card",
+   "old": "end = min(end, low + steps * (part + 1) / a.parts * Step);",
+   "new": "end = min(end, low + (steps * (part + 1) / a.parts + 1) * Step);"
+  },
+  {
+   "name": "parts-unweighted",
+   "file": "../../attention/prompt.cu",
+   "what": "what the blocks found is added without regard to their peaks",
+   "where": "card",
+   "old": "const float by = exp2_fast(w.x - peak);",
+   "new": "const float by = w.y > 0.f ? 1.f : 0.f;"
+  },
+  {
+   "name": "last-part-lost",
+   "file": "../../attention/prompt.cu",
+   "what": "the keys of the last block are not added",
+   "where": "card",
+   "old": "for (int part = 0; part < a.parts; ++part) {",
+   "new": "for (int part = 0; part < a.parts - 1; ++part) {"
+  },
+  {
+   "name": "other-tile",
+   "file": "../../attention/prompt.cu",
+   "what": "the second tile of the shared ones gets what the first found",
+   "where": "card",
+   "old": "return a.sums + size_t(part * a.shared + tile) * Found;",
+   "new": "return a.sums + size_t(part * a.shared + (tile == 1 ? 0 : tile)) * Found;"
+  }
+ ]
+}

@@ -1,0 +1,90 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "no-rest",
+   "file": "../../head/sift.cu",
+   "what": "a word is left out as if its codes were the word",
+   "where": "card",
+   "old": "room.looks[half.row][j] + length * room.misses[j] < bar",
+   "new": "room.looks[half.row][j] < bar"
+  },
+  {
+   "name": "higher-wins",
+   "file": "../../head/sift.cu",
+   "what": "of equal scores the higher word wins",
+   "where": "card",
+   "old": "(y.score == x.score && y.id < x.id)",
+   "new": "(y.score == x.score && y.id > x.id)"
+  },
+  {
+   "name": "last-strip",
+   "file": "../../head/sift.cu",
+   "what": "the last strip of a block is not looked at",
+   "where": "card",
+   "old": "upto(threadIdx.x >> 8 ? share.many * 8 :",
+   "new": "upto(threadIdx.x >> 8 ? share.many * 8 - 8 :"
+  },
+  {
+   "name": "low-bits",
+   "file": "../../head/sift.cu",
+   "what": "the two low bits of the codes go to the wrong inputs",
+   "where": "card",
+   "old": "(two >> (2 * at) & 0x00030003u)",
+   "new": "(two >> (6 - 2 * at) & 0x00030003u)"
+  },
+  {
+   "name": "neighbour-scale",
+   "file": "../../head/sift.cu",
+   "what": "every second word has its neighbour's scale",
+   "where": "card",
+   "old": "(i ? all.v5 : all.v1) * two.z;\n      room.looks[seat.row + 2]",
+   "new": "(i ? all.v5 : all.v1) * two.x;\n      room.looks[seat.row + 2]"
+  },
+  {
+   "name": "no-number",
+   "file": "../../head/sift.cu",
+   "what": "a score that is no number is offered as a word",
+   "where": "card",
+   "old": "isfinite(score) ? unsigned(first + words[k]) : Nobody",
+   "new": "unsigned(first + words[k])"
+  },
+  {
+   "name": "wrong-rows",
+   "file": "../../head/sift.cu",
+   "what": "four rows have what the codes say for the four others",
+   "where": "card",
+   "old": "(i ? all.v6 : all.v2) * two.x",
+   "new": "(i ? all.v4 : all.v0) * two.x"
+  },
+  {
+   "name": "one-look",
+   "file": "../../head/sift.cu",
+   "what": "a guess multiplies only one word of each part in full",
+   "where": "card",
+   "old": "two = look(room, half, one);",
+   "new": "two = look(room, half, -1);"
+  },
+  {
+   "name": "row-of-first",
+   "file": "../../head/sift.cu",
+   "what": "every row is multiplied in full with the first one's inputs",
+   "where": "card",
+   "old": "h(a.input) + size_t(works ? ask[row] : 0) * Full",
+   "new": "h(a.input) + size_t(works ? ask[from] : 0) * Full"
+  }
+ ]
+}

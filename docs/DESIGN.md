@@ -1,0 +1,148 @@
+# How the engine is built
+
+## One engine runs all models
+
+One program, `honeypot`, serves every model we have a pack for, on one card or on twelve. A model is a **pack** (one file per card whose header names its family, its sizes and its layouts) and a **family** (the code that knows this kind of model). `honeypot serve <pack>` reads the head and picks the family; nobody chooses an engine, a launcher or a build. Everything else is there once and serves all: web door, desk, saved chats, card layer, multiplies, norms, attention, links between cards.
+
+What a new model costs: a family (which layers, in which order, from which doors), its chat form, a layout for the packer, and only those kernels that nothing existing covers. If something is needed that a second model could use too, it goes to the common parts, not into the family.
+
+```text
+crates/model     what a family must say (trait Family) and what one card does of it (trait Part): plain data and pure functions
+crates/layers    the common parts of a round, over the doors: a matrix in any of our formats, norms, attention with its memory,
+                 experts, state layers, head, drafts, links between cards
+crates/muse ...  a family: puts them together
+kernels/<kind>   the card programs by what they do, not by model: multiply, attention, norm, head, draw, experts, state, draft, links, vision
+```
+
+## One program
+
+```text
+clients --HTTP--> web door --Question (words)--> desk --Order--> cards (one thread each) --Done--> desk --News--> web door --text--> clients
+                  one thread a connection        one thread      a model's runner, its kernels            watch: a clock on every wait
+```
+
+One process. No Python, no PyTorch, no outside crates. The driver and our kernel libraries are opened at run time.
+
+| Crate | Does | Knows nothing of |
+|---|---|---|
+| `units` | numbers with types of their own | everything |
+| `json` | JSON, strict | everything |
+| `talk` | what door and engine say to each other: `Question`, `News`, trait `Engine` | text, cards |
+| `text` | tokenizer, chat forms, words to text while they come, stop texts, thinking and tool calls | HTTP, cards |
+| `web` | HTTP, the OpenAI and the Anthropic form, streams | words of a model, cards |
+| `desk` | who does what next; slots, pages, what is kept. Pure: events in, orders out | clocks, cards, models' names |
+| `desk::pages::store` | saved chats in main memory and on disk | who asks |
+| `pack` | a checkpoint becomes one file a card, laid out for the kernels; reading that file | cards |
+| `card` | the driver: memory, queues, recorded rounds, faults | models |
+| `runner` | the only one that works a card: loads the pack, records rounds, carries out orders one behind the other. One thread a card | which model it is |
+| `paper` | one card on the processor, slowly: the doors that Muse needs for text without a drafter, again in plain Rust, for tests and for whoever has no V100 | which model it is |
+| `engine` | door, desk and runners put together; the desk's thread | HTTP, models |
+| `grammar` | structured output: which words may come next | who asks |
+| `images` | PNG, JPEG, WebP and GIF become the squares a model sees | cards |
+| `doors` | the C doors of the kernel libraries, checked | what the kernels compute |
+| `model` | what every family must say and do | any one family |
+| `layers` | the common parts of a round | which model it is |
+| `muse`, `nano`, `qwen4`, `deepseek` | a family: memory plan, the launches of a round | HTTP, text |
+| `watch` | health, deadlines, the end after a fault | what the work is |
+| `honeypot` | the program: `serve`, `words`, `check`, `time` (`crates/pack` brings the packer) | - |
+
+`kernels/<kind>/` holds card programs (CUDA C++) and their `doors.def`; `kernels/build.sh` makes one library a kind. A kernel cut to one model's sizes stands with its kind and says its limits in `doors.def`. `tools/` holds the reference checks and benchmarks.
+
+## The seams
+
+Changes to these interfaces must agree on both sides.
+
+1. **Door and engine:** `crates/talk`. A question is words, never text. News that stop without `End` mean a fault.
+2. **Desk and cards:** `desk::Order`. An order says everything a card needs; the cards decide nothing. All cards of a model get the same orders in the same sequence.
+3. **Families and kernels:** `kernels/<kind>/doors.def`. `crates/doors` makes the C header and the Rust half from it, so the two cannot differ; the library carries the fingerprint of its `doors.def`, and one that does not fit is refused at the start.
+4. **Packer and loader:** the head of a pack file, `crates/pack`.
+
+### `doors.def`
+
+```text
+kind norm
+
+door rms "RMS norm of whole rows; the sum in FP32, one rounding"
+  rows    i32 1..=4096
+  width   i32
+  eps     f32
+  input   in    half [rows][width]
+  weight  in    half [width]
+  output  out   half [rows][width]
+```
+
+- A field is a number or memory; behind `#` stands what it means.
+  Numbers: `i32 u32 u64 f32 bool`, several of them as `f32 x4`, the kernel's limits as `1..=4096`.
+  Memory: `in` (read), `out` (written, all of it), `inout`, `work` (work space, its content means nothing), with `maybe` in front if it may be missing; the element (`u4 u8 u16 half u32 i32 f32 u64 f64`); the size in brackets, made of whole numbers and fields with `+ - * /`, `up(a, b)` (rounded up to a multiple), `max`, `min`; `@256` where it must lie at more than a multiple of 16.
+- After a change: `./build.sh OUT run -p doors --bin doors-make -- $PWD`. The made files are committed; a test sees when they are old.
+- C side: `int32_t norm_rms(const norm_rms_t* d, void* queue)`; 0 is good. Anything else is a fault, and `norm_why()` says why. `queue` is the driver's `CUstream`, which is a `cudaStream_t`.
+- Rust side: a struct a door, plain data: numbers and `doors::Spot`s (whose block, where in it, how many bytes). A round is a list of such launches that a test looks at without a card: does every size fit, is anything read that was never written. At the launch spots become addresses of this card's own memory, after one more check.
+- A door puts work into the queue and returns. It never waits, never allocates, never reads a switch from the environment, keeps nothing between two calls. What must be prepared once a card is done by `norm_open(void* queue)`.
+- One door, one way. A door that cannot do what the numbers ask refuses. It never falls back to another kernel; which door is called for how many rows is decided in the runner, where everybody can read it.
+
+## A round
+
+What a card does for an order is worked out without the card and can be looked at before it runs.
+
+1. **The desk** sends `Order`: whose rows, from which place, which pages of the two pools are new, what is copied first, how words are drawn. It goes to the runner as an `Errand` with its number and its time limit.
+2. **`Part::letter`** turns it into a letter (bytes for the card) and a **shape**. A shape is everything the list of steps depends on; two orders of one shape have the same steps. `Part::steps(shape)` is that list, launches of doors and copies, and `audit` says whether anything in it is read that nobody has written.
+3. **The runner** sends the letter, runs the steps, gets the answer. Shapes named by `Part::recorded` are recorded at the start, with launches that follow each other joined to one program where `kernels/round` knows how (a walk). Those that `Part::comes_again` names (rounds of several chats) are recorded when they come the third time. Everything else is launched step by step. MEASURED on four V100s, 2026-12-29: recorded, a round of two to sixteen chats takes 1 to 7 % less than launched.
+4. **`Part::said`** makes words of the answer and checks which drafts were right.
+
+A card keeps nothing of a chat but rows in pages. Everything else comes with the letter, every time.
+
+**What the cards still hold of a chat changes how long an answer takes, never what its rows may see.** So a chat goes on from row n only if its common pages up to n and all pages of the window behind n are there; otherwise it is read again from where that holds. Half a window filled up afterwards is not the same thing: the rows would have seen less than they should.
+
+Muse as the example (`crates/muse/src/round.rs`). `Alone`: a group of 1 to 8 rows, a word and its drafts, or the end of a prompt. `Groups`: up to 64 rows, up to 8 of each chat, or a prompt of up to 64 rows cut into groups. `Pass`: up to 8,192 rows of prompts (as many on four cards if nobody says otherwise, 4,096 on one or two), each chat with its own look at its own pages. Behind the last layer's keys and values only rows that ask for a word go on. A word is drawn by seed and by its place in the chat, so it does not matter who stands beside it, how many cards there are, or which drafts were tried.
+
+## Timing a team
+
+After every card is warm, Muse and Qwen4 run the same list of drawn writes on every rank. They use 1,000 words of pages per chat, less if the plan holds less. The runner records reusable shapes and goes through the list three times, so a slow moment spoils one lap of a few rounds and not all laps of one. The team takes the middle lap on rank zero and waits for every card. A late card stops startup. One card gets eight seconds, two get five and four get three.
+
+The [team's table](../crates/engine/src/times.rs) gives one time for each chat count and total row count. A dip is levelled. Interpolation stays inside each eight-row step. Muse [chooses the number of guesses](drafts.md) before the desk opens. Staged boards, Nano and DeepSeek keep their fixed plans. Each team prints its elapsed time, the cost of one row per chat for one chat and a full house, and the number of guesses for each number of chats.
+
+## Rules of the machine
+
+These rules prevent incorrect output and deadlocks observed during testing.
+
+1. Everything is taken at the start: memory, queues, recorded rounds, pinned memory. While it serves nothing is allocated, freed or registered. One thing is recorded: a round of several chats at its third time (`Graphs::learn`), right behind the launch of that very round. The driver may wait there until the card has done what is in its queue. That ends, because every card has by then put in line all that the others wait for; nothing in a queue may wait for something this host thread does later. These recordings live on what the family leaves free (`FREE`; 1.8 MiB for each, MEASURED): one is made only while 96 MiB stay free, at most 128 are kept, and one that nobody asked for in 2,048 orders gives way to a new one. Before that limit a server with sixteen changing chats ran out of card memory after four minutes.
+2. Every kernel is brought to its card at the start. The first launch of a kernel lets the card run dry, which beside a queue that waits never ends.
+3. `CUDA_DEVICE_MAX_CONNECTIONS=32`, set by `card::prepare`. Two queues on one channel block each other.
+4. One split of the on-chip memory for all kernels.
+5. What the host reads back carries the number of its round. A flag is written after what it speaks of.
+6. A kernel that uses scratch memory of its own on the card runs in one queue a card. Two at once overwrite each other.
+7. The sums of a round are taken in one order, however many rows it has: a row's result never depends on its neighbours. Where this ends stands in the next section.
+8. In a twelve-card test, copies larger than 64 KiB arrived damaged in one direction between boards. The engine splits them into 64 KiB commands.
+9. Health is a round that was completed a moment ago, not a process that lives. The first fault ends everything; the program goes out with its reason and is started again from outside.
+
+## The same to the last digit, and where not
+
+MEASURED on V100s, 2026-12-28, Muse, 63 public questions at the best word.
+
+- **The same bits:** a word and its chain of guesses in a round (up to 64 rows), alone or beside other chats; a copied passage of up to 16 rows; a chat restored from the computer's memory.
+- **Other last digits** can come from a *tree* of guesses. Its side branches lie between the chat's rows, so later rows take their keys from other places in a tile and the sum runs in another order. The [solo greedy prefix](drafts.md) has a stable score for this reason. `--chain` avoids branches.
+- **Other last digits:** pieces of a prompt from 81 rows on, which take the wide multiplies. The same prompt cut otherwise (part of it still on the card, company in the pass) is summed in another order.
+- **Other last digits:** four cards against one, though every message between them arrives exactly. The logarithms of the scores differ by 0.16 at most, mostly by less than 0.02.
+
+Words change only where two of them score alike to within these digits. Four clients at once got the words of one client in 61 of 63 answers; in both others the two words lay 0.008 apart.
+
+## How it is written
+
+- **Fail at once.** No retries, no second way, no longer time limit. A fault names card, place and reason (`card::Fault`).
+- **What cannot be must not be writable.** A type for every number, sum types for states, no field that counts only sometimes. What comes from outside is read once, at the edge, into a type that carries every promise.
+- **The core is pure,** input and output are thin. The desk, the memory plan of a card and the launch list of a round are functions that a test calls without a card.
+- **States by name.** Every state and every way out of it is listed, faults too. Each thing has one owner.
+- **Short and plain.** Names from daily English, whole sentences in comments, no history in comments. A comment says why, or what was MEASURED (hardware, date), never what the next line does. No switch that nobody uses.
+- A file begins with `// SPDX-License-Identifier: Apache-2.0`.
+- **Tests:** the expected value comes from outside the code: arithmetic, a specification, the published reference, recorded reference answers. A test fails first on something spoiled on purpose. "Could not look" is not "nothing found".
+- `unsafe` only in `card`, `doors` and where memory of the host is shared with a card, each with its reason.
+
+## Whose lines
+
+PLI Labs designed the engine and its interfaces. We adapted parts of 1CatRT to our types, JSON parser and error handling.
+
+We take source text of 1CatRT only from `651a55f5cd`, its last revision under Apache-2.0 (20 December 2026), or an earlier one named in [CREDITS.md](../CREDITS.md). Each adapted file retains the copyright notice, identifies its source and describes the changes. Record the adaptation in [CREDITS.md](../CREDITS.md) in the same commit. Later revisions may inform ideas and measurements only. No text comes from them.
+
+## Building and testing
+
+See [Testing](testing.md) for CPU checks, optional packs and CUDA builds.

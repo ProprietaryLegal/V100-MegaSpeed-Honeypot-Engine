@@ -1,0 +1,58 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "first-strip",
+   "file": "../../multiply/crew.cuh",
+   "what": "the second strip reads the rows of the first",
+   "where": "card",
+   "old": "+ size_t(top) * line + first * 2 + piece;",
+   "new": "+ size_t(top % 40) * line + first * 2 + piece;"
+  },
+  {
+   "name": "fast-exponential",
+   "file": "../../multiply/crew.cu",
+   "what": "silu with the quick exponential",
+   "where": "card",
+   "old": "silu(x.x * to[0].scale) * (y.x * a.up)",
+   "new": "x.x * to[0].scale / (1.f + __expf(-x.x * to[0].scale)) * (y.x * a.up)"
+  },
+  {
+   "name": "left-behind",
+   "file": "../../multiply/crew.cuh",
+   "what": "the count is not set back",
+   "where": "card",
+   "old": "    if (lane == 0) *count = 0;",
+   "new": "    if (lane == 32) *count = 0;"
+  },
+  {
+   "name": "half-the-eights",
+   "file": "../../multiply/crew.cuh",
+   "what": "of more than 32 rows only the first 32 are added",
+   "where": "card",
+   "old": "for (int low8 = 0; low8 < Eights; low8 += Some)",
+   "new": "for (int low8 = 0; low8 < Some; low8 += Some)"
+  },
+  {
+   "name": "slices-swapped",
+   "file": "../../multiply/crew.cuh",
+   "what": "the second four of eight values go first",
+   "where": "card",
+   "old": "                step(k / Eights, k % Eights, low(eight), false);\n                step(k / Eights, k % Eights, high(eight), true);",
+   "new": "                step(k / Eights, k % Eights, high(eight), true);\n                step(k / Eights, k % Eights, low(eight), false);"
+  }
+ ]
+}

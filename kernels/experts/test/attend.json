@@ -1,0 +1,20 @@
+{
+ "build": ["bash", "{dir}/../experts/test/one.sh", "build", "attention", "{src}", "{out}"],
+ "code": ["bash", "{dir}/../experts/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "attend-early", "file": "../../attention/latent_attend.cu", "what": "nobody waits for a number that has not come", "where": "card",
+   "old": "bool come(unsigned v) { return v != Empty; }", "new": "bool come(unsigned v) { return true; }"},
+  {"name": "attend-halves", "file": "../../attention/latent_attend.cu", "what": "the sixteen chains are added in one go, not each half of the inputs for itself", "where": "card",
+   "old": "const float2 u = latent::chained<8>(sums, row, pair), v = latent::chained<8>(sums + 8, row, pair);", "new": "const float2 u = latent::chained<16>(sums, row, pair), v{};"},
+  {"name": "attend-other-heads", "file": "../../attention/latent_attend.cu", "what": "the second eight heads go through the first eight's weights", "where": "card",
+   "old": "fetch<4>(held, w.first[side], firsts, w.zero);", "new": "fetch<4>(held, w.first[0], firsts, w.zero);"},
+  {"name": "attend-group", "file": "../../attention/latent_attend.cu", "what": "two groups of the second product have each other's inputs", "where": "card",
+   "old": "line + (warp % 4 + 4 * k) * 16 * Rows", "new": "line + (warp % 4 + 4 * (k < 2 ? 1 - k : k)) * 16 * Rows"},
+  {"name": "attend-outputs-stay", "file": "../../attention/latent_attend.cu", "what": "one block leaves the reading's outputs where they are", "where": "card",
+   "old": "if (reads && far) {", "new": "if (reads && far && block) {"},
+  {"name": "attend-mid-stays", "file": "../../attention/latent_attend.cu", "what": "nobody empties the first product, nor the count", "where": "card",
+   "old": "if (before == Blocks - 1) {", "new": "if (before == Blocks) {"},
+  {"name": "attend-no-coefficients", "file": "../../attention/latent_attend.cu", "what": "no block makes the coefficients", "where": "card",
+   "old": "w.read.late.rows) w.read.late.make();", "new": "w.read.late.rows < 0) w.read.late.make();"}
+ ]
+}

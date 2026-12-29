@@ -1,0 +1,872 @@
+/* made by doors-make from kernels/state/doors.def. Do not change it here. */
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+/* The library gives this number back from state_doors(): the engine refuses one that was built for other doors. */
+#define STATE_DOORS 0x979f92e9ae94e4fbull
+
+#ifdef __cplusplus
+extern "C" {
+#define DOORS_CHECK static_assert
+#else
+#define DOORS_CHECK _Static_assert
+#endif
+
+uint64_t state_doors(void);
+/* What must be ready once a card, before anything waits. 0 is good. */
+int32_t state_open(void* queue);
+/* Why the last call of this thread was not good. */
+const char* state_why(void);
+
+/* Copy each embedding to each of four residual streams */
+typedef struct state_expand_t {
+  int32_t rows; /* 1..=4096 */
+  const void* words; /* read: i32 [rows], at a multiple of 4. -1 means a zero embedding for warmup */
+  const void* table; /* read: half [248320][2048], at a multiple of 16 */
+  void* wide; /* written: f32 [rows][4][2048], at a multiple of 4 */
+} state_expand_t;
+DOORS_CHECK(sizeof(state_expand_t) == 32, "layout");
+DOORS_CHECK(offsetof(state_expand_t, wide) == 24, "layout");
+int32_t state_expand(const state_expand_t* d, void* queue);
+
+/* Read a four-stream residual and compute the four write gains */
+typedef struct state_mix_t {
+  int32_t rows; /* 1..=4096 */
+  const void* wide; /* read: f32 [rows][4][2048], at a multiple of 4 */
+  const void* norm; /* read: half [4][2048], at a multiple of 16. x = flatten(RMS per stream) */
+  const void* down; /* read: half [256][8192], at a multiple of 16. z = SiLU(down*x / 4) */
+  const void* up; /* read: half [8192][256], at a multiple of 16. m = sigmoid(up*z) */
+  const void* block; /* read: half [4][8192], at a multiple of 16; may be missing. absent only at final read */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16. mean over streams of x*m */
+  void* gains; /* written: f32 [rows][4], at a multiple of 4. 2*sigmoid(block*x / 4), zero if absent */
+  void* scratch; /* work space: f32 [rows][8192 + 256], at a multiple of 4 */
+} state_mix_t;
+DOORS_CHECK(sizeof(state_mix_t) == 72, "layout");
+DOORS_CHECK(offsetof(state_mix_t, scratch) == 64, "layout");
+int32_t state_mix(const state_mix_t* d, void* queue);
+
+/* Add gains[s] times result into wide[s] for all four streams */
+typedef struct state_inject_t {
+  int32_t rows; /* 1..=4096 */
+  const void* gains; /* read: f32 [rows][4], at a multiple of 4 */
+  const void* result; /* read: half [rows][2048], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 4 */
+} state_inject_t;
+DOORS_CHECK(sizeof(state_inject_t) == 32, "layout");
+DOORS_CHECK(offsetof(state_inject_t, wide) == 24, "layout");
+int32_t state_inject(const state_inject_t* d, void* queue);
+
+/* Add gated n-gram values and their dilated convolution to the streams */
+typedef struct state_lexical_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t keep; /* 1..=8. rows at up to 8, one final boundary for longer reads */
+  float scale; /* 0.005126953125 */
+  const void* features; /* read: u8 [rows][16][128], at a multiple of 16. E4M3FN times scale, host lookup, bigrams then trigrams */
+  const void* key; /* read: half [8192][2048], at a multiple of 16 */
+  const void* value; /* read: half [2048][2048], at a multiple of 16. one projection shared across streams */
+  const void* nk; /* read: half [4][2048], at a multiple of 16. d = dot(RMS(key*features,nk),RMS(wide,nq))/sqrt(2048) per stream */
+  const void* nq; /* read: half [4][2048], at a multiple of 16 */
+  const void* nc; /* read: half [4][2048], at a multiple of 16. g = sigmoid(sign(d)*sqrt(max(abs(d),1e-6))) * value projection */
+  const void* conv; /* read: half [8192][4], at a multiple of 16. taps -9,-6,-3,0 on RMS(g,nc) */
+  const void* past; /* read: half [9][8192], at a multiple of 16. oldest first, normalized values */
+  void* history; /* written: half [keep][9][8192], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 4. add g + SiLU(depthwise conv) */
+  void* scratch; /* work space: f32 [rows][(8192 * 3) + 2048], at a multiple of 4 */
+} state_lexical_t;
+DOORS_CHECK(sizeof(state_lexical_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_lexical_t, scratch) == 96, "layout");
+int32_t state_lexical(const state_lexical_t* d, void* queue);
+
+/* Gated DeltaNet, one FP32 matrix per value head, in causal order */
+typedef struct state_delta_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t keep; /* 1..=8. rows at up to 8, one final boundary for longer reads */
+  const void* projected; /* read: half [rows][12352], at a multiple of 16. Q 2048, K 2048, V 4096, z 4096, b 32, a 32 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16. -3,-2,-1,0 on raw QKV then SiLU */
+  const void* decay; /* read: half [32], at a multiple of 16. A_log */
+  const void* bias; /* read: half [32], at a multiple of 16. dt_bias */
+  const void* norm; /* read: half [128], at a multiple of 16. plain w here, no +1 */
+  const void* past; /* read: half [3][8192], at a multiple of 16. oldest first, raw QKV */
+  const void* before; /* read: f32 [32][128][128], at a multiple of 4. [value head][key][value] */
+  void* history; /* written: half [keep][3][8192], at a multiple of 16 */
+  void* matrices; /* written: f32 [keep][32][128][128], at a multiple of 4 */
+  void* output; /* written: half [rows][32][128], at a multiple of 16 */
+  void* scratch; /* work space: f32 [rows][8192], at a multiple of 4 */
+} state_delta_t;
+DOORS_CHECK(sizeof(state_delta_t) == 96, "layout");
+DOORS_CHECK(offsetof(state_delta_t, scratch) == 88, "layout");
+int32_t state_delta(const state_delta_t* d, void* queue);
+
+/* Inject the previous result during the next RMS read */
+typedef struct state_add_mix_t {
+  int32_t rows; /* 1..=4096 */
+  const void* result; /* read: half [rows][2048], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 4 */
+  const void* norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* down; /* read: half [256][8192], at a multiple of 16 */
+  const void* up; /* read: half [8192][256], at a multiple of 16 */
+  const void* block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* scratch; /* work space: f32 [rows][8192 + 256], at a multiple of 4 */
+} state_add_mix_t;
+DOORS_CHECK(sizeof(state_add_mix_t) == 80, "layout");
+DOORS_CHECK(offsetof(state_add_mix_t, scratch) == 72, "layout");
+int32_t state_add_mix(const state_add_mix_t* d, void* queue);
+
+/* Repeat each embedding along three streams */
+typedef struct state_triple_t {
+  int32_t rows; /* 1..=4096 */
+  const void* input; /* read: half [rows][3072], at a multiple of 16 */
+  void* wide; /* written: half [rows][3][3072], at a multiple of 16 */
+} state_triple_t;
+DOORS_CHECK(sizeof(state_triple_t) == 24, "layout");
+DOORS_CHECK(offsetof(state_triple_t, wide) == 16, "layout");
+int32_t state_triple(const state_triple_t* d, void* queue);
+
+/* RMS of the sigmoid-weighted sum of three residual streams */
+typedef struct state_read_three_t {
+  int32_t rows; /* 1..=4096 */
+  const void* wide; /* read: half [rows][3][3072], at a multiple of 16 */
+  const void* read; /* read: half [3], at a multiple of 16 */
+  const void* norm; /* read: half [3072], at a multiple of 16 */
+  void* output; /* written: half [rows][3072], at a multiple of 16 */
+} state_read_three_t;
+DOORS_CHECK(sizeof(state_read_three_t) == 40, "layout");
+DOORS_CHECK(offsetof(state_read_three_t, output) == 32, "layout");
+int32_t state_read_three(const state_read_three_t* d, void* queue);
+
+/* Retain old streams and add one update or shared plus routed */
+typedef struct state_write_three_t {
+  int32_t rows; /* 1..=4096 */
+  void* wide; /* read and written: half [rows][3][3072], at a multiple of 16 */
+  const void* write; /* read: half [3], at a multiple of 16 */
+  const void* retention; /* read: half [3], at a multiple of 16 */
+  const void* update; /* read: half [rows][3072], at a multiple of 16 */
+  const void* routed; /* read: half [rows][3072], at a multiple of 16; may be missing */
+} state_write_three_t;
+DOORS_CHECK(sizeof(state_write_three_t) == 48, "layout");
+DOORS_CHECK(offsetof(state_write_three_t, routed) == 40, "layout");
+int32_t state_write_three(const state_write_three_t* d, void* queue);
+
+/* TP4 prompt ordered expert sum, local norm and up projection by quarters */
+typedef struct state_nano_read_latent_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  int32_t rows; /* 512..=4096 */
+  const void* input; /* read: half [rows][768], at a multiple of 16 */
+  const void* norm; /* read: half [768], at a multiple of 16 */
+  const void* matrix; /* read: half [3072][768], at a multiple of 16 */
+  void* mid; /* work space: half [rows][768], at a multiple of 16 */
+  void* output; /* written: half [rows][3072], at a multiple of 16 */
+} state_nano_read_latent_t;
+DOORS_CHECK(sizeof(state_nano_read_latent_t) == 96, "layout");
+DOORS_CHECK(offsetof(state_nano_read_latent_t, output) == 88, "layout");
+int32_t state_nano_read_latent(const state_nano_read_latent_t* d, void* queue);
+
+/* TP4 whole projection and three-stream update on the rank's quarter only */
+typedef struct state_nano_read_own_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  int32_t rows; /* 512..=4096 */
+  int32_t width; /* 384..=3072 */
+  const void* input; /* read: half [rows][width], at a multiple of 16. mixer columns or full FFN rows of this rank */
+  const void* matrix; /* read: half [3072][4 * width], at a multiple of 16 */
+  void* heads; /* work space: half [rows][width], at a multiple of 16; may be missing */
+  void* partial; /* work space: half [rows / 4][3072], at a multiple of 16 */
+  void* wide; /* read and written: half [rows / 4][3][3072], at a multiple of 16 */
+  const void* write; /* read: half [3], at a multiple of 16 */
+  const void* retention; /* read: half [3], at a multiple of 16 */
+  const void* routed; /* read: half [rows / 4][3072], at a multiple of 16; may be missing */
+  const void* read; /* read: half [3], at a multiple of 16; may be missing */
+  const void* norm; /* read: half [3072], at a multiple of 16; may be missing */
+  void* output; /* written: half [rows / 4][3072], at a multiple of 16; may be missing */
+} state_nano_read_own_t;
+DOORS_CHECK(sizeof(state_nano_read_own_t) == 144, "layout");
+DOORS_CHECK(offsetof(state_nano_read_own_t, output) == 136, "layout");
+int32_t state_nano_read_own(const state_nano_read_own_t* d, void* queue);
+
+/* Gather four normalized quarters for the next Nano mixer */
+typedef struct state_nano_read_share_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  int32_t rows; /* 512..=4096 */
+  const void* input; /* read: half [rows / 4][3072], at a multiple of 16 */
+  void* output; /* written: half [rows][3072], at a multiple of 16 */
+} state_nano_read_share_t;
+DOORS_CHECK(sizeof(state_nano_read_share_t) == 72, "layout");
+DOORS_CHECK(offsetof(state_nano_read_share_t, output) == 64, "layout");
+int32_t state_nano_read_share(const state_nano_read_share_t* d, void* queue);
+
+/* TP4 ordered expert sum, norm and up projection kept on the owning rank */
+typedef struct state_nano_read_up_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  int32_t rows; /* 512..=4096 */
+  const void* input; /* read: half [rows][768], at a multiple of 16 */
+  const void* norm; /* read: half [768], at a multiple of 16 */
+  const void* matrix; /* read: half [3072][768], at a multiple of 16 */
+  void* mid; /* work space: half [rows][768], at a multiple of 16 */
+  void* output; /* written: half [rows / 4][3072], at a multiple of 16 */
+} state_nano_read_up_t;
+DOORS_CHECK(sizeof(state_nano_read_up_t) == 96, "layout");
+DOORS_CHECK(offsetof(state_nano_read_up_t, output) == 88, "layout");
+int32_t state_nano_read_up(const state_nano_read_up_t* d, void* queue);
+
+/* TP4 whole output projection by row quarters and three-stream update */
+typedef struct state_nano_read_rows_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  int32_t rows; /* 512..=4096. whole 128-row tiles per rank */
+  int32_t width; /* 384..=3072. one rank's width */
+  const void* input; /* read: half [rows][width], at a multiple of 16. mixer columns or full FFN rows of this rank */
+  const void* matrix; /* read: half [3072][4 * width], at a multiple of 16 */
+  void* heads; /* work space: half [rows][width], at a multiple of 16; may be missing. mixers gather four sets of columns */
+  void* partial; /* work space: half [rows / 4][3072], at a multiple of 16 */
+  void* wide; /* read and written: half [rows][3][3072], at a multiple of 16 */
+  const void* write; /* read: half [3], at a multiple of 16 */
+  const void* retention; /* read: half [3], at a multiple of 16 */
+  const void* routed; /* read: half [rows][3072], at a multiple of 16; may be missing */
+  const void* read; /* read: half [3], at a multiple of 16; may be missing */
+  const void* norm; /* read: half [3072], at a multiple of 16; may be missing */
+  void* output; /* written: half [rows][3072], at a multiple of 16; may be missing */
+} state_nano_read_rows_t;
+DOORS_CHECK(sizeof(state_nano_read_rows_t) == 144, "layout");
+DOORS_CHECK(offsetof(state_nano_read_rows_t, output) == 136, "layout");
+int32_t state_nano_read_rows(const state_nano_read_rows_t* d, void* queue);
+
+/* TP4 prompt projection, reduce-scatter, all-gather and three-stream update */
+typedef struct state_nano_read_wide_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  int32_t rows; /* 65..=4096 */
+  int32_t width; /* 384..=6144 */
+  int32_t streams; /* 3..=3 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  const void* matrix; /* read: half [3072][width], at a multiple of 16 */
+  void* partial; /* work space: half [rows][3072], at a multiple of 16 */
+  void* wide; /* read and written: half [rows][3][3072], at a multiple of 16 */
+  const void* write; /* read: half [3], at a multiple of 16 */
+  const void* retention; /* read: half [3], at a multiple of 16 */
+  const void* routed; /* read: half [rows][3072], at a multiple of 16; may be missing */
+  const void* read; /* read: half [3], at a multiple of 16; may be missing */
+  const void* norm; /* read: half [3072], at a multiple of 16; may be missing */
+  void* output; /* written: half [rows][3072], at a multiple of 16; may be missing */
+} state_nano_read_wide_t;
+DOORS_CHECK(sizeof(state_nano_read_wide_t) == 144, "layout");
+DOORS_CHECK(offsetof(state_nano_read_wide_t, output) == 136, "layout");
+int32_t state_nano_read_wide(const state_nano_read_wide_t* d, void* queue);
+
+/* Nano TP4 prompt convolution and chunked GDP for one span */
+typedef struct state_nano_read_t {
+  int32_t rows; /* 65..=4096 */
+  int32_t slots; /* 1..=24 */
+  const void* spans; /* read: i32 [1][4], at a multiple of 4. 0, rows, slot or -1 for warmup, save prompt */
+  const void* projected; /* read: half [rows][4632], at a multiple of 16 */
+  const void* taps; /* read: half [4224][4], at a multiple of 16 */
+  const void* decay; /* read: half [6], at a multiple of 16 */
+  const void* bias; /* read: half [6], at a multiple of 16 */
+  const void* norm; /* read: half [6][64], at a multiple of 16 */
+  void* tail; /* read and written: half [slots][10][3][4224], at a multiple of 16 */
+  void* state; /* read and written: f32 [slots][10][6][128][64], at a multiple of 4 */
+  void* output; /* written: half [rows][6][64], at a multiple of 16 */
+  void* conv; /* work space: half [rows][4224], at a multiple of 16 */
+  void* gated; /* work space: f32 [rows][6][64], at a multiple of 4 */
+  void* wy; /* work space: half [up(rows, 16) / 16][6][18178], at a multiple of 16 */
+} state_nano_read_t;
+DOORS_CHECK(sizeof(state_nano_read_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_nano_read_t, wy) == 96, "layout");
+int32_t state_nano_read(const state_nano_read_t* d, void* queue);
+
+/* Depthwise convolution and three successive corrections per head */
+typedef struct state_gdp_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t heads; /* 6..=12 */
+  int32_t slots; /* 1..=24 */
+  int32_t groups; /* 1..=24 */
+  const void* spans; /* read: i32 [groups][4], at a multiple of 4. first row, length, distinct slot, save prompt (0/1) */
+  const void* projected; /* read: half [rows][heads * 772], at a multiple of 16 */
+  const void* taps; /* read: half [heads * 704][4], at a multiple of 16 */
+  const void* decay; /* read: half [heads], at a multiple of 16. A_log */
+  const void* bias; /* read: half [heads], at a multiple of 16. dt_bias */
+  const void* norm; /* read: half [heads][64], at a multiple of 16 */
+  void* tail; /* read and written: half [slots][10][3][heads * 704], at a multiple of 16 */
+  void* state; /* read and written: f32 [slots][10][heads][128][64], at a multiple of 4 */
+  void* output; /* written: half [rows][heads][64], at a multiple of 16 */
+  void* conv; /* work space: half [rows][heads * 704], at a multiple of 16 */
+  void* gated; /* work space: f32 [rows][heads][64], at a multiple of 4. before weighted RMS */
+} state_gdp_t;
+DOORS_CHECK(sizeof(state_gdp_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_gdp_t, gated) == 96, "layout");
+int32_t state_gdp(const state_gdp_t* d, void* queue);
+
+/* Replicate B embedding to four streams and set pre to (1,0,0,0) */
+typedef struct state_seed_t {
+  int32_t rows; /* 1..=4092 */
+  const void* ids; /* read: i32 [rows], at a multiple of 4 */
+  const void* table; /* read: u8 [129280][5120][2], at a multiple of 16 */
+  void* wide; /* written: f32 [rows][4][5120], at a multiple of 4 */
+  void* pre; /* written: f32 [rows][4], at a multiple of 4 */
+  void* mix; /* written: f32 [rows][20], at a multiple of 4; may be missing. no gains, and a transport that leaves the streams as they are */
+} state_seed_t;
+DOORS_CHECK(sizeof(state_seed_t) == 48, "layout");
+DOORS_CHECK(offsetof(state_seed_t, mix) == 40, "layout");
+int32_t state_seed(const state_seed_t* d, void* queue);
+
+/* Project 24 scaled rows then add the gated value to each stream */
+typedef struct state_engram_t {
+  int32_t rows; /* 1..=4092 */
+  int32_t span; /* 1..=200000000 */
+  const void* features; /* read: u8 [rows][24][264], at a multiple of 16. each 256 E4M3FN then 8 E8M0 */
+  const void* matrix; /* read: u8 [span], at a multiple of 16. F[25600,6144], B q[4,5120], B k[4,5120] */
+  void* wide; /* read and written: f32 [rows][4][5120], at a multiple of 4 */
+  void* temp; /* work space: f32 [rows][25600], at a multiple of 4 */
+} state_engram_t;
+DOORS_CHECK(sizeof(state_engram_t) == 40, "layout");
+DOORS_CHECK(offsetof(state_engram_t, temp) == 32, "layout");
+int32_t state_engram(const state_engram_t* d, void* queue);
+
+/* The Engram's rows as FP16, rounded once; a missing row is the last one again */
+typedef struct state_engram_rows_t {
+  int32_t rows; /* 1..=6 */
+  const void* features; /* read: u8 [rows][24][264], at a multiple of 8 */
+  void* output; /* written: half [6][6144], at a multiple of 16 */
+} state_engram_rows_t;
+DOORS_CHECK(sizeof(state_engram_rows_t) == 24, "layout");
+DOORS_CHECK(offsetof(state_engram_rows_t, output) == 16, "layout");
+int32_t state_engram_rows(const state_engram_rows_t* d, void* queue);
+
+/* Every stream takes the value by as much as its key says */
+typedef struct state_engram_gate_t {
+  int32_t rows; /* 1..=6 */
+  const void* vectors; /* read: half [rows][5][5120], at a multiple of 4. four keys, then the value */
+  const void* weight; /* read: f32 [4][5120], at a multiple of 8. q times k */
+  void* wide; /* read and written: f32 [rows][4][5120], at a multiple of 8 */
+} state_engram_gate_t;
+DOORS_CHECK(sizeof(state_engram_gate_t) == 32, "layout");
+DOORS_CHECK(offsetof(state_engram_gate_t, wide) == 24, "layout");
+int32_t state_engram_gate(const state_engram_gate_t* d, void* queue);
+
+/* Read with the old pre and compute gains, transport and next pre */
+typedef struct state_sinkhorn_t {
+  int32_t rows; /* 1..=4092 */
+  int32_t span; /* 1..=3000000 */
+  const void* wide; /* read: f32 [rows][4][5120], at a multiple of 4 */
+  const void* matrix; /* read: u8 [span], at a multiple of 16. f32 fn[24,20480], scale[3], base[24], B norm[5120] */
+  void* pre; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* hidden; /* written: half [rows][5120], at a multiple of 16 */
+  void* mix; /* written: f32 [rows][20], at a multiple of 4 */
+} state_sinkhorn_t;
+DOORS_CHECK(sizeof(state_sinkhorn_t) == 48, "layout");
+DOORS_CHECK(offsetof(state_sinkhorn_t, mix) == 40, "layout");
+int32_t state_sinkhorn(const state_sinkhorn_t* d, void* queue);
+
+/* wide[j] becomes gain[j] times result plus sum_i C[i,j] wide[i] */
+typedef struct state_transport_t {
+  int32_t rows; /* 1..=4092 */
+  const void* mix; /* read: f32 [rows][20], at a multiple of 4 */
+  int32_t shares; /* 1..=4. one reduced vector or four local stripes */
+  const void* result; /* read: half [shares][rows][5120], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][5120], at a multiple of 4 */
+} state_transport_t;
+DOORS_CHECK(sizeof(state_transport_t) == 40, "layout");
+DOORS_CHECK(offsetof(state_transport_t, wide) == 32, "layout");
+int32_t state_transport(const state_transport_t* d, void* queue);
+
+/* Elementwise mean of the four input streams before one of 37,38,39, times 2^-6 as in flash_read_tap */
+typedef struct state_tap_t {
+  int32_t rows; /* 1..=4092 */
+  const void* wide; /* read: f32 [rows][4][5120], at a multiple of 4 */
+  void* mean; /* written: half [rows][5120], at a multiple of 16 */
+} state_tap_t;
+DOORS_CHECK(sizeof(state_tap_t) == 24, "layout");
+DOORS_CHECK(offsetof(state_tap_t, mean) == 16, "layout");
+int32_t state_tap(const state_tap_t* d, void* queue);
+
+/* Select the local Q, K, V, z, b and a rows from an intact projection */
+typedef struct state_delta_project_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t rows; /* 1..=4096 */
+  const void* hidden; /* read: half [rows][2048], at a multiple of 16 */
+  const void* matrix; /* read: half [12352][2048], at a multiple of 16 */
+  void* projected; /* written: half [rows][12352 / cards], at a multiple of 16 */
+} state_delta_project_t;
+DOORS_CHECK(sizeof(state_delta_project_t) == 40, "layout");
+DOORS_CHECK(offsetof(state_delta_project_t, projected) == 32, "layout");
+int32_t state_delta_project(const state_delta_project_t* d, void* queue);
+
+/* One Q and K per pair of local value heads */
+typedef struct state_delta_part_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t rows; /* 1..=4096 */
+  int32_t keep; /* 1..=8 */
+  const void* projected; /* read: half [rows][12352 / cards], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [32 / cards], at a multiple of 16 */
+  const void* bias; /* read: half [32 / cards], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* past; /* read: half [3][8192 / cards], at a multiple of 16 */
+  const void* before; /* read: f32 [32 / cards][128][128], at a multiple of 4 */
+  void* history; /* written: half [keep][3][8192 / cards], at a multiple of 16 */
+  void* matrices; /* written: f32 [keep][32 / cards][128][128], at a multiple of 4 */
+  void* output; /* written: half [rows][4096 / cards], at a multiple of 16 */
+  void* scratch; /* work space: f32 [rows][8192 / cards], at a multiple of 4 */
+} state_delta_part_t;
+DOORS_CHECK(sizeof(state_delta_part_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_delta_part_t, scratch) == 96, "layout");
+int32_t state_delta_part(const state_delta_part_t* d, void* queue);
+
+/* Take rank-ordered FP32 sums while loading the four-stream mixer */
+typedef struct state_qwen_mix_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t most; /* 1..=32768 */
+  int32_t columns; /* 1024..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  int32_t rows; /* 1..=4096 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 4 */
+  const void* norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* down; /* read: half [256][8192], at a multiple of 16 */
+  const void* up; /* read: half [8192][256], at a multiple of 16 */
+  const void* block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* scratch; /* work space: f32 [rows][8192 + 256], at a multiple of 4 */
+} state_qwen_mix_t;
+DOORS_CHECK(sizeof(state_qwen_mix_t) == 128, "layout");
+DOORS_CHECK(offsetof(state_qwen_mix_t, scratch) == 120, "layout");
+int32_t state_qwen_mix(const state_qwen_mix_t* d, void* queue);
+
+/* The four streams of up to eight rows, each of four cards a quarter of both matrices; before it, if named, a half layer's last matrix */
+typedef struct state_qwen_mixer_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=8 */
+  int32_t incoming; /* 0..=1 */
+  const void* seen; /* read: half [rows][1024], at a multiple of 16; may be missing */
+  const void* matrix; /* read: half [2048][4096], at a multiple of 16; may be missing */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [507136], at a multiple of 16 */
+  void* post1; /* read and written: u8 [507136], at a multiple of 16 */
+  void* post2; /* read and written: u8 [507136], at a multiple of 16 */
+  void* post3; /* read and written: u8 [507136], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* down; /* read: half [256][8192], at a multiple of 16 */
+  const void* up; /* read: half [8192][256], at a multiple of 16 */
+  const void* block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* work; /* read and written: f32 [36960], at a multiple of 16 */
+} state_qwen_mixer_t;
+DOORS_CHECK(sizeof(state_qwen_mixer_t) == 136, "layout");
+DOORS_CHECK(offsetof(state_qwen_mixer_t, work) == 128, "layout");
+int32_t state_qwen_mixer(const state_qwen_mixer_t* d, void* queue);
+
+/* All of a state layer that comes before its experts, for up to eight rows of one chat on one of four cards, with the mixer behind it */
+typedef struct state_qwen_delta_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=8 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [507136], at a multiple of 16 */
+  void* post1; /* read and written: u8 [507136], at a multiple of 16 */
+  void* post2; /* read and written: u8 [507136], at a multiple of 16 */
+  void* post3; /* read and written: u8 [507136], at a multiple of 16 */
+  void* hidden; /* read and written: half [rows][2048], at a multiple of 16. taken by the projection, then given by the mixer */
+  const void* matrix; /* read: half [12352][2048], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [8], at a multiple of 16 */
+  const void* bias; /* read: half [8], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* pending; /* read: i32 [4], at a multiple of 4. one word: rows of the last round that stayed + 16 * the tape they are in + 32 if the past is in tail */
+  void* before; /* read and written: f32 [8][128][128], at a multiple of 16. the state before the rows of the last round, then before these */
+  const void* tail; /* read: half [3][2048], at a multiple of 16 */
+  void* tapes; /* read and written: u8 [188928], at a multiple of 16. what the rows of two rounds do to the state */
+  const void* last; /* read: half [2048][4096], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: half [256][8192], at a multiple of 16 */
+  const void* mix_up; /* read: half [8192][256], at a multiple of 16 */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing. if named, the mixer gives its rows here */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* mix_work; /* read and written: f32 [36960], at a multiple of 16 */
+  void* work; /* read and written: u32 [57664], at a multiple of 16 */
+} state_qwen_delta_t;
+DOORS_CHECK(sizeof(state_qwen_delta_t) == 208, "layout");
+DOORS_CHECK(offsetof(state_qwen_delta_t, work) == 200, "layout");
+int32_t state_qwen_delta(const state_qwen_delta_t* d, void* queue);
+
+/* Bring the rows of a chat's last written round that stayed into the states of all its state layers */
+typedef struct state_qwen_settle_t {
+  int32_t layers; /* 1..=48 */
+  const void* pending; /* read: i32 [4], at a multiple of 4. as in qwen_delta */
+  const void* tapes; /* read: u8 [layers][188928], at a multiple of 16 */
+  void* before; /* read and written: f32 [layers][8][128][128], at a multiple of 16 */
+  void* tail; /* read and written: half [layers][3][2048], at a multiple of 16 */
+} state_qwen_settle_t;
+DOORS_CHECK(sizeof(state_qwen_settle_t) == 40, "layout");
+DOORS_CHECK(offsetof(state_qwen_settle_t, tail) == 32, "layout");
+int32_t state_qwen_settle(const state_qwen_settle_t* d, void* queue);
+
+/* Take expert sums while unpacking n-gram features for this chat */
+typedef struct state_qwen_lexical_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t most; /* 1..=32768 */
+  int32_t columns; /* 1024..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  int32_t rows; /* 1..=4096 */
+  int32_t start; /* 0..=4095 */
+  const void* gains; /* read: f32 [rows][4], at a multiple of 4 */
+  int32_t keep; /* 1..=8. rows at up to 8, one final boundary for longer reads */
+  float scale; /* 0.005126953125 */
+  const void* features; /* read: u8 [rows][16][128], at a multiple of 16. E4M3FN times scale, host lookup, bigrams then trigrams */
+  const void* key; /* read: half [8192][2048], at a multiple of 16 */
+  const void* value; /* read: half [2048][2048], at a multiple of 16. one projection shared across streams */
+  const void* nk; /* read: half [4][2048], at a multiple of 16. d = dot(RMS(key*features,nk),RMS(wide,nq))/sqrt(2048) per stream */
+  const void* nq; /* read: half [4][2048], at a multiple of 16 */
+  const void* nc; /* read: half [4][2048], at a multiple of 16. g = sigmoid(sign(d)*sqrt(max(abs(d),1e-6))) * value projection */
+  const void* conv; /* read: half [8192][4], at a multiple of 16. taps -9,-6,-3,0 on RMS(g,nc) */
+  const void* past; /* read: half [9][8192], at a multiple of 16. oldest first, normalized values */
+  void* history; /* written: half [keep][9][8192], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 4. add g + SiLU(depthwise conv) */
+  void* scratch; /* work space: f32 [rows][(8192 * 3) + 2048], at a multiple of 4 */
+} state_qwen_lexical_t;
+DOORS_CHECK(sizeof(state_qwen_lexical_t) == 168, "layout");
+DOORS_CHECK(offsetof(state_qwen_lexical_t, scratch) == 160, "layout");
+int32_t state_qwen_lexical(const state_qwen_lexical_t* d, void* queue);
+
+/* Expand all 24 Engram features of a prompt without padding */
+typedef struct state_flash_read_rows_t {
+  int32_t rows; /* 7..=4092 */
+  const void* features; /* read: u8 [rows][24][264], at a multiple of 8 */
+  void* output; /* written: half [rows][6144], at a multiple of 16 */
+} state_flash_read_rows_t;
+DOORS_CHECK(sizeof(state_flash_read_rows_t) == 24, "layout");
+DOORS_CHECK(offsetof(state_flash_read_rows_t, output) == 16, "layout");
+int32_t state_flash_read_rows(const state_flash_read_rows_t* d, void* queue);
+
+/* Apply Engram directly from the four independent quarters in exchange memory */
+typedef struct state_flash_read_gate_t {
+  int32_t rows; /* 1..=4092 */
+  const void* vectors; /* read: half [4][rows][6400], at a multiple of 4 */
+  const void* weight; /* read: f32 [4][5120], at a multiple of 8 */
+  void* wide; /* read and written: f32 [rows][4][5120], at a multiple of 8 */
+} state_flash_read_gate_t;
+DOORS_CHECK(sizeof(state_flash_read_gate_t) == 32, "layout");
+DOORS_CHECK(offsetof(state_flash_read_gate_t, wide) == 24, "layout");
+int32_t state_flash_read_gate(const state_flash_read_gate_t* d, void* queue);
+
+/* PF23 fold of 24 products and the squares in twenty pieces */
+typedef struct state_flash_read_fold_t {
+  int32_t rows; /* 1..=4092 */
+  const void* wide; /* read: f32 [rows][4][5120], at a multiple of 8 */
+  const void* matrix; /* read: u8 [1976832], at a multiple of 256 */
+  void* dots; /* written: f32 [rows][20][24], at a multiple of 8 */
+  void* squares; /* written: f32 [rows][20], at a multiple of 4 */
+} state_flash_read_fold_t;
+DOORS_CHECK(sizeof(state_flash_read_fold_t) == 40, "layout");
+DOORS_CHECK(offsetof(state_flash_read_fold_t, squares) == 32, "layout");
+int32_t state_flash_read_fold(const state_flash_read_fold_t* d, void* queue);
+
+/* Expand residuals and fold the resulting streams in the same register order */
+typedef struct state_flash_read_update_t {
+  int32_t rows; /* 1..=4092 */
+  const void* mix; /* read: f32 [rows][20], at a multiple of 16 */
+  const void* result; /* read: half [rows][5120], at a multiple of 8 */
+  void* wide; /* read and written: f32 [rows][4][5120], at a multiple of 16 */
+  const void* matrix; /* read: u8 [1976832], at a multiple of 256 */
+  void* dots; /* written: f32 [rows][20][24], at a multiple of 8 */
+  void* squares; /* written: f32 [rows][20], at a multiple of 4 */
+} state_flash_read_update_t;
+DOORS_CHECK(sizeof(state_flash_read_update_t) == 56, "layout");
+DOORS_CHECK(offsetof(state_flash_read_update_t, squares) == 48, "layout");
+int32_t state_flash_read_update(const state_flash_read_update_t* d, void* queue);
+
+/* Read with previous pre while solving the new Sinkhorn matrix */
+typedef struct state_flash_read_mix_t {
+  int32_t rows; /* 1..=4092 */
+  const void* wide; /* read: f32 [rows][4][5120], at a multiple of 16 */
+  const void* matrix; /* read: u8 [1976832], at a multiple of 256 */
+  const void* dots; /* read: f32 [rows][20][24], at a multiple of 8 */
+  const void* squares; /* read: f32 [rows][20], at a multiple of 4 */
+  void* pre; /* read and written: f32 [rows][4], at a multiple of 16 */
+  void* mix; /* written: f32 [rows][20], at a multiple of 16 */
+  void* hidden; /* written: half [rows][5120], at a multiple of 8 */
+} state_flash_read_mix_t;
+DOORS_CHECK(sizeof(state_flash_read_mix_t) == 64, "layout");
+DOORS_CHECK(offsetof(state_flash_read_mix_t, hidden) == 56, "layout");
+int32_t state_flash_read_mix(const state_flash_read_mix_t* d, void* queue);
+
+/* Mix an owned quarter and post its normalized rows to all four projection inputs */
+typedef struct state_flash_read_post_t {
+  int32_t rows; /* 1..=1023 */
+  const void* wide; /* read: f32 [rows][4][5120], at a multiple of 16 */
+  const void* matrix; /* read: u8 [1976832], at a multiple of 256 */
+  const void* dots; /* read: f32 [rows][20][24], at a multiple of 8 */
+  const void* squares; /* read: f32 [rows][20], at a multiple of 4 */
+  void* pre; /* read and written: f32 [rows][4], at a multiple of 16 */
+  void* mix; /* written: f32 [rows][20], at a multiple of 16 */
+  void* dst0; /* read and written: half [rows][5120], at a multiple of 16 */
+  void* dst1; /* read and written: half [rows][5120], at a multiple of 16 */
+  void* dst2; /* read and written: half [rows][5120], at a multiple of 16 */
+  void* dst3; /* read and written: half [rows][5120], at a multiple of 16 */
+} state_flash_read_post_t;
+DOORS_CHECK(sizeof(state_flash_read_post_t) == 88, "layout");
+DOORS_CHECK(offsetof(state_flash_read_post_t, dst3) == 80, "layout");
+int32_t state_flash_read_post(const state_flash_read_post_t* d, void* queue);
+
+/* Expand a reduced update into four FP32 streams */
+typedef struct state_flash_read_write_t {
+  int32_t rows; /* 1..=4092 */
+  const void* mix; /* read: f32 [rows][20], at a multiple of 16 */
+  const void* result; /* read: half [rows][5120], at a multiple of 8 */
+  void* wide; /* read and written: f32 [rows][4][5120], at a multiple of 16 */
+} state_flash_read_write_t;
+DOORS_CHECK(sizeof(state_flash_read_write_t) == 32, "layout");
+DOORS_CHECK(offsetof(state_flash_read_write_t, wide) == 24, "layout");
+int32_t state_flash_read_write(const state_flash_read_write_t* d, void* queue);
+
+/* Store only the last 256 prompt taps as FP16 at the served scale */
+typedef struct state_flash_read_tap_t {
+  int32_t rows; /* 1..=4092 */
+  const void* wide; /* read: f32 [rows][4][5120], at a multiple of 16 */
+  void* tap; /* read and written: half [rows][5120], at a multiple of 8 */
+} state_flash_read_tap_t;
+DOORS_CHECK(sizeof(state_flash_read_tap_t) == 24, "layout");
+DOORS_CHECK(offsetof(state_flash_read_tap_t, tap) == 16, "layout");
+int32_t state_flash_read_tap(const state_flash_read_tap_t* d, void* queue);
+
+/* Walk a prompt in groups of eight rows on each local value head */
+typedef struct state_qwen_long_delta_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t rows; /* 1024..=4096 */
+  int32_t keep; /* 1..=1 */
+  const void* projected; /* read: half [rows][12352 / cards], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [32 / cards], at a multiple of 16 */
+  const void* bias; /* read: half [32 / cards], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* past; /* read: half [3][8192 / cards], at a multiple of 16 */
+  const void* before; /* read: f32 [32 / cards][128][128], at a multiple of 4 */
+  void* history; /* written: half [keep][3][8192 / cards], at a multiple of 16 */
+  void* matrices; /* written: f32 [keep][32 / cards][128][128], at a multiple of 4 */
+  void* output; /* written: half [rows][4096 / cards], at a multiple of 16 */
+  void* scratch; /* work space: f32 [rows][8192 / cards], at a multiple of 16 */
+} state_qwen_long_delta_t;
+DOORS_CHECK(sizeof(state_qwen_long_delta_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_qwen_long_delta_t, scratch) == 96, "layout");
+int32_t state_qwen_long_delta(const state_qwen_long_delta_t* d, void* queue);
+
+/* Project the owned rows, their nine neighbours and the next history */
+typedef struct state_qwen_long_lexical_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t most; /* 1..=32768 */
+  int32_t columns; /* 1024..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  int32_t rows; /* 1024..=4096 */
+  int32_t start; /* 0..=0 */
+  const void* gains; /* read: f32 [rows][4], at a multiple of 4 */
+  int32_t keep; /* 1..=1 */
+  float scale; /* 0.005126953125 */
+  const void* features; /* read: u8 [rows][16][128], at a multiple of 16. E4M3FN times scale, host lookup, bigrams then trigrams */
+  const void* key; /* read: half [8192][2048], at a multiple of 16 */
+  const void* value; /* read: half [2048][2048], at a multiple of 16. one projection shared across streams */
+  const void* nk; /* read: half [4][2048], at a multiple of 16. d = dot(RMS(key*features,nk),RMS(wide,nq))/sqrt(2048) per stream */
+  const void* nq; /* read: half [4][2048], at a multiple of 16 */
+  const void* nc; /* read: half [4][2048], at a multiple of 16. g = sigmoid(sign(d)*sqrt(max(abs(d),1e-6))) * value projection */
+  const void* conv; /* read: half [8192][4], at a multiple of 16. taps -9,-6,-3,0 on RMS(g,nc) */
+  const void* past; /* read: half [9][8192], at a multiple of 16. oldest first, normalized values */
+  void* history; /* written: half [keep][9][8192], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 4. add g + SiLU(depthwise conv) */
+  void* scratch; /* work space: f32 [rows][(8192 * 3) + 2048], at a multiple of 4 */
+} state_qwen_long_lexical_t;
+DOORS_CHECK(sizeof(state_qwen_long_lexical_t) == 168, "layout");
+DOORS_CHECK(offsetof(state_qwen_long_lexical_t, scratch) == 160, "layout");
+int32_t state_qwen_long_lexical(const state_qwen_long_lexical_t* d, void* queue);
+
+/* Mix four residual streams with FP16 M8 weights */
+typedef struct state_m8_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t inject; /* 0..=1 */
+  const void* wide; /* read: f32 [rows][8192], at a multiple of 4 */
+  const void* norm; /* read: half [8192], at a multiple of 16 */
+  const void* down; /* read: half [32 + inject][512][8][16], at a multiple of 16 */
+  const void* up; /* read: half [128][4][16][16][16], at a multiple of 16 */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  void* gains; /* written: f32 [rows][4], at a multiple of 4 */
+  void* scratch; /* work space: f32 [rows][8448], at a multiple of 4 */
+} state_m8_t;
+DOORS_CHECK(sizeof(state_m8_t) == 64, "layout");
+DOORS_CHECK(offsetof(state_m8_t, scratch) == 56, "layout");
+int32_t state_m8(const state_m8_t* d, void* queue);
+
+/* Inject the last result and mix four residual streams with M8 weights */
+typedef struct state_add_m8_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t inject; /* 0..=1 */
+  const void* result; /* read: half [rows][2048], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][8192], at a multiple of 4 */
+  const void* norm; /* read: half [8192], at a multiple of 16 */
+  const void* down; /* read: half [32 + inject][512][8][16], at a multiple of 16 */
+  const void* up; /* read: half [128][4][16][16][16], at a multiple of 16 */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* scratch; /* work space: f32 [rows][8448], at a multiple of 4 */
+} state_add_m8_t;
+DOORS_CHECK(sizeof(state_add_m8_t) == 72, "layout");
+DOORS_CHECK(offsetof(state_add_m8_t, scratch) == 64, "layout");
+int32_t state_add_m8(const state_add_m8_t* d, void* queue);
+
+/* Take rank-ordered FP32 sums while loading the four-stream mixer */
+typedef struct state_qwen_m8_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t most; /* 1..=32768 */
+  int32_t columns; /* 1024..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  int32_t rows; /* 1..=4096 */
+  int32_t inject; /* 0..=1 */
+  void* wide; /* read and written: f32 [rows][8192], at a multiple of 4 */
+  const void* norm; /* read: half [8192], at a multiple of 16 */
+  const void* down; /* read: half [32 + inject][512][8][16], at a multiple of 16 */
+  const void* up; /* read: half [128][4][16][16][16], at a multiple of 16 */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* scratch; /* work space: f32 [rows][8448], at a multiple of 4 */
+} state_qwen_m8_t;
+DOORS_CHECK(sizeof(state_qwen_m8_t) == 120, "layout");
+DOORS_CHECK(offsetof(state_qwen_m8_t, scratch) == 112, "layout");
+int32_t state_qwen_m8(const state_qwen_m8_t* d, void* queue);
+
+/* Advance the state of a medium Qwen prompt turn in groups of four rows */
+typedef struct state_qwen_turn_delta_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t rows; /* 512..=1023 */
+  int32_t keep; /* 1..=1 */
+  const void* projected; /* read: half [rows][12352 / cards], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [32 / cards], at a multiple of 16 */
+  const void* bias; /* read: half [32 / cards], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* past; /* read: half [3][8192 / cards], at a multiple of 16 */
+  const void* before; /* read: f32 [32 / cards][128][128], at a multiple of 4 */
+  void* history; /* written: half [keep][3][8192 / cards], at a multiple of 16 */
+  void* matrices; /* written: f32 [keep][32 / cards][128][128], at a multiple of 4 */
+  void* output; /* written: half [rows][4096 / cards], at a multiple of 16 */
+  void* scratch; /* work space: f32 [rows][8192 / cards], at a multiple of 16 */
+} state_qwen_turn_delta_t;
+DOORS_CHECK(sizeof(state_qwen_turn_delta_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_qwen_turn_delta_t, scratch) == 96, "layout");
+int32_t state_qwen_turn_delta(const state_qwen_turn_delta_t* d, void* queue);
+
+/* Project the owned part of a prompt turn and the nine lexical neighbours */
+typedef struct state_qwen_turn_lexical_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t most; /* 1..=32768 */
+  int32_t columns; /* 1024..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  int32_t rows; /* 512..=1023 */
+  int32_t start; /* 0..=0 */
+  const void* gains; /* read: f32 [rows][4], at a multiple of 4 */
+  int32_t keep; /* 1..=1 */
+  float scale; /* 0.005126953125 */
+  const void* features; /* read: u8 [rows][16][128], at a multiple of 16. E4M3FN times scale, host lookup, bigrams then trigrams */
+  const void* key; /* read: half [8192][2048], at a multiple of 16 */
+  const void* value; /* read: half [2048][2048], at a multiple of 16. one projection shared across streams */
+  const void* nk; /* read: half [4][2048], at a multiple of 16. d = dot(RMS(key*features,nk),RMS(wide,nq))/sqrt(2048) per stream */
+  const void* nq; /* read: half [4][2048], at a multiple of 16 */
+  const void* nc; /* read: half [4][2048], at a multiple of 16. g = sigmoid(sign(d)*sqrt(max(abs(d),1e-6))) * value projection */
+  const void* conv; /* read: half [8192][4], at a multiple of 16. taps -9,-6,-3,0 on RMS(g,nc) */
+  const void* past; /* read: half [9][8192], at a multiple of 16. oldest first, normalized values */
+  void* history; /* written: half [keep][9][8192], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 4. add g + SiLU(depthwise conv) */
+  void* scratch; /* work space: f32 [rows][(8192 * 3) + 2048], at a multiple of 4 */
+} state_qwen_turn_lexical_t;
+DOORS_CHECK(sizeof(state_qwen_turn_lexical_t) == 168, "layout");
+DOORS_CHECK(offsetof(state_qwen_turn_lexical_t, scratch) == 160, "layout");
+int32_t state_qwen_turn_lexical(const state_qwen_turn_lexical_t* d, void* queue);
+
+/* Advance four-card prompts in FP32 blocks of 32 rows */
+typedef struct state_qwen_block_delta_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t rows; /* 1024..=4096 */
+  int32_t keep; /* 1..=1 */
+  const void* projected; /* read: half [rows][12352 / cards], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [32 / cards], at a multiple of 16 */
+  const void* bias; /* read: half [32 / cards], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* past; /* read: half [3][8192 / cards], at a multiple of 16 */
+  const void* before; /* read: f32 [32 / cards][128][128], at a multiple of 4 */
+  void* history; /* written: half [keep][3][8192 / cards], at a multiple of 16 */
+  void* matrices; /* written: f32 [keep][32 / cards][128][128], at a multiple of 4 */
+  void* output; /* written: half [rows][4096 / cards], at a multiple of 16 */
+  void* scratch; /* work space: f32 [rows][8192 / cards], at a multiple of 16 */
+} state_qwen_block_delta_t;
+DOORS_CHECK(sizeof(state_qwen_block_delta_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_qwen_block_delta_t, scratch) == 96, "layout");
+int32_t state_qwen_block_delta(const state_qwen_block_delta_t* d, void* queue);
+
+#undef DOORS_CHECK
+#ifdef __cplusplus
+}
+#endif

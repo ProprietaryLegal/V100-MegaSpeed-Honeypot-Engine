@@ -1,0 +1,3482 @@
+// SPDX-License-Identifier: Apache-2.0
+// made by doors-make from kernels/*/doors.def. Do not change it here.
+
+use crate::parts::*;
+
+pub mod attention;
+pub mod draft;
+pub mod draw;
+pub mod experts;
+pub mod head;
+pub mod links;
+pub mod multiply;
+pub mod norm;
+pub mod round;
+pub mod state;
+pub mod vision;
+
+/// Every library, opened.
+pub struct Kernels {
+    attention: attention::Attention,
+    draft: draft::Draft,
+    draw: draw::Draw,
+    experts: experts::Experts,
+    head: head::Head,
+    links: links::Links,
+    multiply: multiply::Multiply,
+    norm: norm::Norm,
+    round: round::Round,
+    state: state::State,
+    vision: vision::Vision,
+}
+
+/// One card program with everything it needs: plain data, so that a round is a list that can be looked at without a card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Launch {
+    AttentionRoundWindow(attention::RoundWindow),
+    AttentionRoundAll(attention::RoundAll),
+    AttentionRoundsWindow(attention::RoundsWindow),
+    AttentionRoundsAll(attention::RoundsAll),
+    AttentionKeepWindow(attention::KeepWindow),
+    AttentionKeepAll(attention::KeepAll),
+    AttentionPromptWindow(attention::PromptWindow),
+    AttentionPromptAll(attention::PromptAll),
+    AttentionIndexed(attention::Indexed),
+    AttentionIndexKeys(attention::IndexKeys),
+    AttentionNanoRead(attention::NanoRead),
+    AttentionNanoReadRaw(attention::NanoReadRaw),
+    AttentionNanoReadTp(attention::NanoReadTp),
+    AttentionNanoReadRank(attention::NanoReadRank),
+    AttentionNanoReadLong(attention::NanoReadLong),
+    AttentionSparseMqa(attention::SparseMqa),
+    AttentionLatentAsk(attention::LatentAsk),
+    AttentionLatentPromptAsk(attention::LatentPromptAsk),
+    AttentionLatentSplit(attention::LatentSplit),
+    AttentionLatentQuery(attention::LatentQuery),
+    AttentionLatentQueries(attention::LatentQueries),
+    AttentionLatentGroups(attention::LatentGroups),
+    AttentionLatentBack(attention::LatentBack),
+    AttentionLatentEngram(attention::LatentEngram),
+    AttentionLatentPair(attention::LatentPair),
+    AttentionLatentSingle(attention::LatentSingle),
+    AttentionLatentPromptPair(attention::LatentPromptPair),
+    AttentionLatentPromptSingle(attention::LatentPromptSingle),
+    AttentionLatentStore(attention::LatentStore),
+    AttentionLatentNear(attention::LatentNear),
+    AttentionLatentRead(attention::LatentRead),
+    AttentionLatentSeek(attention::LatentSeek),
+    AttentionLatentOwn(attention::LatentOwn),
+    AttentionLatentSend(attention::LatentSend),
+    AttentionLatentBest(attention::LatentBest),
+    AttentionLatentWide(attention::LatentWide),
+    AttentionLatentNorm128(attention::LatentNorm128),
+    AttentionLatentNorm512(attention::LatentNorm512),
+    AttentionLatentNorm1280(attention::LatentNorm1280),
+    AttentionLatentWindow(attention::LatentWindow),
+    AttentionLatentFew(attention::LatentFew),
+    AttentionLatentScores(attention::LatentScores),
+    AttentionLatentValues(attention::LatentValues),
+    AttentionLatentPublish(attention::LatentPublish),
+    AttentionLatentClear(attention::LatentClear),
+    AttentionLatentHigh(attention::LatentHigh),
+    AttentionLatentLow(attention::LatentLow),
+    AttentionLatentCounts(attention::LatentCounts),
+    AttentionLatentPick(attention::LatentPick),
+    AttentionLatentPack(attention::LatentPack),
+    AttentionLatentPlace(attention::LatentPlace),
+    AttentionLatentPush(attention::LatentPush),
+    AttentionLatentTake(attention::LatentTake),
+    AttentionLatentLong(attention::LatentLong),
+    AttentionLatentCut(attention::LatentCut),
+    AttentionLatentBlocks(attention::LatentBlocks),
+    AttentionLatentRefine(attention::LatentRefine),
+    AttentionLatentFp8(attention::LatentFp8),
+    AttentionLatentWindow32(attention::LatentWindow32),
+    AttentionLatentValues32(attention::LatentValues32),
+    AttentionLatent(attention::Latent),
+    AttentionCompress(attention::Compress),
+    AttentionSelect(attention::Select),
+    AttentionAttend(attention::Attend),
+    AttentionLatentFrame(attention::LatentFrame),
+    AttentionLatentScan(attention::LatentScan),
+    AttentionLatentSum(attention::LatentSum),
+    AttentionLatentPost(attention::LatentPost),
+    AttentionLatentRemap(attention::LatentRemap),
+    AttentionLatentMixed(attention::LatentMixed),
+    AttentionLatentAttend(attention::LatentAttend),
+    AttentionLatentRaw(attention::LatentRaw),
+    AttentionLatentClock(attention::LatentClock),
+    AttentionLatentFinish(attention::LatentFinish),
+    AttentionLatentSolo(attention::LatentSolo),
+    AttentionLatentReset(attention::LatentReset),
+    AttentionLatentAppend(attention::LatentAppend),
+    AttentionLatentSeekMixed(attention::LatentSeekMixed),
+    AttentionLatentIndexClock(attention::LatentIndexClock),
+    AttentionLatentShare(attention::LatentShare),
+    AttentionLatentShort(attention::LatentShort),
+    AttentionLatentPrompt8(attention::LatentPrompt8),
+    AttentionLatentPrompt5(attention::LatentPrompt5),
+    AttentionIndexedProject(attention::IndexedProject),
+    AttentionIndexedPart(attention::IndexedPart),
+    AttentionLatentPromptSplit(attention::LatentPromptSplit),
+    AttentionLatentPromptRead(attention::LatentPromptRead),
+    AttentionLatentPromptHot(attention::LatentPromptHot),
+    AttentionLatentPromptKeys(attention::LatentPromptKeys),
+    AttentionLatentPromptPlace(attention::LatentPromptPlace),
+    AttentionLatentPromptSpread(attention::LatentPromptSpread),
+    AttentionLatentPromptScatter(attention::LatentPromptScatter),
+    AttentionLatentPromptMeet(attention::LatentPromptMeet),
+    AttentionLatentPromptProduct(attention::LatentPromptProduct),
+    AttentionLatentPromptOutput(attention::LatentPromptOutput),
+    AttentionLatentPromptDown(attention::LatentPromptDown),
+    AttentionLatentPromptExpand(attention::LatentPromptExpand),
+    AttentionLatentPromptPush(attention::LatentPromptPush),
+    AttentionLatentPromptTake(attention::LatentPromptTake),
+    AttentionLatentPromptQueries(attention::LatentPromptQueries),
+    AttentionLatentPromptWeights(attention::LatentPromptWeights),
+    AttentionLatentPromptClock(attention::LatentPromptClock),
+    AttentionQwenLongIndex(attention::QwenLongIndex),
+    DraftTap(draft::Tap),
+    DraftFollow(draft::Follow),
+    DraftShift(draft::Shift),
+    DraftFeatures(draft::Features),
+    DraftRemember(draft::Remember),
+    DraftBegin(draft::Begin),
+    DraftProject(draft::Project),
+    DraftFilter(draft::Filter),
+    DraftJoin(draft::Join),
+    DraftProduct(draft::Product),
+    DraftTurn(draft::Turn),
+    DraftLook(draft::Look),
+    DraftCollect(draft::Collect),
+    DraftMasks(draft::Masks),
+    DraftLists(draft::Lists),
+    DraftRank(draft::Rank),
+    DraftEdges(draft::Edges),
+    DraftPropose(draft::Propose),
+    DraftSizedTap(draft::SizedTap),
+    DraftHalfFeatures(draft::HalfFeatures),
+    DraftSizedFilter(draft::SizedFilter),
+    DraftSizedTurn(draft::SizedTurn),
+    DraftSizedLists(draft::SizedLists),
+    DraftSizedRank(draft::SizedRank),
+    DraftSizedEdges(draft::SizedEdges),
+    DraftPair(draft::Pair),
+    DraftPrior(draft::Prior),
+    DraftBranch(draft::Branch),
+    DraftResidual(draft::Residual),
+    DraftSparkVerify(draft::SparkVerify),
+    DraftSparkVerifyFour(draft::SparkVerifyFour),
+    DraftSparkAttend(draft::SparkAttend),
+    DraftSparkContext(draft::SparkContext),
+    DraftSparkHead(draft::SparkHead),
+    DraftSparkChain(draft::SparkChain),
+    DraftSparkChainFour(draft::SparkChainFour),
+    DraftSparkDraw(draft::SparkDraw),
+    DraftSparkWeigh(draft::SparkWeigh),
+    DraftSparkLast(draft::SparkLast),
+    DraftSparkDrawFour(draft::SparkDrawFour),
+    DraftSparkWeighFour(draft::SparkWeighFour),
+    DraftSparkLastFour(draft::SparkLastFour),
+    DraftSparkOpen(draft::SparkOpen),
+    DraftSparkUp(draft::SparkUp),
+    DraftSparkDown(draft::SparkDown),
+    DraftSparkSettle(draft::SparkSettle),
+    DraftVerify(draft::Verify),
+    DraftContext(draft::Context),
+    DraftMarkov(draft::Markov),
+    DraftQwenHead(draft::QwenHead),
+    DraftQwenHistory(draft::QwenHistory),
+    DraftDenseSeed(draft::DenseSeed),
+    DraftDenseJoin(draft::DenseJoin),
+    DraftDenseKeep(draft::DenseKeep),
+    DraftCausal(draft::Causal),
+    DraftQwenRings(draft::QwenRings),
+    DraftChain(draft::Chain),
+    DraftSparkStamp(draft::SparkStamp),
+    DraftSparkConfirm(draft::SparkConfirm),
+    DraftSparkFlat(draft::SparkFlat),
+    DraftSparkNote(draft::SparkNote),
+    DraftSparkLogits(draft::SparkLogits),
+    DraftSparkPanel(draft::SparkPanel),
+    DraftSparkScan(draft::SparkScan),
+    DraftSparkSift(draft::SparkSift),
+    DraftNanoKeys(draft::NanoKeys),
+    DraftNanoSearch(draft::NanoSearch),
+    DraftQwenScreen(draft::QwenScreen),
+    DraftQwenJoin(draft::QwenJoin),
+    DrawTiles(draw::Tiles),
+    DrawChoose(draw::Choose),
+    DrawPick(draw::Pick),
+    DrawAdjust(draw::Adjust),
+    DrawMask(draw::Mask),
+    DrawLogprobs(draw::Logprobs),
+    ExpertsRoute(experts::Route),
+    ExpertsSkinny(experts::Skinny),
+    ExpertsShared(experts::Shared),
+    ExpertsDirect(experts::Direct),
+    ExpertsSquared(experts::Squared),
+    ExpertsNanoReadJoin(experts::NanoReadJoin),
+    ExpertsNanoReadTail(experts::NanoReadTail),
+    ExpertsNanoReadDown(experts::NanoReadDown),
+    ExpertsNanoReadLinear(experts::NanoReadLinear),
+    ExpertsNanoReadRouter(experts::NanoReadRouter),
+    ExpertsChooseTen(experts::ChooseTen),
+    ExpertsLatent(experts::Latent),
+    ExpertsNanoReadBeside(experts::NanoReadBeside),
+    ExpertsNanoRead(experts::NanoRead),
+    ExpertsRankSlots(experts::RankSlots),
+    ExpertsBank(experts::Bank),
+    ExpertsSixMoe(experts::SixMoe),
+    ExpertsSixBalance(experts::SixBalance),
+    ExpertsFlashRead(experts::FlashRead),
+    ExpertsFlashThird(experts::FlashThird),
+    ExpertsFlashAct(experts::FlashAct),
+    ExpertsFlashJoin(experts::FlashJoin),
+    ExpertsFlashJoinPost(experts::FlashJoinPost),
+    ExpertsQwenRoute(experts::QwenRoute),
+    ExpertsQwenSend(experts::QwenSend),
+    ExpertsQwenMoe(experts::QwenMoe),
+    ExpertsFlashLogits(experts::FlashLogits),
+    ExpertsFlashChoose(experts::FlashChoose),
+    ExpertsQwenLongRoute(experts::QwenLongRoute),
+    ExpertsQwenRows(experts::QwenRows),
+    HeadCapped(head::Capped),
+    HeadGreedyHalf(head::GreedyHalf),
+    HeadShortlist(head::Shortlist),
+    HeadSift(head::Sift),
+    HeadGuess(head::Guess),
+    HeadWinner(head::Winner),
+    HeadScan(head::Scan),
+    LinksAttend(links::Attend),
+    LinksSum(links::Sum),
+    LinksSumRows(links::SumRows),
+    LinksSumPosted(links::SumPosted),
+    LinksSandwich(links::Sandwich),
+    LinksFinish(links::Finish),
+    LinksKeep(links::Keep),
+    LinksInlet(links::Inlet),
+    LinksOutlet(links::Outlet),
+    LinksBest(links::Best),
+    LinksTiles(links::Tiles),
+    LinksScores(links::Scores),
+    LinksTable(links::Table),
+    LinksShift(links::Shift),
+    LinksRemember(links::Remember),
+    LinksLook(links::Look),
+    LinksRank(links::Rank),
+    LinksPropose(links::Propose),
+    LinksStage(links::Stage),
+    LinksReceipt(links::Receipt),
+    LinksDeal(links::Deal),
+    LinksOwn(links::Own),
+    LinksSpread(links::Spread),
+    LinksTap(links::Tap),
+    LinksFeatures(links::Features),
+    LinksQwenSum(links::QwenSum),
+    LinksQwenBest(links::QwenBest),
+    LinksQwenScores(links::QwenScores),
+    LinksNanoWide(links::NanoWide),
+    LinksNanoLatent(links::NanoLatent),
+    LinksCarry(links::Carry),
+    LinksSixSettle(links::SixSettle),
+    LinksSixGather(links::SixGather),
+    LinksQwenOut(links::QwenOut),
+    LinksShuttle(links::Shuttle),
+    LinksQwenLongOut(links::QwenLongOut),
+    LinksQwenLongSend(links::QwenLongSend),
+    LinksQwenLongGather(links::QwenLongGather),
+    LinksQwenLongReduce(links::QwenLongReduce),
+    LinksQwenLongMix(links::QwenLongMix),
+    LinksQwenDelta(links::QwenDelta),
+    LinksQwenIndexed(links::QwenIndexed),
+    LinksQwenPackedOut(links::QwenPackedOut),
+    LinksQwenPick(links::QwenPick),
+    LinksQwenTurnOut(links::QwenTurnOut),
+    LinksQwenTurnSend(links::QwenTurnSend),
+    LinksQwenTurnGather(links::QwenTurnGather),
+    LinksQwenLexicalGather(links::QwenLexicalGather),
+    LinksQwenRank(links::QwenRank),
+    LinksQwenProject(links::QwenProject),
+    MultiplyPlain(multiply::Plain),
+    MultiplySplit(multiply::Split),
+    MultiplySilu(multiply::Silu),
+    MultiplyTallPlain(multiply::TallPlain),
+    MultiplyTallSplit(multiply::TallSplit),
+    MultiplyTallSilu(multiply::TallSilu),
+    MultiplyTallTaps(multiply::TallTaps),
+    MultiplyNanoPanel(multiply::NanoPanel),
+    MultiplyHalfRows(multiply::HalfRows),
+    MultiplyQpn8(multiply::Qpn8),
+    NormFirst(norm::First),
+    NormSandwich(norm::Sandwich),
+    NormRms(norm::Rms),
+    RoundWalk(round::Walk),
+    RoundQwen(round::Qwen),
+    RoundQwenCards(round::QwenCards),
+    RoundNano(round::Nano),
+    StateExpand(state::Expand),
+    StateMix(state::Mix),
+    StateInject(state::Inject),
+    StateLexical(state::Lexical),
+    StateDelta(state::Delta),
+    StateAddMix(state::AddMix),
+    StateTriple(state::Triple),
+    StateReadThree(state::ReadThree),
+    StateWriteThree(state::WriteThree),
+    StateNanoReadLatent(state::NanoReadLatent),
+    StateNanoReadOwn(state::NanoReadOwn),
+    StateNanoReadShare(state::NanoReadShare),
+    StateNanoReadUp(state::NanoReadUp),
+    StateNanoReadRows(state::NanoReadRows),
+    StateNanoReadWide(state::NanoReadWide),
+    StateNanoRead(state::NanoRead),
+    StateGdp(state::Gdp),
+    StateSeed(state::Seed),
+    StateEngram(state::Engram),
+    StateEngramRows(state::EngramRows),
+    StateEngramGate(state::EngramGate),
+    StateSinkhorn(state::Sinkhorn),
+    StateTransport(state::Transport),
+    StateTap(state::Tap),
+    StateDeltaProject(state::DeltaProject),
+    StateDeltaPart(state::DeltaPart),
+    StateQwenMix(state::QwenMix),
+    StateQwenMixer(state::QwenMixer),
+    StateQwenDelta(state::QwenDelta),
+    StateQwenSettle(state::QwenSettle),
+    StateQwenLexical(state::QwenLexical),
+    StateFlashReadRows(state::FlashReadRows),
+    StateFlashReadGate(state::FlashReadGate),
+    StateFlashReadFold(state::FlashReadFold),
+    StateFlashReadUpdate(state::FlashReadUpdate),
+    StateFlashReadMix(state::FlashReadMix),
+    StateFlashReadPost(state::FlashReadPost),
+    StateFlashReadWrite(state::FlashReadWrite),
+    StateFlashReadTap(state::FlashReadTap),
+    StateQwenLongDelta(state::QwenLongDelta),
+    StateQwenLongLexical(state::QwenLongLexical),
+    StateM8(state::M8),
+    StateAddM8(state::AddM8),
+    StateQwenM8(state::QwenM8),
+    StateQwenTurnDelta(state::QwenTurnDelta),
+    StateQwenTurnLexical(state::QwenTurnLexical),
+    StateQwenBlockDelta(state::QwenBlockDelta),
+    VisionPatch(vision::Patch),
+    VisionDense(vision::Dense),
+    VisionStart(vision::Start),
+    VisionCenter(vision::Center),
+    VisionTurn(vision::Turn),
+    VisionAttend(vision::Attend),
+    VisionAdd(vision::Add),
+    VisionGelu(vision::Gelu),
+    VisionShuffle(vision::Shuffle),
+    VisionPut(vision::Put),
+}
+impl From<attention::RoundWindow> for Launch {
+    fn from(door: attention::RoundWindow) -> Self {
+        Launch::AttentionRoundWindow(door)
+    }
+}
+impl From<attention::RoundAll> for Launch {
+    fn from(door: attention::RoundAll) -> Self {
+        Launch::AttentionRoundAll(door)
+    }
+}
+impl From<attention::RoundsWindow> for Launch {
+    fn from(door: attention::RoundsWindow) -> Self {
+        Launch::AttentionRoundsWindow(door)
+    }
+}
+impl From<attention::RoundsAll> for Launch {
+    fn from(door: attention::RoundsAll) -> Self {
+        Launch::AttentionRoundsAll(door)
+    }
+}
+impl From<attention::KeepWindow> for Launch {
+    fn from(door: attention::KeepWindow) -> Self {
+        Launch::AttentionKeepWindow(door)
+    }
+}
+impl From<attention::KeepAll> for Launch {
+    fn from(door: attention::KeepAll) -> Self {
+        Launch::AttentionKeepAll(door)
+    }
+}
+impl From<attention::PromptWindow> for Launch {
+    fn from(door: attention::PromptWindow) -> Self {
+        Launch::AttentionPromptWindow(door)
+    }
+}
+impl From<attention::PromptAll> for Launch {
+    fn from(door: attention::PromptAll) -> Self {
+        Launch::AttentionPromptAll(door)
+    }
+}
+impl From<attention::Indexed> for Launch {
+    fn from(door: attention::Indexed) -> Self {
+        Launch::AttentionIndexed(door)
+    }
+}
+impl From<attention::IndexKeys> for Launch {
+    fn from(door: attention::IndexKeys) -> Self {
+        Launch::AttentionIndexKeys(door)
+    }
+}
+impl From<attention::NanoRead> for Launch {
+    fn from(door: attention::NanoRead) -> Self {
+        Launch::AttentionNanoRead(door)
+    }
+}
+impl From<attention::NanoReadRaw> for Launch {
+    fn from(door: attention::NanoReadRaw) -> Self {
+        Launch::AttentionNanoReadRaw(door)
+    }
+}
+impl From<attention::NanoReadTp> for Launch {
+    fn from(door: attention::NanoReadTp) -> Self {
+        Launch::AttentionNanoReadTp(door)
+    }
+}
+impl From<attention::NanoReadRank> for Launch {
+    fn from(door: attention::NanoReadRank) -> Self {
+        Launch::AttentionNanoReadRank(door)
+    }
+}
+impl From<attention::NanoReadLong> for Launch {
+    fn from(door: attention::NanoReadLong) -> Self {
+        Launch::AttentionNanoReadLong(door)
+    }
+}
+impl From<attention::SparseMqa> for Launch {
+    fn from(door: attention::SparseMqa) -> Self {
+        Launch::AttentionSparseMqa(door)
+    }
+}
+impl From<attention::LatentAsk> for Launch {
+    fn from(door: attention::LatentAsk) -> Self {
+        Launch::AttentionLatentAsk(door)
+    }
+}
+impl From<attention::LatentPromptAsk> for Launch {
+    fn from(door: attention::LatentPromptAsk) -> Self {
+        Launch::AttentionLatentPromptAsk(door)
+    }
+}
+impl From<attention::LatentSplit> for Launch {
+    fn from(door: attention::LatentSplit) -> Self {
+        Launch::AttentionLatentSplit(door)
+    }
+}
+impl From<attention::LatentQuery> for Launch {
+    fn from(door: attention::LatentQuery) -> Self {
+        Launch::AttentionLatentQuery(door)
+    }
+}
+impl From<attention::LatentQueries> for Launch {
+    fn from(door: attention::LatentQueries) -> Self {
+        Launch::AttentionLatentQueries(door)
+    }
+}
+impl From<attention::LatentGroups> for Launch {
+    fn from(door: attention::LatentGroups) -> Self {
+        Launch::AttentionLatentGroups(door)
+    }
+}
+impl From<attention::LatentBack> for Launch {
+    fn from(door: attention::LatentBack) -> Self {
+        Launch::AttentionLatentBack(door)
+    }
+}
+impl From<attention::LatentEngram> for Launch {
+    fn from(door: attention::LatentEngram) -> Self {
+        Launch::AttentionLatentEngram(door)
+    }
+}
+impl From<attention::LatentPair> for Launch {
+    fn from(door: attention::LatentPair) -> Self {
+        Launch::AttentionLatentPair(door)
+    }
+}
+impl From<attention::LatentSingle> for Launch {
+    fn from(door: attention::LatentSingle) -> Self {
+        Launch::AttentionLatentSingle(door)
+    }
+}
+impl From<attention::LatentPromptPair> for Launch {
+    fn from(door: attention::LatentPromptPair) -> Self {
+        Launch::AttentionLatentPromptPair(door)
+    }
+}
+impl From<attention::LatentPromptSingle> for Launch {
+    fn from(door: attention::LatentPromptSingle) -> Self {
+        Launch::AttentionLatentPromptSingle(door)
+    }
+}
+impl From<attention::LatentStore> for Launch {
+    fn from(door: attention::LatentStore) -> Self {
+        Launch::AttentionLatentStore(door)
+    }
+}
+impl From<attention::LatentNear> for Launch {
+    fn from(door: attention::LatentNear) -> Self {
+        Launch::AttentionLatentNear(door)
+    }
+}
+impl From<attention::LatentRead> for Launch {
+    fn from(door: attention::LatentRead) -> Self {
+        Launch::AttentionLatentRead(door)
+    }
+}
+impl From<attention::LatentSeek> for Launch {
+    fn from(door: attention::LatentSeek) -> Self {
+        Launch::AttentionLatentSeek(door)
+    }
+}
+impl From<attention::LatentOwn> for Launch {
+    fn from(door: attention::LatentOwn) -> Self {
+        Launch::AttentionLatentOwn(door)
+    }
+}
+impl From<attention::LatentSend> for Launch {
+    fn from(door: attention::LatentSend) -> Self {
+        Launch::AttentionLatentSend(door)
+    }
+}
+impl From<attention::LatentBest> for Launch {
+    fn from(door: attention::LatentBest) -> Self {
+        Launch::AttentionLatentBest(door)
+    }
+}
+impl From<attention::LatentWide> for Launch {
+    fn from(door: attention::LatentWide) -> Self {
+        Launch::AttentionLatentWide(door)
+    }
+}
+impl From<attention::LatentNorm128> for Launch {
+    fn from(door: attention::LatentNorm128) -> Self {
+        Launch::AttentionLatentNorm128(door)
+    }
+}
+impl From<attention::LatentNorm512> for Launch {
+    fn from(door: attention::LatentNorm512) -> Self {
+        Launch::AttentionLatentNorm512(door)
+    }
+}
+impl From<attention::LatentNorm1280> for Launch {
+    fn from(door: attention::LatentNorm1280) -> Self {
+        Launch::AttentionLatentNorm1280(door)
+    }
+}
+impl From<attention::LatentWindow> for Launch {
+    fn from(door: attention::LatentWindow) -> Self {
+        Launch::AttentionLatentWindow(door)
+    }
+}
+impl From<attention::LatentFew> for Launch {
+    fn from(door: attention::LatentFew) -> Self {
+        Launch::AttentionLatentFew(door)
+    }
+}
+impl From<attention::LatentScores> for Launch {
+    fn from(door: attention::LatentScores) -> Self {
+        Launch::AttentionLatentScores(door)
+    }
+}
+impl From<attention::LatentValues> for Launch {
+    fn from(door: attention::LatentValues) -> Self {
+        Launch::AttentionLatentValues(door)
+    }
+}
+impl From<attention::LatentPublish> for Launch {
+    fn from(door: attention::LatentPublish) -> Self {
+        Launch::AttentionLatentPublish(door)
+    }
+}
+impl From<attention::LatentClear> for Launch {
+    fn from(door: attention::LatentClear) -> Self {
+        Launch::AttentionLatentClear(door)
+    }
+}
+impl From<attention::LatentHigh> for Launch {
+    fn from(door: attention::LatentHigh) -> Self {
+        Launch::AttentionLatentHigh(door)
+    }
+}
+impl From<attention::LatentLow> for Launch {
+    fn from(door: attention::LatentLow) -> Self {
+        Launch::AttentionLatentLow(door)
+    }
+}
+impl From<attention::LatentCounts> for Launch {
+    fn from(door: attention::LatentCounts) -> Self {
+        Launch::AttentionLatentCounts(door)
+    }
+}
+impl From<attention::LatentPick> for Launch {
+    fn from(door: attention::LatentPick) -> Self {
+        Launch::AttentionLatentPick(door)
+    }
+}
+impl From<attention::LatentPack> for Launch {
+    fn from(door: attention::LatentPack) -> Self {
+        Launch::AttentionLatentPack(door)
+    }
+}
+impl From<attention::LatentPlace> for Launch {
+    fn from(door: attention::LatentPlace) -> Self {
+        Launch::AttentionLatentPlace(door)
+    }
+}
+impl From<attention::LatentPush> for Launch {
+    fn from(door: attention::LatentPush) -> Self {
+        Launch::AttentionLatentPush(door)
+    }
+}
+impl From<attention::LatentTake> for Launch {
+    fn from(door: attention::LatentTake) -> Self {
+        Launch::AttentionLatentTake(door)
+    }
+}
+impl From<attention::LatentLong> for Launch {
+    fn from(door: attention::LatentLong) -> Self {
+        Launch::AttentionLatentLong(door)
+    }
+}
+impl From<attention::LatentCut> for Launch {
+    fn from(door: attention::LatentCut) -> Self {
+        Launch::AttentionLatentCut(door)
+    }
+}
+impl From<attention::LatentBlocks> for Launch {
+    fn from(door: attention::LatentBlocks) -> Self {
+        Launch::AttentionLatentBlocks(door)
+    }
+}
+impl From<attention::LatentRefine> for Launch {
+    fn from(door: attention::LatentRefine) -> Self {
+        Launch::AttentionLatentRefine(door)
+    }
+}
+impl From<attention::LatentFp8> for Launch {
+    fn from(door: attention::LatentFp8) -> Self {
+        Launch::AttentionLatentFp8(door)
+    }
+}
+impl From<attention::LatentWindow32> for Launch {
+    fn from(door: attention::LatentWindow32) -> Self {
+        Launch::AttentionLatentWindow32(door)
+    }
+}
+impl From<attention::LatentValues32> for Launch {
+    fn from(door: attention::LatentValues32) -> Self {
+        Launch::AttentionLatentValues32(door)
+    }
+}
+impl From<attention::Latent> for Launch {
+    fn from(door: attention::Latent) -> Self {
+        Launch::AttentionLatent(door)
+    }
+}
+impl From<attention::Compress> for Launch {
+    fn from(door: attention::Compress) -> Self {
+        Launch::AttentionCompress(door)
+    }
+}
+impl From<attention::Select> for Launch {
+    fn from(door: attention::Select) -> Self {
+        Launch::AttentionSelect(door)
+    }
+}
+impl From<attention::Attend> for Launch {
+    fn from(door: attention::Attend) -> Self {
+        Launch::AttentionAttend(door)
+    }
+}
+impl From<attention::LatentFrame> for Launch {
+    fn from(door: attention::LatentFrame) -> Self {
+        Launch::AttentionLatentFrame(door)
+    }
+}
+impl From<attention::LatentScan> for Launch {
+    fn from(door: attention::LatentScan) -> Self {
+        Launch::AttentionLatentScan(door)
+    }
+}
+impl From<attention::LatentSum> for Launch {
+    fn from(door: attention::LatentSum) -> Self {
+        Launch::AttentionLatentSum(door)
+    }
+}
+impl From<attention::LatentPost> for Launch {
+    fn from(door: attention::LatentPost) -> Self {
+        Launch::AttentionLatentPost(door)
+    }
+}
+impl From<attention::LatentRemap> for Launch {
+    fn from(door: attention::LatentRemap) -> Self {
+        Launch::AttentionLatentRemap(door)
+    }
+}
+impl From<attention::LatentMixed> for Launch {
+    fn from(door: attention::LatentMixed) -> Self {
+        Launch::AttentionLatentMixed(door)
+    }
+}
+impl From<attention::LatentAttend> for Launch {
+    fn from(door: attention::LatentAttend) -> Self {
+        Launch::AttentionLatentAttend(door)
+    }
+}
+impl From<attention::LatentRaw> for Launch {
+    fn from(door: attention::LatentRaw) -> Self {
+        Launch::AttentionLatentRaw(door)
+    }
+}
+impl From<attention::LatentClock> for Launch {
+    fn from(door: attention::LatentClock) -> Self {
+        Launch::AttentionLatentClock(door)
+    }
+}
+impl From<attention::LatentFinish> for Launch {
+    fn from(door: attention::LatentFinish) -> Self {
+        Launch::AttentionLatentFinish(door)
+    }
+}
+impl From<attention::LatentSolo> for Launch {
+    fn from(door: attention::LatentSolo) -> Self {
+        Launch::AttentionLatentSolo(door)
+    }
+}
+impl From<attention::LatentReset> for Launch {
+    fn from(door: attention::LatentReset) -> Self {
+        Launch::AttentionLatentReset(door)
+    }
+}
+impl From<attention::LatentAppend> for Launch {
+    fn from(door: attention::LatentAppend) -> Self {
+        Launch::AttentionLatentAppend(door)
+    }
+}
+impl From<attention::LatentSeekMixed> for Launch {
+    fn from(door: attention::LatentSeekMixed) -> Self {
+        Launch::AttentionLatentSeekMixed(door)
+    }
+}
+impl From<attention::LatentIndexClock> for Launch {
+    fn from(door: attention::LatentIndexClock) -> Self {
+        Launch::AttentionLatentIndexClock(door)
+    }
+}
+impl From<attention::LatentShare> for Launch {
+    fn from(door: attention::LatentShare) -> Self {
+        Launch::AttentionLatentShare(door)
+    }
+}
+impl From<attention::LatentShort> for Launch {
+    fn from(door: attention::LatentShort) -> Self {
+        Launch::AttentionLatentShort(door)
+    }
+}
+impl From<attention::LatentPrompt8> for Launch {
+    fn from(door: attention::LatentPrompt8) -> Self {
+        Launch::AttentionLatentPrompt8(door)
+    }
+}
+impl From<attention::LatentPrompt5> for Launch {
+    fn from(door: attention::LatentPrompt5) -> Self {
+        Launch::AttentionLatentPrompt5(door)
+    }
+}
+impl From<attention::IndexedProject> for Launch {
+    fn from(door: attention::IndexedProject) -> Self {
+        Launch::AttentionIndexedProject(door)
+    }
+}
+impl From<attention::IndexedPart> for Launch {
+    fn from(door: attention::IndexedPart) -> Self {
+        Launch::AttentionIndexedPart(door)
+    }
+}
+impl From<attention::LatentPromptSplit> for Launch {
+    fn from(door: attention::LatentPromptSplit) -> Self {
+        Launch::AttentionLatentPromptSplit(door)
+    }
+}
+impl From<attention::LatentPromptRead> for Launch {
+    fn from(door: attention::LatentPromptRead) -> Self {
+        Launch::AttentionLatentPromptRead(door)
+    }
+}
+impl From<attention::LatentPromptHot> for Launch {
+    fn from(door: attention::LatentPromptHot) -> Self {
+        Launch::AttentionLatentPromptHot(door)
+    }
+}
+impl From<attention::LatentPromptKeys> for Launch {
+    fn from(door: attention::LatentPromptKeys) -> Self {
+        Launch::AttentionLatentPromptKeys(door)
+    }
+}
+impl From<attention::LatentPromptPlace> for Launch {
+    fn from(door: attention::LatentPromptPlace) -> Self {
+        Launch::AttentionLatentPromptPlace(door)
+    }
+}
+impl From<attention::LatentPromptSpread> for Launch {
+    fn from(door: attention::LatentPromptSpread) -> Self {
+        Launch::AttentionLatentPromptSpread(door)
+    }
+}
+impl From<attention::LatentPromptScatter> for Launch {
+    fn from(door: attention::LatentPromptScatter) -> Self {
+        Launch::AttentionLatentPromptScatter(door)
+    }
+}
+impl From<attention::LatentPromptMeet> for Launch {
+    fn from(door: attention::LatentPromptMeet) -> Self {
+        Launch::AttentionLatentPromptMeet(door)
+    }
+}
+impl From<attention::LatentPromptProduct> for Launch {
+    fn from(door: attention::LatentPromptProduct) -> Self {
+        Launch::AttentionLatentPromptProduct(door)
+    }
+}
+impl From<attention::LatentPromptOutput> for Launch {
+    fn from(door: attention::LatentPromptOutput) -> Self {
+        Launch::AttentionLatentPromptOutput(door)
+    }
+}
+impl From<attention::LatentPromptDown> for Launch {
+    fn from(door: attention::LatentPromptDown) -> Self {
+        Launch::AttentionLatentPromptDown(door)
+    }
+}
+impl From<attention::LatentPromptExpand> for Launch {
+    fn from(door: attention::LatentPromptExpand) -> Self {
+        Launch::AttentionLatentPromptExpand(door)
+    }
+}
+impl From<attention::LatentPromptPush> for Launch {
+    fn from(door: attention::LatentPromptPush) -> Self {
+        Launch::AttentionLatentPromptPush(door)
+    }
+}
+impl From<attention::LatentPromptTake> for Launch {
+    fn from(door: attention::LatentPromptTake) -> Self {
+        Launch::AttentionLatentPromptTake(door)
+    }
+}
+impl From<attention::LatentPromptQueries> for Launch {
+    fn from(door: attention::LatentPromptQueries) -> Self {
+        Launch::AttentionLatentPromptQueries(door)
+    }
+}
+impl From<attention::LatentPromptWeights> for Launch {
+    fn from(door: attention::LatentPromptWeights) -> Self {
+        Launch::AttentionLatentPromptWeights(door)
+    }
+}
+impl From<attention::LatentPromptClock> for Launch {
+    fn from(door: attention::LatentPromptClock) -> Self {
+        Launch::AttentionLatentPromptClock(door)
+    }
+}
+impl From<attention::QwenLongIndex> for Launch {
+    fn from(door: attention::QwenLongIndex) -> Self {
+        Launch::AttentionQwenLongIndex(door)
+    }
+}
+impl From<draft::Tap> for Launch {
+    fn from(door: draft::Tap) -> Self {
+        Launch::DraftTap(door)
+    }
+}
+impl From<draft::Follow> for Launch {
+    fn from(door: draft::Follow) -> Self {
+        Launch::DraftFollow(door)
+    }
+}
+impl From<draft::Shift> for Launch {
+    fn from(door: draft::Shift) -> Self {
+        Launch::DraftShift(door)
+    }
+}
+impl From<draft::Features> for Launch {
+    fn from(door: draft::Features) -> Self {
+        Launch::DraftFeatures(door)
+    }
+}
+impl From<draft::Remember> for Launch {
+    fn from(door: draft::Remember) -> Self {
+        Launch::DraftRemember(door)
+    }
+}
+impl From<draft::Begin> for Launch {
+    fn from(door: draft::Begin) -> Self {
+        Launch::DraftBegin(door)
+    }
+}
+impl From<draft::Project> for Launch {
+    fn from(door: draft::Project) -> Self {
+        Launch::DraftProject(door)
+    }
+}
+impl From<draft::Filter> for Launch {
+    fn from(door: draft::Filter) -> Self {
+        Launch::DraftFilter(door)
+    }
+}
+impl From<draft::Join> for Launch {
+    fn from(door: draft::Join) -> Self {
+        Launch::DraftJoin(door)
+    }
+}
+impl From<draft::Product> for Launch {
+    fn from(door: draft::Product) -> Self {
+        Launch::DraftProduct(door)
+    }
+}
+impl From<draft::Turn> for Launch {
+    fn from(door: draft::Turn) -> Self {
+        Launch::DraftTurn(door)
+    }
+}
+impl From<draft::Look> for Launch {
+    fn from(door: draft::Look) -> Self {
+        Launch::DraftLook(door)
+    }
+}
+impl From<draft::Collect> for Launch {
+    fn from(door: draft::Collect) -> Self {
+        Launch::DraftCollect(door)
+    }
+}
+impl From<draft::Masks> for Launch {
+    fn from(door: draft::Masks) -> Self {
+        Launch::DraftMasks(door)
+    }
+}
+impl From<draft::Lists> for Launch {
+    fn from(door: draft::Lists) -> Self {
+        Launch::DraftLists(door)
+    }
+}
+impl From<draft::Rank> for Launch {
+    fn from(door: draft::Rank) -> Self {
+        Launch::DraftRank(door)
+    }
+}
+impl From<draft::Edges> for Launch {
+    fn from(door: draft::Edges) -> Self {
+        Launch::DraftEdges(door)
+    }
+}
+impl From<draft::Propose> for Launch {
+    fn from(door: draft::Propose) -> Self {
+        Launch::DraftPropose(door)
+    }
+}
+impl From<draft::SizedTap> for Launch {
+    fn from(door: draft::SizedTap) -> Self {
+        Launch::DraftSizedTap(door)
+    }
+}
+impl From<draft::HalfFeatures> for Launch {
+    fn from(door: draft::HalfFeatures) -> Self {
+        Launch::DraftHalfFeatures(door)
+    }
+}
+impl From<draft::SizedFilter> for Launch {
+    fn from(door: draft::SizedFilter) -> Self {
+        Launch::DraftSizedFilter(door)
+    }
+}
+impl From<draft::SizedTurn> for Launch {
+    fn from(door: draft::SizedTurn) -> Self {
+        Launch::DraftSizedTurn(door)
+    }
+}
+impl From<draft::SizedLists> for Launch {
+    fn from(door: draft::SizedLists) -> Self {
+        Launch::DraftSizedLists(door)
+    }
+}
+impl From<draft::SizedRank> for Launch {
+    fn from(door: draft::SizedRank) -> Self {
+        Launch::DraftSizedRank(door)
+    }
+}
+impl From<draft::SizedEdges> for Launch {
+    fn from(door: draft::SizedEdges) -> Self {
+        Launch::DraftSizedEdges(door)
+    }
+}
+impl From<draft::Pair> for Launch {
+    fn from(door: draft::Pair) -> Self {
+        Launch::DraftPair(door)
+    }
+}
+impl From<draft::Prior> for Launch {
+    fn from(door: draft::Prior) -> Self {
+        Launch::DraftPrior(door)
+    }
+}
+impl From<draft::Branch> for Launch {
+    fn from(door: draft::Branch) -> Self {
+        Launch::DraftBranch(door)
+    }
+}
+impl From<draft::Residual> for Launch {
+    fn from(door: draft::Residual) -> Self {
+        Launch::DraftResidual(door)
+    }
+}
+impl From<draft::SparkVerify> for Launch {
+    fn from(door: draft::SparkVerify) -> Self {
+        Launch::DraftSparkVerify(door)
+    }
+}
+impl From<draft::SparkVerifyFour> for Launch {
+    fn from(door: draft::SparkVerifyFour) -> Self {
+        Launch::DraftSparkVerifyFour(door)
+    }
+}
+impl From<draft::SparkAttend> for Launch {
+    fn from(door: draft::SparkAttend) -> Self {
+        Launch::DraftSparkAttend(door)
+    }
+}
+impl From<draft::SparkContext> for Launch {
+    fn from(door: draft::SparkContext) -> Self {
+        Launch::DraftSparkContext(door)
+    }
+}
+impl From<draft::SparkHead> for Launch {
+    fn from(door: draft::SparkHead) -> Self {
+        Launch::DraftSparkHead(door)
+    }
+}
+impl From<draft::SparkChain> for Launch {
+    fn from(door: draft::SparkChain) -> Self {
+        Launch::DraftSparkChain(door)
+    }
+}
+impl From<draft::SparkChainFour> for Launch {
+    fn from(door: draft::SparkChainFour) -> Self {
+        Launch::DraftSparkChainFour(door)
+    }
+}
+impl From<draft::SparkDraw> for Launch {
+    fn from(door: draft::SparkDraw) -> Self {
+        Launch::DraftSparkDraw(door)
+    }
+}
+impl From<draft::SparkWeigh> for Launch {
+    fn from(door: draft::SparkWeigh) -> Self {
+        Launch::DraftSparkWeigh(door)
+    }
+}
+impl From<draft::SparkLast> for Launch {
+    fn from(door: draft::SparkLast) -> Self {
+        Launch::DraftSparkLast(door)
+    }
+}
+impl From<draft::SparkDrawFour> for Launch {
+    fn from(door: draft::SparkDrawFour) -> Self {
+        Launch::DraftSparkDrawFour(door)
+    }
+}
+impl From<draft::SparkWeighFour> for Launch {
+    fn from(door: draft::SparkWeighFour) -> Self {
+        Launch::DraftSparkWeighFour(door)
+    }
+}
+impl From<draft::SparkLastFour> for Launch {
+    fn from(door: draft::SparkLastFour) -> Self {
+        Launch::DraftSparkLastFour(door)
+    }
+}
+impl From<draft::SparkOpen> for Launch {
+    fn from(door: draft::SparkOpen) -> Self {
+        Launch::DraftSparkOpen(door)
+    }
+}
+impl From<draft::SparkUp> for Launch {
+    fn from(door: draft::SparkUp) -> Self {
+        Launch::DraftSparkUp(door)
+    }
+}
+impl From<draft::SparkDown> for Launch {
+    fn from(door: draft::SparkDown) -> Self {
+        Launch::DraftSparkDown(door)
+    }
+}
+impl From<draft::SparkSettle> for Launch {
+    fn from(door: draft::SparkSettle) -> Self {
+        Launch::DraftSparkSettle(door)
+    }
+}
+impl From<draft::Verify> for Launch {
+    fn from(door: draft::Verify) -> Self {
+        Launch::DraftVerify(door)
+    }
+}
+impl From<draft::Context> for Launch {
+    fn from(door: draft::Context) -> Self {
+        Launch::DraftContext(door)
+    }
+}
+impl From<draft::Markov> for Launch {
+    fn from(door: draft::Markov) -> Self {
+        Launch::DraftMarkov(door)
+    }
+}
+impl From<draft::QwenHead> for Launch {
+    fn from(door: draft::QwenHead) -> Self {
+        Launch::DraftQwenHead(door)
+    }
+}
+impl From<draft::QwenHistory> for Launch {
+    fn from(door: draft::QwenHistory) -> Self {
+        Launch::DraftQwenHistory(door)
+    }
+}
+impl From<draft::DenseSeed> for Launch {
+    fn from(door: draft::DenseSeed) -> Self {
+        Launch::DraftDenseSeed(door)
+    }
+}
+impl From<draft::DenseJoin> for Launch {
+    fn from(door: draft::DenseJoin) -> Self {
+        Launch::DraftDenseJoin(door)
+    }
+}
+impl From<draft::DenseKeep> for Launch {
+    fn from(door: draft::DenseKeep) -> Self {
+        Launch::DraftDenseKeep(door)
+    }
+}
+impl From<draft::Causal> for Launch {
+    fn from(door: draft::Causal) -> Self {
+        Launch::DraftCausal(door)
+    }
+}
+impl From<draft::QwenRings> for Launch {
+    fn from(door: draft::QwenRings) -> Self {
+        Launch::DraftQwenRings(door)
+    }
+}
+impl From<draft::Chain> for Launch {
+    fn from(door: draft::Chain) -> Self {
+        Launch::DraftChain(door)
+    }
+}
+impl From<draft::SparkStamp> for Launch {
+    fn from(door: draft::SparkStamp) -> Self {
+        Launch::DraftSparkStamp(door)
+    }
+}
+impl From<draft::SparkConfirm> for Launch {
+    fn from(door: draft::SparkConfirm) -> Self {
+        Launch::DraftSparkConfirm(door)
+    }
+}
+impl From<draft::SparkFlat> for Launch {
+    fn from(door: draft::SparkFlat) -> Self {
+        Launch::DraftSparkFlat(door)
+    }
+}
+impl From<draft::SparkNote> for Launch {
+    fn from(door: draft::SparkNote) -> Self {
+        Launch::DraftSparkNote(door)
+    }
+}
+impl From<draft::SparkLogits> for Launch {
+    fn from(door: draft::SparkLogits) -> Self {
+        Launch::DraftSparkLogits(door)
+    }
+}
+impl From<draft::SparkPanel> for Launch {
+    fn from(door: draft::SparkPanel) -> Self {
+        Launch::DraftSparkPanel(door)
+    }
+}
+impl From<draft::SparkScan> for Launch {
+    fn from(door: draft::SparkScan) -> Self {
+        Launch::DraftSparkScan(door)
+    }
+}
+impl From<draft::SparkSift> for Launch {
+    fn from(door: draft::SparkSift) -> Self {
+        Launch::DraftSparkSift(door)
+    }
+}
+impl From<draft::NanoKeys> for Launch {
+    fn from(door: draft::NanoKeys) -> Self {
+        Launch::DraftNanoKeys(door)
+    }
+}
+impl From<draft::NanoSearch> for Launch {
+    fn from(door: draft::NanoSearch) -> Self {
+        Launch::DraftNanoSearch(door)
+    }
+}
+impl From<draft::QwenScreen> for Launch {
+    fn from(door: draft::QwenScreen) -> Self {
+        Launch::DraftQwenScreen(door)
+    }
+}
+impl From<draft::QwenJoin> for Launch {
+    fn from(door: draft::QwenJoin) -> Self {
+        Launch::DraftQwenJoin(door)
+    }
+}
+impl From<draw::Tiles> for Launch {
+    fn from(door: draw::Tiles) -> Self {
+        Launch::DrawTiles(door)
+    }
+}
+impl From<draw::Choose> for Launch {
+    fn from(door: draw::Choose) -> Self {
+        Launch::DrawChoose(door)
+    }
+}
+impl From<draw::Pick> for Launch {
+    fn from(door: draw::Pick) -> Self {
+        Launch::DrawPick(door)
+    }
+}
+impl From<draw::Adjust> for Launch {
+    fn from(door: draw::Adjust) -> Self {
+        Launch::DrawAdjust(door)
+    }
+}
+impl From<draw::Mask> for Launch {
+    fn from(door: draw::Mask) -> Self {
+        Launch::DrawMask(door)
+    }
+}
+impl From<draw::Logprobs> for Launch {
+    fn from(door: draw::Logprobs) -> Self {
+        Launch::DrawLogprobs(door)
+    }
+}
+impl From<experts::Route> for Launch {
+    fn from(door: experts::Route) -> Self {
+        Launch::ExpertsRoute(door)
+    }
+}
+impl From<experts::Skinny> for Launch {
+    fn from(door: experts::Skinny) -> Self {
+        Launch::ExpertsSkinny(door)
+    }
+}
+impl From<experts::Shared> for Launch {
+    fn from(door: experts::Shared) -> Self {
+        Launch::ExpertsShared(door)
+    }
+}
+impl From<experts::Direct> for Launch {
+    fn from(door: experts::Direct) -> Self {
+        Launch::ExpertsDirect(door)
+    }
+}
+impl From<experts::Squared> for Launch {
+    fn from(door: experts::Squared) -> Self {
+        Launch::ExpertsSquared(door)
+    }
+}
+impl From<experts::NanoReadJoin> for Launch {
+    fn from(door: experts::NanoReadJoin) -> Self {
+        Launch::ExpertsNanoReadJoin(door)
+    }
+}
+impl From<experts::NanoReadTail> for Launch {
+    fn from(door: experts::NanoReadTail) -> Self {
+        Launch::ExpertsNanoReadTail(door)
+    }
+}
+impl From<experts::NanoReadDown> for Launch {
+    fn from(door: experts::NanoReadDown) -> Self {
+        Launch::ExpertsNanoReadDown(door)
+    }
+}
+impl From<experts::NanoReadLinear> for Launch {
+    fn from(door: experts::NanoReadLinear) -> Self {
+        Launch::ExpertsNanoReadLinear(door)
+    }
+}
+impl From<experts::NanoReadRouter> for Launch {
+    fn from(door: experts::NanoReadRouter) -> Self {
+        Launch::ExpertsNanoReadRouter(door)
+    }
+}
+impl From<experts::ChooseTen> for Launch {
+    fn from(door: experts::ChooseTen) -> Self {
+        Launch::ExpertsChooseTen(door)
+    }
+}
+impl From<experts::Latent> for Launch {
+    fn from(door: experts::Latent) -> Self {
+        Launch::ExpertsLatent(door)
+    }
+}
+impl From<experts::NanoReadBeside> for Launch {
+    fn from(door: experts::NanoReadBeside) -> Self {
+        Launch::ExpertsNanoReadBeside(door)
+    }
+}
+impl From<experts::NanoRead> for Launch {
+    fn from(door: experts::NanoRead) -> Self {
+        Launch::ExpertsNanoRead(door)
+    }
+}
+impl From<experts::RankSlots> for Launch {
+    fn from(door: experts::RankSlots) -> Self {
+        Launch::ExpertsRankSlots(door)
+    }
+}
+impl From<experts::Bank> for Launch {
+    fn from(door: experts::Bank) -> Self {
+        Launch::ExpertsBank(door)
+    }
+}
+impl From<experts::SixMoe> for Launch {
+    fn from(door: experts::SixMoe) -> Self {
+        Launch::ExpertsSixMoe(door)
+    }
+}
+impl From<experts::SixBalance> for Launch {
+    fn from(door: experts::SixBalance) -> Self {
+        Launch::ExpertsSixBalance(door)
+    }
+}
+impl From<experts::FlashRead> for Launch {
+    fn from(door: experts::FlashRead) -> Self {
+        Launch::ExpertsFlashRead(door)
+    }
+}
+impl From<experts::FlashThird> for Launch {
+    fn from(door: experts::FlashThird) -> Self {
+        Launch::ExpertsFlashThird(door)
+    }
+}
+impl From<experts::FlashAct> for Launch {
+    fn from(door: experts::FlashAct) -> Self {
+        Launch::ExpertsFlashAct(door)
+    }
+}
+impl From<experts::FlashJoin> for Launch {
+    fn from(door: experts::FlashJoin) -> Self {
+        Launch::ExpertsFlashJoin(door)
+    }
+}
+impl From<experts::FlashJoinPost> for Launch {
+    fn from(door: experts::FlashJoinPost) -> Self {
+        Launch::ExpertsFlashJoinPost(door)
+    }
+}
+impl From<experts::QwenRoute> for Launch {
+    fn from(door: experts::QwenRoute) -> Self {
+        Launch::ExpertsQwenRoute(door)
+    }
+}
+impl From<experts::QwenSend> for Launch {
+    fn from(door: experts::QwenSend) -> Self {
+        Launch::ExpertsQwenSend(door)
+    }
+}
+impl From<experts::QwenMoe> for Launch {
+    fn from(door: experts::QwenMoe) -> Self {
+        Launch::ExpertsQwenMoe(door)
+    }
+}
+impl From<experts::FlashLogits> for Launch {
+    fn from(door: experts::FlashLogits) -> Self {
+        Launch::ExpertsFlashLogits(door)
+    }
+}
+impl From<experts::FlashChoose> for Launch {
+    fn from(door: experts::FlashChoose) -> Self {
+        Launch::ExpertsFlashChoose(door)
+    }
+}
+impl From<experts::QwenLongRoute> for Launch {
+    fn from(door: experts::QwenLongRoute) -> Self {
+        Launch::ExpertsQwenLongRoute(door)
+    }
+}
+impl From<experts::QwenRows> for Launch {
+    fn from(door: experts::QwenRows) -> Self {
+        Launch::ExpertsQwenRows(door)
+    }
+}
+impl From<head::Capped> for Launch {
+    fn from(door: head::Capped) -> Self {
+        Launch::HeadCapped(door)
+    }
+}
+impl From<head::GreedyHalf> for Launch {
+    fn from(door: head::GreedyHalf) -> Self {
+        Launch::HeadGreedyHalf(door)
+    }
+}
+impl From<head::Shortlist> for Launch {
+    fn from(door: head::Shortlist) -> Self {
+        Launch::HeadShortlist(door)
+    }
+}
+impl From<head::Sift> for Launch {
+    fn from(door: head::Sift) -> Self {
+        Launch::HeadSift(door)
+    }
+}
+impl From<head::Guess> for Launch {
+    fn from(door: head::Guess) -> Self {
+        Launch::HeadGuess(door)
+    }
+}
+impl From<head::Winner> for Launch {
+    fn from(door: head::Winner) -> Self {
+        Launch::HeadWinner(door)
+    }
+}
+impl From<head::Scan> for Launch {
+    fn from(door: head::Scan) -> Self {
+        Launch::HeadScan(door)
+    }
+}
+impl From<links::Attend> for Launch {
+    fn from(door: links::Attend) -> Self {
+        Launch::LinksAttend(door)
+    }
+}
+impl From<links::Sum> for Launch {
+    fn from(door: links::Sum) -> Self {
+        Launch::LinksSum(door)
+    }
+}
+impl From<links::SumRows> for Launch {
+    fn from(door: links::SumRows) -> Self {
+        Launch::LinksSumRows(door)
+    }
+}
+impl From<links::SumPosted> for Launch {
+    fn from(door: links::SumPosted) -> Self {
+        Launch::LinksSumPosted(door)
+    }
+}
+impl From<links::Sandwich> for Launch {
+    fn from(door: links::Sandwich) -> Self {
+        Launch::LinksSandwich(door)
+    }
+}
+impl From<links::Finish> for Launch {
+    fn from(door: links::Finish) -> Self {
+        Launch::LinksFinish(door)
+    }
+}
+impl From<links::Keep> for Launch {
+    fn from(door: links::Keep) -> Self {
+        Launch::LinksKeep(door)
+    }
+}
+impl From<links::Inlet> for Launch {
+    fn from(door: links::Inlet) -> Self {
+        Launch::LinksInlet(door)
+    }
+}
+impl From<links::Outlet> for Launch {
+    fn from(door: links::Outlet) -> Self {
+        Launch::LinksOutlet(door)
+    }
+}
+impl From<links::Best> for Launch {
+    fn from(door: links::Best) -> Self {
+        Launch::LinksBest(door)
+    }
+}
+impl From<links::Tiles> for Launch {
+    fn from(door: links::Tiles) -> Self {
+        Launch::LinksTiles(door)
+    }
+}
+impl From<links::Scores> for Launch {
+    fn from(door: links::Scores) -> Self {
+        Launch::LinksScores(door)
+    }
+}
+impl From<links::Table> for Launch {
+    fn from(door: links::Table) -> Self {
+        Launch::LinksTable(door)
+    }
+}
+impl From<links::Shift> for Launch {
+    fn from(door: links::Shift) -> Self {
+        Launch::LinksShift(door)
+    }
+}
+impl From<links::Remember> for Launch {
+    fn from(door: links::Remember) -> Self {
+        Launch::LinksRemember(door)
+    }
+}
+impl From<links::Look> for Launch {
+    fn from(door: links::Look) -> Self {
+        Launch::LinksLook(door)
+    }
+}
+impl From<links::Rank> for Launch {
+    fn from(door: links::Rank) -> Self {
+        Launch::LinksRank(door)
+    }
+}
+impl From<links::Propose> for Launch {
+    fn from(door: links::Propose) -> Self {
+        Launch::LinksPropose(door)
+    }
+}
+impl From<links::Stage> for Launch {
+    fn from(door: links::Stage) -> Self {
+        Launch::LinksStage(door)
+    }
+}
+impl From<links::Receipt> for Launch {
+    fn from(door: links::Receipt) -> Self {
+        Launch::LinksReceipt(door)
+    }
+}
+impl From<links::Deal> for Launch {
+    fn from(door: links::Deal) -> Self {
+        Launch::LinksDeal(door)
+    }
+}
+impl From<links::Own> for Launch {
+    fn from(door: links::Own) -> Self {
+        Launch::LinksOwn(door)
+    }
+}
+impl From<links::Spread> for Launch {
+    fn from(door: links::Spread) -> Self {
+        Launch::LinksSpread(door)
+    }
+}
+impl From<links::Tap> for Launch {
+    fn from(door: links::Tap) -> Self {
+        Launch::LinksTap(door)
+    }
+}
+impl From<links::Features> for Launch {
+    fn from(door: links::Features) -> Self {
+        Launch::LinksFeatures(door)
+    }
+}
+impl From<links::QwenSum> for Launch {
+    fn from(door: links::QwenSum) -> Self {
+        Launch::LinksQwenSum(door)
+    }
+}
+impl From<links::QwenBest> for Launch {
+    fn from(door: links::QwenBest) -> Self {
+        Launch::LinksQwenBest(door)
+    }
+}
+impl From<links::QwenScores> for Launch {
+    fn from(door: links::QwenScores) -> Self {
+        Launch::LinksQwenScores(door)
+    }
+}
+impl From<links::NanoWide> for Launch {
+    fn from(door: links::NanoWide) -> Self {
+        Launch::LinksNanoWide(door)
+    }
+}
+impl From<links::NanoLatent> for Launch {
+    fn from(door: links::NanoLatent) -> Self {
+        Launch::LinksNanoLatent(door)
+    }
+}
+impl From<links::Carry> for Launch {
+    fn from(door: links::Carry) -> Self {
+        Launch::LinksCarry(door)
+    }
+}
+impl From<links::SixSettle> for Launch {
+    fn from(door: links::SixSettle) -> Self {
+        Launch::LinksSixSettle(door)
+    }
+}
+impl From<links::SixGather> for Launch {
+    fn from(door: links::SixGather) -> Self {
+        Launch::LinksSixGather(door)
+    }
+}
+impl From<links::QwenOut> for Launch {
+    fn from(door: links::QwenOut) -> Self {
+        Launch::LinksQwenOut(door)
+    }
+}
+impl From<links::Shuttle> for Launch {
+    fn from(door: links::Shuttle) -> Self {
+        Launch::LinksShuttle(door)
+    }
+}
+impl From<links::QwenLongOut> for Launch {
+    fn from(door: links::QwenLongOut) -> Self {
+        Launch::LinksQwenLongOut(door)
+    }
+}
+impl From<links::QwenLongSend> for Launch {
+    fn from(door: links::QwenLongSend) -> Self {
+        Launch::LinksQwenLongSend(door)
+    }
+}
+impl From<links::QwenLongGather> for Launch {
+    fn from(door: links::QwenLongGather) -> Self {
+        Launch::LinksQwenLongGather(door)
+    }
+}
+impl From<links::QwenLongReduce> for Launch {
+    fn from(door: links::QwenLongReduce) -> Self {
+        Launch::LinksQwenLongReduce(door)
+    }
+}
+impl From<links::QwenLongMix> for Launch {
+    fn from(door: links::QwenLongMix) -> Self {
+        Launch::LinksQwenLongMix(door)
+    }
+}
+impl From<links::QwenDelta> for Launch {
+    fn from(door: links::QwenDelta) -> Self {
+        Launch::LinksQwenDelta(door)
+    }
+}
+impl From<links::QwenIndexed> for Launch {
+    fn from(door: links::QwenIndexed) -> Self {
+        Launch::LinksQwenIndexed(door)
+    }
+}
+impl From<links::QwenPackedOut> for Launch {
+    fn from(door: links::QwenPackedOut) -> Self {
+        Launch::LinksQwenPackedOut(door)
+    }
+}
+impl From<links::QwenPick> for Launch {
+    fn from(door: links::QwenPick) -> Self {
+        Launch::LinksQwenPick(door)
+    }
+}
+impl From<links::QwenTurnOut> for Launch {
+    fn from(door: links::QwenTurnOut) -> Self {
+        Launch::LinksQwenTurnOut(door)
+    }
+}
+impl From<links::QwenTurnSend> for Launch {
+    fn from(door: links::QwenTurnSend) -> Self {
+        Launch::LinksQwenTurnSend(door)
+    }
+}
+impl From<links::QwenTurnGather> for Launch {
+    fn from(door: links::QwenTurnGather) -> Self {
+        Launch::LinksQwenTurnGather(door)
+    }
+}
+impl From<links::QwenLexicalGather> for Launch {
+    fn from(door: links::QwenLexicalGather) -> Self {
+        Launch::LinksQwenLexicalGather(door)
+    }
+}
+impl From<links::QwenRank> for Launch {
+    fn from(door: links::QwenRank) -> Self {
+        Launch::LinksQwenRank(door)
+    }
+}
+impl From<links::QwenProject> for Launch {
+    fn from(door: links::QwenProject) -> Self {
+        Launch::LinksQwenProject(door)
+    }
+}
+impl From<multiply::Plain> for Launch {
+    fn from(door: multiply::Plain) -> Self {
+        Launch::MultiplyPlain(door)
+    }
+}
+impl From<multiply::Split> for Launch {
+    fn from(door: multiply::Split) -> Self {
+        Launch::MultiplySplit(door)
+    }
+}
+impl From<multiply::Silu> for Launch {
+    fn from(door: multiply::Silu) -> Self {
+        Launch::MultiplySilu(door)
+    }
+}
+impl From<multiply::TallPlain> for Launch {
+    fn from(door: multiply::TallPlain) -> Self {
+        Launch::MultiplyTallPlain(door)
+    }
+}
+impl From<multiply::TallSplit> for Launch {
+    fn from(door: multiply::TallSplit) -> Self {
+        Launch::MultiplyTallSplit(door)
+    }
+}
+impl From<multiply::TallSilu> for Launch {
+    fn from(door: multiply::TallSilu) -> Self {
+        Launch::MultiplyTallSilu(door)
+    }
+}
+impl From<multiply::TallTaps> for Launch {
+    fn from(door: multiply::TallTaps) -> Self {
+        Launch::MultiplyTallTaps(door)
+    }
+}
+impl From<multiply::NanoPanel> for Launch {
+    fn from(door: multiply::NanoPanel) -> Self {
+        Launch::MultiplyNanoPanel(door)
+    }
+}
+impl From<multiply::HalfRows> for Launch {
+    fn from(door: multiply::HalfRows) -> Self {
+        Launch::MultiplyHalfRows(door)
+    }
+}
+impl From<multiply::Qpn8> for Launch {
+    fn from(door: multiply::Qpn8) -> Self {
+        Launch::MultiplyQpn8(door)
+    }
+}
+impl From<norm::First> for Launch {
+    fn from(door: norm::First) -> Self {
+        Launch::NormFirst(door)
+    }
+}
+impl From<norm::Sandwich> for Launch {
+    fn from(door: norm::Sandwich) -> Self {
+        Launch::NormSandwich(door)
+    }
+}
+impl From<norm::Rms> for Launch {
+    fn from(door: norm::Rms) -> Self {
+        Launch::NormRms(door)
+    }
+}
+impl From<round::Walk> for Launch {
+    fn from(door: round::Walk) -> Self {
+        Launch::RoundWalk(door)
+    }
+}
+impl From<round::Qwen> for Launch {
+    fn from(door: round::Qwen) -> Self {
+        Launch::RoundQwen(door)
+    }
+}
+impl From<round::QwenCards> for Launch {
+    fn from(door: round::QwenCards) -> Self {
+        Launch::RoundQwenCards(door)
+    }
+}
+impl From<round::Nano> for Launch {
+    fn from(door: round::Nano) -> Self {
+        Launch::RoundNano(door)
+    }
+}
+impl From<state::Expand> for Launch {
+    fn from(door: state::Expand) -> Self {
+        Launch::StateExpand(door)
+    }
+}
+impl From<state::Mix> for Launch {
+    fn from(door: state::Mix) -> Self {
+        Launch::StateMix(door)
+    }
+}
+impl From<state::Inject> for Launch {
+    fn from(door: state::Inject) -> Self {
+        Launch::StateInject(door)
+    }
+}
+impl From<state::Lexical> for Launch {
+    fn from(door: state::Lexical) -> Self {
+        Launch::StateLexical(door)
+    }
+}
+impl From<state::Delta> for Launch {
+    fn from(door: state::Delta) -> Self {
+        Launch::StateDelta(door)
+    }
+}
+impl From<state::AddMix> for Launch {
+    fn from(door: state::AddMix) -> Self {
+        Launch::StateAddMix(door)
+    }
+}
+impl From<state::Triple> for Launch {
+    fn from(door: state::Triple) -> Self {
+        Launch::StateTriple(door)
+    }
+}
+impl From<state::ReadThree> for Launch {
+    fn from(door: state::ReadThree) -> Self {
+        Launch::StateReadThree(door)
+    }
+}
+impl From<state::WriteThree> for Launch {
+    fn from(door: state::WriteThree) -> Self {
+        Launch::StateWriteThree(door)
+    }
+}
+impl From<state::NanoReadLatent> for Launch {
+    fn from(door: state::NanoReadLatent) -> Self {
+        Launch::StateNanoReadLatent(door)
+    }
+}
+impl From<state::NanoReadOwn> for Launch {
+    fn from(door: state::NanoReadOwn) -> Self {
+        Launch::StateNanoReadOwn(door)
+    }
+}
+impl From<state::NanoReadShare> for Launch {
+    fn from(door: state::NanoReadShare) -> Self {
+        Launch::StateNanoReadShare(door)
+    }
+}
+impl From<state::NanoReadUp> for Launch {
+    fn from(door: state::NanoReadUp) -> Self {
+        Launch::StateNanoReadUp(door)
+    }
+}
+impl From<state::NanoReadRows> for Launch {
+    fn from(door: state::NanoReadRows) -> Self {
+        Launch::StateNanoReadRows(door)
+    }
+}
+impl From<state::NanoReadWide> for Launch {
+    fn from(door: state::NanoReadWide) -> Self {
+        Launch::StateNanoReadWide(door)
+    }
+}
+impl From<state::NanoRead> for Launch {
+    fn from(door: state::NanoRead) -> Self {
+        Launch::StateNanoRead(door)
+    }
+}
+impl From<state::Gdp> for Launch {
+    fn from(door: state::Gdp) -> Self {
+        Launch::StateGdp(door)
+    }
+}
+impl From<state::Seed> for Launch {
+    fn from(door: state::Seed) -> Self {
+        Launch::StateSeed(door)
+    }
+}
+impl From<state::Engram> for Launch {
+    fn from(door: state::Engram) -> Self {
+        Launch::StateEngram(door)
+    }
+}
+impl From<state::EngramRows> for Launch {
+    fn from(door: state::EngramRows) -> Self {
+        Launch::StateEngramRows(door)
+    }
+}
+impl From<state::EngramGate> for Launch {
+    fn from(door: state::EngramGate) -> Self {
+        Launch::StateEngramGate(door)
+    }
+}
+impl From<state::Sinkhorn> for Launch {
+    fn from(door: state::Sinkhorn) -> Self {
+        Launch::StateSinkhorn(door)
+    }
+}
+impl From<state::Transport> for Launch {
+    fn from(door: state::Transport) -> Self {
+        Launch::StateTransport(door)
+    }
+}
+impl From<state::Tap> for Launch {
+    fn from(door: state::Tap) -> Self {
+        Launch::StateTap(door)
+    }
+}
+impl From<state::DeltaProject> for Launch {
+    fn from(door: state::DeltaProject) -> Self {
+        Launch::StateDeltaProject(door)
+    }
+}
+impl From<state::DeltaPart> for Launch {
+    fn from(door: state::DeltaPart) -> Self {
+        Launch::StateDeltaPart(door)
+    }
+}
+impl From<state::QwenMix> for Launch {
+    fn from(door: state::QwenMix) -> Self {
+        Launch::StateQwenMix(door)
+    }
+}
+impl From<state::QwenMixer> for Launch {
+    fn from(door: state::QwenMixer) -> Self {
+        Launch::StateQwenMixer(door)
+    }
+}
+impl From<state::QwenDelta> for Launch {
+    fn from(door: state::QwenDelta) -> Self {
+        Launch::StateQwenDelta(door)
+    }
+}
+impl From<state::QwenSettle> for Launch {
+    fn from(door: state::QwenSettle) -> Self {
+        Launch::StateQwenSettle(door)
+    }
+}
+impl From<state::QwenLexical> for Launch {
+    fn from(door: state::QwenLexical) -> Self {
+        Launch::StateQwenLexical(door)
+    }
+}
+impl From<state::FlashReadRows> for Launch {
+    fn from(door: state::FlashReadRows) -> Self {
+        Launch::StateFlashReadRows(door)
+    }
+}
+impl From<state::FlashReadGate> for Launch {
+    fn from(door: state::FlashReadGate) -> Self {
+        Launch::StateFlashReadGate(door)
+    }
+}
+impl From<state::FlashReadFold> for Launch {
+    fn from(door: state::FlashReadFold) -> Self {
+        Launch::StateFlashReadFold(door)
+    }
+}
+impl From<state::FlashReadUpdate> for Launch {
+    fn from(door: state::FlashReadUpdate) -> Self {
+        Launch::StateFlashReadUpdate(door)
+    }
+}
+impl From<state::FlashReadMix> for Launch {
+    fn from(door: state::FlashReadMix) -> Self {
+        Launch::StateFlashReadMix(door)
+    }
+}
+impl From<state::FlashReadPost> for Launch {
+    fn from(door: state::FlashReadPost) -> Self {
+        Launch::StateFlashReadPost(door)
+    }
+}
+impl From<state::FlashReadWrite> for Launch {
+    fn from(door: state::FlashReadWrite) -> Self {
+        Launch::StateFlashReadWrite(door)
+    }
+}
+impl From<state::FlashReadTap> for Launch {
+    fn from(door: state::FlashReadTap) -> Self {
+        Launch::StateFlashReadTap(door)
+    }
+}
+impl From<state::QwenLongDelta> for Launch {
+    fn from(door: state::QwenLongDelta) -> Self {
+        Launch::StateQwenLongDelta(door)
+    }
+}
+impl From<state::QwenLongLexical> for Launch {
+    fn from(door: state::QwenLongLexical) -> Self {
+        Launch::StateQwenLongLexical(door)
+    }
+}
+impl From<state::M8> for Launch {
+    fn from(door: state::M8) -> Self {
+        Launch::StateM8(door)
+    }
+}
+impl From<state::AddM8> for Launch {
+    fn from(door: state::AddM8) -> Self {
+        Launch::StateAddM8(door)
+    }
+}
+impl From<state::QwenM8> for Launch {
+    fn from(door: state::QwenM8) -> Self {
+        Launch::StateQwenM8(door)
+    }
+}
+impl From<state::QwenTurnDelta> for Launch {
+    fn from(door: state::QwenTurnDelta) -> Self {
+        Launch::StateQwenTurnDelta(door)
+    }
+}
+impl From<state::QwenTurnLexical> for Launch {
+    fn from(door: state::QwenTurnLexical) -> Self {
+        Launch::StateQwenTurnLexical(door)
+    }
+}
+impl From<state::QwenBlockDelta> for Launch {
+    fn from(door: state::QwenBlockDelta) -> Self {
+        Launch::StateQwenBlockDelta(door)
+    }
+}
+impl From<vision::Patch> for Launch {
+    fn from(door: vision::Patch) -> Self {
+        Launch::VisionPatch(door)
+    }
+}
+impl From<vision::Dense> for Launch {
+    fn from(door: vision::Dense) -> Self {
+        Launch::VisionDense(door)
+    }
+}
+impl From<vision::Start> for Launch {
+    fn from(door: vision::Start) -> Self {
+        Launch::VisionStart(door)
+    }
+}
+impl From<vision::Center> for Launch {
+    fn from(door: vision::Center) -> Self {
+        Launch::VisionCenter(door)
+    }
+}
+impl From<vision::Turn> for Launch {
+    fn from(door: vision::Turn) -> Self {
+        Launch::VisionTurn(door)
+    }
+}
+impl From<vision::Attend> for Launch {
+    fn from(door: vision::Attend) -> Self {
+        Launch::VisionAttend(door)
+    }
+}
+impl From<vision::Add> for Launch {
+    fn from(door: vision::Add) -> Self {
+        Launch::VisionAdd(door)
+    }
+}
+impl From<vision::Gelu> for Launch {
+    fn from(door: vision::Gelu) -> Self {
+        Launch::VisionGelu(door)
+    }
+}
+impl From<vision::Shuffle> for Launch {
+    fn from(door: vision::Shuffle) -> Self {
+        Launch::VisionShuffle(door)
+    }
+}
+impl From<vision::Put> for Launch {
+    fn from(door: vision::Put) -> Self {
+        Launch::VisionPut(door)
+    }
+}
+
+impl Kernels {
+    /// Opens the libraries in this folder; one that was built for other doors is refused.
+    pub fn open(folder: &Path) -> Done<Self> {
+        Ok(Self {
+            attention: attention::Attention::open(folder)?,
+            draft: draft::Draft::open(folder)?,
+            draw: draw::Draw::open(folder)?,
+            experts: experts::Experts::open(folder)?,
+            head: head::Head::open(folder)?,
+            links: links::Links::open(folder)?,
+            multiply: multiply::Multiply::open(folder)?,
+            norm: norm::Norm::open(folder)?,
+            round: round::Round::open(folder)?,
+            state: state::State::open(folder)?,
+            vision: vision::Vision::open(folder)?,
+        })
+    }
+
+    /// Makes ready on this card what must be ready before anything waits. Once a card, at the start.
+    pub fn prepare<'id>(&self, on: &impl Orders<'id>) -> Done {
+        self.attention.prepare(on.handle())?;
+        self.draft.prepare(on.handle())?;
+        self.draw.prepare(on.handle())?;
+        self.experts.prepare(on.handle())?;
+        self.head.prepare(on.handle())?;
+        self.links.prepare(on.handle())?;
+        self.multiply.prepare(on.handle())?;
+        self.norm.prepare(on.handle())?;
+        self.round.prepare(on.handle())?;
+        self.state.prepare(on.handle())?;
+        self.vision.prepare(on.handle())?;
+        Ok(())
+    }
+
+    /// Puts one program in line.
+    pub fn launch<'id>(&self, on: &impl Orders<'id>, ground: &Ground<'id>, launch: &Launch) -> Done {
+        match launch {
+            Launch::AttentionRoundWindow(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionRoundAll(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionRoundsWindow(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionRoundsAll(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionKeepWindow(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionKeepAll(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionPromptWindow(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionPromptAll(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionIndexed(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionIndexKeys(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionNanoRead(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionNanoReadRaw(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionNanoReadTp(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionNanoReadRank(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionNanoReadLong(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionSparseMqa(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentAsk(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptAsk(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentSplit(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentQuery(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentQueries(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentGroups(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentBack(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentEngram(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPair(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentSingle(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptPair(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptSingle(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentStore(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentNear(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentRead(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentSeek(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentOwn(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentSend(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentBest(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentWide(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentNorm128(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentNorm512(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentNorm1280(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentWindow(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentFew(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentScores(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentValues(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPublish(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentClear(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentHigh(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentLow(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentCounts(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPick(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPack(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPlace(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPush(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentTake(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentLong(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentCut(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentBlocks(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentRefine(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentFp8(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentWindow32(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentValues32(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatent(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionCompress(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionSelect(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionAttend(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentFrame(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentScan(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentSum(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPost(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentRemap(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentMixed(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentAttend(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentRaw(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentClock(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentFinish(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentSolo(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentReset(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentAppend(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentSeekMixed(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentIndexClock(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentShare(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentShort(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPrompt8(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPrompt5(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionIndexedProject(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionIndexedPart(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptSplit(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptRead(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptHot(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptKeys(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptPlace(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptSpread(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptScatter(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptMeet(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptProduct(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptOutput(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptDown(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptExpand(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptPush(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptTake(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptQueries(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptWeights(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentPromptClock(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionQwenLongIndex(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::DraftTap(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftFollow(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftShift(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftFeatures(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftRemember(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftBegin(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftProject(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftFilter(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftJoin(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftProduct(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftTurn(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftLook(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftCollect(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftMasks(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftLists(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftRank(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftEdges(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftPropose(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSizedTap(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftHalfFeatures(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSizedFilter(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSizedTurn(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSizedLists(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSizedRank(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSizedEdges(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftPair(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftPrior(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftBranch(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftResidual(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkVerify(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkVerifyFour(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkAttend(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkContext(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkHead(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkChain(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkChainFour(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkDraw(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkWeigh(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkLast(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkDrawFour(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkWeighFour(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkLastFour(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkOpen(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkUp(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkDown(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkSettle(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftVerify(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftContext(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftMarkov(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftQwenHead(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftQwenHistory(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftDenseSeed(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftDenseJoin(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftDenseKeep(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftCausal(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftQwenRings(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftChain(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkStamp(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkConfirm(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkFlat(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkNote(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkLogits(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkPanel(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkScan(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkSift(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftNanoKeys(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftNanoSearch(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftQwenScreen(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftQwenJoin(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DrawTiles(door) => door.go(&self.draw, ground, on.handle()),
+            Launch::DrawChoose(door) => door.go(&self.draw, ground, on.handle()),
+            Launch::DrawPick(door) => door.go(&self.draw, ground, on.handle()),
+            Launch::DrawAdjust(door) => door.go(&self.draw, ground, on.handle()),
+            Launch::DrawMask(door) => door.go(&self.draw, ground, on.handle()),
+            Launch::DrawLogprobs(door) => door.go(&self.draw, ground, on.handle()),
+            Launch::ExpertsRoute(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSkinny(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsShared(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsDirect(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSquared(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsNanoReadJoin(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsNanoReadTail(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsNanoReadDown(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsNanoReadLinear(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsNanoReadRouter(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsChooseTen(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsLatent(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsNanoReadBeside(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsNanoRead(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsRankSlots(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsBank(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSixMoe(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSixBalance(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsFlashRead(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsFlashThird(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsFlashAct(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsFlashJoin(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsFlashJoinPost(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsQwenRoute(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsQwenSend(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsQwenMoe(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsFlashLogits(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsFlashChoose(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsQwenLongRoute(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsQwenRows(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::HeadCapped(door) => door.go(&self.head, ground, on.handle()),
+            Launch::HeadGreedyHalf(door) => door.go(&self.head, ground, on.handle()),
+            Launch::HeadShortlist(door) => door.go(&self.head, ground, on.handle()),
+            Launch::HeadSift(door) => door.go(&self.head, ground, on.handle()),
+            Launch::HeadGuess(door) => door.go(&self.head, ground, on.handle()),
+            Launch::HeadWinner(door) => door.go(&self.head, ground, on.handle()),
+            Launch::HeadScan(door) => door.go(&self.head, ground, on.handle()),
+            Launch::LinksAttend(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksSum(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksSumRows(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksSumPosted(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksSandwich(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksFinish(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksKeep(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksInlet(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksOutlet(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksBest(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksTiles(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksScores(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksTable(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksShift(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksRemember(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksLook(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksRank(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksPropose(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksStage(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksReceipt(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksDeal(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksOwn(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksSpread(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksTap(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksFeatures(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenSum(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenBest(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenScores(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksNanoWide(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksNanoLatent(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksCarry(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksSixSettle(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksSixGather(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenOut(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksShuttle(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenLongOut(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenLongSend(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenLongGather(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenLongReduce(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenLongMix(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenDelta(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenIndexed(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenPackedOut(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenPick(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenTurnOut(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenTurnSend(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenTurnGather(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenLexicalGather(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenRank(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenProject(door) => door.go(&self.links, ground, on.handle()),
+            Launch::MultiplyPlain(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplySplit(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplySilu(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyTallPlain(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyTallSplit(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyTallSilu(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyTallTaps(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyNanoPanel(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyHalfRows(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyQpn8(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::NormFirst(door) => door.go(&self.norm, ground, on.handle()),
+            Launch::NormSandwich(door) => door.go(&self.norm, ground, on.handle()),
+            Launch::NormRms(door) => door.go(&self.norm, ground, on.handle()),
+            Launch::RoundWalk(door) => door.go(&self.round, ground, on.handle()),
+            Launch::RoundQwen(door) => door.go(&self.round, ground, on.handle()),
+            Launch::RoundQwenCards(door) => door.go(&self.round, ground, on.handle()),
+            Launch::RoundNano(door) => door.go(&self.round, ground, on.handle()),
+            Launch::StateExpand(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateMix(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateInject(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateLexical(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateDelta(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateAddMix(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateTriple(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateReadThree(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateWriteThree(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoReadLatent(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoReadOwn(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoReadShare(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoReadUp(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoReadRows(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoReadWide(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoRead(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateGdp(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateSeed(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateEngram(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateEngramRows(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateEngramGate(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateSinkhorn(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateTransport(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateTap(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateDeltaProject(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateDeltaPart(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenMix(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenMixer(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenDelta(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenSettle(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenLexical(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateFlashReadRows(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateFlashReadGate(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateFlashReadFold(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateFlashReadUpdate(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateFlashReadMix(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateFlashReadPost(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateFlashReadWrite(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateFlashReadTap(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenLongDelta(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenLongLexical(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateM8(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateAddM8(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenM8(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenTurnDelta(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenTurnLexical(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenBlockDelta(door) => door.go(&self.state, ground, on.handle()),
+            Launch::VisionPatch(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionDense(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionStart(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionCenter(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionTurn(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionAttend(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionAdd(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionGelu(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionShuffle(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionPut(door) => door.go(&self.vision, ground, on.handle()),
+        }
+    }
+}
+
+impl Launch {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Launch::AttentionRoundWindow(_) => attention::RoundWindow::NAME,
+            Launch::AttentionRoundAll(_) => attention::RoundAll::NAME,
+            Launch::AttentionRoundsWindow(_) => attention::RoundsWindow::NAME,
+            Launch::AttentionRoundsAll(_) => attention::RoundsAll::NAME,
+            Launch::AttentionKeepWindow(_) => attention::KeepWindow::NAME,
+            Launch::AttentionKeepAll(_) => attention::KeepAll::NAME,
+            Launch::AttentionPromptWindow(_) => attention::PromptWindow::NAME,
+            Launch::AttentionPromptAll(_) => attention::PromptAll::NAME,
+            Launch::AttentionIndexed(_) => attention::Indexed::NAME,
+            Launch::AttentionIndexKeys(_) => attention::IndexKeys::NAME,
+            Launch::AttentionNanoRead(_) => attention::NanoRead::NAME,
+            Launch::AttentionNanoReadRaw(_) => attention::NanoReadRaw::NAME,
+            Launch::AttentionNanoReadTp(_) => attention::NanoReadTp::NAME,
+            Launch::AttentionNanoReadRank(_) => attention::NanoReadRank::NAME,
+            Launch::AttentionNanoReadLong(_) => attention::NanoReadLong::NAME,
+            Launch::AttentionSparseMqa(_) => attention::SparseMqa::NAME,
+            Launch::AttentionLatentAsk(_) => attention::LatentAsk::NAME,
+            Launch::AttentionLatentPromptAsk(_) => attention::LatentPromptAsk::NAME,
+            Launch::AttentionLatentSplit(_) => attention::LatentSplit::NAME,
+            Launch::AttentionLatentQuery(_) => attention::LatentQuery::NAME,
+            Launch::AttentionLatentQueries(_) => attention::LatentQueries::NAME,
+            Launch::AttentionLatentGroups(_) => attention::LatentGroups::NAME,
+            Launch::AttentionLatentBack(_) => attention::LatentBack::NAME,
+            Launch::AttentionLatentEngram(_) => attention::LatentEngram::NAME,
+            Launch::AttentionLatentPair(_) => attention::LatentPair::NAME,
+            Launch::AttentionLatentSingle(_) => attention::LatentSingle::NAME,
+            Launch::AttentionLatentPromptPair(_) => attention::LatentPromptPair::NAME,
+            Launch::AttentionLatentPromptSingle(_) => attention::LatentPromptSingle::NAME,
+            Launch::AttentionLatentStore(_) => attention::LatentStore::NAME,
+            Launch::AttentionLatentNear(_) => attention::LatentNear::NAME,
+            Launch::AttentionLatentRead(_) => attention::LatentRead::NAME,
+            Launch::AttentionLatentSeek(_) => attention::LatentSeek::NAME,
+            Launch::AttentionLatentOwn(_) => attention::LatentOwn::NAME,
+            Launch::AttentionLatentSend(_) => attention::LatentSend::NAME,
+            Launch::AttentionLatentBest(_) => attention::LatentBest::NAME,
+            Launch::AttentionLatentWide(_) => attention::LatentWide::NAME,
+            Launch::AttentionLatentNorm128(_) => attention::LatentNorm128::NAME,
+            Launch::AttentionLatentNorm512(_) => attention::LatentNorm512::NAME,
+            Launch::AttentionLatentNorm1280(_) => attention::LatentNorm1280::NAME,
+            Launch::AttentionLatentWindow(_) => attention::LatentWindow::NAME,
+            Launch::AttentionLatentFew(_) => attention::LatentFew::NAME,
+            Launch::AttentionLatentScores(_) => attention::LatentScores::NAME,
+            Launch::AttentionLatentValues(_) => attention::LatentValues::NAME,
+            Launch::AttentionLatentPublish(_) => attention::LatentPublish::NAME,
+            Launch::AttentionLatentClear(_) => attention::LatentClear::NAME,
+            Launch::AttentionLatentHigh(_) => attention::LatentHigh::NAME,
+            Launch::AttentionLatentLow(_) => attention::LatentLow::NAME,
+            Launch::AttentionLatentCounts(_) => attention::LatentCounts::NAME,
+            Launch::AttentionLatentPick(_) => attention::LatentPick::NAME,
+            Launch::AttentionLatentPack(_) => attention::LatentPack::NAME,
+            Launch::AttentionLatentPlace(_) => attention::LatentPlace::NAME,
+            Launch::AttentionLatentPush(_) => attention::LatentPush::NAME,
+            Launch::AttentionLatentTake(_) => attention::LatentTake::NAME,
+            Launch::AttentionLatentLong(_) => attention::LatentLong::NAME,
+            Launch::AttentionLatentCut(_) => attention::LatentCut::NAME,
+            Launch::AttentionLatentBlocks(_) => attention::LatentBlocks::NAME,
+            Launch::AttentionLatentRefine(_) => attention::LatentRefine::NAME,
+            Launch::AttentionLatentFp8(_) => attention::LatentFp8::NAME,
+            Launch::AttentionLatentWindow32(_) => attention::LatentWindow32::NAME,
+            Launch::AttentionLatentValues32(_) => attention::LatentValues32::NAME,
+            Launch::AttentionLatent(_) => attention::Latent::NAME,
+            Launch::AttentionCompress(_) => attention::Compress::NAME,
+            Launch::AttentionSelect(_) => attention::Select::NAME,
+            Launch::AttentionAttend(_) => attention::Attend::NAME,
+            Launch::AttentionLatentFrame(_) => attention::LatentFrame::NAME,
+            Launch::AttentionLatentScan(_) => attention::LatentScan::NAME,
+            Launch::AttentionLatentSum(_) => attention::LatentSum::NAME,
+            Launch::AttentionLatentPost(_) => attention::LatentPost::NAME,
+            Launch::AttentionLatentRemap(_) => attention::LatentRemap::NAME,
+            Launch::AttentionLatentMixed(_) => attention::LatentMixed::NAME,
+            Launch::AttentionLatentAttend(_) => attention::LatentAttend::NAME,
+            Launch::AttentionLatentRaw(_) => attention::LatentRaw::NAME,
+            Launch::AttentionLatentClock(_) => attention::LatentClock::NAME,
+            Launch::AttentionLatentFinish(_) => attention::LatentFinish::NAME,
+            Launch::AttentionLatentSolo(_) => attention::LatentSolo::NAME,
+            Launch::AttentionLatentReset(_) => attention::LatentReset::NAME,
+            Launch::AttentionLatentAppend(_) => attention::LatentAppend::NAME,
+            Launch::AttentionLatentSeekMixed(_) => attention::LatentSeekMixed::NAME,
+            Launch::AttentionLatentIndexClock(_) => attention::LatentIndexClock::NAME,
+            Launch::AttentionLatentShare(_) => attention::LatentShare::NAME,
+            Launch::AttentionLatentShort(_) => attention::LatentShort::NAME,
+            Launch::AttentionLatentPrompt8(_) => attention::LatentPrompt8::NAME,
+            Launch::AttentionLatentPrompt5(_) => attention::LatentPrompt5::NAME,
+            Launch::AttentionIndexedProject(_) => attention::IndexedProject::NAME,
+            Launch::AttentionIndexedPart(_) => attention::IndexedPart::NAME,
+            Launch::AttentionLatentPromptSplit(_) => attention::LatentPromptSplit::NAME,
+            Launch::AttentionLatentPromptRead(_) => attention::LatentPromptRead::NAME,
+            Launch::AttentionLatentPromptHot(_) => attention::LatentPromptHot::NAME,
+            Launch::AttentionLatentPromptKeys(_) => attention::LatentPromptKeys::NAME,
+            Launch::AttentionLatentPromptPlace(_) => attention::LatentPromptPlace::NAME,
+            Launch::AttentionLatentPromptSpread(_) => attention::LatentPromptSpread::NAME,
+            Launch::AttentionLatentPromptScatter(_) => attention::LatentPromptScatter::NAME,
+            Launch::AttentionLatentPromptMeet(_) => attention::LatentPromptMeet::NAME,
+            Launch::AttentionLatentPromptProduct(_) => attention::LatentPromptProduct::NAME,
+            Launch::AttentionLatentPromptOutput(_) => attention::LatentPromptOutput::NAME,
+            Launch::AttentionLatentPromptDown(_) => attention::LatentPromptDown::NAME,
+            Launch::AttentionLatentPromptExpand(_) => attention::LatentPromptExpand::NAME,
+            Launch::AttentionLatentPromptPush(_) => attention::LatentPromptPush::NAME,
+            Launch::AttentionLatentPromptTake(_) => attention::LatentPromptTake::NAME,
+            Launch::AttentionLatentPromptQueries(_) => attention::LatentPromptQueries::NAME,
+            Launch::AttentionLatentPromptWeights(_) => attention::LatentPromptWeights::NAME,
+            Launch::AttentionLatentPromptClock(_) => attention::LatentPromptClock::NAME,
+            Launch::AttentionQwenLongIndex(_) => attention::QwenLongIndex::NAME,
+            Launch::DraftTap(_) => draft::Tap::NAME,
+            Launch::DraftFollow(_) => draft::Follow::NAME,
+            Launch::DraftShift(_) => draft::Shift::NAME,
+            Launch::DraftFeatures(_) => draft::Features::NAME,
+            Launch::DraftRemember(_) => draft::Remember::NAME,
+            Launch::DraftBegin(_) => draft::Begin::NAME,
+            Launch::DraftProject(_) => draft::Project::NAME,
+            Launch::DraftFilter(_) => draft::Filter::NAME,
+            Launch::DraftJoin(_) => draft::Join::NAME,
+            Launch::DraftProduct(_) => draft::Product::NAME,
+            Launch::DraftTurn(_) => draft::Turn::NAME,
+            Launch::DraftLook(_) => draft::Look::NAME,
+            Launch::DraftCollect(_) => draft::Collect::NAME,
+            Launch::DraftMasks(_) => draft::Masks::NAME,
+            Launch::DraftLists(_) => draft::Lists::NAME,
+            Launch::DraftRank(_) => draft::Rank::NAME,
+            Launch::DraftEdges(_) => draft::Edges::NAME,
+            Launch::DraftPropose(_) => draft::Propose::NAME,
+            Launch::DraftSizedTap(_) => draft::SizedTap::NAME,
+            Launch::DraftHalfFeatures(_) => draft::HalfFeatures::NAME,
+            Launch::DraftSizedFilter(_) => draft::SizedFilter::NAME,
+            Launch::DraftSizedTurn(_) => draft::SizedTurn::NAME,
+            Launch::DraftSizedLists(_) => draft::SizedLists::NAME,
+            Launch::DraftSizedRank(_) => draft::SizedRank::NAME,
+            Launch::DraftSizedEdges(_) => draft::SizedEdges::NAME,
+            Launch::DraftPair(_) => draft::Pair::NAME,
+            Launch::DraftPrior(_) => draft::Prior::NAME,
+            Launch::DraftBranch(_) => draft::Branch::NAME,
+            Launch::DraftResidual(_) => draft::Residual::NAME,
+            Launch::DraftSparkVerify(_) => draft::SparkVerify::NAME,
+            Launch::DraftSparkVerifyFour(_) => draft::SparkVerifyFour::NAME,
+            Launch::DraftSparkAttend(_) => draft::SparkAttend::NAME,
+            Launch::DraftSparkContext(_) => draft::SparkContext::NAME,
+            Launch::DraftSparkHead(_) => draft::SparkHead::NAME,
+            Launch::DraftSparkChain(_) => draft::SparkChain::NAME,
+            Launch::DraftSparkChainFour(_) => draft::SparkChainFour::NAME,
+            Launch::DraftSparkDraw(_) => draft::SparkDraw::NAME,
+            Launch::DraftSparkWeigh(_) => draft::SparkWeigh::NAME,
+            Launch::DraftSparkLast(_) => draft::SparkLast::NAME,
+            Launch::DraftSparkDrawFour(_) => draft::SparkDrawFour::NAME,
+            Launch::DraftSparkWeighFour(_) => draft::SparkWeighFour::NAME,
+            Launch::DraftSparkLastFour(_) => draft::SparkLastFour::NAME,
+            Launch::DraftSparkOpen(_) => draft::SparkOpen::NAME,
+            Launch::DraftSparkUp(_) => draft::SparkUp::NAME,
+            Launch::DraftSparkDown(_) => draft::SparkDown::NAME,
+            Launch::DraftSparkSettle(_) => draft::SparkSettle::NAME,
+            Launch::DraftVerify(_) => draft::Verify::NAME,
+            Launch::DraftContext(_) => draft::Context::NAME,
+            Launch::DraftMarkov(_) => draft::Markov::NAME,
+            Launch::DraftQwenHead(_) => draft::QwenHead::NAME,
+            Launch::DraftQwenHistory(_) => draft::QwenHistory::NAME,
+            Launch::DraftDenseSeed(_) => draft::DenseSeed::NAME,
+            Launch::DraftDenseJoin(_) => draft::DenseJoin::NAME,
+            Launch::DraftDenseKeep(_) => draft::DenseKeep::NAME,
+            Launch::DraftCausal(_) => draft::Causal::NAME,
+            Launch::DraftQwenRings(_) => draft::QwenRings::NAME,
+            Launch::DraftChain(_) => draft::Chain::NAME,
+            Launch::DraftSparkStamp(_) => draft::SparkStamp::NAME,
+            Launch::DraftSparkConfirm(_) => draft::SparkConfirm::NAME,
+            Launch::DraftSparkFlat(_) => draft::SparkFlat::NAME,
+            Launch::DraftSparkNote(_) => draft::SparkNote::NAME,
+            Launch::DraftSparkLogits(_) => draft::SparkLogits::NAME,
+            Launch::DraftSparkPanel(_) => draft::SparkPanel::NAME,
+            Launch::DraftSparkScan(_) => draft::SparkScan::NAME,
+            Launch::DraftSparkSift(_) => draft::SparkSift::NAME,
+            Launch::DraftNanoKeys(_) => draft::NanoKeys::NAME,
+            Launch::DraftNanoSearch(_) => draft::NanoSearch::NAME,
+            Launch::DraftQwenScreen(_) => draft::QwenScreen::NAME,
+            Launch::DraftQwenJoin(_) => draft::QwenJoin::NAME,
+            Launch::DrawTiles(_) => draw::Tiles::NAME,
+            Launch::DrawChoose(_) => draw::Choose::NAME,
+            Launch::DrawPick(_) => draw::Pick::NAME,
+            Launch::DrawAdjust(_) => draw::Adjust::NAME,
+            Launch::DrawMask(_) => draw::Mask::NAME,
+            Launch::DrawLogprobs(_) => draw::Logprobs::NAME,
+            Launch::ExpertsRoute(_) => experts::Route::NAME,
+            Launch::ExpertsSkinny(_) => experts::Skinny::NAME,
+            Launch::ExpertsShared(_) => experts::Shared::NAME,
+            Launch::ExpertsDirect(_) => experts::Direct::NAME,
+            Launch::ExpertsSquared(_) => experts::Squared::NAME,
+            Launch::ExpertsNanoReadJoin(_) => experts::NanoReadJoin::NAME,
+            Launch::ExpertsNanoReadTail(_) => experts::NanoReadTail::NAME,
+            Launch::ExpertsNanoReadDown(_) => experts::NanoReadDown::NAME,
+            Launch::ExpertsNanoReadLinear(_) => experts::NanoReadLinear::NAME,
+            Launch::ExpertsNanoReadRouter(_) => experts::NanoReadRouter::NAME,
+            Launch::ExpertsChooseTen(_) => experts::ChooseTen::NAME,
+            Launch::ExpertsLatent(_) => experts::Latent::NAME,
+            Launch::ExpertsNanoReadBeside(_) => experts::NanoReadBeside::NAME,
+            Launch::ExpertsNanoRead(_) => experts::NanoRead::NAME,
+            Launch::ExpertsRankSlots(_) => experts::RankSlots::NAME,
+            Launch::ExpertsBank(_) => experts::Bank::NAME,
+            Launch::ExpertsSixMoe(_) => experts::SixMoe::NAME,
+            Launch::ExpertsSixBalance(_) => experts::SixBalance::NAME,
+            Launch::ExpertsFlashRead(_) => experts::FlashRead::NAME,
+            Launch::ExpertsFlashThird(_) => experts::FlashThird::NAME,
+            Launch::ExpertsFlashAct(_) => experts::FlashAct::NAME,
+            Launch::ExpertsFlashJoin(_) => experts::FlashJoin::NAME,
+            Launch::ExpertsFlashJoinPost(_) => experts::FlashJoinPost::NAME,
+            Launch::ExpertsQwenRoute(_) => experts::QwenRoute::NAME,
+            Launch::ExpertsQwenSend(_) => experts::QwenSend::NAME,
+            Launch::ExpertsQwenMoe(_) => experts::QwenMoe::NAME,
+            Launch::ExpertsFlashLogits(_) => experts::FlashLogits::NAME,
+            Launch::ExpertsFlashChoose(_) => experts::FlashChoose::NAME,
+            Launch::ExpertsQwenLongRoute(_) => experts::QwenLongRoute::NAME,
+            Launch::ExpertsQwenRows(_) => experts::QwenRows::NAME,
+            Launch::HeadCapped(_) => head::Capped::NAME,
+            Launch::HeadGreedyHalf(_) => head::GreedyHalf::NAME,
+            Launch::HeadShortlist(_) => head::Shortlist::NAME,
+            Launch::HeadSift(_) => head::Sift::NAME,
+            Launch::HeadGuess(_) => head::Guess::NAME,
+            Launch::HeadWinner(_) => head::Winner::NAME,
+            Launch::HeadScan(_) => head::Scan::NAME,
+            Launch::LinksAttend(_) => links::Attend::NAME,
+            Launch::LinksSum(_) => links::Sum::NAME,
+            Launch::LinksSumRows(_) => links::SumRows::NAME,
+            Launch::LinksSumPosted(_) => links::SumPosted::NAME,
+            Launch::LinksSandwich(_) => links::Sandwich::NAME,
+            Launch::LinksFinish(_) => links::Finish::NAME,
+            Launch::LinksKeep(_) => links::Keep::NAME,
+            Launch::LinksInlet(_) => links::Inlet::NAME,
+            Launch::LinksOutlet(_) => links::Outlet::NAME,
+            Launch::LinksBest(_) => links::Best::NAME,
+            Launch::LinksTiles(_) => links::Tiles::NAME,
+            Launch::LinksScores(_) => links::Scores::NAME,
+            Launch::LinksTable(_) => links::Table::NAME,
+            Launch::LinksShift(_) => links::Shift::NAME,
+            Launch::LinksRemember(_) => links::Remember::NAME,
+            Launch::LinksLook(_) => links::Look::NAME,
+            Launch::LinksRank(_) => links::Rank::NAME,
+            Launch::LinksPropose(_) => links::Propose::NAME,
+            Launch::LinksStage(_) => links::Stage::NAME,
+            Launch::LinksReceipt(_) => links::Receipt::NAME,
+            Launch::LinksDeal(_) => links::Deal::NAME,
+            Launch::LinksOwn(_) => links::Own::NAME,
+            Launch::LinksSpread(_) => links::Spread::NAME,
+            Launch::LinksTap(_) => links::Tap::NAME,
+            Launch::LinksFeatures(_) => links::Features::NAME,
+            Launch::LinksQwenSum(_) => links::QwenSum::NAME,
+            Launch::LinksQwenBest(_) => links::QwenBest::NAME,
+            Launch::LinksQwenScores(_) => links::QwenScores::NAME,
+            Launch::LinksNanoWide(_) => links::NanoWide::NAME,
+            Launch::LinksNanoLatent(_) => links::NanoLatent::NAME,
+            Launch::LinksCarry(_) => links::Carry::NAME,
+            Launch::LinksSixSettle(_) => links::SixSettle::NAME,
+            Launch::LinksSixGather(_) => links::SixGather::NAME,
+            Launch::LinksQwenOut(_) => links::QwenOut::NAME,
+            Launch::LinksShuttle(_) => links::Shuttle::NAME,
+            Launch::LinksQwenLongOut(_) => links::QwenLongOut::NAME,
+            Launch::LinksQwenLongSend(_) => links::QwenLongSend::NAME,
+            Launch::LinksQwenLongGather(_) => links::QwenLongGather::NAME,
+            Launch::LinksQwenLongReduce(_) => links::QwenLongReduce::NAME,
+            Launch::LinksQwenLongMix(_) => links::QwenLongMix::NAME,
+            Launch::LinksQwenDelta(_) => links::QwenDelta::NAME,
+            Launch::LinksQwenIndexed(_) => links::QwenIndexed::NAME,
+            Launch::LinksQwenPackedOut(_) => links::QwenPackedOut::NAME,
+            Launch::LinksQwenPick(_) => links::QwenPick::NAME,
+            Launch::LinksQwenTurnOut(_) => links::QwenTurnOut::NAME,
+            Launch::LinksQwenTurnSend(_) => links::QwenTurnSend::NAME,
+            Launch::LinksQwenTurnGather(_) => links::QwenTurnGather::NAME,
+            Launch::LinksQwenLexicalGather(_) => links::QwenLexicalGather::NAME,
+            Launch::LinksQwenRank(_) => links::QwenRank::NAME,
+            Launch::LinksQwenProject(_) => links::QwenProject::NAME,
+            Launch::MultiplyPlain(_) => multiply::Plain::NAME,
+            Launch::MultiplySplit(_) => multiply::Split::NAME,
+            Launch::MultiplySilu(_) => multiply::Silu::NAME,
+            Launch::MultiplyTallPlain(_) => multiply::TallPlain::NAME,
+            Launch::MultiplyTallSplit(_) => multiply::TallSplit::NAME,
+            Launch::MultiplyTallSilu(_) => multiply::TallSilu::NAME,
+            Launch::MultiplyTallTaps(_) => multiply::TallTaps::NAME,
+            Launch::MultiplyNanoPanel(_) => multiply::NanoPanel::NAME,
+            Launch::MultiplyHalfRows(_) => multiply::HalfRows::NAME,
+            Launch::MultiplyQpn8(_) => multiply::Qpn8::NAME,
+            Launch::NormFirst(_) => norm::First::NAME,
+            Launch::NormSandwich(_) => norm::Sandwich::NAME,
+            Launch::NormRms(_) => norm::Rms::NAME,
+            Launch::RoundWalk(_) => round::Walk::NAME,
+            Launch::RoundQwen(_) => round::Qwen::NAME,
+            Launch::RoundQwenCards(_) => round::QwenCards::NAME,
+            Launch::RoundNano(_) => round::Nano::NAME,
+            Launch::StateExpand(_) => state::Expand::NAME,
+            Launch::StateMix(_) => state::Mix::NAME,
+            Launch::StateInject(_) => state::Inject::NAME,
+            Launch::StateLexical(_) => state::Lexical::NAME,
+            Launch::StateDelta(_) => state::Delta::NAME,
+            Launch::StateAddMix(_) => state::AddMix::NAME,
+            Launch::StateTriple(_) => state::Triple::NAME,
+            Launch::StateReadThree(_) => state::ReadThree::NAME,
+            Launch::StateWriteThree(_) => state::WriteThree::NAME,
+            Launch::StateNanoReadLatent(_) => state::NanoReadLatent::NAME,
+            Launch::StateNanoReadOwn(_) => state::NanoReadOwn::NAME,
+            Launch::StateNanoReadShare(_) => state::NanoReadShare::NAME,
+            Launch::StateNanoReadUp(_) => state::NanoReadUp::NAME,
+            Launch::StateNanoReadRows(_) => state::NanoReadRows::NAME,
+            Launch::StateNanoReadWide(_) => state::NanoReadWide::NAME,
+            Launch::StateNanoRead(_) => state::NanoRead::NAME,
+            Launch::StateGdp(_) => state::Gdp::NAME,
+            Launch::StateSeed(_) => state::Seed::NAME,
+            Launch::StateEngram(_) => state::Engram::NAME,
+            Launch::StateEngramRows(_) => state::EngramRows::NAME,
+            Launch::StateEngramGate(_) => state::EngramGate::NAME,
+            Launch::StateSinkhorn(_) => state::Sinkhorn::NAME,
+            Launch::StateTransport(_) => state::Transport::NAME,
+            Launch::StateTap(_) => state::Tap::NAME,
+            Launch::StateDeltaProject(_) => state::DeltaProject::NAME,
+            Launch::StateDeltaPart(_) => state::DeltaPart::NAME,
+            Launch::StateQwenMix(_) => state::QwenMix::NAME,
+            Launch::StateQwenMixer(_) => state::QwenMixer::NAME,
+            Launch::StateQwenDelta(_) => state::QwenDelta::NAME,
+            Launch::StateQwenSettle(_) => state::QwenSettle::NAME,
+            Launch::StateQwenLexical(_) => state::QwenLexical::NAME,
+            Launch::StateFlashReadRows(_) => state::FlashReadRows::NAME,
+            Launch::StateFlashReadGate(_) => state::FlashReadGate::NAME,
+            Launch::StateFlashReadFold(_) => state::FlashReadFold::NAME,
+            Launch::StateFlashReadUpdate(_) => state::FlashReadUpdate::NAME,
+            Launch::StateFlashReadMix(_) => state::FlashReadMix::NAME,
+            Launch::StateFlashReadPost(_) => state::FlashReadPost::NAME,
+            Launch::StateFlashReadWrite(_) => state::FlashReadWrite::NAME,
+            Launch::StateFlashReadTap(_) => state::FlashReadTap::NAME,
+            Launch::StateQwenLongDelta(_) => state::QwenLongDelta::NAME,
+            Launch::StateQwenLongLexical(_) => state::QwenLongLexical::NAME,
+            Launch::StateM8(_) => state::M8::NAME,
+            Launch::StateAddM8(_) => state::AddM8::NAME,
+            Launch::StateQwenM8(_) => state::QwenM8::NAME,
+            Launch::StateQwenTurnDelta(_) => state::QwenTurnDelta::NAME,
+            Launch::StateQwenTurnLexical(_) => state::QwenTurnLexical::NAME,
+            Launch::StateQwenBlockDelta(_) => state::QwenBlockDelta::NAME,
+            Launch::VisionPatch(_) => vision::Patch::NAME,
+            Launch::VisionDense(_) => vision::Dense::NAME,
+            Launch::VisionStart(_) => vision::Start::NAME,
+            Launch::VisionCenter(_) => vision::Center::NAME,
+            Launch::VisionTurn(_) => vision::Turn::NAME,
+            Launch::VisionAttend(_) => vision::Attend::NAME,
+            Launch::VisionAdd(_) => vision::Add::NAME,
+            Launch::VisionGelu(_) => vision::Gelu::NAME,
+            Launch::VisionShuffle(_) => vision::Shuffle::NAME,
+            Launch::VisionPut(_) => vision::Put::NAME,
+        }
+    }
+    pub fn check(&self) -> Result<(), String> {
+        match self {
+            Launch::AttentionRoundWindow(door) => door.check(),
+            Launch::AttentionRoundAll(door) => door.check(),
+            Launch::AttentionRoundsWindow(door) => door.check(),
+            Launch::AttentionRoundsAll(door) => door.check(),
+            Launch::AttentionKeepWindow(door) => door.check(),
+            Launch::AttentionKeepAll(door) => door.check(),
+            Launch::AttentionPromptWindow(door) => door.check(),
+            Launch::AttentionPromptAll(door) => door.check(),
+            Launch::AttentionIndexed(door) => door.check(),
+            Launch::AttentionIndexKeys(door) => door.check(),
+            Launch::AttentionNanoRead(door) => door.check(),
+            Launch::AttentionNanoReadRaw(door) => door.check(),
+            Launch::AttentionNanoReadTp(door) => door.check(),
+            Launch::AttentionNanoReadRank(door) => door.check(),
+            Launch::AttentionNanoReadLong(door) => door.check(),
+            Launch::AttentionSparseMqa(door) => door.check(),
+            Launch::AttentionLatentAsk(door) => door.check(),
+            Launch::AttentionLatentPromptAsk(door) => door.check(),
+            Launch::AttentionLatentSplit(door) => door.check(),
+            Launch::AttentionLatentQuery(door) => door.check(),
+            Launch::AttentionLatentQueries(door) => door.check(),
+            Launch::AttentionLatentGroups(door) => door.check(),
+            Launch::AttentionLatentBack(door) => door.check(),
+            Launch::AttentionLatentEngram(door) => door.check(),
+            Launch::AttentionLatentPair(door) => door.check(),
+            Launch::AttentionLatentSingle(door) => door.check(),
+            Launch::AttentionLatentPromptPair(door) => door.check(),
+            Launch::AttentionLatentPromptSingle(door) => door.check(),
+            Launch::AttentionLatentStore(door) => door.check(),
+            Launch::AttentionLatentNear(door) => door.check(),
+            Launch::AttentionLatentRead(door) => door.check(),
+            Launch::AttentionLatentSeek(door) => door.check(),
+            Launch::AttentionLatentOwn(door) => door.check(),
+            Launch::AttentionLatentSend(door) => door.check(),
+            Launch::AttentionLatentBest(door) => door.check(),
+            Launch::AttentionLatentWide(door) => door.check(),
+            Launch::AttentionLatentNorm128(door) => door.check(),
+            Launch::AttentionLatentNorm512(door) => door.check(),
+            Launch::AttentionLatentNorm1280(door) => door.check(),
+            Launch::AttentionLatentWindow(door) => door.check(),
+            Launch::AttentionLatentFew(door) => door.check(),
+            Launch::AttentionLatentScores(door) => door.check(),
+            Launch::AttentionLatentValues(door) => door.check(),
+            Launch::AttentionLatentPublish(door) => door.check(),
+            Launch::AttentionLatentClear(door) => door.check(),
+            Launch::AttentionLatentHigh(door) => door.check(),
+            Launch::AttentionLatentLow(door) => door.check(),
+            Launch::AttentionLatentCounts(door) => door.check(),
+            Launch::AttentionLatentPick(door) => door.check(),
+            Launch::AttentionLatentPack(door) => door.check(),
+            Launch::AttentionLatentPlace(door) => door.check(),
+            Launch::AttentionLatentPush(door) => door.check(),
+            Launch::AttentionLatentTake(door) => door.check(),
+            Launch::AttentionLatentLong(door) => door.check(),
+            Launch::AttentionLatentCut(door) => door.check(),
+            Launch::AttentionLatentBlocks(door) => door.check(),
+            Launch::AttentionLatentRefine(door) => door.check(),
+            Launch::AttentionLatentFp8(door) => door.check(),
+            Launch::AttentionLatentWindow32(door) => door.check(),
+            Launch::AttentionLatentValues32(door) => door.check(),
+            Launch::AttentionLatent(door) => door.check(),
+            Launch::AttentionCompress(door) => door.check(),
+            Launch::AttentionSelect(door) => door.check(),
+            Launch::AttentionAttend(door) => door.check(),
+            Launch::AttentionLatentFrame(door) => door.check(),
+            Launch::AttentionLatentScan(door) => door.check(),
+            Launch::AttentionLatentSum(door) => door.check(),
+            Launch::AttentionLatentPost(door) => door.check(),
+            Launch::AttentionLatentRemap(door) => door.check(),
+            Launch::AttentionLatentMixed(door) => door.check(),
+            Launch::AttentionLatentAttend(door) => door.check(),
+            Launch::AttentionLatentRaw(door) => door.check(),
+            Launch::AttentionLatentClock(door) => door.check(),
+            Launch::AttentionLatentFinish(door) => door.check(),
+            Launch::AttentionLatentSolo(door) => door.check(),
+            Launch::AttentionLatentReset(door) => door.check(),
+            Launch::AttentionLatentAppend(door) => door.check(),
+            Launch::AttentionLatentSeekMixed(door) => door.check(),
+            Launch::AttentionLatentIndexClock(door) => door.check(),
+            Launch::AttentionLatentShare(door) => door.check(),
+            Launch::AttentionLatentShort(door) => door.check(),
+            Launch::AttentionLatentPrompt8(door) => door.check(),
+            Launch::AttentionLatentPrompt5(door) => door.check(),
+            Launch::AttentionIndexedProject(door) => door.check(),
+            Launch::AttentionIndexedPart(door) => door.check(),
+            Launch::AttentionLatentPromptSplit(door) => door.check(),
+            Launch::AttentionLatentPromptRead(door) => door.check(),
+            Launch::AttentionLatentPromptHot(door) => door.check(),
+            Launch::AttentionLatentPromptKeys(door) => door.check(),
+            Launch::AttentionLatentPromptPlace(door) => door.check(),
+            Launch::AttentionLatentPromptSpread(door) => door.check(),
+            Launch::AttentionLatentPromptScatter(door) => door.check(),
+            Launch::AttentionLatentPromptMeet(door) => door.check(),
+            Launch::AttentionLatentPromptProduct(door) => door.check(),
+            Launch::AttentionLatentPromptOutput(door) => door.check(),
+            Launch::AttentionLatentPromptDown(door) => door.check(),
+            Launch::AttentionLatentPromptExpand(door) => door.check(),
+            Launch::AttentionLatentPromptPush(door) => door.check(),
+            Launch::AttentionLatentPromptTake(door) => door.check(),
+            Launch::AttentionLatentPromptQueries(door) => door.check(),
+            Launch::AttentionLatentPromptWeights(door) => door.check(),
+            Launch::AttentionLatentPromptClock(door) => door.check(),
+            Launch::AttentionQwenLongIndex(door) => door.check(),
+            Launch::DraftTap(door) => door.check(),
+            Launch::DraftFollow(door) => door.check(),
+            Launch::DraftShift(door) => door.check(),
+            Launch::DraftFeatures(door) => door.check(),
+            Launch::DraftRemember(door) => door.check(),
+            Launch::DraftBegin(door) => door.check(),
+            Launch::DraftProject(door) => door.check(),
+            Launch::DraftFilter(door) => door.check(),
+            Launch::DraftJoin(door) => door.check(),
+            Launch::DraftProduct(door) => door.check(),
+            Launch::DraftTurn(door) => door.check(),
+            Launch::DraftLook(door) => door.check(),
+            Launch::DraftCollect(door) => door.check(),
+            Launch::DraftMasks(door) => door.check(),
+            Launch::DraftLists(door) => door.check(),
+            Launch::DraftRank(door) => door.check(),
+            Launch::DraftEdges(door) => door.check(),
+            Launch::DraftPropose(door) => door.check(),
+            Launch::DraftSizedTap(door) => door.check(),
+            Launch::DraftHalfFeatures(door) => door.check(),
+            Launch::DraftSizedFilter(door) => door.check(),
+            Launch::DraftSizedTurn(door) => door.check(),
+            Launch::DraftSizedLists(door) => door.check(),
+            Launch::DraftSizedRank(door) => door.check(),
+            Launch::DraftSizedEdges(door) => door.check(),
+            Launch::DraftPair(door) => door.check(),
+            Launch::DraftPrior(door) => door.check(),
+            Launch::DraftBranch(door) => door.check(),
+            Launch::DraftResidual(door) => door.check(),
+            Launch::DraftSparkVerify(door) => door.check(),
+            Launch::DraftSparkVerifyFour(door) => door.check(),
+            Launch::DraftSparkAttend(door) => door.check(),
+            Launch::DraftSparkContext(door) => door.check(),
+            Launch::DraftSparkHead(door) => door.check(),
+            Launch::DraftSparkChain(door) => door.check(),
+            Launch::DraftSparkChainFour(door) => door.check(),
+            Launch::DraftSparkDraw(door) => door.check(),
+            Launch::DraftSparkWeigh(door) => door.check(),
+            Launch::DraftSparkLast(door) => door.check(),
+            Launch::DraftSparkDrawFour(door) => door.check(),
+            Launch::DraftSparkWeighFour(door) => door.check(),
+            Launch::DraftSparkLastFour(door) => door.check(),
+            Launch::DraftSparkOpen(door) => door.check(),
+            Launch::DraftSparkUp(door) => door.check(),
+            Launch::DraftSparkDown(door) => door.check(),
+            Launch::DraftSparkSettle(door) => door.check(),
+            Launch::DraftVerify(door) => door.check(),
+            Launch::DraftContext(door) => door.check(),
+            Launch::DraftMarkov(door) => door.check(),
+            Launch::DraftQwenHead(door) => door.check(),
+            Launch::DraftQwenHistory(door) => door.check(),
+            Launch::DraftDenseSeed(door) => door.check(),
+            Launch::DraftDenseJoin(door) => door.check(),
+            Launch::DraftDenseKeep(door) => door.check(),
+            Launch::DraftCausal(door) => door.check(),
+            Launch::DraftQwenRings(door) => door.check(),
+            Launch::DraftChain(door) => door.check(),
+            Launch::DraftSparkStamp(door) => door.check(),
+            Launch::DraftSparkConfirm(door) => door.check(),
+            Launch::DraftSparkFlat(door) => door.check(),
+            Launch::DraftSparkNote(door) => door.check(),
+            Launch::DraftSparkLogits(door) => door.check(),
+            Launch::DraftSparkPanel(door) => door.check(),
+            Launch::DraftSparkScan(door) => door.check(),
+            Launch::DraftSparkSift(door) => door.check(),
+            Launch::DraftNanoKeys(door) => door.check(),
+            Launch::DraftNanoSearch(door) => door.check(),
+            Launch::DraftQwenScreen(door) => door.check(),
+            Launch::DraftQwenJoin(door) => door.check(),
+            Launch::DrawTiles(door) => door.check(),
+            Launch::DrawChoose(door) => door.check(),
+            Launch::DrawPick(door) => door.check(),
+            Launch::DrawAdjust(door) => door.check(),
+            Launch::DrawMask(door) => door.check(),
+            Launch::DrawLogprobs(door) => door.check(),
+            Launch::ExpertsRoute(door) => door.check(),
+            Launch::ExpertsSkinny(door) => door.check(),
+            Launch::ExpertsShared(door) => door.check(),
+            Launch::ExpertsDirect(door) => door.check(),
+            Launch::ExpertsSquared(door) => door.check(),
+            Launch::ExpertsNanoReadJoin(door) => door.check(),
+            Launch::ExpertsNanoReadTail(door) => door.check(),
+            Launch::ExpertsNanoReadDown(door) => door.check(),
+            Launch::ExpertsNanoReadLinear(door) => door.check(),
+            Launch::ExpertsNanoReadRouter(door) => door.check(),
+            Launch::ExpertsChooseTen(door) => door.check(),
+            Launch::ExpertsLatent(door) => door.check(),
+            Launch::ExpertsNanoReadBeside(door) => door.check(),
+            Launch::ExpertsNanoRead(door) => door.check(),
+            Launch::ExpertsRankSlots(door) => door.check(),
+            Launch::ExpertsBank(door) => door.check(),
+            Launch::ExpertsSixMoe(door) => door.check(),
+            Launch::ExpertsSixBalance(door) => door.check(),
+            Launch::ExpertsFlashRead(door) => door.check(),
+            Launch::ExpertsFlashThird(door) => door.check(),
+            Launch::ExpertsFlashAct(door) => door.check(),
+            Launch::ExpertsFlashJoin(door) => door.check(),
+            Launch::ExpertsFlashJoinPost(door) => door.check(),
+            Launch::ExpertsQwenRoute(door) => door.check(),
+            Launch::ExpertsQwenSend(door) => door.check(),
+            Launch::ExpertsQwenMoe(door) => door.check(),
+            Launch::ExpertsFlashLogits(door) => door.check(),
+            Launch::ExpertsFlashChoose(door) => door.check(),
+            Launch::ExpertsQwenLongRoute(door) => door.check(),
+            Launch::ExpertsQwenRows(door) => door.check(),
+            Launch::HeadCapped(door) => door.check(),
+            Launch::HeadGreedyHalf(door) => door.check(),
+            Launch::HeadShortlist(door) => door.check(),
+            Launch::HeadSift(door) => door.check(),
+            Launch::HeadGuess(door) => door.check(),
+            Launch::HeadWinner(door) => door.check(),
+            Launch::HeadScan(door) => door.check(),
+            Launch::LinksAttend(door) => door.check(),
+            Launch::LinksSum(door) => door.check(),
+            Launch::LinksSumRows(door) => door.check(),
+            Launch::LinksSumPosted(door) => door.check(),
+            Launch::LinksSandwich(door) => door.check(),
+            Launch::LinksFinish(door) => door.check(),
+            Launch::LinksKeep(door) => door.check(),
+            Launch::LinksInlet(door) => door.check(),
+            Launch::LinksOutlet(door) => door.check(),
+            Launch::LinksBest(door) => door.check(),
+            Launch::LinksTiles(door) => door.check(),
+            Launch::LinksScores(door) => door.check(),
+            Launch::LinksTable(door) => door.check(),
+            Launch::LinksShift(door) => door.check(),
+            Launch::LinksRemember(door) => door.check(),
+            Launch::LinksLook(door) => door.check(),
+            Launch::LinksRank(door) => door.check(),
+            Launch::LinksPropose(door) => door.check(),
+            Launch::LinksStage(door) => door.check(),
+            Launch::LinksReceipt(door) => door.check(),
+            Launch::LinksDeal(door) => door.check(),
+            Launch::LinksOwn(door) => door.check(),
+            Launch::LinksSpread(door) => door.check(),
+            Launch::LinksTap(door) => door.check(),
+            Launch::LinksFeatures(door) => door.check(),
+            Launch::LinksQwenSum(door) => door.check(),
+            Launch::LinksQwenBest(door) => door.check(),
+            Launch::LinksQwenScores(door) => door.check(),
+            Launch::LinksNanoWide(door) => door.check(),
+            Launch::LinksNanoLatent(door) => door.check(),
+            Launch::LinksCarry(door) => door.check(),
+            Launch::LinksSixSettle(door) => door.check(),
+            Launch::LinksSixGather(door) => door.check(),
+            Launch::LinksQwenOut(door) => door.check(),
+            Launch::LinksShuttle(door) => door.check(),
+            Launch::LinksQwenLongOut(door) => door.check(),
+            Launch::LinksQwenLongSend(door) => door.check(),
+            Launch::LinksQwenLongGather(door) => door.check(),
+            Launch::LinksQwenLongReduce(door) => door.check(),
+            Launch::LinksQwenLongMix(door) => door.check(),
+            Launch::LinksQwenDelta(door) => door.check(),
+            Launch::LinksQwenIndexed(door) => door.check(),
+            Launch::LinksQwenPackedOut(door) => door.check(),
+            Launch::LinksQwenPick(door) => door.check(),
+            Launch::LinksQwenTurnOut(door) => door.check(),
+            Launch::LinksQwenTurnSend(door) => door.check(),
+            Launch::LinksQwenTurnGather(door) => door.check(),
+            Launch::LinksQwenLexicalGather(door) => door.check(),
+            Launch::LinksQwenRank(door) => door.check(),
+            Launch::LinksQwenProject(door) => door.check(),
+            Launch::MultiplyPlain(door) => door.check(),
+            Launch::MultiplySplit(door) => door.check(),
+            Launch::MultiplySilu(door) => door.check(),
+            Launch::MultiplyTallPlain(door) => door.check(),
+            Launch::MultiplyTallSplit(door) => door.check(),
+            Launch::MultiplyTallSilu(door) => door.check(),
+            Launch::MultiplyTallTaps(door) => door.check(),
+            Launch::MultiplyNanoPanel(door) => door.check(),
+            Launch::MultiplyHalfRows(door) => door.check(),
+            Launch::MultiplyQpn8(door) => door.check(),
+            Launch::NormFirst(door) => door.check(),
+            Launch::NormSandwich(door) => door.check(),
+            Launch::NormRms(door) => door.check(),
+            Launch::RoundWalk(door) => door.check(),
+            Launch::RoundQwen(door) => door.check(),
+            Launch::RoundQwenCards(door) => door.check(),
+            Launch::RoundNano(door) => door.check(),
+            Launch::StateExpand(door) => door.check(),
+            Launch::StateMix(door) => door.check(),
+            Launch::StateInject(door) => door.check(),
+            Launch::StateLexical(door) => door.check(),
+            Launch::StateDelta(door) => door.check(),
+            Launch::StateAddMix(door) => door.check(),
+            Launch::StateTriple(door) => door.check(),
+            Launch::StateReadThree(door) => door.check(),
+            Launch::StateWriteThree(door) => door.check(),
+            Launch::StateNanoReadLatent(door) => door.check(),
+            Launch::StateNanoReadOwn(door) => door.check(),
+            Launch::StateNanoReadShare(door) => door.check(),
+            Launch::StateNanoReadUp(door) => door.check(),
+            Launch::StateNanoReadRows(door) => door.check(),
+            Launch::StateNanoReadWide(door) => door.check(),
+            Launch::StateNanoRead(door) => door.check(),
+            Launch::StateGdp(door) => door.check(),
+            Launch::StateSeed(door) => door.check(),
+            Launch::StateEngram(door) => door.check(),
+            Launch::StateEngramRows(door) => door.check(),
+            Launch::StateEngramGate(door) => door.check(),
+            Launch::StateSinkhorn(door) => door.check(),
+            Launch::StateTransport(door) => door.check(),
+            Launch::StateTap(door) => door.check(),
+            Launch::StateDeltaProject(door) => door.check(),
+            Launch::StateDeltaPart(door) => door.check(),
+            Launch::StateQwenMix(door) => door.check(),
+            Launch::StateQwenMixer(door) => door.check(),
+            Launch::StateQwenDelta(door) => door.check(),
+            Launch::StateQwenSettle(door) => door.check(),
+            Launch::StateQwenLexical(door) => door.check(),
+            Launch::StateFlashReadRows(door) => door.check(),
+            Launch::StateFlashReadGate(door) => door.check(),
+            Launch::StateFlashReadFold(door) => door.check(),
+            Launch::StateFlashReadUpdate(door) => door.check(),
+            Launch::StateFlashReadMix(door) => door.check(),
+            Launch::StateFlashReadPost(door) => door.check(),
+            Launch::StateFlashReadWrite(door) => door.check(),
+            Launch::StateFlashReadTap(door) => door.check(),
+            Launch::StateQwenLongDelta(door) => door.check(),
+            Launch::StateQwenLongLexical(door) => door.check(),
+            Launch::StateM8(door) => door.check(),
+            Launch::StateAddM8(door) => door.check(),
+            Launch::StateQwenM8(door) => door.check(),
+            Launch::StateQwenTurnDelta(door) => door.check(),
+            Launch::StateQwenTurnLexical(door) => door.check(),
+            Launch::StateQwenBlockDelta(door) => door.check(),
+            Launch::VisionPatch(door) => door.check(),
+            Launch::VisionDense(door) => door.check(),
+            Launch::VisionStart(door) => door.check(),
+            Launch::VisionCenter(door) => door.check(),
+            Launch::VisionTurn(door) => door.check(),
+            Launch::VisionAttend(door) => door.check(),
+            Launch::VisionAdd(door) => door.check(),
+            Launch::VisionGelu(door) => door.check(),
+            Launch::VisionShuffle(door) => door.check(),
+            Launch::VisionPut(door) => door.check(),
+        }
+    }
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        match self {
+            Launch::AttentionRoundWindow(door) => door.touches(),
+            Launch::AttentionRoundAll(door) => door.touches(),
+            Launch::AttentionRoundsWindow(door) => door.touches(),
+            Launch::AttentionRoundsAll(door) => door.touches(),
+            Launch::AttentionKeepWindow(door) => door.touches(),
+            Launch::AttentionKeepAll(door) => door.touches(),
+            Launch::AttentionPromptWindow(door) => door.touches(),
+            Launch::AttentionPromptAll(door) => door.touches(),
+            Launch::AttentionIndexed(door) => door.touches(),
+            Launch::AttentionIndexKeys(door) => door.touches(),
+            Launch::AttentionNanoRead(door) => door.touches(),
+            Launch::AttentionNanoReadRaw(door) => door.touches(),
+            Launch::AttentionNanoReadTp(door) => door.touches(),
+            Launch::AttentionNanoReadRank(door) => door.touches(),
+            Launch::AttentionNanoReadLong(door) => door.touches(),
+            Launch::AttentionSparseMqa(door) => door.touches(),
+            Launch::AttentionLatentAsk(door) => door.touches(),
+            Launch::AttentionLatentPromptAsk(door) => door.touches(),
+            Launch::AttentionLatentSplit(door) => door.touches(),
+            Launch::AttentionLatentQuery(door) => door.touches(),
+            Launch::AttentionLatentQueries(door) => door.touches(),
+            Launch::AttentionLatentGroups(door) => door.touches(),
+            Launch::AttentionLatentBack(door) => door.touches(),
+            Launch::AttentionLatentEngram(door) => door.touches(),
+            Launch::AttentionLatentPair(door) => door.touches(),
+            Launch::AttentionLatentSingle(door) => door.touches(),
+            Launch::AttentionLatentPromptPair(door) => door.touches(),
+            Launch::AttentionLatentPromptSingle(door) => door.touches(),
+            Launch::AttentionLatentStore(door) => door.touches(),
+            Launch::AttentionLatentNear(door) => door.touches(),
+            Launch::AttentionLatentRead(door) => door.touches(),
+            Launch::AttentionLatentSeek(door) => door.touches(),
+            Launch::AttentionLatentOwn(door) => door.touches(),
+            Launch::AttentionLatentSend(door) => door.touches(),
+            Launch::AttentionLatentBest(door) => door.touches(),
+            Launch::AttentionLatentWide(door) => door.touches(),
+            Launch::AttentionLatentNorm128(door) => door.touches(),
+            Launch::AttentionLatentNorm512(door) => door.touches(),
+            Launch::AttentionLatentNorm1280(door) => door.touches(),
+            Launch::AttentionLatentWindow(door) => door.touches(),
+            Launch::AttentionLatentFew(door) => door.touches(),
+            Launch::AttentionLatentScores(door) => door.touches(),
+            Launch::AttentionLatentValues(door) => door.touches(),
+            Launch::AttentionLatentPublish(door) => door.touches(),
+            Launch::AttentionLatentClear(door) => door.touches(),
+            Launch::AttentionLatentHigh(door) => door.touches(),
+            Launch::AttentionLatentLow(door) => door.touches(),
+            Launch::AttentionLatentCounts(door) => door.touches(),
+            Launch::AttentionLatentPick(door) => door.touches(),
+            Launch::AttentionLatentPack(door) => door.touches(),
+            Launch::AttentionLatentPlace(door) => door.touches(),
+            Launch::AttentionLatentPush(door) => door.touches(),
+            Launch::AttentionLatentTake(door) => door.touches(),
+            Launch::AttentionLatentLong(door) => door.touches(),
+            Launch::AttentionLatentCut(door) => door.touches(),
+            Launch::AttentionLatentBlocks(door) => door.touches(),
+            Launch::AttentionLatentRefine(door) => door.touches(),
+            Launch::AttentionLatentFp8(door) => door.touches(),
+            Launch::AttentionLatentWindow32(door) => door.touches(),
+            Launch::AttentionLatentValues32(door) => door.touches(),
+            Launch::AttentionLatent(door) => door.touches(),
+            Launch::AttentionCompress(door) => door.touches(),
+            Launch::AttentionSelect(door) => door.touches(),
+            Launch::AttentionAttend(door) => door.touches(),
+            Launch::AttentionLatentFrame(door) => door.touches(),
+            Launch::AttentionLatentScan(door) => door.touches(),
+            Launch::AttentionLatentSum(door) => door.touches(),
+            Launch::AttentionLatentPost(door) => door.touches(),
+            Launch::AttentionLatentRemap(door) => door.touches(),
+            Launch::AttentionLatentMixed(door) => door.touches(),
+            Launch::AttentionLatentAttend(door) => door.touches(),
+            Launch::AttentionLatentRaw(door) => door.touches(),
+            Launch::AttentionLatentClock(door) => door.touches(),
+            Launch::AttentionLatentFinish(door) => door.touches(),
+            Launch::AttentionLatentSolo(door) => door.touches(),
+            Launch::AttentionLatentReset(door) => door.touches(),
+            Launch::AttentionLatentAppend(door) => door.touches(),
+            Launch::AttentionLatentSeekMixed(door) => door.touches(),
+            Launch::AttentionLatentIndexClock(door) => door.touches(),
+            Launch::AttentionLatentShare(door) => door.touches(),
+            Launch::AttentionLatentShort(door) => door.touches(),
+            Launch::AttentionLatentPrompt8(door) => door.touches(),
+            Launch::AttentionLatentPrompt5(door) => door.touches(),
+            Launch::AttentionIndexedProject(door) => door.touches(),
+            Launch::AttentionIndexedPart(door) => door.touches(),
+            Launch::AttentionLatentPromptSplit(door) => door.touches(),
+            Launch::AttentionLatentPromptRead(door) => door.touches(),
+            Launch::AttentionLatentPromptHot(door) => door.touches(),
+            Launch::AttentionLatentPromptKeys(door) => door.touches(),
+            Launch::AttentionLatentPromptPlace(door) => door.touches(),
+            Launch::AttentionLatentPromptSpread(door) => door.touches(),
+            Launch::AttentionLatentPromptScatter(door) => door.touches(),
+            Launch::AttentionLatentPromptMeet(door) => door.touches(),
+            Launch::AttentionLatentPromptProduct(door) => door.touches(),
+            Launch::AttentionLatentPromptOutput(door) => door.touches(),
+            Launch::AttentionLatentPromptDown(door) => door.touches(),
+            Launch::AttentionLatentPromptExpand(door) => door.touches(),
+            Launch::AttentionLatentPromptPush(door) => door.touches(),
+            Launch::AttentionLatentPromptTake(door) => door.touches(),
+            Launch::AttentionLatentPromptQueries(door) => door.touches(),
+            Launch::AttentionLatentPromptWeights(door) => door.touches(),
+            Launch::AttentionLatentPromptClock(door) => door.touches(),
+            Launch::AttentionQwenLongIndex(door) => door.touches(),
+            Launch::DraftTap(door) => door.touches(),
+            Launch::DraftFollow(door) => door.touches(),
+            Launch::DraftShift(door) => door.touches(),
+            Launch::DraftFeatures(door) => door.touches(),
+            Launch::DraftRemember(door) => door.touches(),
+            Launch::DraftBegin(door) => door.touches(),
+            Launch::DraftProject(door) => door.touches(),
+            Launch::DraftFilter(door) => door.touches(),
+            Launch::DraftJoin(door) => door.touches(),
+            Launch::DraftProduct(door) => door.touches(),
+            Launch::DraftTurn(door) => door.touches(),
+            Launch::DraftLook(door) => door.touches(),
+            Launch::DraftCollect(door) => door.touches(),
+            Launch::DraftMasks(door) => door.touches(),
+            Launch::DraftLists(door) => door.touches(),
+            Launch::DraftRank(door) => door.touches(),
+            Launch::DraftEdges(door) => door.touches(),
+            Launch::DraftPropose(door) => door.touches(),
+            Launch::DraftSizedTap(door) => door.touches(),
+            Launch::DraftHalfFeatures(door) => door.touches(),
+            Launch::DraftSizedFilter(door) => door.touches(),
+            Launch::DraftSizedTurn(door) => door.touches(),
+            Launch::DraftSizedLists(door) => door.touches(),
+            Launch::DraftSizedRank(door) => door.touches(),
+            Launch::DraftSizedEdges(door) => door.touches(),
+            Launch::DraftPair(door) => door.touches(),
+            Launch::DraftPrior(door) => door.touches(),
+            Launch::DraftBranch(door) => door.touches(),
+            Launch::DraftResidual(door) => door.touches(),
+            Launch::DraftSparkVerify(door) => door.touches(),
+            Launch::DraftSparkVerifyFour(door) => door.touches(),
+            Launch::DraftSparkAttend(door) => door.touches(),
+            Launch::DraftSparkContext(door) => door.touches(),
+            Launch::DraftSparkHead(door) => door.touches(),
+            Launch::DraftSparkChain(door) => door.touches(),
+            Launch::DraftSparkChainFour(door) => door.touches(),
+            Launch::DraftSparkDraw(door) => door.touches(),
+            Launch::DraftSparkWeigh(door) => door.touches(),
+            Launch::DraftSparkLast(door) => door.touches(),
+            Launch::DraftSparkDrawFour(door) => door.touches(),
+            Launch::DraftSparkWeighFour(door) => door.touches(),
+            Launch::DraftSparkLastFour(door) => door.touches(),
+            Launch::DraftSparkOpen(door) => door.touches(),
+            Launch::DraftSparkUp(door) => door.touches(),
+            Launch::DraftSparkDown(door) => door.touches(),
+            Launch::DraftSparkSettle(door) => door.touches(),
+            Launch::DraftVerify(door) => door.touches(),
+            Launch::DraftContext(door) => door.touches(),
+            Launch::DraftMarkov(door) => door.touches(),
+            Launch::DraftQwenHead(door) => door.touches(),
+            Launch::DraftQwenHistory(door) => door.touches(),
+            Launch::DraftDenseSeed(door) => door.touches(),
+            Launch::DraftDenseJoin(door) => door.touches(),
+            Launch::DraftDenseKeep(door) => door.touches(),
+            Launch::DraftCausal(door) => door.touches(),
+            Launch::DraftQwenRings(door) => door.touches(),
+            Launch::DraftChain(door) => door.touches(),
+            Launch::DraftSparkStamp(door) => door.touches(),
+            Launch::DraftSparkConfirm(door) => door.touches(),
+            Launch::DraftSparkFlat(door) => door.touches(),
+            Launch::DraftSparkNote(door) => door.touches(),
+            Launch::DraftSparkLogits(door) => door.touches(),
+            Launch::DraftSparkPanel(door) => door.touches(),
+            Launch::DraftSparkScan(door) => door.touches(),
+            Launch::DraftSparkSift(door) => door.touches(),
+            Launch::DraftNanoKeys(door) => door.touches(),
+            Launch::DraftNanoSearch(door) => door.touches(),
+            Launch::DraftQwenScreen(door) => door.touches(),
+            Launch::DraftQwenJoin(door) => door.touches(),
+            Launch::DrawTiles(door) => door.touches(),
+            Launch::DrawChoose(door) => door.touches(),
+            Launch::DrawPick(door) => door.touches(),
+            Launch::DrawAdjust(door) => door.touches(),
+            Launch::DrawMask(door) => door.touches(),
+            Launch::DrawLogprobs(door) => door.touches(),
+            Launch::ExpertsRoute(door) => door.touches(),
+            Launch::ExpertsSkinny(door) => door.touches(),
+            Launch::ExpertsShared(door) => door.touches(),
+            Launch::ExpertsDirect(door) => door.touches(),
+            Launch::ExpertsSquared(door) => door.touches(),
+            Launch::ExpertsNanoReadJoin(door) => door.touches(),
+            Launch::ExpertsNanoReadTail(door) => door.touches(),
+            Launch::ExpertsNanoReadDown(door) => door.touches(),
+            Launch::ExpertsNanoReadLinear(door) => door.touches(),
+            Launch::ExpertsNanoReadRouter(door) => door.touches(),
+            Launch::ExpertsChooseTen(door) => door.touches(),
+            Launch::ExpertsLatent(door) => door.touches(),
+            Launch::ExpertsNanoReadBeside(door) => door.touches(),
+            Launch::ExpertsNanoRead(door) => door.touches(),
+            Launch::ExpertsRankSlots(door) => door.touches(),
+            Launch::ExpertsBank(door) => door.touches(),
+            Launch::ExpertsSixMoe(door) => door.touches(),
+            Launch::ExpertsSixBalance(door) => door.touches(),
+            Launch::ExpertsFlashRead(door) => door.touches(),
+            Launch::ExpertsFlashThird(door) => door.touches(),
+            Launch::ExpertsFlashAct(door) => door.touches(),
+            Launch::ExpertsFlashJoin(door) => door.touches(),
+            Launch::ExpertsFlashJoinPost(door) => door.touches(),
+            Launch::ExpertsQwenRoute(door) => door.touches(),
+            Launch::ExpertsQwenSend(door) => door.touches(),
+            Launch::ExpertsQwenMoe(door) => door.touches(),
+            Launch::ExpertsFlashLogits(door) => door.touches(),
+            Launch::ExpertsFlashChoose(door) => door.touches(),
+            Launch::ExpertsQwenLongRoute(door) => door.touches(),
+            Launch::ExpertsQwenRows(door) => door.touches(),
+            Launch::HeadCapped(door) => door.touches(),
+            Launch::HeadGreedyHalf(door) => door.touches(),
+            Launch::HeadShortlist(door) => door.touches(),
+            Launch::HeadSift(door) => door.touches(),
+            Launch::HeadGuess(door) => door.touches(),
+            Launch::HeadWinner(door) => door.touches(),
+            Launch::HeadScan(door) => door.touches(),
+            Launch::LinksAttend(door) => door.touches(),
+            Launch::LinksSum(door) => door.touches(),
+            Launch::LinksSumRows(door) => door.touches(),
+            Launch::LinksSumPosted(door) => door.touches(),
+            Launch::LinksSandwich(door) => door.touches(),
+            Launch::LinksFinish(door) => door.touches(),
+            Launch::LinksKeep(door) => door.touches(),
+            Launch::LinksInlet(door) => door.touches(),
+            Launch::LinksOutlet(door) => door.touches(),
+            Launch::LinksBest(door) => door.touches(),
+            Launch::LinksTiles(door) => door.touches(),
+            Launch::LinksScores(door) => door.touches(),
+            Launch::LinksTable(door) => door.touches(),
+            Launch::LinksShift(door) => door.touches(),
+            Launch::LinksRemember(door) => door.touches(),
+            Launch::LinksLook(door) => door.touches(),
+            Launch::LinksRank(door) => door.touches(),
+            Launch::LinksPropose(door) => door.touches(),
+            Launch::LinksStage(door) => door.touches(),
+            Launch::LinksReceipt(door) => door.touches(),
+            Launch::LinksDeal(door) => door.touches(),
+            Launch::LinksOwn(door) => door.touches(),
+            Launch::LinksSpread(door) => door.touches(),
+            Launch::LinksTap(door) => door.touches(),
+            Launch::LinksFeatures(door) => door.touches(),
+            Launch::LinksQwenSum(door) => door.touches(),
+            Launch::LinksQwenBest(door) => door.touches(),
+            Launch::LinksQwenScores(door) => door.touches(),
+            Launch::LinksNanoWide(door) => door.touches(),
+            Launch::LinksNanoLatent(door) => door.touches(),
+            Launch::LinksCarry(door) => door.touches(),
+            Launch::LinksSixSettle(door) => door.touches(),
+            Launch::LinksSixGather(door) => door.touches(),
+            Launch::LinksQwenOut(door) => door.touches(),
+            Launch::LinksShuttle(door) => door.touches(),
+            Launch::LinksQwenLongOut(door) => door.touches(),
+            Launch::LinksQwenLongSend(door) => door.touches(),
+            Launch::LinksQwenLongGather(door) => door.touches(),
+            Launch::LinksQwenLongReduce(door) => door.touches(),
+            Launch::LinksQwenLongMix(door) => door.touches(),
+            Launch::LinksQwenDelta(door) => door.touches(),
+            Launch::LinksQwenIndexed(door) => door.touches(),
+            Launch::LinksQwenPackedOut(door) => door.touches(),
+            Launch::LinksQwenPick(door) => door.touches(),
+            Launch::LinksQwenTurnOut(door) => door.touches(),
+            Launch::LinksQwenTurnSend(door) => door.touches(),
+            Launch::LinksQwenTurnGather(door) => door.touches(),
+            Launch::LinksQwenLexicalGather(door) => door.touches(),
+            Launch::LinksQwenRank(door) => door.touches(),
+            Launch::LinksQwenProject(door) => door.touches(),
+            Launch::MultiplyPlain(door) => door.touches(),
+            Launch::MultiplySplit(door) => door.touches(),
+            Launch::MultiplySilu(door) => door.touches(),
+            Launch::MultiplyTallPlain(door) => door.touches(),
+            Launch::MultiplyTallSplit(door) => door.touches(),
+            Launch::MultiplyTallSilu(door) => door.touches(),
+            Launch::MultiplyTallTaps(door) => door.touches(),
+            Launch::MultiplyNanoPanel(door) => door.touches(),
+            Launch::MultiplyHalfRows(door) => door.touches(),
+            Launch::MultiplyQpn8(door) => door.touches(),
+            Launch::NormFirst(door) => door.touches(),
+            Launch::NormSandwich(door) => door.touches(),
+            Launch::NormRms(door) => door.touches(),
+            Launch::RoundWalk(door) => door.touches(),
+            Launch::RoundQwen(door) => door.touches(),
+            Launch::RoundQwenCards(door) => door.touches(),
+            Launch::RoundNano(door) => door.touches(),
+            Launch::StateExpand(door) => door.touches(),
+            Launch::StateMix(door) => door.touches(),
+            Launch::StateInject(door) => door.touches(),
+            Launch::StateLexical(door) => door.touches(),
+            Launch::StateDelta(door) => door.touches(),
+            Launch::StateAddMix(door) => door.touches(),
+            Launch::StateTriple(door) => door.touches(),
+            Launch::StateReadThree(door) => door.touches(),
+            Launch::StateWriteThree(door) => door.touches(),
+            Launch::StateNanoReadLatent(door) => door.touches(),
+            Launch::StateNanoReadOwn(door) => door.touches(),
+            Launch::StateNanoReadShare(door) => door.touches(),
+            Launch::StateNanoReadUp(door) => door.touches(),
+            Launch::StateNanoReadRows(door) => door.touches(),
+            Launch::StateNanoReadWide(door) => door.touches(),
+            Launch::StateNanoRead(door) => door.touches(),
+            Launch::StateGdp(door) => door.touches(),
+            Launch::StateSeed(door) => door.touches(),
+            Launch::StateEngram(door) => door.touches(),
+            Launch::StateEngramRows(door) => door.touches(),
+            Launch::StateEngramGate(door) => door.touches(),
+            Launch::StateSinkhorn(door) => door.touches(),
+            Launch::StateTransport(door) => door.touches(),
+            Launch::StateTap(door) => door.touches(),
+            Launch::StateDeltaProject(door) => door.touches(),
+            Launch::StateDeltaPart(door) => door.touches(),
+            Launch::StateQwenMix(door) => door.touches(),
+            Launch::StateQwenMixer(door) => door.touches(),
+            Launch::StateQwenDelta(door) => door.touches(),
+            Launch::StateQwenSettle(door) => door.touches(),
+            Launch::StateQwenLexical(door) => door.touches(),
+            Launch::StateFlashReadRows(door) => door.touches(),
+            Launch::StateFlashReadGate(door) => door.touches(),
+            Launch::StateFlashReadFold(door) => door.touches(),
+            Launch::StateFlashReadUpdate(door) => door.touches(),
+            Launch::StateFlashReadMix(door) => door.touches(),
+            Launch::StateFlashReadPost(door) => door.touches(),
+            Launch::StateFlashReadWrite(door) => door.touches(),
+            Launch::StateFlashReadTap(door) => door.touches(),
+            Launch::StateQwenLongDelta(door) => door.touches(),
+            Launch::StateQwenLongLexical(door) => door.touches(),
+            Launch::StateM8(door) => door.touches(),
+            Launch::StateAddM8(door) => door.touches(),
+            Launch::StateQwenM8(door) => door.touches(),
+            Launch::StateQwenTurnDelta(door) => door.touches(),
+            Launch::StateQwenTurnLexical(door) => door.touches(),
+            Launch::StateQwenBlockDelta(door) => door.touches(),
+            Launch::VisionPatch(door) => door.touches(),
+            Launch::VisionDense(door) => door.touches(),
+            Launch::VisionStart(door) => door.touches(),
+            Launch::VisionCenter(door) => door.touches(),
+            Launch::VisionTurn(door) => door.touches(),
+            Launch::VisionAttend(door) => door.touches(),
+            Launch::VisionAdd(door) => door.touches(),
+            Launch::VisionGelu(door) => door.touches(),
+            Launch::VisionShuffle(door) => door.touches(),
+            Launch::VisionPut(door) => door.touches(),
+        }
+    }
+}

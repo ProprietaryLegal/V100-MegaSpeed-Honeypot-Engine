@@ -1,0 +1,22 @@
+{
+ "build": ["bash", "{dir}/../experts/test/one.sh", "build", "attention", "{src}", "{out}"],
+ "code": ["bash", "{dir}/../experts/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "turns", "file": "../../attention/latent_queries.cu", "what": "one turn of a chain is left out", "where": "card",
+   "old": "turn < Turns; ++turn", "new": "turn < Turns - 1; ++turn"},
+  {"name": "order", "file": "../../attention/latent_sums.cuh", "what": "the chains are added from behind", "where": "card",
+   "old": "for (int c = 0; c < Chains; ++c) {", "new": "for (int c = Chains - 1; c >= 0; --c) {"},
+  {"name": "window-keys", "file": "../../attention/latent_queries.cu", "what": "the tiles of the window's keys change places two by two", "where": "card",
+   "old": "const int own = tile - sg.tile0;", "new": "const int own = (tile - sg.tile0) ^ (sg.tile0 ? 1 : 0);"},
+  {"name": "early", "file": "../../attention/latent_queries.cu", "what": "the second projection does not wait for the normed rows", "where": "card",
+   "old": "if (!t) until(a.work + Taken, Takers);", "new": "if (!t && a.rows < 0) until(a.work + Taken, Takers);"},
+  {"name": "left-behind", "file": "../../attention/latent_queries.cu", "what": "the last block leaves its counts", "where": "card",
+   "old": "count_up(a.work + Through) == Lasts - 1", "new": "count_up(a.work + Through) == Lasts"},
+  {"name": "absent-row", "file": "../../attention/latent_queries.cu", "what": "a row that is not there is read", "where": "card",
+   "old": "from[row < rows ? i : i % Shared::Quads]", "new": "from[row < rows + Rows ? i : i % Shared::Quads]"},
+  {"name": "norm-half", "file": "../../attention/latent_queries.cu", "what": "the norm forgets the last 256 squares", "where": "card",
+   "old": "if (i == 2) first = sum, sum = 0.f;", "new": "if (i == 2) first = sum * 0.f, sum = 0.f;"},
+  {"name": "scale", "file": "../../attention/latent_sums.cuh", "what": "two steps of a group have each other's scale", "where": "card",
+   "old": "scale[4] = {g.scale.x, g.scale.y, g.scale.z, g.scale.w}", "new": "scale[4] = {g.scale.y, g.scale.x, g.scale.z, g.scale.w}"}
+ ]
+}

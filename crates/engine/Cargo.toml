@@ -1,0 +1,25 @@
+[package]
+name = "engine"
+description = "The desk's thread: questions from the door become orders for the cards, what the cards say becomes news for the door"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+desk.workspace = true
+runner.workspace = true
+talk.workspace = true
+units.workspace = true
+watch.workspace = true
+
+[features]
+# Time the same three boards and the same kernels with X doing all its own attention.
+ordinary-read = []
+
+[dev-dependencies]
+grammar = { path = "../grammar" }
+text.workspace = true
+
+[lints]
+workspace = true

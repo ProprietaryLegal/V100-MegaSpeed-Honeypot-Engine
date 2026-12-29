@@ -1,0 +1,10 @@
+[package]
+name = "images"
+description = "Bounded still pictures and model inputs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

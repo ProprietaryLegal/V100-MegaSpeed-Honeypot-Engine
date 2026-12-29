@@ -1,0 +1,5 @@
+/out/
+/packs/
+target/
+__pycache__/
+*.log

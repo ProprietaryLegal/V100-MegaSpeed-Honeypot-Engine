@@ -1,0 +1,129 @@
+# Matrices in NVFP4 times rows in half precision. The matrix lies in panels of 32 columns (docs/formats.md): codes and scales of one block of
+# the card stand next to each other.
+kind multiply
+
+# The rows of a round. The width is cut into `parts` equal pieces, each of whole 64 values; a row is summed in FP32 from the first value of a
+# piece to its last, and then the pieces are added in order. So with the same `parts` a row's result is the same bits, whichever of the first
+# three doors it goes through and however many rows stand beside it. With one part they are the bits of the tall doors.
+#
+# A warp makes 64 columns of one part, and a V100 has 640 warps at work: with 40,000 columns and more one part is fastest (Muse's gate and up),
+# with fewer as many as make about 624 warps: 4 for Q, gate, K and V, 6 for O and down.
+# More than one part needs `sums`, and `met`: zero when it is used for the first time, and written by nobody else. Every launch leaves it zero.
+# These three count on scales that are positive normal numbers of E4M3, or 0 over sixteen codes of 0: in Muse's packs all are (docs/formats.md).
+
+door plain "One matrix, the rows of a round"
+  rows       i32 1..=512
+  width      i32 128..=32768        # values in a row that is read, a multiple of 128
+  columns    i32 32..=524288        # values in a row that is written, a multiple of 32
+  parts      i32 1..=64             # at most width / 64
+  scale      f32                    # the matrix's global scale
+  codes      in  u4   [columns][width]
+  scales     in  u8   [columns][width / 16]
+  input      in  half [rows][width]
+  sums       maybe work f32 [up(columns, 64)][parts][up(rows, 8)]
+  met        maybe inout u32 [up(rows, 8) / 8][up(columns, 64) / 64]
+  output     out half [rows][columns]
+
+door split "Q, gate, K and V in one multiply, each to a place of its own, the rows of a round"
+  rows       i32 1..=512
+  width      i32 128..=32768        # values in a row that is read, a multiple of 128
+  columns    i32 32..=65536         # of Q, and as many of the gate; a multiple of 32
+  kv_columns i32 32..=65536         # of K, and as many of V; a multiple of 32
+  parts      i32 1..=64             # at most width / 64
+  scale      f32 x4                 # global scales of Q, gate, K, V
+  codes      in  u4   [2 * columns + 2 * kv_columns][width]        # the panels of Q, of the gate, of K, of V
+  scales     in  u8   [2 * columns + 2 * kv_columns][width / 16]
+  input      in  half [rows][width]
+  sums       maybe work f32 [2 * columns + 2 * kv_columns][parts][up(rows, 8)]
+  met        maybe inout u32 [up(rows, 8) / 8][(2 * columns + 2 * kv_columns) / 64]
+  q          out half [rows][columns]
+  gate       out half [rows][columns]
+  k          out half [rows][kv_columns]
+  v          out half [rows][kv_columns]
+
+door silu "Gate and up in one multiply: silu(gate) * up, the rows of a round"
+  rows       i32 1..=512
+  width      i32 128..=32768        # values in a row that is read, a multiple of 128
+  columns    i32 32..=262144        # of the gate, of up and of what is written; a multiple of 32
+  parts      i32 1..=64             # at most width / 64
+  scale      f32 x2                 # global scales of gate and up
+  codes      in  u4   [2 * columns][width]        # the panels of the gate, then those of up
+  scales     in  u8   [2 * columns][width / 16]
+  input      in  half [rows][width]
+  sums       maybe work f32 [2 * columns][parts][up(rows, 8)]
+  met        maybe inout u32 [up(rows, 8) / 8][columns / 32]
+  output     out half [rows][columns]
+
+# The same for the rows of a prompt. One block makes 128 rows by 256 columns, so few rows leave the card half idle. A row is summed from its
+# first value to its last, as above with one part.
+door tall_plain "One matrix, the rows of a prompt"
+  rows       i32 1..=16384
+  width      i32 128..=40960        # values in a row that is read, a multiple of 128
+  columns    i32 32..=524288        # values in a row that is written, a multiple of 32
+  scale      f32                    # the matrix's global scale
+  codes      in  u4   [columns][width]
+  scales     in  u8   [columns][width / 16]
+  input      in  half [rows][width]
+  output     out half [rows][columns]
+
+door tall_split "Q, gate, K and V in one multiply, each to a place of its own, the rows of a prompt"
+  rows       i32 1..=16384
+  width      i32 128..=32768        # values in a row that is read, a multiple of 128
+  columns    i32 32..=65536         # of Q, and as many of the gate; a multiple of 32
+  kv_columns i32 32..=65536         # of K, and as many of V; a multiple of 32
+  scale      f32 x4                 # global scales of Q, gate, K, V
+  codes      in  u4   [2 * columns + 2 * kv_columns][width]        # the panels of Q, of the gate, of K, of V
+  scales     in  u8   [2 * columns + 2 * kv_columns][width / 16]
+  input      in  half [rows][width]
+  q          out half [rows][columns]
+  gate       out half [rows][columns]
+  k          out half [rows][kv_columns]
+  v          out half [rows][kv_columns]
+
+door tall_silu "Gate and up in one multiply: silu(gate) * up, the rows of a prompt"
+  rows       i32 1..=16384
+  width      i32 128..=32768        # values in a row that is read, a multiple of 128
+  columns    i32 32..=262144        # of the gate, of up and of what is written; a multiple of 32
+  scale      f32 x2                 # global scales of gate and up
+  codes      in  u4   [2 * columns][width]        # the panels of the gate, then those of up
+  scales     in  u8   [2 * columns][width / 16]
+  input      in  half [rows][width]
+  output     out half [rows][columns]
+
+# Same projection as tall_plain, with the sum order of draft_features. Eight pieces in order, alternate fours summed separately per piece.
+door tall_taps "Five Muse target taps through the drafter's fc matrix"
+  rows       i32 1..=8192
+  scale      f32
+  codes      in  u4   [6656][33280]
+  scales     in  u8   [6656][2080]
+  taps       in  half [rows][5][6656]
+  output     out half [rows][6656]
+
+door nano_panel "Nano FP16 projections with a shared 32-column panel"
+  rows i32 9..=64
+  width i32 3072..=3072
+  columns i32 8..=248320  # a multiple of eight
+  input in half [rows][width]
+  matrix in half [columns][width]
+  output out half [rows][columns]
+
+door half_rows "FP16 matrix projections including concatenated output rows"
+  rows i32 1..=4096
+  width i32 1..=12352
+  columns i32 1..=248320
+  input in half [rows][width]
+  matrix in half [columns][width]
+  output out half [rows][columns]
+
+# SPDX-License-Identifier: Apache-2.0
+
+door qpn8 "QPN8 projections, 128 inputs per scale, with optional FP16 B and A"
+  rows i32 1..=4096
+  width i32 2048..=10240
+  columns i32 32..=12288
+  gates i32 0..=64
+  indexed i32 0..=1
+  input in half [rows][width]
+  matrix in u8 [columns * width + columns * width / 64]
+  ba maybe in half [64][2048]
+  output out half [rows][columns + gates]

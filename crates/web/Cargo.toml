@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "web"
+description = "HTTP/1.1 and the OpenAI and Anthropic forms"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+images = { path = "../images" }
+grammar = { path = "../grammar" }
+json.workspace = true
+talk.workspace = true
+text.workspace = true
+
+[dev-dependencies]
+desk.workspace = true
+engine.workspace = true
+runner.workspace = true
+watch.workspace = true
+
+[lints]
+workspace = true

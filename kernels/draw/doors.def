@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+# Rows are dense, only those asking for a word. Scores come from head_capped.
+# columns is the physical stride on ONE card. Card i starts at first=i*columns.
+# words is global. Padding at the very end is ignored. Parts are in card order.
+# dice: little-endian temperature, top_p, min_p (f32), top_k (u32, 0 unlimited),
+# seed (u64), position of the predicted word (u64). Temperature 0 is greedy.
+kind draw
+
+door tiles "Best 64 of each 4096 local columns, with global word numbers. One card before gathering"
+  rows      i32 1..=160
+  columns   i32 1..=524288
+  words     i32 1..=524288
+  first     i32 0..=524287
+  scores    in  half [rows][columns]
+  best      out u64 [rows][up(columns,4096)/4096][64]  # ordered half key above inverted word number, 0 empty, all ones fault
+
+door choose "Greedy or top_k 1 to 64. Draw from all cards' tiles together"
+  rows      i32 1..=160
+  columns   i32 1..=524288
+  words     i32 1..=524288
+  parts     i32 1..=4
+  best      in  u64 [parts][rows][up(columns,4096)/4096][64]
+  dice      in  u32 [rows][8]
+  drawn     out i32 [rows]  # global word or -1 on fault
+
+door pick "Every setting, including unlimited top_k. Draw from gathered scores, each row by a team of blocks"
+  rows      i32 1..=160
+  columns   i32 1..=524288
+  words     i32 1..=524288
+  parts     i32 1..=4
+  scores    in  half [parts][rows][columns]
+  dice      in  u32 [rows][8]
+  board     work u64 [768*rows+480]  # what the blocks tell each other
+  drawn     out i32 [rows]  # global word or -1 on fault
+
+door adjust "One sparse change per row and word, before the mask. Add bias, apply repetition, subtract frequency and presence"
+  rows      i32 1..=160
+  columns   i32 1..=524288
+  words     i32 1..=524288
+  first     i32 0..=524287
+  count     i32 1..=83886080
+  changes   in    u32  [count][5]  # sorted unique (row, global word), then bias, repetition, total debit as f32 bits
+  scores    inout half [rows][columns]
+
+door mask "Forbid unmarked words on the listed rows. A zero bit sets the score to minus infinity without hiding faults"
+  rows      i32 1..=160
+  columns   i32 1..=524288
+  words     i32 1..=524288
+  first     i32 0..=524287
+  count     i32 1..=160
+  which     in    u32  [count]  # strictly increasing row numbers
+  allowed   in    u64  [count][up(words,64)/64]  # bit 0 is the first word
+  scores    inout half [rows][columns]
+
+door logprobs "Drawn word then the best requested alternatives, in decreasing score order, for listed rows only"
+  rows      i32 1..=160
+  columns   i32 1..=524288
+  words     i32 1..=524288
+  parts     i32 1..=4
+  count     i32 1..=160
+  requests  in  u32  [count][3]  # row, n in 0..=20, basis (0 drawn distribution, 1 full eligible distribution)
+  scores    in  half [parts][rows][columns]
+  dice      in  u32  [rows][8]
+  drawn     in  i32  [rows]
+  logs      out u32  [count][21][2]  # i32 global word, f32 natural log. Unused (-1,-inf), fault in slot zero (-1,-inf)

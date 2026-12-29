@@ -1,0 +1,98 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "window-edge",
+   "file": "../../attention/round.cuh",
+   "what": "a row of the window sees one key too many",
+   "where": "card",
+   "old": "const int gone = position - (Back - 1) - tile;",
+   "new": "const int gone = position - Back - tile;"
+  },
+  {
+   "name": "all-see-all",
+   "file": "../../attention/round.cuh",
+   "what": "every row of the round sees every new key",
+   "where": "card",
+   "old": "const unsigned family = link & 255u;",
+   "new": "const unsigned family = live ? (1u << a.rows) - 1u : 0u; (void)link;"
+  },
+  {
+   "name": "first-page-lost",
+   "file": "../../attention/round.cuh",
+   "what": "new keys of the first page are not kept",
+   "where": "card",
+   "old": "if (place < 0) return;",
+   "new": "if (place < 16) return;"
+  },
+  {
+   "name": "step",
+   "file": "../../attention/round.cuh",
+   "what": "the step of the 16-bit sums is a little too large",
+   "where": "card",
+   "old": "(1.f / 32767.f)",
+   "new": "(1.f / 32766.f)"
+  },
+  {
+   "name": "sum-order",
+   "file": "../../attention/round.cuh",
+   "what": "the parts are added from the last to the first",
+   "where": "card",
+   "old": "value += vector[i * Head + t];",
+   "new": "value += vector[(Warps - 1 - i) * Head + t];"
+  },
+  {
+   "name": "other-position",
+   "file": "../../attention/round.cuh",
+   "what": "window keys miss the turn at their position",
+   "where": "card",
+   "old": "kept<Form::Window>(__ldcg(a.k + from)",
+   "new": "kept<false>(__ldcg(a.k + from)"
+  },
+  {
+   "name": "exact-exponential",
+   "file": "../../attention/round.cuh",
+   "what": "the gate with the other exponential",
+   "where": "card",
+   "old": "__expf(-gate)",
+   "new": "expf(-gate)"
+  },
+  {
+   "name": "other-head",
+   "file": "../../attention/round.cuh",
+   "what": "the second head loses its values",
+   "where": "card",
+   "old": "v[i] = __ldcs(reinterpret_cast<const uint4*>(a.values) + at);",
+   "new": "v[i] = kv_head == 0 ? __ldcs(reinterpret_cast<const uint4*>(a.values) + at) : uint4{};"
+  },
+  {
+   "name": "late-tile",
+   "file": "../../attention/round.cuh",
+   "what": "the last tile of a long chat is left out",
+   "where": "card",
+   "old": "tile < length; tile += Form::Tiles * 32)",
+   "new": "tile + 32 < length; tile += Form::Tiles * 32)"
+  },
+  {
+   "name": "third-tile",
+   "file": "../../attention/round.cuh",
+   "what": "every block's third tile has the keys of its second",
+   "where": "card",
+   "old": "        page = next.page(now, then + Form::Tiles * 32, first, length);",
+   "new": "        if (Window || tile >= Form::Tiles * 32) page = next.page(now, then + Form::Tiles * 32, first, length);"
+  }
+ ]
+}

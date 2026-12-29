@@ -1,0 +1,74 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "last-row",
+   "file": "../../multiply/tall.cuh",
+   "what": "the last row loses one value in each group of eight",
+   "where": "card",
+   "old": "__floats2half2_rn(x4, x5)",
+   "new": "__floats2half2_rn(row == a.rows - 1 ? 0.f : x4, x5)"
+  },
+  {
+   "name": "last-step",
+   "file": "../../multiply/tall.cuh",
+   "what": "the last 32 values of the width contribute zero",
+   "where": "card",
+   "old": "const Pair use = coming;",
+   "new": "const Pair use = step + 1 == steps ? Pair{} : coming;"
+  },
+  {
+   "name": "no-barrier",
+   "file": "../../multiply/tall.cuh",
+   "what": "the new buffer gives zero at the handoff between steps",
+   "where": "card",
+   "old": "coming = read(other, 0);",
+   "new": "coming = Pair{};"
+  },
+  {
+   "name": "cut-off",
+   "file": "../../multiply/tall.cuh",
+   "what": "the halves are cut off, not rounded",
+   "where": "card",
+   "old": "__floats2half2_rn(x0, x1)",
+   "new": "__halves2half2(__float2half_rz(x0), __float2half_rz(x1))"
+  },
+  {
+   "name": "other-scale",
+   "file": "../../multiply/tall.cuh",
+   "what": "gate, K and V are given the scale of Q",
+   "where": "card",
+   "old": "const float by = part.scale;",
+   "new": "const float by = a.parts.q.scale;"
+  },
+  {
+   "name": "last-strip",
+   "file": "../../multiply/tall.cuh",
+   "what": "the last incomplete strip loses its scale",
+   "where": "card",
+   "old": "const float by = part.scale;",
+   "new": "const float by = spot.across >= a.across / 8 * 8 ? 0.f : part.scale;"
+  },
+  {
+   "name": "rounded-gate",
+   "file": "../../multiply/tall.cuh",
+   "what": "the gate is rounded to a half before its silu",
+   "where": "card",
+   "old": "silu(gate * a.parts.q.scale)",
+   "new": "silu(__half2float(__float2half_rn(gate * a.parts.q.scale)))"
+  }
+ ]
+}

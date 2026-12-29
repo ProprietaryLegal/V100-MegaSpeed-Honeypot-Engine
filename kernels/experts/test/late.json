@@ -1,0 +1,16 @@
+{
+ "build": ["bash", "{dir}/../experts/test/one.sh", "build", "attention", "{src}", "{out}"],
+ "code": ["bash", "{dir}/../experts/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "late-missing-row", "file": "../../common/balance.cuh", "what": "a row that the round has not got is written", "where": "card",
+   "old": "if (row >= rows) return;", "new": "if (row > rows) return;"},
+  {"name": "late-turns", "file": "../../common/balance.cuh", "what": "nineteen turns in place of twenty", "where": "card",
+   "old": "for (int i = 1; i < 20; ++i) {", "new": "for (int i = 1; i < 19; ++i) {"},
+  {"name": "late-square", "file": "../../common/balance.cuh", "what": "the squares of what the half reads, not of the streams", "where": "card",
+   "old": "__ldg(strip + 24)", "new": "__ldg(strip + 25)"},
+  {"name": "late-near-nothing", "file": "../../attention/latent_near.cu", "what": "the block more does nothing", "where": "card",
+   "old": "if (blockIdx.x == Blocks) return a.late.make();", "new": "if (blockIdx.x == Blocks) return;"},
+  {"name": "late-mixed-nothing", "file": "../../attention/latent_read.cu", "what": "the block more does nothing", "where": "card",
+   "old": "if (blockIdx.x == Rows * Slices) return a.late.make();", "new": "if (blockIdx.x == Rows * Slices) return;"}
+ ]
+}

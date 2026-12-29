@@ -1,0 +1,66 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "higher-wins",
+   "file": "../../head/capped.cu",
+   "what": "of equal scores the higher number wins",
+   "where": "card",
+   "old": "Best mine = Best(top) << 32 | uint32_t(~column);",
+   "new": "Best mine = Best(top) << 32 | uint32_t(column);"
+  },
+  {
+   "name": "two-zeros",
+   "file": "../../head/capped.cu",
+   "what": "minus zero is less than zero",
+   "where": "card",
+   "old": "0x10000u - bits",
+   "new": "0xffffu - bits"
+  },
+  {
+   "name": "last-slice",
+   "file": "../../head/capped.cu",
+   "what": "the last slice of a row is not looked at",
+   "where": "card",
+   "old": "i < gridDim.x; ++i) mine",
+   "new": "i + 1 < gridDim.x; ++i) mine"
+  },
+  {
+   "name": "tail",
+   "file": "../../head/capped.cu",
+   "what": "the first column behind the words counts as one",
+   "where": "card",
+   "old": "if (first >= a.words)",
+   "new": "if (first > a.words)"
+  },
+  {
+   "name": "nan-wins",
+   "file": "../../head/capped.cu",
+   "what": "a score that is no number is taken for the best",
+   "where": "card",
+   "old": "> Infinite ? -1",
+   "new": "> 0xffffu ? -1"
+  },
+  {
+   "name": "cap",
+   "file": "../../head/capped.cu",
+   "what": "the cap is left out behind the tanh of every second score",
+   "where": "card",
+   "old": "tanhf(x.y * a.by) * a.cap",
+   "new": "tanhf(x.y * a.by) * 1.f"
+  }
+ ]
+}

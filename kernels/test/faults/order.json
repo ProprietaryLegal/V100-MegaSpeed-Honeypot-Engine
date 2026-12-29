@@ -1,0 +1,42 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "pieces-backwards",
+   "file": "../../multiply/crew.cuh",
+   "what": "the pieces are added from the last to the first",
+   "where": "card",
+   "old": "place + size_t(part + q) * eights",
+   "new": "place + size_t(a.parts - 1 - part - q) * eights"
+  },
+  {
+   "name": "not-cleared",
+   "file": "../../multiply/crew.cuh",
+   "what": "a piece goes on with the sum of the one before it",
+   "where": "card",
+   "old": "      leave(part);\n      clear();",
+   "new": "      leave(part);"
+  },
+  {
+   "name": "other-cut",
+   "file": "../../multiply/crew.cuh",
+   "what": "the pieces begin elsewhere",
+   "where": "card",
+   "old": "return (groups / 4) * part / a.parts * 4;",
+   "new": "return part ? (groups / 4) * part / a.parts * 4 - 4 * (part < a.parts) : 0;"
+  }
+ ]
+}

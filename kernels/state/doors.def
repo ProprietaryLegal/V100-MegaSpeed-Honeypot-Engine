@@ -1,0 +1,657 @@
+# SPDX-License-Identifier: Apache-2.0
+kind state
+
+door expand "Copy each embedding to each of four residual streams"
+  rows i32 1..=4096
+  words in i32 [rows]                  # -1 means a zero embedding for warmup
+  table in half [248320][2048]
+  wide out f32 [rows][4][2048]
+
+door mix "Read a four-stream residual and compute the four write gains"
+  rows i32 1..=4096
+  wide in f32 [rows][4][2048]
+  norm in half [4][2048]               # x = flatten(RMS per stream)
+  down in half [256][8192]             # z = SiLU(down*x / 4)
+  up in half [8192][256]               # m = sigmoid(up*z)
+  block maybe in half [4][8192]        # absent only at final read
+  hidden out half [rows][2048]         # mean over streams of x*m
+  gains out f32 [rows][4]              # 2*sigmoid(block*x / 4), zero if absent
+  scratch work f32 [rows][8192+256]
+
+door inject "Add gains[s] times result into wide[s] for all four streams"
+  rows i32 1..=4096
+  gains in f32 [rows][4]
+  result in half [rows][2048]
+  wide inout f32 [rows][4][2048]
+
+door lexical "Add gated n-gram values and their dilated convolution to the streams"
+  rows i32 1..=4096
+  keep i32 1..=8                 # rows at up to 8, one final boundary for longer reads
+  scale f32                            # 0.005126953125
+  features in u8 [rows][16][128]       # E4M3FN times scale, host lookup, bigrams then trigrams
+  key in half [8192][2048]
+  value in half [2048][2048]           # one projection shared across streams
+  nk in half [4][2048]                 # d = dot(RMS(key*features,nk),RMS(wide,nq))/sqrt(2048) per stream
+  nq in half [4][2048]
+  nc in half [4][2048]                 # g = sigmoid(sign(d)*sqrt(max(abs(d),1e-6))) * value projection
+  conv in half [8192][4]               # taps -9,-6,-3,0 on RMS(g,nc)
+  past in half [9][8192]               # oldest first, normalized values
+  history out half [keep][9][8192]
+  wide inout f32 [rows][4][2048]       # add g + SiLU(depthwise conv)
+  scratch work f32 [rows][8192*3+2048]
+
+door delta "Gated DeltaNet, one FP32 matrix per value head, in causal order"
+  rows i32 1..=4096
+  keep i32 1..=8                 # rows at up to 8, one final boundary for longer reads
+  projected in half [rows][12352]      # Q 2048, K 2048, V 4096, z 4096, b 32, a 32
+  conv in half [8192][4]               # -3,-2,-1,0 on raw QKV then SiLU
+  decay in half [32]                   # A_log
+  bias in half [32]                    # dt_bias
+  norm in half [128]                   # plain w here, no +1
+  past in half [3][8192]               # oldest first, raw QKV
+  before in f32 [32][128][128]         # [value head][key][value]
+  history out half [keep][3][8192]
+  matrices out f32 [keep][32][128][128]
+  output out half [rows][32][128]
+  scratch work f32 [rows][8192]
+# For V head h take Q,K head floor(h/2). Divide q,k each by sqrt(sum(x*x)+1e-6).
+# S *= exp(-exp(decay[h])*softplus(a[h]+bias[h])). Then
+# S += outer(k, sigmoid(b[h])*(v-k^T S)). y = q^T S / sqrt(128).
+# output = y*norm*sigmoid(z)/sqrt(mean(y*y)+1e-6), per head.
+
+door add_mix "Inject the previous result during the next RMS read"
+  rows i32 1..=4096
+  result in half [rows][2048]
+  wide inout f32 [rows][4][2048]
+  norm in half [4][2048]
+  down in half [256][8192]
+  up in half [8192][256]
+  block maybe in half [4][8192]
+  hidden out half [rows][2048]
+  gains inout f32 [rows][4]
+  scratch work f32 [rows][8192+256]
+
+door triple "Repeat each embedding along three streams"
+  rows i32 1..=4096
+  input in half [rows][3072]
+  wide out half [rows][3][3072]
+
+door read_three "RMS of the sigmoid-weighted sum of three residual streams"
+  rows i32 1..=4096
+  wide in half [rows][3][3072]
+  read in half [3]
+  norm in half [3072]
+  output out half [rows][3072]
+# x = sum_s(sigmoid(read[s])*wide[s]), no division by three.
+# output = x*norm/sqrt(mean(x*x)+1e-5).
+
+door write_three "Retain old streams and add one update or shared plus routed"
+  rows i32 1..=4096
+  wide inout half [rows][3][3072]
+  write in half [3]
+  retention in half [3]
+  update in half [rows][3072]
+  routed maybe in half [rows][3072]
+# wide[s] = (1-0.1*sigmoid(-retention[s]))*wide[s]
+#         + 2*sigmoid(write[s])*(update + routed if present).
+
+door nano_read_latent "TP4 prompt ordered expert sum, local norm and up projection by quarters"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 512..=4096
+  input in half [rows][768]
+  norm in half [768]
+  matrix in half [3072][768]
+  mid work half [rows][768]
+  output out half [rows][3072]
+
+door nano_read_own "TP4 whole projection and three-stream update on the rank's quarter only"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 512..=4096
+  width i32 384..=3072
+  input in half [rows][width]  # mixer columns or full FFN rows of this rank
+  matrix in half [3072][4*width]
+  heads maybe work half [rows][width]
+  partial work half [rows/4][3072]
+  wide inout half [rows/4][3][3072]
+  write in half [3]
+  retention in half [3]
+  routed maybe in half [rows/4][3072]
+  read maybe in half [3]
+  norm maybe in half [3072]
+  output maybe out half [rows/4][3072]
+
+door nano_read_share "Gather four normalized quarters for the next Nano mixer"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 512..=4096
+  input in half [rows/4][3072]
+  output out half [rows][3072]
+
+door nano_read_up "TP4 ordered expert sum, norm and up projection kept on the owning rank"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 512..=4096
+  input in half [rows][768]
+  norm in half [768]
+  matrix in half [3072][768]
+  mid work half [rows][768]
+  output out half [rows/4][3072]
+
+door nano_read_rows "TP4 whole output projection by row quarters and three-stream update"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 512..=4096  # whole 128-row tiles per rank
+  width i32 384..=3072  # one rank's width
+  input in half [rows][width]  # mixer columns or full FFN rows of this rank
+  matrix in half [3072][4*width]
+  heads maybe work half [rows][width]  # mixers gather four sets of columns
+  partial work half [rows/4][3072]
+  wide inout half [rows][3][3072]
+  write in half [3]
+  retention in half [3]
+  routed maybe in half [rows][3072]
+  read maybe in half [3]
+  norm maybe in half [3072]
+  output maybe out half [rows][3072]
+
+door nano_read_wide "TP4 prompt projection, reduce-scatter, all-gather and three-stream update"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 65..=4096
+  width i32 384..=6144
+  streams i32 3..=3
+  input in half [rows][width]
+  matrix in half [3072][width]
+  partial work half [rows][3072]
+  wide inout half [rows][3][3072]
+  write in half [3]
+  retention in half [3]
+  routed maybe in half [rows][3072]
+  read maybe in half [3]
+  norm maybe in half [3072]
+  output maybe out half [rows][3072]
+
+door nano_read "Nano TP4 prompt convolution and chunked GDP for one span"
+  rows i32 65..=4096
+  slots i32 1..=24
+  spans in i32 [1][4]  # 0, rows, slot or -1 for warmup, save prompt
+  projected in half [rows][4632]
+  taps in half [4224][4]
+  decay in half [6]
+  bias in half [6]
+  norm in half [6][64]
+  tail inout half [slots][10][3][4224]
+  state inout f32 [slots][10][6][128][64]
+  output out half [rows][6][64]
+  conv work half [rows][4224]
+  gated work f32 [rows][6][64]
+  wy work half [up(rows,16)/16][6][18178]
+
+door gdp "Depthwise convolution and three successive corrections per head"
+  rows i32 1..=4096
+  heads i32 6..=12
+  slots i32 1..=24
+  groups i32 1..=24
+  spans in i32 [groups][4]   # first row, length, distinct slot, save prompt (0/1)
+  projected in half [rows][heads*772]
+  taps in half [heads*704][4]
+  decay in half [heads]      # A_log
+  bias in half [heads]       # dt_bias
+  norm in half [heads][64]
+  tail inout half [slots][10][3][heads*704]
+  state inout f32 [slots][10][heads][128][64]
+  output out half [rows][heads][64]
+  conv work half [rows][heads*704]
+  gated work f32 [rows][heads][64] # before weighted RMS
+# heads=24/T. Projection planes Q,K,V,z,a,b each head-major, widths per
+# head 128,384,192,64,1,3. First 3 planes match tap order. For each span
+# the host seeds bank 0 with the incoming boundary. Slot -1 means warmup,
+# zero output and no tape access. Row r within span writes bank r+1 if
+# length<=8, else write only last to 1. Save also writes last to bank 9.
+# A boundary includes raw QKV of the last 3 rows, oldest first, and S.
+# Convolve each channel with its four taps at -3,-2,-1,0 then SiLU.
+# Normalize Q and each of 3 K by sqrt(sum(x*x)+1e-6). One decay per row:
+# S *= exp(-exp(decay)*softplus(a+bias)). For j=0,1,2 in that order:
+# S += outer(k[j],sigmoid(b[j])*(v[j]-transpose(k[j])*S)).
+# u = (transpose(q)*S/sqrt(128))*SiLU(z), output = u*norm/sqrt(mean(u*u)+1e-5).
+
+# DeepSeek V4.1 Flash 1214.
+# One chat, TP4, zero-based. Row-major [out,in], no implicit transpose.
+# All reductions, routing, norms, activations and rotations in FP32.
+# RNE to half at output boundaries. Lower id wins ties. See deepseek.md.
+# A weight span is in the named order, 256-byte align BEFORE EACH array.
+# B = raw BF16. F = raw E4M3FN followed by UE8M0 [out/32,in/32].
+# Before F and MX4 GEMMs round input in groups 32 through E4M3FN with
+# scale 2^ceil(log2(max(amax,1e-4)/448)). RMS = wx/sqrt(mean(x*x)+1e-20).
+# meta = active (0 warm-up), first position, chunk lo/hi, piece lo/hi,
+# slot, input count. Warm-up uses valid rows and the normal stage protocol.
+# Use existing links.sum, links.stage and links.receipt in kernels/links.
+# No references beyond first+count, even when old rejected rows are there.
+
+door seed "Replicate B embedding to four streams and set pre to (1,0,0,0)"
+  rows i32 1..=4092
+  ids in i32 [rows]
+  table in u8 [129280][5120][2]
+  wide out f32 [rows][4][5120]
+  pre out f32 [rows][4]
+  mix maybe out f32 [rows][20]         # no gains, and a transport that leaves the streams as they are
+
+door engram "Project 24 scaled rows then add the gated value to each stream"
+  rows i32 1..=4092
+  span i32 1..=200000000
+  features in u8 [rows][24][264]       # each 256 E4M3FN then 8 E8M0
+  matrix in u8 [span]                 # F[25600,6144], B q[4,5120], B k[4,5120]
+  wide inout f32 [rows][4][5120]
+  temp work f32 [rows][25600]
+# First 4 projected vectors are keys, last is value. d=RMS(wide,q) dot
+# RMS(key,k)/sqrt(5120). Gain=sigmoid(sign(d)*sqrt(max(abs(d),1e-6))).
+
+# The same for one to six rows, in steps: these two, attention.latent_engram between them and links.six_gather behind that.
+door engram_rows "The Engram's rows as FP16, rounded once; a missing row is the last one again"
+  rows i32 1..=6
+  features in u8 [rows][24][264] @8
+  output out half [6][6144] @16
+
+door engram_gate "Every stream takes the value by as much as its key says"
+  rows i32 1..=6
+  vectors in half [rows][5][5120] @4   # four keys, then the value
+  weight in f32 [4][5120] @8           # q times k
+  wide inout f32 [rows][4][5120] @8
+
+door sinkhorn "Read with the old pre and compute gains, transport and next pre"
+  rows i32 1..=4092
+  span i32 1..=3000000
+  wide in f32 [rows][4][5120]
+  matrix in u8 [span]                 # f32 fn[24,20480], scale[3], base[24], B norm[5120]
+  pre inout f32 [rows][4]
+  hidden out half [rows][5120]
+  mix out f32 [rows][20]
+# hidden=RMS(sum_i old_pre[i]*wide[i],norm). t=fn*flat(wide) divided
+# by sqrt(mean(flat^2)+1e-20), times scale (4,4,16), plus base.
+# pre=sigmoid(t[:4])+1e-6, mix[:4]=2*sigmoid(t[4:8]).
+# C=mix[4:]=row_softmax(t[8:].view(4,4))+1e-6. Divide by column
+# sums+1e-6, then 19 times by row sums+1e-6 and column sums+1e-6.
+
+door transport "wide[j] becomes gain[j] times result plus sum_i C[i,j] wide[i]"
+  rows i32 1..=4092
+  mix in f32 [rows][20]
+  shares i32 1..=4                   # one reduced vector or four local stripes
+  result in half [shares][rows][5120]
+  wide inout f32 [rows][4][5120]
+
+door tap "Elementwise mean of the four input streams before one of 37,38,39, times 2^-6 as in flash_read_tap"
+  rows i32 1..=4092
+  wide in f32 [rows][4][5120]
+  mean out half [rows][5120]
+
+door delta_project "Select the local Q, K, V, z, b and a rows from an intact projection"
+  rank i32 0..=3
+  cards i32 2..=4
+  rows i32 1..=4096
+  hidden in half [rows][2048]
+  matrix in half [12352][2048]
+  projected out half [rows][12352/cards]
+
+door delta_part "One Q and K per pair of local value heads"
+  rank i32 0..=3
+  cards i32 2..=4
+  rows i32 1..=4096
+  keep i32 1..=8
+  projected in half [rows][12352/cards]
+  conv in half [8192][4]
+  decay in half [32/cards]
+  bias in half [32/cards]
+  norm in half [128]
+  past in half [3][8192/cards]
+  before in f32 [32/cards][128][128]
+  history out half [keep][3][8192/cards]
+  matrices out f32 [keep][32/cards][128][128]
+  output out half [rows][4096/cards]
+  scratch work f32 [rows][8192/cards]
+
+door qwen_mix "Take rank-ordered FP32 sums while loading the four-stream mixer"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=4096
+  wide inout f32 [rows][4][2048]
+  norm in half [4][2048]
+  down in half [256][8192]
+  up in half [8192][256]
+  block maybe in half [4][8192]
+  hidden out half [rows][2048]
+  gains inout f32 [rows][4]
+  scratch work f32 [rows][8192+256]
+
+door qwen_mixer "The four streams of up to eight rows, each of four cards a quarter of both matrices; before it, if named, a half layer's last matrix"
+  rank i32 0..=3
+  rows i32 1..=8
+  incoming i32 0..=1
+  seen maybe in half [rows][1024]
+  matrix maybe in half [2048][4096]
+  state inout u8 [256]
+  post0 inout u8 [507136]
+  post1 inout u8 [507136]
+  post2 inout u8 [507136]
+  post3 inout u8 [507136]
+  wide inout f32 [rows][4][2048] @16
+  norm in half [4][2048]
+  down in half [256][8192]
+  up in half [8192][256]
+  block maybe in half [4][8192]
+  hidden out half [rows][2048]
+  gains inout f32 [rows][4]
+  work inout f32 [36960] @16
+
+door qwen_delta "All of a state layer that comes before its experts, for up to eight rows of one chat on one of four cards, with the mixer behind it"
+  rank i32 0..=3
+  rows i32 1..=8
+  state inout u8 [256]
+  post0 inout u8 [507136]
+  post1 inout u8 [507136]
+  post2 inout u8 [507136]
+  post3 inout u8 [507136]
+  hidden inout half [rows][2048]       # taken by the projection, then given by the mixer
+  matrix in half [12352][2048]
+  conv in half [8192][4]
+  decay in half [8]
+  bias in half [8]
+  norm in half [128]
+  pending in i32 [4]                   # one word: rows of the last round that stayed + 16 * the tape they are in + 32 if the past is in tail
+  before inout f32 [8][128][128] @16   # the state before the rows of the last round, then before these
+  tail in half [3][2048]
+  tapes inout u8 [188928]              # what the rows of two rounds do to the state
+  last in half [2048][4096]
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048]
+  mix_down in half [256][8192]
+  mix_up in half [8192][256]
+  mix_block maybe in half [4][8192]
+  mixed maybe out half [rows][2048]    # if named, the mixer gives its rows here
+  gains inout f32 [rows][4]
+  mix_work inout f32 [36960] @16
+  work inout u32 [57664] @16
+
+door qwen_settle "Bring the rows of a chat's last written round that stayed into the states of all its state layers"
+  layers i32 1..=48
+  pending in i32 [4]                   # as in qwen_delta
+  tapes in u8 [layers][188928]
+  before inout f32 [layers][8][128][128] @16
+  tail inout half [layers][3][2048]
+
+door qwen_lexical "Take expert sums while unpacking n-gram features for this chat"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=4096
+  start i32 0..=4095
+  gains in f32 [rows][4]
+  keep i32 1..=8                 # rows at up to 8, one final boundary for longer reads
+  scale f32                            # 0.005126953125
+  features in u8 [rows][16][128]       # E4M3FN times scale, host lookup, bigrams then trigrams
+  key in half [8192][2048]
+  value in half [2048][2048]           # one projection shared across streams
+  nk in half [4][2048]                 # d = dot(RMS(key*features,nk),RMS(wide,nq))/sqrt(2048) per stream
+  nq in half [4][2048]
+  nc in half [4][2048]                 # g = sigmoid(sign(d)*sqrt(max(abs(d),1e-6))) * value projection
+  conv in half [8192][4]               # taps -9,-6,-3,0 on RMS(g,nc)
+  past in half [9][8192]               # oldest first, normalized values
+  history out half [keep][9][8192]
+  wide inout f32 [rows][4][2048]       # add g + SiLU(depthwise conv)
+  scratch work f32 [rows][8192*3+2048]
+
+
+door flash_read_rows "Expand all 24 Engram features of a prompt without padding"
+  rows i32 7..=4092
+  features in u8 [rows][24][264] @8
+  output out half [rows][6144] @16
+
+door flash_read_gate "Apply Engram directly from the four independent quarters in exchange memory"
+  rows i32 1..=4092
+  vectors in half [4][rows][6400] @4
+  weight in f32 [4][5120] @8
+  wide inout f32 [rows][4][5120] @8
+
+door flash_read_fold "PF23 fold of 24 products and the squares in twenty pieces"
+  rows i32 1..=4092
+  wide in f32 [rows][4][5120] @8
+  matrix in u8 [1976832] @256
+  dots out f32 [rows][20][24] @8
+  squares out f32 [rows][20] @4
+
+door flash_read_update "Expand residuals and fold the resulting streams in the same register order"
+  rows i32 1..=4092
+  mix in f32 [rows][20] @16
+  result in half [rows][5120] @8
+  wide inout f32 [rows][4][5120] @16
+  matrix in u8 [1976832] @256
+  dots out f32 [rows][20][24] @8
+  squares out f32 [rows][20] @4
+
+door flash_read_mix "Read with previous pre while solving the new Sinkhorn matrix"
+  rows i32 1..=4092
+  wide in f32 [rows][4][5120] @16
+  matrix in u8 [1976832] @256
+  dots in f32 [rows][20][24] @8
+  squares in f32 [rows][20] @4
+  pre inout f32 [rows][4] @16
+  mix out f32 [rows][20] @16
+  hidden out half [rows][5120] @8
+
+door flash_read_post "Mix an owned quarter and post its normalized rows to all four projection inputs"
+  rows i32 1..=1023
+  wide in f32 [rows][4][5120] @16
+  matrix in u8 [1976832] @256
+  dots in f32 [rows][20][24] @8
+  squares in f32 [rows][20] @4
+  pre inout f32 [rows][4] @16
+  mix out f32 [rows][20] @16
+  dst0 inout half [rows][5120] @16
+  dst1 inout half [rows][5120] @16
+  dst2 inout half [rows][5120] @16
+  dst3 inout half [rows][5120] @16
+
+door flash_read_write "Expand a reduced update into four FP32 streams"
+  rows i32 1..=4092
+  mix in f32 [rows][20] @16
+  result in half [rows][5120] @8
+  wide inout f32 [rows][4][5120] @16
+
+door flash_read_tap "Store only the last 256 prompt taps as FP16 at the served scale"
+  rows i32 1..=4092
+  wide in f32 [rows][4][5120] @16
+  tap inout half [rows][5120] @8
+
+door qwen_long_delta "Walk a prompt in groups of eight rows on each local value head"
+  rank i32 0..=3
+  cards i32 2..=4
+  rows i32 1024..=4096
+  keep i32 1..=1
+  projected in half [rows][12352/cards]
+  conv in half [8192][4]
+  decay in half [32/cards]
+  bias in half [32/cards]
+  norm in half [128]
+  past in half [3][8192/cards]
+  before in f32 [32/cards][128][128]
+  history out half [keep][3][8192/cards]
+  matrices out f32 [keep][32/cards][128][128]
+  output out half [rows][4096/cards]
+  scratch work f32 [rows][8192/cards] @16
+
+door qwen_long_lexical "Project the owned rows, their nine neighbours and the next history"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1024..=4096
+  start i32 0..=0
+  gains in f32 [rows][4]
+  keep i32 1..=1
+  scale f32                            # 0.005126953125
+  features in u8 [rows][16][128]       # E4M3FN times scale, host lookup, bigrams then trigrams
+  key in half [8192][2048]
+  value in half [2048][2048]           # one projection shared across streams
+  nk in half [4][2048]                 # d = dot(RMS(key*features,nk),RMS(wide,nq))/sqrt(2048) per stream
+  nq in half [4][2048]
+  nc in half [4][2048]                 # g = sigmoid(sign(d)*sqrt(max(abs(d),1e-6))) * value projection
+  conv in half [8192][4]               # taps -9,-6,-3,0 on RMS(g,nc)
+  past in half [9][8192]               # oldest first, normalized values
+  history out half [keep][9][8192]
+  wide inout f32 [rows][4][2048]       # add g + SiLU(depthwise conv)
+  scratch work f32 [rows][8192*3+2048]
+
+# SPDX-License-Identifier: Apache-2.0
+
+door m8 "Mix four residual streams with FP16 M8 weights"
+  rows i32 1..=4096
+  inject i32 0..=1
+  wide in f32 [rows][8192]
+  norm in half [8192]
+  down in half [32+inject][512][8][16]
+  up in half [128][4][16][16][16]
+  hidden out half [rows][2048]
+  gains out f32 [rows][4]
+  scratch work f32 [rows][8448]
+
+door add_m8 "Inject the last result and mix four residual streams with M8 weights"
+  rows i32 1..=4096
+  inject i32 0..=1
+  result in half [rows][2048]
+  wide inout f32 [rows][8192]
+  norm in half [8192]
+  down in half [32+inject][512][8][16]
+  up in half [128][4][16][16][16]
+  hidden out half [rows][2048]
+  gains inout f32 [rows][4]
+  scratch work f32 [rows][8448]
+
+door qwen_m8 "Take rank-ordered FP32 sums while loading the four-stream mixer"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=4096
+  inject i32 0..=1
+  wide inout f32 [rows][8192]
+  norm in half [8192]
+  down in half [32+inject][512][8][16]
+  up in half [128][4][16][16][16]
+  hidden out half [rows][2048]
+  gains inout f32 [rows][4]
+  scratch work f32 [rows][8448]
+
+door qwen_turn_delta "Advance the state of a medium Qwen prompt turn in groups of four rows"
+  rank i32 0..=3
+  cards i32 2..=4
+  rows i32 512..=1023
+  keep i32 1..=1
+  projected in half [rows][12352/cards]
+  conv in half [8192][4]
+  decay in half [32/cards]
+  bias in half [32/cards]
+  norm in half [128]
+  past in half [3][8192/cards]
+  before in f32 [32/cards][128][128]
+  history out half [keep][3][8192/cards]
+  matrices out f32 [keep][32/cards][128][128]
+  output out half [rows][4096/cards]
+  scratch work f32 [rows][8192/cards] @16
+
+door qwen_turn_lexical "Project the owned part of a prompt turn and the nine lexical neighbours"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 512..=1023
+  start i32 0..=0
+  gains in f32 [rows][4]
+  keep i32 1..=1
+  scale f32                            # 0.005126953125
+  features in u8 [rows][16][128]       # E4M3FN times scale, host lookup, bigrams then trigrams
+  key in half [8192][2048]
+  value in half [2048][2048]           # one projection shared across streams
+  nk in half [4][2048]                 # d = dot(RMS(key*features,nk),RMS(wide,nq))/sqrt(2048) per stream
+  nq in half [4][2048]
+  nc in half [4][2048]                 # g = sigmoid(sign(d)*sqrt(max(abs(d),1e-6))) * value projection
+  conv in half [8192][4]               # taps -9,-6,-3,0 on RMS(g,nc)
+  past in half [9][8192]               # oldest first, normalized values
+  history out half [keep][9][8192]
+  wide inout f32 [rows][4][2048]       # add g + SiLU(depthwise conv)
+  scratch work f32 [rows][8192*3+2048]
+
+door qwen_block_delta "Advance four-card prompts in FP32 blocks of 32 rows"
+  rank i32 0..=3
+  cards i32 4..=4
+  rows i32 1024..=4096
+  keep i32 1..=1
+  projected in half [rows][12352/cards]
+  conv in half [8192][4]
+  decay in half [32/cards]
+  bias in half [32/cards]
+  norm in half [128]
+  past in half [3][8192/cards]
+  before in f32 [32/cards][128][128]
+  history out half [keep][3][8192/cards]
+  matrices out f32 [keep][32/cards][128][128]
+  output out half [rows][4096/cards] @16
+  scratch work f32 [rows][8192/cards] @16

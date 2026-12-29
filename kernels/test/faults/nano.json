@@ -1,0 +1,251 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "round"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "parts-backwards",
+   "file": "../../round/nano_dense.cuh",
+   "what": "the parts of a quarter of the width are added from the last to the first",
+   "where": "card",
+   "old": "for (int p = 0; p < 4; ++p) total = plus(total, part(p));",
+   "new": "for (int p = 3; p >= 0; --p) total = plus(total, part(p));"
+  },
+  {
+   "name": "first-half-twice",
+   "file": "../../round/nano_dense.cuh",
+   "what": "both warps of a strip multiply the first one's parts of the matrix",
+   "where": "card",
+   "old": "(4 * (phase * team + side) + group) * span + at + line * 8;\n#pragma unroll\n    for (int i = 0; i < 8; ++i) codes",
+   "new": "(4 * (phase * team) + group) * span + at + line * 8;\n#pragma unroll\n    for (int i = 0; i < 8; ++i) codes"
+  },
+  {
+   "name": "first-norm",
+   "file": "../../round/nano_dense.cuh",
+   "what": "all heads of the mixer are normed with the weights of the first one",
+   "where": "card",
+   "old": "half* const weight = a.norm + at * 64 - row_of(at) * a.width + lane;",
+   "new": "half* const weight = a.norm + lane;"
+  },
+  {
+   "name": "no-turn",
+   "file": "../../round/nano_exchange.cuh",
+   "what": "the last take of a walk leaves the mail's counts as they were",
+   "where": "card",
+   "old": "turn[t] = turn + 1;",
+   "new": "turn[t] = turn;"
+  },
+  {
+   "name": "routed-too-early",
+   "file": "../../round/nano_exchange.cuh",
+   "what": "a take does not wait for what the experts give",
+   "where": "card",
+   "old": "  here.wait_until(door().late);\n",
+   "new": ""
+  },
+  {
+   "name": "second-reading",
+   "file": "../../round/nano_exchange.cuh",
+   "what": "both readings have the weights of the first",
+   "where": "card",
+   "old": "room.gains[s][2 + k];",
+   "new": "room.gains[s][2];"
+  },
+  {
+   "name": "first-decay",
+   "file": "../../round/nano_state.cuh",
+   "what": "every row's matrix fades as the first one's",
+   "where": "card",
+   "old": "const float decay = room.decay[j];",
+   "new": "const float decay = room.decay[0];"
+  },
+  {
+   "name": "state-one-row-late",
+   "file": "../../round/nano_state.cuh",
+   "what": "a row's matrix lies where the row before left its own",
+   "where": "card",
+   "old": "state + size_t(all ? j + 1 : 1) * stride",
+   "new": "state + size_t(all ? j : 1) * stride"
+  },
+  {
+   "name": "not-kept",
+   "file": "../../round/nano_state.cuh",
+   "what": "a chat whose rows all stay does not keep its matrix",
+   "where": "card",
+   "old": "if (last && span.w) *reinterpret_cast<float4*>",
+   "new": "if (last && span.w > 1) *reinterpret_cast<float4*>"
+  },
+  {
+   "name": "first-scale",
+   "file": "../../round/nano_experts.cuh",
+   "what": "all parts of an expert's inputs have the scale of the first",
+   "where": "card",
+   "old": "by[p][0] = factor_of(scale[p].x >> seat.group * 8 & 255)",
+   "new": "by[p][0] = factor_of(scale[p].x & 255)"
+  },
+  {
+   "name": "next-gain",
+   "file": "../../round/nano_experts.cuh",
+   "what": "an expert is weighed with the gain of the next",
+   "where": "card",
+   "old": "__ldcg(a.gains + row * Choices + k)",
+   "new": "__ldcg(a.gains + row * Choices + (k + 1) % Choices)"
+  },
+  {
+   "name": "last-rows",
+   "file": "../../round/nano_experts.cuh",
+   "what": "from the fourth row on nobody asks for an expert's middle values",
+   "where": "card",
+   "old": "if (!wanted.any(place)) continue;\n      const int choice",
+   "new": "if (!wanted.any(place) || (p.second && place > 2)) continue;\n      const int choice"
+  },
+  {
+   "name": "no-bias",
+   "file": "../../round/nano_walk.cuh",
+   "what": "the router's scores are compared without what the pack adds to them",
+   "where": "card",
+   "old": "judged[k] = fmaxf(score[k] + judged[k], -CUDART_INF_F);",
+   "new": "judged[k] = fmaxf(score[k], -CUDART_INF_F);"
+  },
+  {
+   "name": "choices-turned",
+   "file": "../../round/nano_walk.cuh",
+   "what": "an expert's number stands where another one's gain is",
+   "where": "card",
+   "old": "door().ids[Choices * r + t] = room.number[t];",
+   "new": "door().ids[Choices * r + t] = room.number[t ^ 1];"
+  },
+  {
+   "name": "heads-turned",
+   "file": "../../round/nano_look.cuh",
+   "what": "a head has the scores of another",
+   "where": "card",
+   "old": "(row * Heads + head) * MostKeys + tile * KeyTile",
+   "new": "(row * Heads + (head ^ 1)) * MostKeys + tile * KeyTile"
+  },
+  {
+   "name": "newest-forgotten",
+   "file": "../../round/nano_look.cuh",
+   "what": "a row does not look at itself",
+   "where": "card",
+   "old": "count = slot < 0 ? 0 : min(MostKeys, at.y + 1);",
+   "new": "count = slot < 0 ? 0 : min(MostKeys, max(at.y, 1));"
+  },
+  {
+   "name": "three-warps",
+   "file": "../../round/nano_look.cuh",
+   "what": "the weights of a quarter of the keys are not counted",
+   "where": "card",
+   "old": "for (int w = 0; w < 4; ++w) all += room.total[head][w];",
+   "new": "for (int w = 0; w < 3; ++w) all += room.total[head][w];"
+  },
+  {
+   "name": "weights-turned",
+   "file": "../../round/nano_seek.cuh",
+   "what": "two heads of the search have each other's weight",
+   "where": "card",
+   "old": "score = fmaf(w.y, fmaxf(mine[1], 0.f), score);\n            score = fmaf(w.z,",
+   "new": "score = fmaf(w.z, fmaxf(mine[1], 0.f), score);\n            score = fmaf(w.y,"
+  },
+  {
+   "name": "newest-not-found",
+   "file": "../../round/nano_seek.cuh",
+   "what": "a search does not see the newest row of a text",
+   "where": "card",
+   "old": "first + k < room.of[row].count ?",
+   "new": "first + k < room.of[row].count - 1 ?"
+  },
+  {
+   "name": "no-new-round",
+   "file": "../../round/nano_list.cu",
+   "what": "the experts of a layer begin before the layer in front of it is through",
+   "where": "card",
+   "old": "    if (closes) shortcut_ = done_[Main];\n",
+   "new": ""
+  },
+  {
+   "name": "only-the-first-choice",
+   "file": "../../round/nano_list.cu",
+   "what": "the norm of the experts' sum takes the first exchange's words for all layers",
+   "where": "card",
+   "old": "static_cast<half*>(up.mid), used_[Side]++, 0}",
+   "new": "static_cast<half*>(up.mid), used_[Side]++ * 0, 0}"
+  },
+  {
+   "name": "order-by-company",
+   "file": "../../round/nano_experts.cuh",
+   "what": "with more than four rows a row's experts are added up from the last to the first",
+   "where": "card",
+   "old": "      x += gain[k] * product[k].x;\n      y += gain[k] * product[k].y;",
+   "new": "      const int j = here.step().rows > 4 ? Choices - 1 - k : k;\n      x += gain[j] * product[j].x;\n      y += gain[j] * product[j].y;"
+  },
+  {
+   "name": "many-parts-backwards",
+   "file": "../../round/nano_dense_many.cuh",
+   "what": "for more than eight rows the parts of a quarter of the width are added from the last to the first",
+   "where": "card",
+   "old": "for (int p = 0; p < 4; ++p) all = plus(all, part(p));",
+   "new": "for (int p = 3; p >= 0; --p) all = plus(all, part(p));"
+  },
+  {
+   "name": "many-no-branches",
+   "file": "../../round/nano_dense_many.cuh",
+   "what": "for more than eight rows the router's phases are added one by one",
+   "where": "card",
+   "old": "if (phase & 1) total = plus(total, both), both = {};",
+   "new": "total = plus(total, both), both = {};"
+  },
+  {
+   "name": "many-first-columns",
+   "file": "../../round/nano_dense_many.cuh",
+   "what": "all warps of a strip bring its first columns",
+   "where": "card",
+   "old": "(strip * 8 - second * door().first + eight * Brings) * width()",
+   "new": "(strip * 8 - second * door().first) * width()"
+  },
+  {
+   "name": "many-next-window",
+   "file": "../../round/nano_dense_many.cuh",
+   "what": "the next window's inputs are laid down where this one's are still in use",
+   "where": "card",
+   "old": "turn ? side ^ 1 : 0);",
+   "new": "turn ? side : 0);"
+  },
+  {
+   "name": "ninth-row-forgotten",
+   "file": "../../round/nano_experts.cuh",
+   "what": "of the rows that want the same expert only eight get it",
+   "where": "card",
+   "old": "place.who[rank % 8] = int16_t(choice + 1);",
+   "new": "place.who[rank % 8] = int16_t(rank < 8 ? choice + 1 : 0);"
+  },
+  {
+   "name": "rows-in-order",
+   "file": "../../round/nano_experts.cuh",
+   "what": "an expert's first matrix gets the round's first rows, not those that want it",
+   "where": "card",
+   "old": "door().latent + choice / Choices * Latents)",
+   "new": "door().latent + place * Latents)"
+  },
+  {
+   "name": "long-chat-filters",
+   "file": "../../round/nano_state.cuh",
+   "what": "the ninth row of a chat is filtered with what the chat's last round has left",
+   "where": "card",
+   "old": "two(begin ? raw + (k - 3) * heads * 772 + c : tail + k * width + c)",
+   "new": "two(tail + k * width + c)"
+  }
+ ]
+}

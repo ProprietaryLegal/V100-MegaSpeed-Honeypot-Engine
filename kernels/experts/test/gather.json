@@ -1,0 +1,10 @@
+{
+ "build": ["bash", "{dir}/../experts/test/one.sh", "build", "links", "{src}", "{out}"],
+ "code": ["bash", "{dir}/../experts/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "gather-bank", "file": "../../links/six_gather.cu", "what": "the next gather has the same bank", "where": "card", "old": "mine.turn[blockIdx.x] = bank ^ 1;", "new": "mine.turn[blockIdx.x] = bank;"},
+  {"name": "gather-left-behind", "file": "../../links/six_gather.cu", "what": "a packet that was read stays in the mail", "where": "card", "old": "      send(slot, make_uint4(Empty, Empty, Empty, Empty));\n", "new": ""},
+  {"name": "gather-places", "file": "../../links/six_gather.cu", "what": "two cards' quarters change places", "where": "card", "old": "out[r * Quarter] = w;", "new": "out[(r == 3 ? 2 : r == 2 ? 3 : r) * Quarter] = w;"},
+  {"name": "gather-missing-row", "file": "../../links/six_gather.cu", "what": "the last row is left out", "where": "card", "old": "if (index < a.rows * Quarter) {", "new": "if (index < (a.rows - 1) * Quarter) {"}
+ ]
+}

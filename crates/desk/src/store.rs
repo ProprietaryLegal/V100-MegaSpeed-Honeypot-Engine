@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A saved set is a complete start. Its common prefix and overlapping
+//! windows share host blocks. The word tree stays with Books.
+use super::*;
+
+#[cfg(test)]
+#[path = "store_walk.rs"]
+mod store_walk;
+
+#[path = "checkpoint.rs"]
+mod checkpoint;
+
+type Key = (usize, usize); // pool and node in the exact word tree
+
+#[derive(Clone, Debug)]
+#[cfg_attr(test, derive(Hash))]
+struct Block {
+    host: HostPage,
+    generation: PieceNo,
+    users: usize,
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(test, derive(Hash))]
+struct Saved {
+    tip: usize,
+    keys: Vec<Key>,
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(test, derive(Hash))]
+struct Moving {
+    order: Transfer,
+    nodes: Vec<usize>,
+    heard: Vec<bool>,
+}
+
+impl Moving {
+    fn new(piece: PieceNo, cards: u8) -> Self {
+        Self { order: Transfer { piece, pages: vec![] }, nodes: vec![], heard: vec![false; cards as usize] }
+    }
+
+    fn add(&mut self, (k, id): Key, block: &Block, card: PageNo, rows: usize) {
+        let pool = [Pool::Common, Pool::Window][k];
+        self.nodes.push(id);
+        self.order.pages.push(PageCopy { pool, card, rows: Rows(rows as u32), host: block.host, generation: block.generation });
+    }
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(test, derive(Hash))]
+pub(super) struct Store {
+    plan: StorePlan,
+    free: [Vec<HostPage>; 2],
+    blocks: BTreeMap<Key, Block>,
+    sets: VecDeque<Saved>,
+    candidates: VecDeque<usize>,
+    saving: Option<Moving>,
+    loading: Option<Moving>,
+}
+
+impl Store {
+    fn touch(&mut self, i: usize) {
+        let saved = self.sets.remove(i).unwrap();
+        self.sets.push_back(saved);
+    }
+
+    /// Hold the shared blocks first, then reclaim whole old sets. No
+    /// block reserved for this save can be consumed by a second save.
+    fn make_room(&mut self, keys: &[Key]) -> Vec<usize> {
+        let mut want = [0; 2];
+        for &key in keys {
+            match self.blocks.get_mut(&key) {
+                Some(b) => b.users += 1,
+                None => want[key.0] += 1,
+            }
+        }
+        let mut dead = vec![];
+        while (0..2).any(|k| want[k] > self.free[k].len()) {
+            for key in self.sets.pop_front().expect("set larger than host pool").keys {
+                let b = self.blocks.get_mut(&key).unwrap();
+                b.users -= 1;
+                if b.users == 0 {
+                    self.free[key.0].push(self.blocks.remove(&key).unwrap().host);
+                    dead.push(key.1);
+                }
+            }
+        }
+        dead
+    }
+}
+
+impl Books {
+    pub(super) fn saved(&self, pool: usize, id: usize) -> bool {
+        self.store.as_ref().is_some_and(|s| {
+            s.blocks.get(&(pool, id)).is_some_and(|b| s.saving.as_ref().is_none_or(|m| m.order.piece != b.generation))
+        })
+    }
+
+    pub(super) fn saving_windows(&self) -> usize {
+        self.store.as_ref().map_or(0, |s| s.saving.iter().chain(&s.loading)
+            .flat_map(|m| &m.order.pages).filter(|p| p.pool == Pool::Window).count())
+    }
+
+    pub(crate) fn better_on_host(&self, words: &[Word], need: Need, local: Pos) -> bool {
+        self.store.as_ref().is_some_and(|s| !s.blocks.is_empty()) && self.reach(words, need) > local
+    }
+
+    pub(crate) fn loading(&self) -> bool {
+        self.store.as_ref().is_some_and(|s| s.loading.is_some())
+    }
+
+    // Even if no transfer ever finishes, each resident must have room
+    // through its final draw. Decline the copy before borrowing that room.
+    fn transfer_fits(&self, pages: [usize; 2]) -> bool {
+        let future = if self.shelves[COMMON].cells.is_empty() { 0 } else {
+            self.active.values().map(|b| count(b.need.end.0) - b.need.total[COMMON]).sum()
+        };
+        pages[COMMON] + future <= self.spare(COMMON) && pages[WINDOW] <= self.spare(WINDOW)
+    }
+
+    pub(super) fn queue_save(&mut self, tip: usize) {
+        if let Some(store) = &mut self.store {
+            if store.candidates.back() == Some(&tip) {
+                return;
+            }
+            // A continuous stream of writers may leave no time for saves.
+            // Keep at most one candidate per available host set.
+            let limit = store.plan.common.pages.max(store.plan.window.pages) as usize;
+            if store.candidates.len() == limit {
+                store.candidates.pop_front();
+            }
+            store.candidates.push_back(tip);
+        }
+    }
+
+    pub(crate) fn saving(&self) -> bool {
+        self.store.as_ref().is_some_and(|s| s.saving.is_some())
+    }
+
+    /// The complete common path and just the final window. Keep the
+    /// preceding page too if leaving one row to draw crosses a boundary.
+    fn snapshot(&self, tip: usize) -> Option<Vec<Key>> {
+        let mut id = tip;
+        let mut back = self.back;
+        let mut keys = vec![];
+        while id != ROOT {
+            let node = self.tree.get(&id)?;
+            let available = |k: usize| node.pages[k].is_some() || self.saved(k, id);
+            if !self.shelves[COMMON].cells.is_empty() {
+                if !available(COMMON) {
+                    return None;
+                }
+                keys.push((COMMON, id));
+            }
+            if back != 0 {
+                if !available(WINDOW) {
+                    return None;
+                }
+                keys.push((WINDOW, id));
+                let count = node.words.len() as u32;
+                if back == count
+                    && node.parent != ROOT
+                    && keys.iter().filter(|key| key.0 == WINDOW).count() < self.store.as_ref().unwrap().plan.window.pages as usize
+                    && (self.tree[&node.parent].pages[WINDOW].is_some() || self.saved(WINDOW, node.parent))
+                {
+                    keys.push((WINDOW, node.parent));
+                }
+                back = back.saturating_sub(count);
+            }
+            id = node.parent;
+        }
+        keys.reverse();
+        Some(keys)
+    }
+
+    fn save(&mut self, piece: PieceNo) -> Option<Command> {
+        while let Some(tip) = self.store.as_mut()?.candidates.pop_front() {
+            let Some(keys) = self.snapshot(tip) else { continue };
+            let mut pins = [0; 2];
+            for &(k, id) in &keys {
+                if !self.saved(k, id) { pins[k] += 1; }
+            }
+            if !self.transfer_fits(pins) {
+                self.store.as_mut().unwrap().candidates.push_front(tip);
+                return None;
+            }
+            let s = self.store.as_mut().unwrap();
+            if let Some(i) = s.sets.iter().position(|set| set.tip == tip) {
+                s.touch(i);
+                continue;
+            }
+            let sizes = [s.plan.common.pages, s.plan.window.pages];
+            if (0..2).any(|k| keys.iter().filter(|key| key.0 == k).count() > sizes[k] as usize) {
+                continue;
+            }
+            let dead = s.make_room(&keys);
+            let mut movement = Moving::new(piece, s.plan.cards);
+            for &key @ (k, id) in &keys {
+                if s.blocks.contains_key(&key) {
+                    continue;
+                }
+                let no = self.tree[&id].pages[k].unwrap();
+                self.shelves[k].pin(no);
+                let block = Block { host: s.free[k].pop().unwrap(), generation: piece, users: 1 };
+                movement.add(key, &block, no, self.tree[&id].words.len());
+                s.blocks.insert(key, block);
+            }
+            s.sets.push_back(Saved { tip, keys });
+            for id in dead {
+                if self.tree.contains_key(&id) {
+                    self.prune(id);
+                }
+            }
+            if !movement.nodes.is_empty() {
+                let order = movement.order.clone();
+                self.store.as_mut().unwrap().saving = Some(movement);
+                return Some(Command::SavePages(order));
+            }
+        }
+        None
+    }
+
+    fn load(&mut self, piece: PieceNo, words: &[Word], need: Need, plan: &Batching, offered: Pos) -> Option<Command> {
+        let s = self.store.as_ref()?;
+        if s.blocks.is_empty() {
+            return None;
+        }
+        let local = self.find(words, need).at.max(offered);
+        let hit = self.lookup(words, need, true);
+        if hit.at <= local {
+            return None;
+        }
+        let mut cost = s.plan.setup.0;
+        let mut keep = vec![];
+        let mut missing = vec![];
+        let mut count_by_pool = [0; 2];
+        for (k, first) in [(COMMON, 0), (WINDOW, hit.at.0.saturating_sub(self.back) / PAGE)] {
+            if need.total[k] == 0 {
+                continue;
+            }
+            for row in &hit.sources[first as usize..count(hit.at.0)] {
+                let id = row[k];
+                assert_ne!(id, ROOT);
+                if let Some(no) = self.tree[&id].pages[k] {
+                    if self.shelves[k].cell(no).users == 0 {
+                        count_by_pool[k] += 1;
+                    }
+                    keep.push((k, no));
+                } else {
+                    missing.push((k, id));
+                    count_by_pool[k] += 1;
+                    cost += [s.plan.common.copy, s.plan.window.copy][k].0;
+                }
+            }
+        }
+        if missing.is_empty() || !self.transfer_fits(count_by_pool) {
+            return None;
+        }
+        let read = |from: Pos| {
+            let rows = words.len() as u32 - from.0;
+            let pass = plan.max_read().min(need.pass).0;
+            let charge = |n| plan.read.iter().find(|p| p.rows.0 >= n).unwrap().cost.0;
+            let last = (rows - 1) % pass + 1;
+            u64::from((rows - last) / pass) * charge(pass) + charge(last)
+        };
+        if cost >= read(local) - read(hit.at) {
+            return None;
+        }
+        // Reserve and protect both pools before a single allocation can
+        // evict a surviving member. No pass can use incomplete destinations.
+        let mut movement = Moving::new(piece, s.plan.cards);
+        for &(k, no) in &keep {
+            self.shelves[k].pin(no);
+        }
+        for key @ (k, id) in missing {
+            let no = self.take(k);
+            let s = self.store.as_ref().unwrap();
+            movement.add(key, &s.blocks[&key], no, self.tree[&id].words.len());
+        }
+        for (k, no) in keep {
+            self.shelves[k].release(no);
+        }
+        let s = self.store.as_mut().unwrap();
+        let last = *movement.nodes.last().unwrap();
+        let i = s.sets.iter().rposition(|set| set.keys.iter().any(|key| key.1 == last)).unwrap();
+        s.touch(i);
+        let order = movement.order.clone();
+        s.loading = Some(movement);
+        Some(Command::LoadPages(order))
+    }
+
+    fn receipt(&mut self, piece: PieceNo, card: CardNo) {
+        let s = self.store.as_mut().expect("no host pool");
+        let load = s.loading.as_ref().is_some_and(|m| m.order.piece == piece);
+        let pending = if load { &mut s.loading } else { &mut s.saving };
+        let m = pending.as_mut().filter(|m| m.order.piece == piece).expect("unknown transfer receipt");
+        let heard = m.heard.get_mut(usize::from(card.0)).expect("receipt from unknown card");
+        assert!(!*heard, "duplicate transfer receipt");
+        *heard = true;
+        if !m.heard.iter().all(|b| *b) {
+            return;
+        }
+        let m = pending.take().unwrap();
+        for (p, id) in m.order.pages.into_iter().zip(m.nodes) {
+            let k = usize::from(p.pool == Pool::Window);
+            assert_eq!(s.blocks[&(k, id)].generation, p.generation);
+            let shelf = &mut self.shelves[k];
+            if load {
+                assert!(self.tree.get_mut(&id).unwrap().pages[k].replace(p.card).is_none());
+                let cell = &mut shelf.cells[p.card.0 as usize];
+                assert!(cell.node.replace(id).is_none());
+            }
+            shelf.release(p.card);
+        }
+    }
+}
+
+impl<M: Model> Desk<M> {
+    /// Configure at startup. Cards own the corresponding fixed pinned slabs.
+    pub fn with_store(mut self, plan: StorePlan) -> Self {
+        assert!(self.is_idle() && !self.model.needs_slot(), "host pages require an empty page-only desk");
+        assert!(plan.cards > 0 && (plan.common.pages > 0 || plan.window.pages > 0), "empty host plan");
+        let b = self.books.as_mut().expect("host pages require single-stage batching");
+        assert!(b.store.is_none());
+        for (k, pool) in [plan.common, plan.window].iter().enumerate() {
+            assert_eq!(pool.pages == 0, b.shelves[k].cells.is_empty(), "host and card pools disagree");
+            assert!(pool.pages == 0 || pool.copy.0 > 0, "unpriced copy");
+        }
+        b.store = Some(Box::new(Store {
+            plan,
+            free: [plan.common, plan.window].map(|p| (0..p.pages).rev().map(HostPage).collect()),
+            blocks: BTreeMap::new(),
+            sets: VecDeque::new(),
+            candidates: VecDeque::new(),
+            saving: None,
+            loading: None,
+        }));
+        self
+    }
+
+    pub(crate) fn stores_pages(&self) -> bool {
+        self.books.as_ref().is_some_and(|b| b.store.is_some())
+    }
+
+    pub(crate) fn store_busy(&self) -> bool {
+        self.books
+            .as_ref()
+            .and_then(|b| b.store.as_ref())
+            .is_some_and(|s| s.saving.is_some() || s.loading.is_some() || !s.candidates.is_empty())
+    }
+
+    /// One event from each rank, after its stream passes the transfer.
+    /// On any fault consume the desk with fault() instead.
+    pub fn copied(&mut self, piece: PieceNo, card: CardNo) {
+        self.books.as_mut().expect("no page tables").receipt(piece, card);
+    }
+
+    /// Call until None, then supply the next event. An independent read or
+    /// a restore can overlap a save. Never preempt a writer for a transfer.
+    pub fn next_command(&mut self, now: Time) -> Option<Command> {
+        if !self.stores_pages() {
+            return self.next(now).map(Command::Pass);
+        }
+        if !self.flight.is_empty() {
+            return None;
+        }
+        let s = self.books.as_ref().unwrap().store.as_ref().unwrap();
+        let saving = s.saving.is_some();
+        if s.loading.is_none() && self.running.iter().all(Running::writes) {
+            let piece = PieceNo(self.given.pieces + 1);
+            // A producer must never publish into a pending load's path.
+            if let Some(w) = self.waiting.first().filter(|w| !w.chat.ask.every_row
+                && self.running.iter().all(|r| {
+                    let p = &r.chat.ask.question.prompt;
+                    let common = shared(p, &w.chat.ask.question.prompt);
+                    common < p.len() && common < (r.done.0 / PAGE * PAGE) as usize || common == 0
+                })) {
+                let words = &w.chat.ask.question.prompt;
+                let need = Need::of(&w.chat.ask, self).unwrap();
+                let b = self.books.as_mut().unwrap();
+                let need = need.initial(Pos::of(words.len()), b.ahead);
+                let offered = w.offer.as_ref().map_or(Pos::ZERO, |o| o.at);
+                if let Some(command) = b.load(piece, words, need, self.model.batching().unwrap(), offered) {
+                    self.given.pieces += 1;
+                    return Some(command);
+                }
+            }
+            if !saving && let Some(command) = self.books.as_mut().unwrap().save(piece) {
+                self.given.pieces += 1;
+                return Some(command);
+            }
+        }
+        self.next_batch().map(Command::Pass)
+    }
+}

@@ -1,0 +1,74 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "last-row",
+   "file": "../../multiply/crew.cu",
+   "what": "the last row is not written",
+   "where": "card",
+   "old": "found.each_two(Seat(threadIdx.x & 31), a.task.rows,",
+   "new": "found.each_two(Seat(threadIdx.x & 31), a.task.rows - 1,"
+  },
+  {
+   "name": "last-values",
+   "file": "../../multiply/crew.cuh",
+   "what": "the last 64 values of a piece are left out",
+   "where": "card",
+   "old": "    while (at < until) {",
+   "new": "    while (at + 4 < until) {"
+  },
+  {
+   "name": "other-scale",
+   "file": "../../multiply/crew.cu",
+   "what": "gate, K and V are given the scale of Q",
+   "where": "card",
+   "old": "to[p] = Silu ? a.to.q : part_of(a.to, from[p]);",
+   "new": "to[p] = Silu ? a.to.q : part_of(a.to, from[p]), to[p].scale = a.to.q.scale;"
+  },
+  {
+   "name": "one-rounding-more",
+   "file": "../../multiply/crew.cu",
+   "what": "a quarter of the sums is rounded to halves first",
+   "where": "card",
+   "old": "write(0, row, column, x.x * to[0].scale, x.y * to[0].scale);",
+   "new": "write(0, row, column, x.x * to[0].scale, __half2float(__float2half_rn(x.y)) * to[0].scale);"
+  },
+  {
+   "name": "two-sums-swapped",
+   "file": "../../multiply/crew.cu",
+   "what": "columns of up are swapped",
+   "where": "card",
+   "old": "silu(x.x * to[0].scale) * (y.x * a.up)",
+   "new": "silu(x.x * to[0].scale) * (y.y * a.up)"
+  },
+  {
+   "name": "one-too-soon",
+   "file": "../../multiply/crew.cuh",
+   "what": "the last warp but one adds",
+   "where": "card",
+   "old": "if (others != uint32_t(a.shares * (Pair / Each) - 1)) return false;",
+   "new": "if (others != uint32_t(a.shares * (Pair / Each) - 2)) return false;"
+  },
+  {
+   "name": "other-slot",
+   "file": "../../multiply/crew.cuh",
+   "what": "the second eight of a window is read as it is not laid down",
+   "where": "card",
+   "old": "[seat.line ^ e * 4]",
+   "new": "[seat.line]"
+  }
+ ]
+}

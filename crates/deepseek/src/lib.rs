@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+//! DeepSeek V4.1 Flash, revision 1214. All positions count input tokens.
+
+mod attend;
+mod borrow;
+mod draft;
+mod family;
+mod held;
+mod host;
+mod policy;
+mod read;
+mod round;
+mod share;
+mod shelf;
+#[cfg(test)]
+mod strangers;
+pub use attend::{KEYS, LATENT, OUT, compress, plane_queries, plane_read, quick, raw, search};
+pub use draft::spark_verify;
+pub use family::DeepSeek;
+pub use host::{Lexicon, Table};
+pub use pack::deepseek::{Attention, Image, Sizes, Stage};
+pub use policy::{Policy, verify};
+pub use read::{ReadPiece, ReadingStep};
+pub use share::{Shape, Share, plain};
+pub use shelf::Wanted;

@@ -1,0 +1,35 @@
+[
+  {
+    "tokens": 70,
+    "best": {
+      " #": -1.3207836151123047,
+      " ...\n": -1.6020336151123047,
+      " self": -1.9535961151123047,
+      " if": -2.4223461151123047,
+      " ...\n\n": -3.2660961151123047
+    },
+    "written": " # The write completed synchronously.\n                    self._loop_writing(self._write_fut)\n            except (BlockingIOError, InterruptedError):\n                pass\n            except (ConnectionResetError, BrokenPipeError) as exc:\n                self._fatal_error(exc, 'Connection lost')\n            except OSError as exc"
+  },
+  {
+    "tokens": 182,
+    "best": {
+      " return": -0.10545158386230469,
+      " raise": -3.7617015838623047,
+      " #": -4.066389083862305,
+      " ": -4.925764083862305,
+      " ...\n": -5.035139083862305
+    },
+    "written": " return None\n\n    if os.name == 'nt':\n        base = os.environ.get('APPDATA', None)\n        if base is None:\n            base = os.path.expanduser('~')\n        return os.path.join(base, 'Python')\n    else:\n        # Unix\n        return os.path.expanduser('"
+  },
+  {
+    "tokens": 1939,
+    "best": {
+      "er": -0.42085933685302734,
+      "vern": -2.0536718368530273,
+      "Disconnected": -2.3739843368530273,
+      "Ver": -3.8817968368530273,
+      "\n": -4.291953086853027
+    },
+    "written": "erDisconnected\n        exceptions.  Used by sendmail() to reset the session before\n        raising an exception.\"\"\"\n        try:\n            self.rset()\n        except SMTPServerDisconnected:\n            pass\n\n    def noop(self):\n        \"\"\"SMTP 'noop' command -- does nothing.\"\"\"\n        return self.docmd(\"noop\")\n\n"
+  }
+]

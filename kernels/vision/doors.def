@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: Apache-2.0
+# Muse still pictures. Rows are in window order until shuffle. All offsets count rows from zero.
+kind vision
+
+door patch "Repeat planar RGB, project exact signed numerators and divide by 255 in float"
+  rows       i32 4..=16384
+  input      in u8 [rows][588]
+  weight     in half [1536][1176]
+  past       out f32 [rows][1536]
+
+door dense "FP16 rows times transposed FP16 weights. QKV with bias, adapter and projection"
+  rows       i32 1..=16384
+  width      i32 1536..=6144
+  columns    i32 4096..=6656
+  input      in half [rows][width]
+  weight     in half [columns][width]
+  bias       maybe in half [columns]       # only QKV
+  output     out half [rows][columns]
+
+door start "Add the four position taps to projected patches and apply the first affine LayerNorm"
+  rows       i32 4..=16384
+  table      in half [1024][1536]
+  index      in i32 [rows][4]
+  share      in f32 [rows][4]
+  weight     in half [1536]
+  bias       in half [1536]
+  past       inout f32 [rows][1536]
+
+door center "Affine LayerNorm of the FP32 residual, population variance and epsilon 1e-5"
+  rows       i32 4..=16384
+  past       in f32 [rows][1536]
+  weight     in half [1536]
+  bias       in half [1536]
+  output     out half [rows][1536]
+
+door turn "Two-axis RoPE on Q and K, pairing the first and last 48 values of each head"
+  rows       i32 4..=16384
+  angles     in f32 [rows][2][48]         # cos then sin
+  qkv        inout half [rows][3][16][96]
+
+door attend "Bidirectional attention. Each tile takes up to 64 queries of one window or one picture"
+  rows       i32 4..=16384
+  tiles      i32 1..=4096
+  spans      in i32 [tiles][3]            # first query, first key, exclusive end of keys and queries
+  qkv        in half [rows][3][16][96] @32
+  output     out half [rows][1536]
+
+door add "Attention output or feed-forward down projection, bias and residual addition, all in FP32"
+  rows       i32 1..=16384
+  width      i32 1536..=8960              # 1536 or 8960
+  input      in half [rows][width]
+  weight     in half [1536][width]
+  bias       in half [1536]
+  past       inout f32 [rows][1536]
+
+door gelu "Add the feed-forward bias if present and apply erf GELU"
+  rows       i32 1..=4096
+  width      i32 4096..=8960              # 4096 adapter, 8960 feed-forward
+  bias       maybe in half [width]        # only feed-forward
+  values     inout half [rows][width]
+
+door shuffle "Gather the four window rows of each raster cell, interleaved by channel"
+  cells      i32 1..=4096
+  source     in i32 [cells][4]            # top left, top right, bottom left, bottom right
+  input      in half [cells][4][1536]
+  output     out half [cells][6144]
+
+door put "Replace exactly the image rows of the prompt after table normalization"
+  rows       i32 1..=4096
+  cells      i32 1..=4096
+  source     in i32 [rows]                # raster cell in the batch, -1 leaves a word alone
+  features   in half [cells][6656]
+  past       inout half [rows][6656]

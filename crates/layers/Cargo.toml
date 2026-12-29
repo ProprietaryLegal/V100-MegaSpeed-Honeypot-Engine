@@ -1,0 +1,17 @@
+[package]
+name = "layers"
+description = "Parts of a model that more than one family has: its weights in the pack, angles of places, pages of keys and values"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+desk.workspace = true
+doors.workspace = true
+model.workspace = true
+pack.workspace = true
+units.workspace = true
+
+[lints]
+workspace = true

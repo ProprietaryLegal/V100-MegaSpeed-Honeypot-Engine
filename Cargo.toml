@@ -1,0 +1,49 @@
+# V100 Megaspeed Honeypot engine. No outside crates: the driver and the kernel libraries are opened at run time.
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+card = { path = "crates/card" }
+desk = { path = "crates/desk" }
+doors = { path = "crates/doors" }
+engine = { path = "crates/engine" }
+json = { path = "crates/json" }
+layers = { path = "crates/layers" }
+model = { path = "crates/model" }
+muse = { path = "crates/muse" }
+pack = { path = "crates/pack" }
+paper = { path = "crates/paper" }
+runner = { path = "crates/runner" }
+talk = { path = "crates/talk" }
+text = { path = "crates/text" }
+units = { path = "crates/units" }
+watch = { path = "crates/watch" }
+web = { path = "crates/web" }
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+# a round's steps are plain data of one size; expected values keep the digits of their source
+large_enum_variant = "allow"
+excessive_precision = "allow"
+single_range_in_vec_init = "allow"
+chunks_exact_to_as_chunks = "allow"
+
+[profile.release]
+debug = 1
+panic = "abort"
+# a number that runs over ends the program instead of going on wrong
+overflow-checks = true
+
+[profile.test]
+opt-level = 2

@@ -1,0 +1,82 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "infinite-seen",
+   "file": "../../attention/rows.cuh",
+   "what": "an infinite value reaches rows that do not see its row",
+   "where": "card",
+   "old": "return __any_sync(~0u, wrong(v.x) | wrong(v.y)) ? Kept{make_uint2(~0u, ~0u), uint2{}} : all;",
+   "new": "return all;"
+  },
+  {
+   "name": "half-looked-at",
+   "file": "../../attention/rows.cuh",
+   "what": "only every second pair of values is looked at",
+   "where": "card",
+   "old": "wrong(v.x) | wrong(v.y)",
+   "new": "wrong(v.y)"
+  },
+  {
+   "name": "page-gone",
+   "file": "../../attention/rows.cuh",
+   "what": "a page that is missing counts as zeros",
+   "where": "card",
+   "old": "return make_uint4(page, page, page, page);",
+   "new": "return uint4{};"
+  },
+  {
+   "name": "short-slot",
+   "file": "../../attention/round.cuh",
+   "what": "the slot of a new row runs over 32 bits",
+   "where": "card",
+   "old": "const size_t to = (size_t(place) * Form::KvHeads + kv_head) * 32 + lane;",
+   "new": "const int to = (place * Form::KvHeads + kv_head) * 32 + lane;"
+  },
+  {
+   "name": "short-position",
+   "file": "../../attention/round.cuh",
+   "what": "the place of the angles runs over 32 bits",
+   "where": "card",
+   "old": "a.angles + size_t(__ldg(a.positions + row)) * Head",
+   "new": "a.angles + __ldg(a.positions + row) * Head"
+  },
+  {
+   "name": "short-slot-of-many",
+   "file": "../../attention/keep.cu",
+   "what": "the slot of a prompt's row runs over 32 bits",
+   "where": "card",
+   "old": "to = (size_t(place) * a.kv_heads + head) * 32 + lane;",
+   "new": "to = size_t(ptrdiff_t(int((place * a.kv_heads + head) * 32 + lane)));"
+  },
+  {
+   "name": "other-chats-rows",
+   "file": "../../attention/round.cuh",
+   "what": "a grouped chat loses the result of its eighth row",
+   "where": "card",
+   "old": "const int to = ((head / 8 * Form::Groups + group)",
+   "new": "const int to = (((head / 8 - (head / 8 == 7 && a.first_page)) * Form::Groups + group)"
+  },
+  {
+   "name": "page-of-another",
+   "file": "../../attention/round.cuh",
+   "what": "a page that is missing counts as the first page",
+   "where": "card",
+   "old": "const uint4 key = from >= 0 ? k[i] : key_without_page(from)",
+   "new": "const uint4 key = k[i]"
+  }
+ ]
+}

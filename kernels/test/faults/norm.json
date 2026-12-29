@@ -1,0 +1,74 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "other-eps",
+   "file": "../../norm/sandwich.cu",
+   "what": "the first norm with the epsilon of the second",
+   "where": "card",
+   "old": "Width, a.post_eps);",
+   "new": "Width, a.next_eps);"
+  },
+  {
+   "name": "plain-weight",
+   "file": "../../norm/sandwich.cu",
+   "what": "the first norm takes w instead of 1 + w",
+   "where": "card",
+   "old": "times<true>(x[j], post[j], first)",
+   "new": "times<false>(x[j], post[j], first)"
+  },
+  {
+   "name": "last-eights",
+   "file": "../../norm/sandwich.cu",
+   "what": "the last 64 eights of a row are not summed",
+   "where": "card",
+   "old": "      sum += squares(x[j]);",
+   "new": "      if (j < 3) sum += squares(x[j]);"
+  },
+  {
+   "name": "scale-order",
+   "file": "../../norm/first.cu",
+   "what": "the two scales of the table are multiplied first",
+   "where": "card",
+   "old": "value_of_code(codes >> 4 * first & 15u) * scale * a.scale;",
+   "new": "value_of_code(codes >> 4 * first & 15u) * (scale * a.scale);"
+  },
+  {
+   "name": "neighbour-scale",
+   "file": "../../norm/first.cu",
+   "what": "an eight takes the scale of its neighbours",
+   "where": "card",
+   "old": "+ i / 2));",
+   "new": "+ (i / 2 ^ 1)));"
+  },
+  {
+   "name": "unknown-word",
+   "file": "../../norm/first.cu",
+   "what": "a word that is none gives the first row",
+   "where": "card",
+   "old": "const int word = __ldg(a.word + blockIdx.x);",
+   "new": "const int word = max(0, __ldg(a.word + blockIdx.x));"
+  },
+  {
+   "name": "norm-of-sum",
+   "file": "../../norm/rms.cu",
+   "what": "the mean is taken over one value more",
+   "where": "card",
+   "old": "to_unit(block_sum(sum, room), a.width, a.eps)",
+   "new": "to_unit(block_sum(sum, room), a.width + 1, a.eps)"
+  }
+ ]
+}

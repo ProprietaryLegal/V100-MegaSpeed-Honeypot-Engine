@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "qwen4"
+description = "Qwen4 MoE text target, recurrent slots and indexed attention"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+desk.workspace = true
+layers.workspace = true
+doors.workspace = true
+json.workspace = true
+model.workspace = true
+pack.workspace = true
+text.workspace = true
+units.workspace = true
+
+[features]
+# Real checkpoint tests and the CPU driver.
+registered = []
+# The learned model has a separate pack from the target-only CPU trial.
+registered-draft = []
+
+[[example]]
+name = "qwen4-paper"
+path = "examples/qwen4-paper.rs"
+required-features = ["registered"]
+test = false
+
+[lints]
+workspace = true

@@ -1,0 +1,115 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "round"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "row-before",
+   "file": "../../links/filter.cuh",
+   "what": "the first row of a block takes the last one of the block before it",
+   "where": "card",
+   "old": "const bool two = row % a.block;",
+   "new": "const bool two = row > 0;"
+  },
+  {
+   "name": "other-tap",
+   "file": "../../links/filter.cuh",
+   "what": "both taps of the filter's first side get the first one's part of the matrix",
+   "where": "card",
+   "old": "taps[k].first = part(got[1 + 2 * k]);",
+   "new": "taps[k].first = part(got[1]);"
+  },
+  {
+   "name": "half-of-it",
+   "file": "../../links/filter.cuh",
+   "what": "one of the four warps of a team adds nothing to what the filter's matrix gives",
+   "where": "card",
+   "old": "for (int k = 0; k < TeamWarps; ++k) {\n    const float2 two",
+   "new": "for (int k = 0; k < TeamWarps - 1; ++k) {\n    const float2 two"
+  },
+  {
+   "name": "unheld-counts",
+   "file": "../../round/draft.cuh",
+   "what": "the last exchange does not bring the counts of the filters' mail up to date",
+   "where": "card",
+   "old": "if (s.raise && !(threadIdx.x & 31)) s.mail.head(row)",
+   "new": "if (s.raise > 99 && !(threadIdx.x & 31)) s.mail.head(row)"
+  },
+  {
+   "name": "one-count",
+   "file": "../../round/draft.cuh",
+   "what": "the last exchange does not say it to who reads a row beside the next",
+   "where": "card",
+   "old": "head.again[piece] = head.turn[piece] += unsigned(s.raise);",
+   "new": "head.turn[piece] += unsigned(s.raise);"
+  },
+  {
+   "name": "unrounded",
+   "file": "../../round/draft.cuh",
+   "what": "gate and up are not halves between the matrix and the activation",
+   "where": "card",
+   "old": "activation(once(gate), once(up))",
+   "new": "activation(once(gate), up)"
+  },
+  {
+   "name": "one-chat",
+   "file": "../../round/draft.cuh",
+   "what": "every block looks at the first chat",
+   "where": "card",
+   "old": "(door(), here.share() / LooksBack<KvHeads>, of /",
+   "new": "(door(), 0, of /"
+  },
+  {
+   "name": "one-head",
+   "file": "../../round/draft.cuh",
+   "what": "both halves of a block add up the same head",
+   "where": "card",
+   "old": "here.block() * 2 + int(threadIdx.x / Head)",
+   "new": "here.block() * 2"
+  },
+  {
+   "name": "no-extra",
+   "file": "../../draft/window.cuh",
+   "what": "a block is turned as if no guess had been accepted just now",
+   "where": "card",
+   "old": "const int pos = chat * (d.block + 7) + extra + row % d.block;",
+   "new": "const int pos = chat * (d.block + 7) + extra * 0 + row % d.block;"
+  },
+  {
+   "name": "no-raise-between",
+   "file": "../../round/draft.cuh",
+   "what": "what is sent of O and down is marked as if it were the first",
+   "where": "card",
+   "old": "const auto turn = [&](int row) { return here.turns()[row] + unsigned(s.exchange); };",
+   "new": "const auto turn = [&](int row) { return here.turns()[row] + unsigned(s.exchange > 1); };"
+  },
+  {
+   "name": "nothing-handed",
+   "file": "../../round/head.cuh",
+   "what": "a warp that ends a panel of the head begins it from nothing",
+   "where": "card",
+   "old": "if (taken) sum[k] = room.of[warp].handed[k][lane];",
+   "new": "if (taken && k > 7) sum[k] = room.of[warp].handed[k][lane];"
+  },
+  {
+   "name": "first-windows",
+   "file": "../../round/head.cuh",
+   "what": "of a panel of the head that is cut both warps do the first windows",
+   "where": "card",
+   "old": "? Windows - (until - at) : at % Windows;",
+   "new": "? at % Windows : at % Windows;"
+  }
+ ]
+}

@@ -1,0 +1,163 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "round"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "parts-backwards",
+   "file": "../../round/shared.cuh",
+   "what": "the parts are added from the last to the first",
+   "where": "card",
+   "old": "for (int q = 0; q < each; ++q)",
+   "new": "for (int q = each - 1; q >= 0; --q)"
+  },
+  {
+   "name": "one-part-twice",
+   "file": "../../round/shared.cuh",
+   "what": "a part of the width begins a group of four too early",
+   "where": "card",
+   "old": "first = (m.groups / 4) * part / parts * 4;",
+   "new": "first = ((m.groups / 4) * part / parts - (part > 2)) * 4;"
+  },
+  {
+   "name": "rows-swapped",
+   "file": "../../round/shared.cuh",
+   "what": "the last four rows stand in another order",
+   "where": "card",
+   "old": "((lane >> 3) + (i & 1) * 4) ^ (eight & 1) * 4] = brought[i];",
+   "new": "((lane >> 3 ^ (i & 1)) + (i & 1) * 4) ^ (eight & 1) * 4] = brought[i];"
+  },
+  {
+   "name": "rows-over",
+   "file": "../../round/shared.cuh",
+   "what": "rows are laid over those that are still read",
+   "where": "card",
+   "old": "if (at + Ahead < many) lay_down();",
+   "new": "if (at + 2 * Ahead < many) lay_down();"
+  },
+  {
+   "name": "half-the-panels",
+   "file": "../../round/shared.cuh",
+   "what": "what is sent of a pair's second panel is the first one's",
+   "where": "card",
+   "old": "links::pack(x[p].x * s.factor, x[p].y * s.factor)",
+   "new": "links::pack(x[0].x * s.factor, x[p].y * s.factor)"
+  },
+  {
+   "name": "same-turn",
+   "file": "../../round/shared.cuh",
+   "what": "the last exchange does not bring the mail's counts up to date",
+   "where": "card",
+   "old": "if (s.raise && lane == 0)",
+   "new": "if (s.raise > 99 && lane == 0)"
+  },
+  {
+   "name": "first-turn",
+   "file": "../../round/shared.cuh",
+   "what": "every exchange looks for the words of the first one",
+   "where": "card",
+   "old": "const unsigned turn = here.turns()[row] + unsigned(s.exchange);\n  const uint4 x",
+   "new": "const unsigned turn = here.turns()[row];\n  const uint4 x"
+  },
+  {
+   "name": "gate-and-up",
+   "file": "../../round/shared.cuh",
+   "what": "in half of the columns gate and up are taken for each other",
+   "where": "card",
+   "old": "Gate::of(x[0].y * gate, x[1].y * up)",
+   "new": "Gate::of(x[1].y * gate, x[0].y * up)"
+  },
+  {
+   "name": "first-scale",
+   "file": "../../round/shared.cuh",
+   "what": "all parts of the split have the scale of Q",
+   "where": "card",
+   "old": "const float by = s.places.scale[k];",
+   "new": "const float by = s.places.scale[0];"
+  },
+  {
+   "name": "last-norm",
+   "file": "../../round/shared.cuh",
+   "what": "the last norm counts its weights as one more",
+   "where": "card",
+   "old": "s.next_gemma ? times<true>(r, next, second)",
+   "new": "s.next_gemma || lane ? times<true>(r, next, second)"
+  },
+  {
+   "name": "tap-before",
+   "file": "../../round/shared.cuh",
+   "what": "the drafter gets the numbers before the last ones",
+   "where": "card",
+   "old": "if (s.tap) links::put_fours(s.tap + line * Taps, piece, r);",
+   "new": "if (s.tap) links::put_fours(s.tap + line * Taps, piece, x);"
+  },
+  {
+   "name": "first-rows-twice",
+   "file": "../../round/look.cuh",
+   "what": "both sets of blocks look at the first rows of a chat",
+   "where": "card",
+   "old": "here.block() / looks<F> * each, each}",
+   "new": "0, each}"
+  },
+  {
+   "name": "hand-not-awaited",
+   "file": "../../round/step.cuh",
+   "what": "nobody waits for the parts that another block adds up",
+   "where": "card",
+   "old": "while (now < uint32_t(exchange) + 1);",
+   "new": "while (now > 99u);"
+  },
+  {
+   "name": "hands-left",
+   "file": "../../round/walk.cuh",
+   "what": "the hands of one walk still stand when the next begins",
+   "where": "card",
+   "old": "w.counts[3 * Apart + i] = 0;",
+   "new": "w.counts[3 * Apart + i] |= 0;"
+  },
+  {
+   "name": "part-between",
+   "file": "../../round/shared.cuh",
+   "what": "a doubled block leaves out the part behind those that it is given",
+   "where": "card",
+   "old": "< s.doubled ? Given : 0, BlockWarps}",
+   "new": "< s.doubled ? Given + 1 : 0, BlockWarps}"
+  },
+  {
+   "name": "columns-crossed",
+   "file": "../../round/shared.cuh",
+   "what": "what was handed over is taken for the neighbouring columns",
+   "where": "card",
+   "old": "__ldcg(place(of, row, two))",
+   "new": "__ldcg(place(of, row, two ^ 1))"
+  },
+  {
+   "name": "first-keys-forgotten",
+   "file": "../../attention/round.cuh",
+   "what": "first keys that were not asked for early are not laid down",
+   "where": "card",
+   "old": "if (!(Parted && early && tile == first_tile))",
+   "new": "if (!(Parted && tile == first_tile))"
+  },
+  {
+   "name": "queries-turned",
+   "file": "../../attention/round.cuh",
+   "what": "each block lays its queries down as if it had begun at the first",
+   "where": "card",
+   "old": "const int at = (i * Threads + turned) % (4 * Threads);\n      if constexpr (Window) {",
+   "new": "const int at = i * Threads + t;\n      if constexpr (Window) {"
+  }
+ ]
+}

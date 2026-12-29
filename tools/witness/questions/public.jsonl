@@ -1,0 +1,63 @@
+{"name":"one","prompt":"Hello","limit":16}
+{"name":"single","prompt":"Why","limit":16}
+{"name":"planet","prompt":"The largest planet in the solar system is","limit":32}
+{"name":"pattern","prompt":"1, 1, 2, 3, 5, 8, 13,","limit":32}
+{"name":"ocean","prompt":"List the oceans in alphabetical order:\n1.","limit":64}
+{"name":"fact","prompt":"The capital of Japan is","limit":16}
+{"name":"proverb","prompt":"A stitch in time","limit":16}
+{"name":"opposite","prompt":"Hot is to cold as north is to","limit":16}
+{"name":"rhyme","prompt":"Five English words that rhyme with blue:\n","limit":32}
+{"name":"seasons","prompt":"Spring, summer,","limit":16}
+{"name":"json","prompt":"{\"colors\":[\"red\",\"orange\",\"yellow\",","limit":64}
+{"name":"csv","prompt":"number,square,cube\n1,1,1\n2,4,8\n3,","limit":96}
+{"name":"markdown","prompt":"| shape | sides |\n|---|---:|\n| triangle | 3 |\n","limit":64}
+{"name":"outline","prompt":"Make a numbered checklist for planting a tree.\n1.","limit":128}
+{"name":"roman","prompt":"I II III IV V VI VII VIII IX","limit":32}
+{"name":"python","prompt":"def gcd(a: int, b: int) -> int:\n    while b:\n        ","limit":96}
+{"name":"rust","prompt":"fn sum_odd(xs: &[u32]) -> u32 {\n    xs.iter()","limit":64}
+{"name":"sql","prompt":"-- Count books per author, highest count first\nSELECT author,","limit":64}
+{"name":"c","prompt":"/* reverse a byte array in place */\nvoid reverse(unsigned char *p, size_t n) {\n","limit":128}
+{"name":"shell","prompt":"#!/bin/sh\n# Print the names of empty directories under the current directory\n","limit":48}
+{"name":"proof","prompt":"Proof that there are infinitely many prime numbers:\n","limit":256}
+{"name":"story","prompt":"The lighthouse keeper found a letter addressed to the sea. It read:\n","limit":500}
+{"name":"space","prompt":"  leading spaces\n\tone tab\r\ntwo trailing spaces  ","limit":32}
+{"name":"emoji","prompt":"☀️ 🌧️ 🌈 — describe the sequence in one sentence:","limit":64}
+{"name":"fr","prompt":"Explique en français comment se forme un arc-en-ciel.\n","limit":96}
+{"name":"es","prompt":"La diferencia entre ser y estar en español es","limit":96}
+{"name":"zh","prompt":"用三句话介绍长江。","limit":96}
+{"name":"ja","prompt":"日本の四季を短く説明してください。","limit":96}
+{"name":"ar","prompt":"ما الفرق بين البحر والمحيط؟","limit":96}
+{"name":"hi","prompt":"दिन और रात कैसे होते हैं?","limit":96}
+{"name":"de","prompt":"Nenne die ersten fünf Primzahlen auf Deutsch:","limit":48}
+{"name":"ko","prompt":"봄에 피는 꽃 세 가지는","limit":48}
+{"name":"unicode","prompt":"café, café, naïve — alphabetize:\n","limit":48}
+{"name":"logic","prompt":"If all squares are rectangles and no circle is a rectangle, then","limit":64}
+{"name":"unit","prompt":"Convert 72 kilometers per hour to meters per second. Show the calculation.\n","limit":64}
+{"name":"recipe","prompt":"Write a short recipe using only rice, water and salt.\n","limit":128}
+{"name":"essay","prompt":"Explain the water cycle to a class of ten-year-olds, including a simple experiment.\n","limit":1000}
+{"name":"hex","prompt":"00 01 02 03 04 05 06 07 08 09 0A","limit":32}
+{"name":"python-test","prompt":"import unittest\n\nclass TestSorting(unittest.TestCase):\n    def test_empty(self):\n","limit":128}
+{"name":"directions","system":"Answer in one word.","turns":["Where does the sun rise?","East","And set?"],"limit":128}
+{"name":"sum","system":"Reply with the total only.","turns":["Start at 12. Add 3.","15","Double it.","30","Subtract 7."],"limit":128}
+{"name":"remember","system":"Keep track of the objects.","turns":["I have a red kite.","Understood.","I trade it for a drum. What do I have?"],"limit":128}
+{"name":"translate","system":"Translate each user sentence into French.","turns":["The door is open.","La porte est ouverte.","The window is closed."],"limit":128}
+{"name":"system","system":"Give exactly three bullet points.","turns":["How can I tell a moth from a butterfly?"],"limit":128}
+{"name":"sort","system":"Return a JSON array.","turns":["Sort 8, 2, 5.","[2,5,8]","Now add 4 and sort again."],"limit":128}
+{"name":"source-15","seed":122800,"tokens":15,"limit":16}
+{"name":"source-16","seed":122801,"tokens":16,"limit":16}
+{"name":"source-17","seed":122802,"tokens":17,"limit":16}
+{"name":"source-20","seed":122803,"tokens":20,"limit":16}
+{"name":"source-31","seed":122804,"tokens":31,"limit":16}
+{"name":"source-32","seed":122805,"tokens":32,"limit":16}
+{"name":"source-33","seed":122806,"tokens":33,"limit":16}
+{"name":"source-300","seed":122807,"tokens":300,"limit":64}
+{"name":"source-2000","seed":122808,"tokens":2000,"limit":64}
+{"name":"source-2047","seed":122809,"tokens":2047,"limit":64}
+{"name":"source-2048","seed":122810,"tokens":2048,"limit":64}
+{"name":"source-2049","seed":122811,"tokens":2049,"limit":64}
+{"name":"source-4000","seed":122812,"tokens":4000,"limit":64}
+{"name":"source-4095","seed":122813,"tokens":4095,"limit":64}
+{"name":"source-4096","seed":122814,"tokens":4096,"limit":64}
+{"name":"source-4097","seed":122815,"tokens":4097,"limit":64}
+{"name":"source-10000","seed":122816,"tokens":10000,"limit":64}
+{"name":"source-30000","seed":122817,"tokens":30000,"limit":500}

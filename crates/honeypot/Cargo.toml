@@ -1,0 +1,39 @@
+[package]
+name = "honeypot"
+description = "The program: one engine runs all models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "../muse/build.rs"
+
+[dependencies]
+deepseek = { path = "../deepseek" }
+card.workspace = true
+desk.workspace = true
+doors.workspace = true
+engine.workspace = true
+json.workspace = true
+model.workspace = true
+muse.workspace = true
+nano = { path = "../nano" }
+pack.workspace = true
+paper.workspace = true
+qwen4 = { path = "../qwen4" }
+runner.workspace = true
+talk.workspace = true
+text.workspace = true
+units.workspace = true
+watch.workspace = true
+web.workspace = true
+
+[[example]]
+name = "draft_graph"
+path = "../../kernels/draft/test/graph.rs"
+
+[[example]]
+name = "draft_bench"
+path = "../../kernels/draft/test/bench.rs"
+
+[lints]
+workspace = true

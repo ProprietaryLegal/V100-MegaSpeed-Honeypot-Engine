@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `honeypot`: one engine runs all models. A model is a pack: a folder with a file for each card, the tokenizer and the chat form.
+
+mod on_paper;
+mod options;
+mod signals;
+mod start;
+mod store;
+mod time;
+mod words;
+#[cfg(test)]
+#[path = "../../engine/tests/relay/small.rs"]
+mod relay_pair;
+
+use model::Family;
+use options::{Command, Options};
+use pack::{Head, Pack};
+use start::Started;
+use std::net::TcpListener;
+use std::process::ExitCode;
+use std::sync::Arc;
+use talk::Engine;
+
+#[test]
+fn staged_text_draws() {
+    use talk::{Draw, Question, Rows, Word};
+    let mut q = Question { prompt: [Word(2581), Word(270), Word(9637)].into(), most: Rows(1), ends: [Word(1)].into(), draw: Draw::Greedy, more: None };
+    assert!(deepseek_request(&q).is_ok());
+    q.draw = Draw::new(0.7, 0.95, 0, 0.0, 7).unwrap();
+    assert!(deepseek_request(&q).unwrap_err().contains("top_p"));
+    q.draw = Draw::new(0.7, 1.0, 0, 0.0, 7).unwrap();
+    assert!(deepseek_request(&q).is_ok());
+    q.prompt = [Word(129264)].into();
+    assert!(deepseek_request(&q).unwrap_err().contains("text"));
+}
+
+fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--help") {
+        println!("{}", options::HELP);
+        return ExitCode::SUCCESS;
+    }
+    let options = match Options::read(std::env::args().skip(1)) {
+        Ok(options) => options,
+        Err(why) => {
+            eprintln!("honeypot: {why}\n\n{}", options::HELP);
+            return ExitCode::from(2);
+        }
+    };
+    match run(&options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("honeypot: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(options: &Options) -> Result<(), String> {
+    if options.command != Command::Check && !options.on_paper() {
+        // starts the program once more with what the driver must find before its first call
+        card::prepare(card::Layout::Usual).map_err(|fault| fault.to_string())?;
+    }
+    if let Some(cards) = options.plan {
+        println!("DeepSeek header check only. No rank files, payload validation or checksums.");
+        let heads = pack::deepseek::preflight(&options.pack, options.mia.as_deref(), cards).map_err(|e| e.to_string())?;
+        return check_stages(&heads.iter().collect::<Vec<_>>(), options);
+    }
+    let packs = open(options)?;
+    options.check_relay(&packs[0].head().family, packs.len())?;
+    dispatch(options, packs)
+}
+
+fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
+    // the only place that knows which families there are
+    match packs[0].head().family.as_str() {
+        nano::FAMILY => with::<nano::Nano>(options, packs),
+        qwen4::FAMILY => with::<qwen4::Qwen4>(options, packs),
+        pack::deepseek::FAMILY => {
+            let heads = packs.iter().map(Pack::head).collect::<Vec<_>>();
+            match options.command {
+                Command::Check => check_stages(&heads, options),
+                Command::Words | Command::Serve if !options.on_paper() => {
+                    let family = deepseek::DeepSeek::read(&heads)?;
+                    if options.cards.is_empty() || !options.cards.len().is_multiple_of(packs.len()) {
+                        return Err(format!("expected a multiple of {} cards", packs.len()));
+                    }
+                    let head = packs[0].head().clone();
+                    let start = || {
+                        family.prepare_host(&options.pack)?;
+                        start::staged(family, packs, options)
+                    };
+                    if options.command == Command::Serve {
+                        return serve(options, head, start);
+                    }
+                    let started = start()?;
+                    let result = words::run(&*started.engine, options.together, deepseek_request);
+                    started.end();
+                    result
+                }
+                Command::Time => Err("DeepSeek 1214 supports check, serve and words".into()),
+                _ => Err("DeepSeek 1214 needs eight or twelve staged ranks. Paper runs one rank.".into()),
+            }
+        }
+        muse::FAMILY if options.relay == desk::relay::Mode::On => with::<muse::Lending>(options, packs),
+        muse::FAMILY => with::<muse::Muse>(options, packs),
+        other => Err(format!("{}: a model of the family {other:?}, which this engine does not know", options.pack.display())),
+    }
+}
+
+/// The files of a pack, in the order of their cards.
+fn open(options: &Options) -> Result<Vec<Pack>, String> {
+    let file = |rank: usize| {
+        let path = options.pack.join(format!("rank{rank}.hpk"));
+        Pack::open(&path).map_err(|why| format!("{}: {why}", path.display()))
+    };
+    let first = file(0)?;
+    let cards = first.head().rank.count();
+    let packs = std::iter::once(Ok(first)).chain((1..cards).map(file)).collect::<Result<Vec<_>, _>>()?;
+    for (rank, pack) in packs.iter().enumerate() {
+        let Head { rank: has, fingerprint, .. } = pack.head();
+        if (has.index(), has.count()) != (rank, cards) || *fingerprint != packs[0].head().fingerprint {
+            return Err(format!("{}: rank{rank}.hpk belongs to another pack", options.pack.display()));
+        }
+    }
+    Ok(packs)
+}
+
+fn with<F: Family>(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
+    let family = F::read(&packs.iter().map(Pack::head).collect::<Vec<_>>())?;
+    let is_nano = packs[0].head().family == nano::FAMILY;
+    if is_nano && options.command == Command::Check {
+        let head = packs[0].head();
+        let tokenizer = text::Tokenizer::load(options.pack.join(&head.tokenizer)).map_err(|e| e.to_string())?;
+        text::form(&head.family, tokenizer).map_err(|e| e.to_string())?;
+    }
+    match options.command {
+        Command::Check => {
+            let head = packs[0].head();
+            if head.family == qwen4::FAMILY && head.sizes.get("host_tables") != Some(&pack::qwen4::host_tables().into()) {
+                return Err("missing or incorrect PLE host table size, rebuild this pack".into());
+            }
+            host_weights(head)?;
+            let mut fit = family.fit(options.without_a_card(), &options.wishes)?;
+            if is_nano {
+                // Only a bound plan includes the optional projected vocabulary.
+                for part in &mut fit.parts {
+                    model::Part::bind(part, &options.pack)?;
+                }
+            }
+            audit(&fit, options)
+        },
+        Command::Time => time::run(&family, &packs, options),
+        Command::Words => {
+            let started = begin(family, packs, options)?;
+            let told = words::run(&*started.engine, options.together, |_| Ok(()));
+            started.end();
+            told
+        }
+        Command::Serve => serve(options, packs[0].head().clone(), || begin(family, packs, options)),
+    }
+}
+
+fn deepseek_request(q: &talk::Question) -> Result<(), String> {
+    if !deepseek::plain(&q.draw) {
+        return Err("DeepSeek samples at a temperature with top_p=1, top_k=0 and min_p=0".into());
+    }
+    if q.more.is_some() {
+        return Err("DeepSeek does not support score edits, constraints, pictures or log probabilities".into());
+    }
+    if q.prompt.iter().any(|w| w.0 >= 129280 || w.0 == 129264) {
+        return Err("DeepSeek 1214 takes text tokens only".into());
+    }
+    Ok(())
+}
+
+fn serve(options: &Options, head: Head, start: impl FnOnce() -> Result<Started, String>) -> Result<(), String> {
+    // Check the vocabulary, form and socket before loading weights.
+    let tokenizer = text::Tokenizer::load(options.pack.join(&head.tokenizer)).map_err(|why| format!("{}: {why}", head.tokenizer))?;
+    let form: Arc<dyn text::Form> = match head.family.as_str() {
+        qwen4::FAMILY => Arc::new(qwen4::Chat::new(tokenizer)?),
+        _ => Arc::new(text::form(&head.family, tokenizer).map_err(|why| why.to_string())?),
+    };
+    web::shutdown::install().map_err(|e| e.to_string())?;
+    watch::before_the_end(web::shutdown::finish);
+    let listener = TcpListener::bind((options.host.as_str(), options.port)).map_err(|why| format!("{}:{}: {why}", options.host, options.port))?;
+    let started = start()?;
+    let engine: Arc<dyn Engine> = started.engine.clone();
+    signals::at_end(move |sender| {
+        web::shutdown::begin();
+        eprintln!("honeypot: process {sender} says that it is to end, and it does when the cards have done what is under way");
+        started.end();
+        std::process::exit(0);
+    }).map_err(|why| why.to_string())?;
+    eprintln!("honeypot: {} answers on http://{}:{}", engine.facts().name, options.host, options.port);
+    let mut model = web::Model::new(engine, form);
+    if head.family == nano::FAMILY { model = model.with_plain_forms(); }
+    if head.family == pack::deepseek::FAMILY { model = model.with_deepseek_messages().with_check(deepseek_request); }
+    if head.pictures && head.family != pack::deepseek::FAMILY {
+        model = model.with_pictures(pack::sha256, !options.on_paper());
+    }
+    let door = web::Door::new(vec![model]).map_err(|why| why.to_string())?;
+    door.with_key(options.key.clone()).with_serving_tag(options.serving_tag.clone()).serve(listener).map_err(|why| why.to_string())
+}
+
+fn begin<F: Family>(family: F, packs: Vec<Pack>, options: &Options) -> Result<Started, String> {
+    if options.on_paper() { on_paper::start(family, packs, options) } else { start::start(family, packs, options) }
+}
+
+/// Everything that can be known without a card: does the pack fit, and is every round it would run in order?
+fn check<S: desk::Model, F: Family<S>>(family: &F, options: &Options) -> Result<(), String> {
+    audit(&family.fit(options.without_a_card(), &options.wishes)?, options)
+}
+
+fn audit<P: model::Part, S: desk::Model>(fit: &model::Fit<P, S>, options: &Options) -> Result<(), String> {
+    if let Some(bytes) = options.host_room {
+        let ranks = fit.parts.len();
+        let cards = if options.cards.is_empty() { ranks } else { options.cards.len() };
+        if ranks == 0 || !cards.is_multiple_of(ranks) {
+            return Err(format!("cannot split {cards} cards into teams of {ranks}"));
+        }
+        let teams = cards / ranks;
+        let (plan, pools) = fit.store(bytes / teams as u64)?;
+        let mut pinned = 0;
+        for p in pools {
+            pinned += runner::PageLayout::new(plan, p.common, p.window).map_err(|e| e.to_string())?.bytes().next_multiple_of(4096);
+        }
+        println!("host store {} bytes across {cards} cards, {teams} teams with {} common and {} window pages each",
+            pinned * teams, plan.common.pages, plan.window.pages);
+    }
+    for (card, part) in fit.parts.iter().enumerate() {
+        let plan = part.plan();
+        let rounds: Vec<_> = part.recorded().into_iter().chain(part.others()).collect();
+        for shape in &rounds {
+            plan.audit(&part.steps(shape)).map_err(|why| format!("card {card}, {shape:?}: {why}"))?;
+        }
+        println!("card {card}: {} bytes, {} of them weights; {} rounds in order", plan.here, plan.weights.bytes, rounds.len());
+    }
+    let (batching, settings) = (&fit.batching, &fit.settings);
+    if let Some(plan) = batching.batching() {
+        println!("{} tokens per chat, {} slots and {} shared pages", settings.longest.0, settings.slots, plan.common);
+    } else {
+        println!("{} tokens per chat and {} slots", settings.longest.0, settings.slots);
+    }
+    Ok(())
+}
+
+fn check_stages(heads: &[&Head], options: &Options) -> Result<(), String> {
+    let family = deepseek::DeepSeek::read(heads)?;
+    host_weights(heads[0])?;
+    let active = family.host_bytes();
+    println!("host stage buffers {active} bytes, {} pinned", active.next_multiple_of(4096));
+    check(&family, options)
+}
+
+fn host_weights(head: &Head) -> Result<u64, String> {
+    let mut sum = 0u64;
+    if let Some(tables) = head.sizes.get("host_tables") {
+        for (name, size) in tables.at("host_tables").object().map_err(|e| e.to_string())?.iter() {
+            let n = size.at(name).whole::<u64>().map_err(|e| e.to_string())?;
+            if name.is_empty() || n == 0 { return Err("invalid host table".into()); }
+            sum = sum.checked_add(n).ok_or("host table size overflow")?;
+            println!("host table {name} {n} bytes");
+        }
+    }
+    println!("host weights {sum} bytes shared across ranks");
+    Ok(sum)
+}
+
+#[test]
+fn staged_capacity() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../deepseek/tests/1214.json");
+    let config = json::parse(&std::fs::read(path).unwrap()).unwrap();
+    let sizes = config.at("config").object().unwrap();
+    for cards in [8, 12] {
+        let choices = if cards == 8 {pack::deepseek::Choices::mia()} else {pack::deepseek::Choices::published()};
+        let image = pack::deepseek::Image::with_choices(&deepseek::Sizes::read(sizes).unwrap(), pack::Rank::new(0, cards).unwrap(), &choices).unwrap();
+        let digest = include_str!("../../deepseek/tests/index.sha256").trim();
+        let head = image.reserved_head(sizes.clone(), digest).unwrap();
+        assert_eq!(host_weights(&head).unwrap(), (384006168 + 384016682) * 264 + 129280 * 4);
+        let family = deepseek::DeepSeek::with_choices(sizes, cards, &choices).unwrap();
+        let args = |room: u64| {
+            let argv = ["check", path, "--chats", "3", "--longest", "1048576", "--room"];
+            Options::read(argv.map(String::from).into_iter().chain([room.to_string()])).unwrap()
+        };
+        assert!(check(&family, &args(26000000000)).is_err());
+        check(&family, &args(31998 << 20)).unwrap();
+    }
+}

@@ -1,0 +1,29 @@
+# Rounds in one program. The launches of a round's layers become a list of steps (round/list.h); 160 blocks stay on the card and
+# go through it, so that nothing ends and begins between two steps, and what one step leaves idle the next one uses.
+kind round
+
+door walk "The launches that round_list() joined, 1 to 8 rows of one chat, or 1 to 16 of several or of the drafter, in one program. All its blocks are on the card at once"
+  steps      i32 1..=16384
+  heads      i32 0..=32             # of Q on this card, as round_list() says: 0, 8, 16 or 32
+  cards      i32 1..=4              # that share the model, as it says too: 1, 2 or 4. What they send each other goes to the mails that the launches named
+  several    i32 0..=2              # as it says too: 0 rows of one chat, 1 of several, 2 of the drafter, on two or four cards
+  rows       i32 8..=16             # and for how many rows the program is: 8, or 16 on two or four cards
+  list       in  u8 [steps][192] @16         # what round_list() wrote
+  counts     inout u32 [256] @16             # zero before the first walk; every walk leaves them zero
+
+door qwen "One-card Qwen round for up to eight rows, made by round_qwen_list"
+  steps      i32 1..=16384
+  list       in  u8 [steps][192] @16
+  counts     inout u32 [256] @16
+
+door qwen_cards "One Qwen round across two or four ranks, made by round_qwen_list"
+  steps      i32 1..=16384
+  cards      i32 2..=4
+  list       in  u8 [steps][192] @16
+  counts     inout u32 [256] @16
+
+door nano "Nano writes for one through thirty-two rows, joined by round_nano_list"
+  steps      i32 1..=16384
+  rows       i32 8..=32       # which program: as round_nano_list says it, 8 or 32
+  list       in  u8 [steps][192] @16
+  counts     inout u32 [256] @16

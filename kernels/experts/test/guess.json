@@ -1,0 +1,24 @@
+{
+ "build": ["bash", "{dir}/../experts/test/one.sh", "build", "draft", "{src}", "{out}"],
+ "code": ["bash", "{dir}/../experts/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "guess-row", "file": "../../draft/spark_up.cu", "what": "a route reads another guess's input", "where": "card", "old": "a.perm[first + own] / Top * Hidden", "new": "a.perm[first + own] % Rows * Hidden"},
+  {"name": "guess-up-warps", "file": "../../draft/spark_up.cu", "what": "the warps' sums from the last one on", "where": "card", "old": "part[k][row][pair ^ (row & 1) * 2]", "new": "part[Warps - 1 - k][row][pair ^ (row & 1) * 2]"},
+  {"name": "guess-scale", "file": "../../draft/spark_shared.cuh", "what": "every expert twice as large", "where": "card", "old": "(uint32_t(scale) - 98u) << 10", "new": "(uint32_t(scale) - 97u) << 10"},
+  {"name": "guess-weight", "file": "../../draft/spark_down.cu", "what": "a route without its share", "where": "card", "old": "shared ? 1.f : a.weight[slot]", "new": "1.f"},
+  {"name": "guess-gate-end", "file": "../../draft/spark_down.cu", "what": "the gate ends at 11", "where": "card", "old": "a = fminf(a, 10.f);", "new": "a = fminf(a, 11.f);"},
+  {"name": "guess-up-end", "file": "../../draft/spark_down.cu", "what": "the other factor ends at -11", "where": "card", "old": "fmaxf(fminf(b, 10.f), -10.f)", "new": "fmaxf(fminf(b, 10.f), -11.f)"},
+  {"name": "guess-half-scale", "file": "../../draft/spark_down.cu", "what": "an odd warp's scales are its neighbour's", "where": "card", "old": "j % 2 && warp % 2 ? by[n][j / 2 + 1] : by[n][j / 2]", "new": "by[n][j / 2]"},
+  {"name": "guess-shared-parts", "file": "../../draft/spark_down.cu", "what": "the shared expert's parts from the last one on", "where": "card", "old": "m.part[k][n][row][col ^ (row & 1) * 2]", "new": "m.part[shared ? Parts - 1 - k : k][n][row][col ^ (row & 1) * 2]"},
+  {"name": "guess-shared-first", "file": "../../draft/spark_settle.cu", "what": "the shared expert before the routes", "where": "card", "old": "float2 v = of(row * 3);\n#pragma unroll\n      for (int i = 1; i < 4; ++i) {\n        const float2 u = of(i < 3 ? row * 3 + i : 3 * Rows + row);", "new": "float2 v = of(3 * Rows + row);\n#pragma unroll\n      for (int i = 1; i < 4; ++i) {\n        const float2 u = of(row * 3 + i - 1);"},
+  {"name": "guess-cards", "file": "../../draft/spark_settle.cu", "what": "the cards from the last one on", "where": "card", "old": "float2 sum = of(0);\n#pragma unroll\n    for (int r = 1; r < Cards; ++r) {\n      const float2 v = of(r);", "new": "float2 sum = of(3);\n#pragma unroll\n    for (int r = 1; r < Cards; ++r) {\n      const float2 v = of(3 - r);"},
+  {"name": "guess-norm", "file": "../../common/settle.cuh", "what": "the norm's two halves change places", "where": "card", "old": "__uint_as_float(norm << 16)), mul(mul(c.y, by_length), __uint_as_float(norm & 0xffff0000u))", "new": "__uint_as_float(norm & 0xffff0000u)), mul(mul(c.y, by_length), __uint_as_float(norm << 16))"},
+  {"name": "guess-left-behind", "file": "../../common/settle.cuh", "what": "a packet that was read stays in the mail", "where": "card", "old": "r != a.rank && i < N; ++i) send(slot + r * Way::Slot + i, Empty);", "new": "r != a.rank && r != 3 && i < N; ++i) send(slot + r * Way::Slot + i, Empty);"},
+  {"name": "guess-epoch", "file": "../../common/settle.cuh", "what": "the next exchange has the same bank", "where": "card", "old": "sign((bank ^ 1) << 31)", "new": "sign(bank << 31)"},
+  {"name": "guess-places", "file": "../../draft/spark_shared.cuh", "what": "the next gains stand where the next reading belongs", "where": "card", "old": "a.pre[row * 4 + lane] = __fadd_rn(before, Eps), a.mix[row * streams::Mix + lane] = 2.f * after;", "new": "a.mix[row * streams::Mix + lane] = __fadd_rn(before, Eps), a.pre[row * 4 + lane] = 2.f * after;"},
+  {"name": "guess-thirds", "file": "../../draft/spark_settle.cu", "what": "the length without the strips 64 further", "where": "card", "old": "lane + 64 < Strips ? add(two, strip[2]) : two", "new": "two"},
+  {"name": "guess-rounded", "file": "../../draft/spark_settle.cu", "what": "every product rounded before it is added", "where": "card", "old": "return fmaf(a, b, sum);", "new": "return add(sum, mul(a, b));"},
+  {"name": "guess-attend-nothing", "file": "../../draft/spark_attend.cu", "what": "the attention's block more does nothing", "where": "card", "old": "if (blockIdx.x == Blocks) return weigh(a.late);", "new": "if (blockIdx.x == Blocks) return;"},
+  {"name": "guess-turns", "file": "../../draft/spark_shared.cuh", "what": "nineteen turns in place of twenty", "where": "card", "old": "for (int i = 1; i < 20; ++i) {", "new": "for (int i = 1; i < 19; ++i) {"}
+ ]
+}

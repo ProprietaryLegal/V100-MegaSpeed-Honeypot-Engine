@@ -1,0 +1,16 @@
+[package]
+name = "model"
+description = "What every family of models says and does on a card, as plain data: a plan of the card's memory, the steps of a round, letters and answers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+desk.workspace = true
+doors.workspace = true
+pack.workspace = true
+units.workspace = true
+
+[lints]
+workspace = true

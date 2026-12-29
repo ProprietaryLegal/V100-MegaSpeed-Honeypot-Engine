@@ -1,0 +1,12 @@
+{
+ "build": ["bash", "{dir}/../experts/test/one.sh", "build", "state", "{src}", "{out}"],
+ "code": ["bash", "{dir}/../experts/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "engram-scale", "file": "../../state/engram.cu", "what": "a scale for 64 values", "where": "card", "old": "from[Codes + lane / 4]", "new": "from[Codes + lane / 8]"},
+  {"name": "engram-row", "file": "../../state/engram.cu", "what": "every row is the first one", "where": "card", "old": "min(row, a.rows - 1)", "new": "min(row, 0)"},
+  {"name": "engram-key", "file": "../../state/engram.cu", "what": "a stream asks its neighbour's key", "where": "card", "old": "vectors[stream * (H / 2) + at]", "new": "vectors[(stream ^ 1) * (H / 2) + at]"},
+  {"name": "engram-value", "file": "../../state/engram.cu", "what": "the last key instead of the value", "where": "card", "old": "vectors[4 * (H / 2) + at]", "new": "vectors[3 * (H / 2) + at]"},
+  {"name": "engram-sign", "file": "../../state/engram.cu", "what": "a key against its stream lets as much in", "where": "card", "old": "expf(-copysignf(sqrtf(fmaxf(fabsf(says), 1e-6f)), says))", "new": "expf(-sqrtf(fmaxf(fabsf(says), 1e-6f)))"},
+  {"name": "engram-weight", "file": "../../state/engram.cu", "what": "the first stream's weights for all", "where": "card", "old": "static_cast<const float2*>(a.weight) + stream * (H / 2)", "new": "static_cast<const float2*>(a.weight)"}
+ ]
+}

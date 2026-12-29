@@ -1,0 +1,890 @@
+# SPDX-License-Identifier: Apache-2.0
+# The same boxes for every door in order, zero once. boxN is on rank N, box2 and box3 only with four.
+# stride is the fixed byte capacity per sender in one bank, a multiple of 16. See docs/links.md.
+kind links
+
+# After Split, attend to the same 40 sets of keys as a full set of 32
+# heads. One local head of K and V. Omit starts and whose for a chat
+# alone, positions and angles outside the sliding window.
+door attend "The local slice of the full round, with the same reduction order"
+  rows       i32 1..=64
+  chats      i32 1..=64
+  tables     i32 1..=256
+  heads      i32 8..=16
+  slots      i32 16..=67108848
+  pages      i32 1..=8388608
+  reach      i32 0..=134217728
+  eps        f32
+  scale      f32
+  starts     maybe in i32 [chats + 1]
+  length     in i32 [chats]
+  whose      maybe in i32 [chats]
+  positions  maybe in i32 [rows]
+  places     in i32 [rows]
+  table      in i32 [tables][pages]
+  family     in i32 [rows]
+  angles     maybe in f32 [reach][128] @16
+  gate       in half [rows][heads][128]
+  k          in half [rows][128]
+  v          in half [rows][128]
+  q          inout half [rows][heads][128]
+  keys       inout half [slots][128]
+  values     inout half [slots][128]
+  sums       work f32 [rows][heads][40][67] @16
+  output     out half [rows][heads][128]
+  # O or down, if it is multiplied right behind: its first codes are asked for while the card's memory is idle.
+  soon_width  i32 0..=32768
+  soon_codes  maybe in u4 [6656][soon_width]
+  soon_scales maybe in u8 [6656][soon_width / 16]
+
+door sum "Sum in rank order in float, round to half once"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 1..=4096
+  width      i32 8..=32768            # multiple of 8
+  hidden     inout half [rows][width]
+
+# The receiver keeps its own consecutive rows in place. Other rows
+# retain this rank's local contribution. Need equal row counts.
+door sum_rows "Sum only the rows of this rank in rank order, rounding to half once"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 2..=4096             # multiple of cards
+  width      i32 8..=32768            # multiple of 8
+  hidden     inout half [rows][width]
+
+door sum_posted "Publish the posted quarters and add this rank's rows in rank order"
+  rows i32 8..=4092                 # true count, last quarter can be short or empty
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 6 * stride] @16
+  box1 inout u8 [256 + 6 * stride] @16
+  box2 inout u8 [256 + 6 * stride] @16
+  box3 inout u8 [256 + 6 * stride] @16
+  hidden inout half [up(rows,4)/4][5120] @16
+
+# The rows of a round. A card multiplies its share of O or down as if it were a matrix of that width and puts the sums, as halves,
+# into the mail of every card, its own too; in the same program every card adds the shares by rank as they come: no meeting, see
+# mail.cuh. The mails are for these two doors alone, all zeros at first, mailN on rank N. A row's bits do not depend on the rows
+# beside it.
+door sandwich "O or down over all cards; post norm, add to past, next norm"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  most       i32 1..=4096           # rows a mail has room for
+  state      inout u8 [256]         # the head of this card's box, for a fault
+  mail0      inout u8 [768 * most + 4 * cards * most * columns]
+  mail1      inout u8 [768 * most + 4 * cards * most * columns]
+  mail2      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows       i32 1..=512            # not more than most
+  width      i32 512..=32768        # of this card's share, a multiple of 128
+  columns    i32 6656..=6656
+  factor     f32
+  codes      in u4 [columns][width]
+  scales     in u8 [columns][width / 16]
+  input      in half [rows][width]
+  post_eps   f32
+  next_eps   f32
+  next_gemma bool
+  hidden     out half [rows][columns]
+  past       inout half [rows][columns]
+  post       in    half [columns]
+  next       in    half [columns]
+  # What is multiplied with `hidden` in the same program, for up to 16 rows: 0 nothing, 1 Q, gate, K and V, 2 silu(gate) * up, which goes to `q`; see
+  # multiply's split and silu. `parts`: 1, 2, 4 or 8. The numbers are those of the round's multiply with as many parts.
+  what         i32 0..=2
+  next_columns i32 0..=79872          # of the whole matrix behind
+  more_columns i32 0..=39936          # of Q and of the gate, or of what gate and up give
+  kv_columns   i32 0..=1024
+  parts        i32 0..=8
+  next_scale   f32 x4
+  next_codes   maybe in u4 [next_columns][columns]
+  next_scales  maybe in u8 [next_columns][columns / 16]
+  q            maybe out half [rows][more_columns]
+  gate         maybe out half [rows][more_columns]
+  k            maybe out half [rows][kv_columns]
+  v            maybe out half [rows][kv_columns]
+  # O or down, if it is multiplied right behind: its first codes are asked for while the card's memory is idle.
+  soon_width  i32 0..=32768
+  soon_codes  maybe in u4 [6656][soon_width]
+  soon_scales maybe in u8 [6656][soon_width / 16]
+
+door finish "A matrix over all cards, by its width, and an RMS norm if there is a weight for it"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  most       i32 1..=4096           # rows a mail has room for
+  state      inout u8 [256]         # the head of this card's box, for a fault
+  mail0      inout u8 [768 * most + 4 * cards * most * columns]
+  mail1      inout u8 [768 * most + 4 * cards * most * columns]
+  mail2      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows       i32 1..=512            # not more than most
+  width      i32 512..=32768        # of this card's share, a multiple of 128
+  columns    i32 6656..=6656
+  shares     i32 1..=4              # so many shares of the width lie here: this card's alone, or those of all cards
+  factor     f32
+  codes      in u4 [columns][shares * width]
+  scales     in u8 [columns][shares * width / 16]
+  input      in half [rows][shares * width]
+  output     out half [rows][columns]
+  eps        f32
+  weight     maybe in half [columns]
+
+door keep "What the drafter keeps of up to 16 rows: the five taps' matrix over all cards, a norm, then K and V of its five layers into their slots"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  most       i32 1..=4096           # rows a mail has room for
+  state      inout u8 [256]         # the head of this card's box, for a fault
+  mail0      inout u8 [768 * most + 4 * cards * most * columns]
+  mail1      inout u8 [768 * most + 4 * cards * most * columns]
+  mail2      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows       i32 1..=16
+  width      i32 512..=32768        # of this card's share of the taps' matrix, which lies whole on every card
+  columns    i32 6656..=6656
+  factor     f32
+  codes      in u4 [columns][cards * width]
+  scales     in u8 [columns][cards * width / 16]
+  input      in half [rows][cards * width]
+  eps        f32
+  weight     in half [columns]
+  normed     out half [rows][columns]
+  # K and V of a layer behind each other, this card's columns of them; summed in 1, 2, 4 or 8 parts, as the round's multiply does it.
+  parts      i32 1..=8
+  factors    f32 x10                # of K and V of the first layer, and so on
+  codes0     in u4 [2048 / cards][columns]
+  codes1     in u4 [2048 / cards][columns]
+  codes2     in u4 [2048 / cards][columns]
+  codes3     in u4 [2048 / cards][columns]
+  codes4     in u4 [2048 / cards][columns]
+  scales0    in u8 [2048 / cards][columns / 16]
+  scales1    in u8 [2048 / cards][columns / 16]
+  scales2    in u8 [2048 / cards][columns / 16]
+  scales3    in u8 [2048 / cards][columns / 16]
+  scales4    in u8 [2048 / cards][columns / 16]
+  kv         out half [10][rows][1024 / cards]
+  # Then what `remember` does, for all layers.
+  slots      i32 16..=134217728
+  path       maybe in i32 [rows]
+  places     in i32 [rows]             # -1 is read only
+  angles     in f32 [rows][128] @16
+  norm0      in half [128]
+  norm1      in half [128]
+  norm2      in half [128]
+  norm3      in half [128]
+  norm4      in half [128]
+  keys       inout half [5][slots][8 / cards][128]
+  values     inout half [5][slots][8 / cards][128]
+
+# What stands before and behind each part of the drafter. Every card has the whole matrix of the filter and takes its share of the width; the
+# numbers go through a mail of their own, 1,664 columns.
+door inlet "The filter's matrix over all cards, its first side, then the matrix that gets that"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  most       i32 1..=4096           # rows a mail has room for
+  state      inout u8 [256]         # the head of this card's box, for a fault
+  mail0      inout u8 [768 * most + 4 * cards * most * columns]
+  mail1      inout u8 [768 * most + 4 * cards * most * columns]
+  mail2      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  chats      i32 1..=16
+  block      i32 2..=16             # rows of a chat; all rows together not more than most
+  columns    i32 1664..=1664
+  scale      f32
+  input      in half [chats*block][6656]
+  weight     in half [columns][6656]
+  base       in half [2][2][6656]
+  delta      out half [chats*block][columns]
+  output     out half [chats*block][6656]
+  # What is multiplied with `output` in the same program, for up to 16 rows: 0 nothing, 1 Q, K and V, 3 gate and up with the drafter's activation, which goes
+  # to `q`; see multiply's split and draft's product. `parts`: 1, 2, 4 or 8. The numbers are those of the round's multiply with as many parts.
+  what         i32 0..=3
+  next_columns i32 0..=79872          # of the whole matrix behind
+  more_columns i32 0..=39936          # of Q and of the gate, or of what gate and up give
+  kv_columns   i32 0..=1024
+  parts        i32 0..=8
+  next_scale   f32 x4
+  next_codes   maybe in u4 [next_columns][6656]
+  next_scales  maybe in u8 [next_columns][6656 / 16]
+  q            maybe out half [chats*block][more_columns]
+  gate         maybe out half [chats*block][more_columns]
+  k            maybe out half [chats*block][kv_columns]
+  v            maybe out half [chats*block][kv_columns]
+  # O or down, if it is multiplied right behind: its first codes are asked for while the card's memory is idle.
+  soon_width  i32 0..=32768
+  soon_codes  maybe in u4 [6656][soon_width]
+  soon_scales maybe in u8 [6656][soon_width / 16]
+
+door outlet "O or down of the drafter over all cards, the filter's second side, the residual and a norm"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  most       i32 1..=4096           # rows a mail has room for
+  state      inout u8 [256]         # the head of this card's box, for a fault
+  mail0      inout u8 [768 * most + 4 * cards * most * columns]
+  mail1      inout u8 [768 * most + 4 * cards * most * columns]
+  mail2      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  chats      i32 1..=16
+  block      i32 2..=16             # rows of a chat; all rows together not more than most
+  width      i32 512..=32768        # of this card's share, a multiple of 128
+  columns    i32 6656..=6656
+  factor     f32
+  codes      in u4 [columns][width]
+  scales     in u8 [columns][width / 16]
+  input      in half [chats*block][width]
+  delta      in half [chats*block][1664]
+  base       in half [2][2][6656]
+  past       inout f32 [chats*block][6656]
+  weight     in half [6656]
+  hidden     out half [chats*block][6656]
+
+door best "Exchange one score and global word number per row. Smallest ID wins ties. Invalid local choices give -1 everywhere"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 1..=160
+  columns    i32 8..=524288           # padded shard width, multiple of 8
+  words      i32 1..=524288           # global, before padding
+  scores     in half [rows][columns]  # capped
+  local      in i32 [rows]            # local column from head_capped
+  best       out i32 [rows]
+
+door tiles "Join draw_tiles candidates by rank for draw_choose"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 1..=160
+  columns    i32 1..=524288
+  input      in  u64 [rows][up(columns,4096)/4096][64]
+  output     out u64 [cards][rows][up(columns,4096)/4096][64]
+
+door scores "Join the capped score shards by rank for draw_pick and draw_logprobs"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 1..=160
+  columns    i32 8..=524288           # padded shard width, multiple of 8
+  input      in  half [rows][columns]
+  output     out half [cards][rows][columns]
+
+door table "Look up global IDs in a table of consecutive shards. Missing or padded IDs give zero"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 1..=4096
+  width      i32 8..=32768            # multiple of 8
+  entries    i32 1..=16777216         # padded rows on each card
+  words      i32 1..=16777216         # global, before padding
+  word       in  i32  [rows]          # same on every card
+  shard      in  half [entries][width]
+  output     out half [rows][width]
+
+# A local draft block, then the same rows and selector on every rank.
+door shift "Move accepted target keys and values, one local K and V head"
+  rows        i32 1..=64
+  layers      i32 1..=52
+  slots       i32 16..=134217728
+  source      in i32 [rows]
+  to          in i32 [rows]
+  pool        inout half [2][layers][slots][128]
+
+door remember "Keep a shard of draft context on the same window page numbers"
+  cards       i32 2..=4
+  rows        i32 1..=8192
+  slots       i32 16..=134217728
+  path        maybe in i32 [rows]
+  places      in i32 [rows]             # -1 is read only
+  angles      in f32 [rows][128] @16     # indexed by source row, including tree siblings
+  weight      in half [128]
+  k           in half [rows][8 / cards][128]
+  v           in half [rows][8 / cards][128]
+  keys        inout half [slots][8 / cards][128]
+  values      inout half [slots][8 / cards][128]
+
+door look "Attention over this rank's draft query heads and context"
+  cards       i32 2..=4
+  chats       i32 1..=16
+  block       i32 2..=16
+  slots       i32 16..=134217728
+  pages       i32 1..=8388608
+  tables      i32 1..=65
+  requests    in i32 [chats][5]
+  extra       maybe in i32 [chats]
+  angles      in f32 [chats][block+7][128] @16
+  table       in i32 [tables][pages]
+  keys        in half [slots][8 / cards][128]
+  values      in half [slots][8 / cards][128]
+  q_norm      in half [128]
+  k_norm      in half [128]
+  q           inout half [chats*block][32 / cards][128]
+  k           inout half [chats*block][8 / cards][128]
+  v           in half [chats*block][8 / cards][128]
+  sums        work f32 [chats*block][32 / cards][32][130] @16
+  output      out half [chats*block][32 / cards][128]
+  # O or down, if it is multiplied right behind: its first codes are asked for while the card's memory is idle.
+  soon_width  i32 0..=32768
+  soon_codes  maybe in u4 [6656][soon_width]
+  soon_scales maybe in u8 [6656][soon_width / 16]
+
+door rank "Exchange the leading local keys and choose sixteen global candidates per mask"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows        i32 1..=64
+  logits      in half [rows][202240 / cards]
+  partial     work u64 [rows][256][16]
+  ids         out i32 [rows][16]
+  scores      out f32 [rows][16]
+
+door propose "draft's propose with just the selected rows from the two codebooks"
+  chats       i32 1..=16
+  steps       i32 1..=15
+  tree        bool
+  sharp       f32 0..=100               # what a score counts in the chance of a guess, in logs
+  luck        f32 0..=100               # what the noise of the target's draw counts, times the temperature
+  tail        f32 0..=100               # the chance of none of the sixteen hangs so much on the last of them, and 1 - tail on all together
+  miss        f32 -100..=100            # its size, in logs
+  warm        f32 -100..=100            # what each degree of temperature adds to it
+  deeper      f32 -100..=100            # and each step
+  picks       i32 1..=64
+  requests    in i32 [chats][5]
+  extra       maybe in i32 [chats]      # accepted words behind the root
+  dice        in u32 [picks][8]         # how the target's rows of this round were drawn, as in draw's doors
+  anchor      in i32 [chats]
+  ids         in i32 [chats*steps][16]
+  scores      in f32 [chats*steps][16]
+  projected   in half [chats*steps][256]
+  roots       in half [chats][256]
+  before      in half [chats*steps][16][256]
+  after       in half [chats*steps][16][256]
+  edges       work f32 [chats*steps][16][16]
+  answer      out i32 [chats][2+3*steps]    # count, anchor, words, parents, and of each guess the chance that it is taken, a float. Count -1: a score is no number
+
+door stage "One quarter of each field to the next board, or receive and gather four quarters"
+  rank     i32 0..=3
+  peer     i32 0..=11                 # absolute partner, same lane
+  stride   i32 4096..=1073741824      # multiple of 4096
+  box0     inout u8 [256+6*stride]
+  box1     inout u8 [256+6*stride]
+  box2     inout u8 [256+6*stride]
+  box3     inout u8 [256+6*stride]
+  rows     i32 1..=4092
+  send     i32 0..=1
+  turn     bool                       # a round of writing: at most six rows, and the packet names the same piece
+  groups   i32 1..=1048576
+  meta     in i32 [8]                 # valid, first, chunk x2, piece x2, slot, rows
+  rail     inout u8 [64+rows*22621]   # 64-byte header then consecutive quarters
+  checks   work u32 [up(rows*22621,4096)/4096+256]
+  wide     maybe inout f32 [rows][4][5120]
+  pre      maybe inout f32 [rows][4]
+  mirror   maybe inout u8 [groups][356]
+  blocks   maybe inout i32 [rows][2048]
+
+door receipt "Last board returns a checked piece and its chosen words to an earlier rank"
+  send     i32 0..=1
+  peer     i32 0..=11
+  meta     in i32 [8]
+  rail     inout u8 [64]              # ready, CRC32C and report
+  report   inout i32 [14]             # piece x2, accepted, target x6, proposal x5
+  status   inout u8 [16]              # first words of the local box or a detached copy
+
+# Tile t belongs to rank t % cards, at t / cards in a packed bank.
+# Each slot holds ceil(rows / (128 * cards)) tiles. The local FP32
+# sums use slot zero in the old bank, the peers write the next bank.
+door deal "Multiply a prompt shard and put its FP32 sums on each row owner"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 81..=8192
+  width      i32 1024..=9984
+  codes      in u4 [6656][width]
+  scales     in u8 [6656][width / 16]
+  input      in half [rows][width]
+
+# peer0..2 name the other ranks in order, omitting this rank.
+door own "Sum and normalize owned tiles, then distribute the normalized rows"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 81..=8192
+  factor     f32
+  post_eps   f32
+  next_eps   f32
+  next_gemma bool
+  past       inout half [rows][6656]
+  post       in half [6656]
+  next       in half [6656]
+  hidden     out half [rows][6656]
+  peer0      out half [rows][6656]
+  peer1      maybe out half [rows][6656]
+  peer2      maybe out half [rows][6656]
+  # At a full pass, start the following multiply on local rows during the broadcast.
+  # No projection has zero columns. Gate/up uses q as output and no KV columns.
+  columns    i32 0..=9984
+  kv_columns i32 0..=128
+  scale      f32 x4
+  codes      maybe in u4 [2 * columns + 2 * kv_columns][6656]
+  scales     maybe in u8 [2 * columns + 2 * kv_columns][416]
+  q          maybe out half [rows][columns]
+  gate       maybe out half [rows][columns]
+  k          maybe out half [rows][kv_columns]
+  v          maybe out half [rows][kv_columns]
+
+door spread "Share the projected draft features or the residual of a final selected row"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 1..=8192
+  first      i32 0..=8191     # row offset before slicing
+  local      inout half [rows][6656]
+  peer0      out half [rows][6656]
+  peer1      maybe out half [rows][6656]
+  peer2      maybe out half [rows][6656]
+
+door tap "Keep one of five residuals on the row owner"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  rows       i32 81..=8192
+  tap        i32 0..=4
+  input      in half [rows][6656]
+  taps       out half [rows][5][6656]
+
+door features "Project the five taps of the owned rows in the retained window"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  rows       i32 1..=8192
+  first      i32 0..=8191
+  scale      f32
+  taps       in half [rows][5][6656]
+  codes      in u4 [6656][33280]
+  scales     in u8 [6656][2080]
+  output     out half [rows][6656]
+
+door qwen_sum "FP32 routed sum in rank order before the shared branch"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=4096
+  routed inout f32 [rows][2048]
+  gate in half [512][2048]
+  up in half [512][2048]
+
+door qwen_best "Compare FP32 winners with global word numbers"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=8
+  first i32 0..=248319
+  width i32 1..=124160
+  scores in f32 [rows][width]
+  local in i32 [rows]
+  best out i32 [rows]
+
+door qwen_scores "Gather unrounded pairs of half scores in rank order"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=8
+  width i32 62080..=124160
+  input in half [rows][width]
+  output out half [cards][rows][width]
+
+# Nano keeps one pair of banks per width. Turns advance only on participating rows.
+door nano_wide "Project directly into the mails, write a triple or MTP residual and read the next input"
+  columns i32 3072..=3072
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=4096
+  rows i32 1..=4096
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  width i32 384..=6144
+  streams i32 1..=3
+  input in half [rows][width]
+  matrix in half [3072][width]
+  wide inout half [rows][streams][3072]
+  write maybe in half [3]
+  retention maybe in half [3]
+  routed maybe in half [rows][3072]
+  read maybe in half [3]
+  norm maybe in half [3072]
+  output maybe out half [rows][3072]
+
+door nano_latent "Send the expert sums, add in rank order, RMS and project back from 768"
+  columns i32 768..=768
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=4096
+  rows i32 1..=4096
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  input in half [rows][768]
+  norm in half [768]
+  matrix in half [3072][768]
+  mid work half [rows][768]
+  output out half [rows][3072]
+
+# Four ranks on one board. Six permanent counter rows with two payload
+# banks of four sources. One block owns each whole row for a turn.
+door carry "Exchange rank outputs and update four residual streams while fetching the next HC weights"
+  rows i32 1..=6
+  rank i32 0..=3
+  status inout u8 [256]
+  mail0 inout u8 [496128]
+  mail1 inout u8 [496128]
+  mail2 inout u8 [496128]
+  mail3 inout u8 [496128]
+  partial in half [rows][5120]
+  mix in f32 [rows][20]
+  wide inout f32 [rows][4][5120]
+  ahead maybe in u8 [1966080] # 24 by 20480 FP32, first in the next HC span
+
+# A mail of this door is its own: two banks of a slot a card, all bytes 0x7f once. mailN is on rank N. `told` is zero once. For the end of the last layer on a board there is no next half: links.carry.
+door six_settle "Sum of the parts over four cards, the four streams, and the next half's normalized input"
+  rows i32 1..=6
+  rank i32 0..=3
+  status inout u8 [256]                # the head of this card's box, for a fault
+  mail0 inout u8 [491520] @16
+  mail1 inout u8 [491520] @16
+  mail2 inout u8 [491520] @16
+  mail3 inout u8 [491520] @16
+  part in half [rows][5120]            # the attention's or the shared expert's
+  routes maybe in half [rows * 6][5120] @4
+  weights maybe in f32 [rows][6]
+  mix in f32 [rows][20] @16            # this half's four gains, then its transport
+  pre in f32 [rows][4] @16             # how the next half reads the streams
+  next in u8 [1976832] @256            # the next half's fn, scales, bases and norm
+  wide inout f32 [rows][4][5120]
+  hidden out half [rows][5120]
+  sums out f32 [6][80][32] @16         # for the coefficients that come after this half's: experts.six_moe or attention.latent_attend
+  told inout u32 [60][64] @32          # the rows' squares strip by strip, FP32, eight in every 256 bytes; their sign says in which launch they were written
+
+door six_gather "Four cards' quarters of the Engram's five vectors side by side"
+  rows i32 1..=6
+  rank i32 0..=3
+  status inout u8 [256]                # the head of this card's box, for a fault
+  mail0 inout u8 [614656] @16          # words 0 to 63 begin as zero, all others as 0x7f7f7f7f
+  mail1 inout u8 [614656] @16
+  mail2 inout u8 [614656] @16
+  mail3 inout u8 [614656] @16
+  part in half [rows][6400] @16
+  output out half [rows][25600] @16
+
+door qwen_out "Project the local head columns and post FP32 contributions without rounding"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=4096
+  input in half [rows][4096/cards]
+  matrix in half [2048][4096]
+
+# X and P use one slot per chunk per direction. A generation is the
+# chunk number plus the message tag, even when the reply arrives one
+# desk step later. The runner waits for ownership before launching.
+door shuttle "Read a checked X/P question or answer through a mapped host slot"
+  send bool
+  peer i32 0..=11
+  tag i32 1..=1024
+  length i32 4..=10475520
+  meta in i32 [8]
+  status inout u8 [16]
+  rail inout u8 [64+length] @16
+  checks work u32 [up(length,4096)/4096+256]
+  input maybe in u8 [length] @16
+  output maybe out u8 [length] @16
+
+door qwen_long_out "Post each attention contribution to the card mixing its row"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1024..=4096
+  input in half [rows][4096/cards]
+  matrix in half [2048][4096]
+
+door qwen_long_send "Post each combined expert contribution to the card mixing its row"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1024..=4096
+  routed in f32 [rows][2048]
+  middle in half [rows][512/cards]
+  gain in f32 [rows]
+  down in half [2048][512]
+
+door qwen_long_gather "Share the mixed FP16 rows with all other ranks in rank order"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1024..=4096
+  hidden inout half [rows][2048] @16
+  peer0 out half [rows][2048] @16
+  peer1 maybe out half [rows][2048] @16
+  peer2 maybe out half [rows][2048] @16
+
+door qwen_long_reduce "Sum each owned stripe in rank order after all senders finish"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1024..=4096
+  owned i32 254..=2048
+  result out half [owned][2048]
+
+door qwen_long_mix "Receive the local rows and mix their four residual streams"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 512..=4096
+  owned i32 126..=2048
+  wide inout f32 [owned][4][2048]
+  norm in half [4][2048]
+  down in half [256][8192] @16
+  up in half [8192][256] @16
+  block maybe in half [4][8192] @16
+  hidden out half [owned][2048]
+  gains inout f32 [owned][4]
+  scratch work f32 [owned][8192+256] @16
+
+door qwen_delta "QPN8 on local recurrent heads with the two FP16 gates"
+  rank i32 0..=3
+  cards i32 2..=4
+  rows i32 1..=4096
+  hidden in half [rows][2048]
+  matrix in u8 [12288][2080]
+  ba in half [64][2048]
+  projected out half [rows][12352/cards]
+
+door qwen_indexed "QPN8 to local indexed heads, one KV pair and the replicated index"
+  rank i32 0..=3
+  cards i32 2..=4
+  rows i32 1..=4096
+  hidden in half [rows][2048]
+  matrix in u8 [9856][2080]
+  projected out half [rows][8192/cards+1152]
+
+door qwen_packed_out "Project the local head columns and post FP32 contributions without rounding"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=4096
+  input in half [rows][4096/cards]
+  matrix in u8 [2048][4160]
+
+door qwen_pick "Compare the exact rescored shortlist winner of each rank"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=8
+  scores in f32 [rows]
+  local in i32 [rows]
+  best out i32 [rows]
+
+# Smaller prompt pieces share the long projections and gather.
+door qwen_turn_out "Post each attention contribution to the card mixing its row"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 512..=1023
+  input in half [rows][4096/cards]
+  matrix in half [2048][4096]
+
+door qwen_turn_send "Post each combined expert contribution to the card mixing its row"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 512..=1023
+  routed in f32 [rows][2048]
+  middle in half [rows][512/cards]
+  gain in f32 [rows]
+  down in half [2048][512]
+
+door qwen_turn_gather "Share the mixed FP16 rows with all other ranks in rank order"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 512..=1023
+  hidden inout half [rows][2048] @16
+  peer0 out half [rows][2048] @16
+  peer1 maybe out half [rows][2048] @16
+  peer2 maybe out half [rows][2048] @16
+
+door qwen_lexical_gather "Share hidden rows after all ranks have consumed the full lexical input"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 512..=4096
+  hidden inout half [rows][2048] @16
+  peer0 out half [rows][2048] @16
+  peer1 maybe out half [rows][2048] @16
+  peer2 maybe out half [rows][2048] @16
+
+door qwen_rank "Exchange Qwen4's sixteen best per vocabulary slice, lower ID wins ties"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 1..=112
+  logits     in half [rows][248320/cards]
+  partial    work u64 [rows][8][16]
+  ids        out i32 [rows][16]
+  scores     out f32 [rows][16]
+
+door qwen_project "Project Qwen4 draft rows directly into the peer banks and gather ordered stripes"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 2..=16
+  width      i32 2048..=6144
+  columns    i32 512..=6144
+  pieces     i32 4..=160
+  stripe     i32 256..=3072
+  order      in i32 [pieces]
+  input      in half [rows][width] @16
+  matrix     in half [columns][width] @16
+  local      work half [rows][columns] @16
+  output     out half [pieces][stripe] @16

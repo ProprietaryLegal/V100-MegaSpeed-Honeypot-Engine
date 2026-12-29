@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: Apache-2.0
+# Split at each kind line. Append doors to a kind that exists.
+# One chat, consecutive rows, no padding. Positions and token IDs start at 0.
+# Row-major FP16 matrices [out,in], no bias. FP32 dot products, reductions,
+# sigmoid, SiLU and softmax, deterministic order independent of batch size.
+# Round half outputs once, nearest even. RMS(x,w) = x*(1+w)/sqrt(mean(x*x)+1e-6).
+# Tape row r is the COMPLETE state after input r. Always start from the
+# supplied previous state. Never mutate it. Zero history at position zero.
+
+kind state
+
+door expand "Copy each embedding to each of four residual streams"
+  rows i32 1..=8
+  words in i32 [rows]                  # -1 means a zero embedding for warmup
+  table in half [248320][2048]
+  wide out f32 [rows][4][2048]
+
+door mix "Read a four-stream residual and compute the four write gains"
+  rows i32 1..=8
+  wide in f32 [rows][4][2048]
+  norm in half [4][2048]               # x = flatten(RMS per stream)
+  down in half [256][8192]             # z = SiLU(down*x / 4)
+  up in half [8192][256]               # m = sigmoid(up*z)
+  block maybe in half [4][8192]        # absent only at final read
+  hidden out half [rows][2048]         # mean over streams of x*m
+  gains out f32 [rows][4]              # 2*sigmoid(block*x / 4), zero if absent
+  scratch work f32 [rows][8192+256]
+
+door inject "Add gains[s] times result into wide[s] for all four streams"
+  rows i32 1..=8
+  gains in f32 [rows][4]
+  result in half [rows][2048]
+  wide inout f32 [rows][4][2048]
+
+door lexical "Add gated n-gram values and their dilated convolution to the streams"
+  rows i32 1..=8
+  scale f32                            # 0.005126953125
+  features in u8 [rows][16][128]       # E4M3FN times scale, host lookup, bigrams then trigrams
+  key in half [8192][2048]
+  value in half [2048][2048]           # one projection shared across streams
+  nk in half [4][2048]                 # d = dot(RMS(key*features,nk),RMS(wide,nq))/sqrt(2048) per stream
+  nq in half [4][2048]
+  nc in half [4][2048]                 # g = sigmoid(sign(d)*sqrt(max(abs(d),1e-6))) * value projection
+  conv in half [8192][4]               # taps -9,-6,-3,0 on RMS(g,nc)
+  past in half [9][8192]               # oldest first, normalized values
+  history out half [rows][9][8192]
+  wide inout f32 [rows][4][2048]       # add g + SiLU(depthwise conv)
+  scratch work f32 [rows][8192*3+2048]
+
+door delta "Gated DeltaNet, one FP32 matrix per value head, in causal order"
+  rows i32 1..=8
+  projected in half [rows][12352]      # Q 2048, K 2048, V 4096, z 4096, b 32, a 32
+  conv in half [8192][4]               # -3,-2,-1,0 on raw QKV then SiLU
+  decay in half [32]                   # A_log
+  bias in half [32]                    # dt_bias
+  norm in half [128]                   # plain w here, no +1
+  past in half [3][8192]               # oldest first, raw QKV
+  before in f32 [32][128][128]         # [value head][key][value]
+  history out half [rows][3][8192]
+  matrices out f32 [rows][32][128][128]
+  output out half [rows][32][128]
+  scratch work f32 [rows][8192]
+# For V head h take Q,K head floor(h/2). Divide q,k each by sqrt(sum(x*x)+1e-6).
+# S *= exp(-exp(decay[h])*softplus(a[h]+bias[h])). Then
+# S += outer(k, sigmoid(b[h])*(v-k^T S)). y = q^T S / sqrt(128).
+# output = y*norm*sigmoid(z)/sqrt(mean(y*y)+1e-6), per head.
+
+kind attention
+
+door indexed "Causal QSA on 16-row physical pages and four-row logical groups"
+  rows i32 1..=8
+  pages i32 1..=65536                  # entries in logical page table
+  slots i32 16..=1048576               # physical rows, multiple of 16
+  first in i32 [1]                     # absolute position of row 0
+  places in i32 [rows]                 # physical row, -1 read only, -2 warmup (zero outputs, no cache access)
+  table in i32 [pages]                 # position p -> table[p/16]*16+p%16
+  projected in half [rows][9856]       # 16*(Q256,gate256), K512, V512, index Q512, index K128
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  angles in f32 [rows][2][64]          # row then group start, each cos[32],sin[32]
+  past in half [3][128]                # first (first % 4) raw index keys, zero rest
+  history out half [rows][3][128]      # update per row, reset on complete group
+  keys inout half [slots][2][256]
+  values inout half [slots][2][256]
+  index inout half [slots/4][128]      # write only on completion, physical row / 4
+  scores work f32 [rows][slots/4]
+  chosen work i32 [rows][512]
+  sums work f32 [rows][16][2051]
+  output out half [rows][16][256]
+# RMS then RoPE per Q,K and index Q head. Rotate (i,i+32) for i<32,
+# angle p*10^(-7*i/32). Index K = RoPE at group start of RMS(mean of 4 raw
+# keys). For row p take only complete groups g < (p+1)/4, top 512 by
+# sum_h relu(dot(iq[h],index[g]))/sqrt(128), tie lower g. Expand in position
+# order and append remaining 0..3 rows through p. KV head h/8 (integer).
+# output[h] = sigmoid(gate[h])*softmax(Q[h] K^T / 16) V over that set.
+
+kind experts
+
+door route "Softmax over 256, select eight, renormalize, group slots by expert"
+  rows i32 1..=8
+  hidden in half [rows][2048]
+  router in half [256][2048]
+  weights out f32 [rows][8]            # descending score, lower expert on a tie
+  perm out i32 [rows*8]                # slots 8*r+j sorted by (expert,slot)
+  ids out i32 [rows*8]                 # distinct experts ascending, then -1
+  offsets out i32 [rows*8+1]           # prefix counts starting at 0, pad with 8*rows
+
+door skinny "NVFP4 W13 SwiGLU and W2, weighted sum of eight routed experts"
+  rows i32 1..=8
+  width i32 128..=512                  # only 128 (TP4) or 512 (TP1)
+  hidden in half [rows][2048]
+  weights in f32 [rows][8]
+  perm in i32 [rows*8]
+  ids in i32 [rows*8]
+  offsets in i32 [rows*8+1]
+  w13 in u4 [256][2][width][2048]      # gate then up inside each expert
+  s13 in u8 [256][2][width][128]
+  g13 in f32 [256]                     # one common gate/up global per expert
+  w2 in u4 [256][2048][width]
+  s2 in u8 [256][2048][width/16]
+  g2 in f32 [256]
+  middle work half [rows][8][width]    # SiLU(gate*x) * (up*x), no clamp
+  partial work f32 [rows][8][2048]
+  routed out f32 [rows][2048]          # sum weighted W2*middle, rank-local
+# Generic skinny_moe_nvfp4, Vec4=false. For each [N,K] matrix separately:
+# u = row%32, lane = u%4 + 4*(u/8) + 16*((u/4)%2) with integer division.
+# j = ((row/32)*(K/16)+group)*32+lane. Scale byte j is E4M3FN.
+# Code bytes 8*j..8*j+7 store columns 0,2,4,6,1,3,5,7,8,10,12,14,9,11,13,15
+# relative to 16*group, low first. Sign bit 3, magnitudes 0,.5,1,1.5,2,3,4,6.
+# Multiply by the group and global scales exactly once. No activation scale.
+
+door shared "Add the sigmoid-gated shared SwiGLU to the rank-summed routed output"
+  rows i32 1..=8
+  hidden in half [rows][2048]
+  routed in f32 [rows][2048]
+  gate in half [512][2048]
+  up in half [512][2048]
+  down in half [2048][512]
+  bypass in half [2048]                # multiply shared output by sigmoid(dot(bypass,hidden))
+  middle work half [rows][512]
+  result out half [rows][2048]
+
+kind multiply
+
+door half_rows "FP16 matrix projections including concatenated output rows"
+  rows i32 1..=8
+  width i32 1..=12352
+  columns i32 1..=12352
+  input in half [rows][width]
+  matrix in half [columns][width]
+  output out half [rows][columns]
+
+kind head
+
+door greedy_half "Uncapped FP32 logits, greatest wins, lower word on tie, -1 on nonfinite"
+  rows i32 1..=8
+  columns i32 1..=248320
+  first i32 0..=248319                 # zero on one rank, rank*62080 on four
+  input in half [rows][2048]
+  matrix in half [columns][2048]
+  scores out f32 [rows][columns]
+  best out i32 [rows]                  # global IDs, compare winning scores across ranks on TP4

@@ -1,0 +1,10 @@
+{
+ "build": ["bash", "{dir}/../experts/test/one.sh", "build", "attention", "{src}", "{out}"],
+ "code": ["bash", "{dir}/../experts/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "dense-twice", "file": "../../common/five.cuh", "what": "a weight rounded twice", "where": "card",
+   "old": "w[n] = as_bits(__hfma2(as_halves(bits), by[p], offset));", "new": "w[n] = as_bits(__hadd2_rn(__hmul2_rn(as_halves(bits), by[p]), offset));"},
+  {"name": "dense-last-group", "file": "../../attention/latent_dense.cu", "what": "the last group of every chain is left out", "where": "card",
+   "old": "if (ahead < end) {", "new": "if (ahead < end - p.chains) {"}
+ ]
+}

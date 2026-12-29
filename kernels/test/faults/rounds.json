@@ -1,0 +1,66 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "first-chats-table",
+   "file": "../../attention/chats.cuh",
+   "what": "only the first table line gets scaled scores",
+   "where": "card",
+   "old": "a.first_page = __ldg(whose + i) * pages;",
+   "new": "a.first_page = __ldg(whose + i) * pages; if (a.first_page) a.scale = 0.f;"
+  },
+  {
+   "name": "lines-in-order",
+   "file": "../../attention/chats.cuh",
+   "what": "scores lose their scale when table lines are out of order",
+   "where": "card",
+   "old": "a.first_page = __ldg(whose + i) * pages;",
+   "new": "a.first_page = __ldg(whose + i) * pages; if (a.first_page != i * pages) a.scale = 0.f;"
+  },
+  {
+   "name": "first-chats-length",
+   "file": "../../attention/chats.cuh",
+   "what": "only chats as long as the first get scaled scores",
+   "where": "card",
+   "old": "a.length += i;",
+   "new": "a.length += i; if (__ldg(a.length) != __ldg(all.length)) a.scale = 0.f;"
+  },
+  {
+   "name": "sums-overlap",
+   "file": "../../attention/round.cuh",
+   "what": "a grouped chat loses its first row of partial sums",
+   "where": "card",
+   "old": "const int length = __ldg(a.length);\n  const Found found",
+   "new": "const int length = a.first_page && head < 8 ? 0 : __ldg(a.length);\n  const Found found"
+  },
+  {
+   "name": "eighth-row",
+   "file": "../../attention/grouped.cuh",
+   "what": "every eighth query keeps its unnormalized values",
+   "where": "card",
+   "old": "ready_queries<Form>(a, block % Form::Groups, block / Form::Groups);",
+   "new": "if (block / Form::Groups % 8 != 7) ready_queries<Form>(a, block % Form::Groups, block / Form::Groups);"
+  },
+  {
+   "name": "others-family",
+   "file": "../../attention/round.cuh",
+   "what": "chats outside the first table line see only the root of the family",
+   "where": "card",
+   "old": "const unsigned family = link & 255u;",
+   "new": "const unsigned family = a.first_page ? 1u : link & 255u;"
+  }
+ ]
+}

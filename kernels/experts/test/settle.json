@@ -1,0 +1,17 @@
+{
+ "build": ["bash", "{dir}/../experts/test/one.sh", "build", "links", "{src}", "{out}"],
+ "code": ["bash", "{dir}/../experts/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "settle-order", "file": "../../links/six.cu", "what": "the parts are added from the last card on", "where": "card", "old": "float2 sum = as_floats(w[0][0]);\n#pragma unroll\n    for (int r = 1; r < Cards; ++r) {\n      const float2 v = as_floats(w[r][0]);", "new": "float2 sum = as_floats(w[3][0]);\n#pragma unroll\n    for (int r = 1; r < Cards; ++r) {\n      const float2 v = as_floats(w[3 - r][0]);"},
+  {"name": "settle-round-twice", "file": "../../links/six.cu", "what": "a half after every card's part", "where": "card", "old": "sum.x = add(sum.x, v.x), sum.y = add(sum.y, v.y);\n    }\n    return", "new": "sum.x = __half2float(__float2half_rn(add(sum.x, v.x))), sum.y = add(sum.y, v.y);\n    }\n    return"},
+  {"name": "settle-transposed", "file": "../../common/settle.cuh", "what": "the transport from stream j to stream i", "where": "card", "old": "m[0][i] = v.x, m[1][i] = v.y, m[2][i] = v.z, m[3][i] = v.w;", "new": "m[i][0] = v.x, m[i][1] = v.y, m[i][2] = v.z, m[i][3] = v.w;"},
+  {"name": "settle-left-behind", "file": "../../common/settle.cuh", "what": "a word that was read stays in the mail", "where": "card", "old": "r != a.rank && i < N; ++i) send(slot + r * Way::Slot + i, Empty);", "new": "r != a.rank && r != 3 && i < N; ++i) send(slot + r * Way::Slot + i, Empty);"},
+  {"name": "settle-missing-row", "file": "../../common/settle.cuh", "what": "the row that an odd round has not got is written", "where": "card", "old": "const bool there = row < a.rows;", "new": "const bool there = row < a.rows + 1;"},
+  {"name": "settle-own-piece", "file": "../../links/six.cu", "what": "the norm from a block's own twentieth", "where": "card", "old": "all = add(all, __shfl_sync(~0u, piece, i));", "new": "all = add(all, __shfl_sync(~0u, piece, blockIdx.x / 4));"},
+  {"name": "settle-old-squares", "file": "../../common/settle.cuh", "what": "the squares that the launch before left are taken", "where": "card", "old": "(old & Sign) == 0)) break;", "new": "(old & 0u) == 0)) break;"},
+  {"name": "settle-silent-row", "file": "../../common/settle.cuh", "what": "the sign of a row that is not there does not turn", "where": "card", "old": "    if (!lane) told.tell(0.f);\n    return;", "new": "    if (!lane && row > a.rows) told.tell(0.f);\n    return;"},
+  {"name": "settle-strips", "file": "../../common/balance.cuh", "what": "a piece adds its strips one after the other", "where": "card", "old": "return add(add(a, c), add(b, d));", "new": "return add(add(add(a, b), c), d);"},
+  {"name": "settle-early", "file": "../../common/settle.cuh", "what": "the products do not wait for the new streams", "where": "card", "old": "  wait<Mixed, Threads<Way>>();\n#pragma unroll 1", "new": "#pragma unroll 1"},
+  {"name": "settle-one-team", "file": "../../common/settle.cuh", "what": "nobody makes the products of every other row", "where": "card", "old": "for (int row = own / Groups; row < a.rows; row += Teams)", "new": "for (int row = 0; row < a.rows; row += Teams)"}
+ ]
+}

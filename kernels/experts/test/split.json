@@ -1,0 +1,24 @@
+{
+ "build": ["bash", "{dir}/../experts/test/one.sh", "build", "attention", "{src}", "{out}"],
+ "code": ["bash", "{dir}/../experts/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "hand-on", "file": "../../attention/latent_split.cu", "what": "a warp takes half of the sums twice", "where": "card",
+   "old": "{sums[0], sums[32]};", "new": "{sums[0], sums[0]};"},
+  {"name": "early", "file": "../../attention/latent_split.cu", "what": "a warp does not wait for the sums of the one before", "where": "card",
+   "old": "meet(turn, 128);", "new": "if (a.rows < 0) meet(turn, 128);"},
+  {"name": "scale", "file": "../../attention/latent_split.cu", "what": "two steps of a group have each other's scale", "where": "card",
+   "old": "x_word(scale, st), w[st]", "new": "x_word(scale, st ^ 1), w[st]"},
+  {"name": "order", "file": "../../attention/latent_split.cu", "what": "the chains are added from behind", "where": "card",
+   "old": "for (int z = 0; z < Chains; ++z) {", "new": "for (int z = Chains - 1; z >= 0; --z) {"},
+  {"name": "absent-row", "file": "../../attention/latent_split.cu", "what": "a row that is not there is read", "where": "card",
+   "old": "(r >= a.rows ? 0 : r)", "new": "(r >= a.rows + Rows ? 0 : r)"},
+  {"name": "norm-half", "file": "../../attention/latent_split.cu", "what": "the norm forgets the last 256 squares", "where": "card",
+   "old": "if (i == 2) first = sum, sum = 0.f;", "new": "if (i == 2) first = sum * 0.f, sum = 0.f;"},
+  {"name": "no-wait", "file": "../../attention/latent_split.cu", "what": "the norm does not wait for the parts", "where": "card",
+   "old": "if (!pending || !last) break;", "new": "if (!pending || last >= 0) break;"},
+  {"name": "left-behind", "file": "../../attention/latent_split.cu", "what": "a taken part stays in the box", "where": "card",
+   "old": "if (there(i)) send(slots + place(i)", "new": "if (there(i) && i) send(slots + place(i)"},
+  {"name": "one-card", "file": "../../attention/latent_split.cu", "what": "the parts do not go to the last card", "where": "card",
+   "old": "(Solo?1:Cards)", "new": "(Solo?1:Cards-1)"}
+ ]
+}

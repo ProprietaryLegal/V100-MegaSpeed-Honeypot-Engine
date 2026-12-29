@@ -1,0 +1,106 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "no-wait",
+   "file": "../../round/step.cuh",
+   "what": "nobody waits for the steps before",
+   "where": "card",
+   "old": "while (now < wanted);",
+   "new": "while (now < wanted && now == ~0u);"
+  },
+  {
+   "name": "own-shares",
+   "file": "../../round/step.cuh",
+   "what": "who looks does not wait until K and V are kept",
+   "where": "card",
+   "old": "until(s.wants[0] + (s.tells ? 0 : shares), s.wants[1] + (s.tells ? shares : 0));",
+   "new": "until(s.wants[0], s.wants[1] + (s.tells ? shares : 0));"
+  },
+  {
+   "name": "parts-backwards",
+   "file": "../../round/matrix.cuh",
+   "what": "the parts are added from the last to the first",
+   "where": "card",
+   "old": "const uint4* at = there + ((from + k) * 2 + of) * 64;",
+   "new": "const uint4* at = there + ((parts - 1 - from - k) * 2 + of) * 64;"
+  },
+  {
+   "name": "one-part-twice",
+   "file": "../../round/matrix.cuh",
+   "what": "a part of the width takes a group of the one before it",
+   "where": "card",
+   "old": "first = (m.groups / 4) * part / m.parts * 4;",
+   "new": "first = ((m.groups / 4) * part / m.parts - (part > 1)) * 4;"
+  },
+  {
+   "name": "rows-over",
+   "file": "../../round/matrix.cuh",
+   "what": "rows are laid over those that are still read",
+   "where": "card",
+   "old": "if (window % Chunk == 1) lay_down(chunk + 2, brought);",
+   "new": "if (window % Chunk == 1) lay_down(chunk + 1, brought);"
+  },
+  {
+   "name": "rows-swapped",
+   "file": "../../round/matrix.cuh",
+   "what": "the last four rows stand in another order",
+   "where": "card",
+   "old": "to[(row + 4) ^ (piece & 1) * 4] = x.lower;",
+   "new": "to[((row ^ 1) + 4) ^ (piece & 1) * 4] = x.lower;"
+  },
+  {
+   "name": "first-scale",
+   "file": "../../round/matrix.cuh",
+   "what": "all parts of the split have the scale of Q",
+   "where": "card",
+   "old": "const float times = p.scale[k];",
+   "new": "const float times = p.scale[0];"
+  },
+  {
+   "name": "gate-and-up",
+   "file": "../../round/matrix.cuh",
+   "what": "in some columns gate and up are taken for each other",
+   "where": "card",
+   "old": "two(2, 4, one(gate.v6, sum.v6), one(gate.v7, sum.v7));",
+   "new": "two(2, 4, one(sum.v6, gate.v6), one(sum.v7, gate.v7));"
+  },
+  {
+   "name": "last-norm",
+   "file": "../../round/norms.cuh",
+   "what": "the last norm counts its weights as one more",
+   "where": "card",
+   "old": "gemma ? times<true>(r[j], next[j], second) : times<false>(r[j], next[j], second)",
+   "new": "gemma || t ? times<true>(r[j], next[j], second) : times<false>(r[j], next[j], second)"
+  },
+  {
+   "name": "tap-rows",
+   "file": "../../round/norms.cuh",
+   "what": "the drafter's rows lie too close together",
+   "where": "card",
+   "old": "size_t(row) * Taps * NormedEights",
+   "new": "size_t(row) * (Taps - 1) * NormedEights"
+  },
+  {
+   "name": "tap-before",
+   "file": "../../round/norms.cuh",
+   "what": "the drafter gets the numbers before the last one",
+   "where": "card",
+   "old": "tap[size_t(row) * Taps * NormedEights + j * Threads + t] = r[j];",
+   "new": "tap[size_t(row) * Taps * NormedEights + j * Threads + t] = x[j];"
+  }
+ ]
+}

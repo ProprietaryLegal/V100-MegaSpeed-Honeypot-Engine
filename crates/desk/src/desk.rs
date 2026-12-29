@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The desk: one thread owns it, tells it what happened, and asks it what goes next.
+
+use crate::batching::Window;
+use crate::chat::*;
+use crate::lanes::Lanes;
+use crate::model::Model;
+use crate::order::*;
+use crate::pages::{Books, Need};
+use crate::policy::{Enter, Entry, Reader, Stretch, Turn};
+use ::units::*;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    pub slots: u8,
+    /// The most words of a chat, prompt and answer.
+    pub longest: Pos,
+    /// So long after there was another chat, one that is alone still reads in parts.
+    pub company_us: u64,
+}
+
+/// Common rows held beyond a new prompt. The staged desk uses only
+/// the original settings. Existing family plans use the default hold.
+#[derive(Clone, Copy, Debug)]
+pub struct BatchSettings {
+    pub settings: Settings,
+    pub ahead: Rows,
+}
+
+impl Settings {
+    pub const DEFAULT_AHEAD: Rows = Rows(1024);
+
+    pub const fn with_ahead(self, ahead: Rows) -> BatchSettings {
+        BatchSettings { settings: self, ahead }
+    }
+}
+
+impl From<Settings> for BatchSettings {
+    fn from(settings: Settings) -> Self {
+        settings.with_ahead(Settings::DEFAULT_AHEAD)
+    }
+}
+
+/// An order that is not done yet.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Flight {
+    pub(crate) piece: PieceNo,
+    pub(crate) kind: Kind,
+    pub(crate) answers: Vec<ChatNo>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Kind {
+    Round,
+    Guess,
+    Chunk,
+    Part,
+    Borrow { chat: ChatNo, through: Pos },
+}
+
+impl Flight {
+    pub(crate) fn is_part(&self) -> bool {
+        self.kind == Kind::Part
+    }
+
+    /// No chat waits for what comes of it: a guess of the last stage, or a round that stood on words which came otherwise. Chat numbers start at one.
+    pub(crate) fn is_void(&self) -> bool {
+        self.kind == Kind::Guess || self.answers == [ChatNo(0)]
+    }
+}
+
+/// The words a piece gave: the drafts that were kept and one more; and how many drafts there are for the next round.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said<D = Drafts> {
+    pub words: Vec<Word>,
+    pub logs: Option<Vec<Logs>>,
+    pub drafts: D,
+}
+
+/// What a chat has got: the words that count, and how it ended if it did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Got {
+    pub chat: ChatNo,
+    pub words: Vec<Word>,
+    pub logs: Option<Vec<Logs>>,
+    pub finish: Option<Finish>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Desk<M: Model> {
+    pub(crate) books: Option<Books>,
+    pub(crate) model: M,
+    pub(crate) settings: Settings,
+    /// Both in the order they came.
+    pub(crate) waiting: Vec<Waiting<M::Memory>>,
+    pub(crate) running: Vec<Running>,
+    pub(crate) leaving: Vec<Leaving>,
+    pub(crate) slots: Vec<Slot<M::Memory>>,
+    pub(crate) lanes: Lanes,
+    pub(crate) flight: Vec<Flight>,
+    /// While chunks are cut: the writers that are owed a round, the first one first, and those that had theirs since the last part.
+    pub(crate) owed: Vec<ChatNo>,
+    pub(crate) had: Vec<ChatNo>,
+    /// When there was more than one chat.
+    pub(crate) company: Option<Time>,
+    /// Whose turn to read it was last: a chat's that was here already, or that of those who wait.
+    pub(crate) reader_was_last: bool,
+    pub(crate) tower: Option<crate::picture_cut::Tower>,
+    pub(crate) chunks_in_a_row: u8,
+    /// See `Desk::crowd`.
+    pub(crate) crowd: Vec<ChatNo>,
+    pub(crate) given: Given,
+}
+
+/// What a question would meet at this desk. Asked before it is given to one of several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    /// So many words of the prompt are there, on the cards or in the computer's memory, or will be once the chats before it are read.
+    pub known: Pos,
+    /// Words of other prompts that are still to be read.
+    pub to_read: u64,
+    /// Chats that wait, read or write.
+    pub open: usize,
+}
+
+/// The last numbers given out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Given {
+    pub(crate) chats: u64,
+    pub(crate) pieces: u64,
+    pub(crate) chunks: u64,
+    pub(crate) releases: u64,
+}
+
+impl<M: Model> Desk<M> {
+    pub fn new(model: M, settings: impl Into<BatchSettings>) -> Self {
+        let BatchSettings { settings, ahead } = settings.into();
+        assert!(settings.slots > 0, "a desk without slots");
+        let slot = Slot { memory: model.unused(), holds: Holds::Free };
+        let books = model.batching().map(|plan| {
+            assert!(model.lag().is_empty(), "batches require a single stage");
+            assert!(plan.common > 0 || plan.window != Window::None || model.needs_slot(), "no pages or slot state");
+            plan.validate(settings.slots);
+            Books::new(plan, ahead)
+        });
+        Desk {
+            books,
+            lanes: Lanes::new(model.lag().len() + 1),
+            slots: vec![slot; settings.slots.into()],
+            model,
+            settings,
+            waiting: vec![],
+            running: vec![],
+            leaving: vec![],
+            flight: vec![],
+            owed: vec![],
+            had: vec![],
+            company: None,
+            reader_was_last: false,
+            tower: None,
+            chunks_in_a_row: 0,
+            crowd: vec![],
+            given: Given::default(),
+        }
+    }
+
+    // -- what happened ------------------------------------------------------------------
+
+    pub fn arrive(&mut self, ask: Ask, now: Time) -> Result<ChatNo, Refusal> {
+        if ask.question.prompt.is_empty() {
+            return Err(Refusal::NoPrompt);
+        }
+        if ask.question.most.0 == 0 {
+            return Err(Refusal::NoAnswerWanted);
+        }
+        if ask.question.prompt.len() >= self.settings.longest.0 as usize {
+            return Err(Refusal::TooLong { longest: self.settings.longest });
+        }
+        if self.books.is_some() {
+            Need::of(&ask, self)?;
+        }
+        self.given.chats += 1;
+        let no = ChatNo(self.given.chats);
+        let waiting = self.waits(Chat { no, came: now, ask, history: None });
+        self.waiting.push(waiting);
+        Ok(no)
+    }
+
+    fn waits(&self, chat: Chat) -> Waiting<M::Memory> {
+        let waiting = Waiting { chat, offer: None, to_read: ToRead::default() };
+        if self.books.is_none() {
+            self.to_read(&waiting); // the lanes go by what was here at its arrival
+        }
+        waiting
+    }
+
+    pub(crate) fn to_read(&self, waiting: &Waiting<M::Memory>) -> Rows {
+        *waiting.to_read.0.get_or_init(|| self.missing(&waiting.chat.ask))
+    }
+
+    /// So much of its prompt would have to be read if it came in now.
+    fn missing(&self, ask: &Ask) -> Rows {
+        let prompt = &ask.question.prompt;
+        let there = match &self.books {
+            _ if ask.every_row => Pos::ZERO,
+            Some(books) => Need::of(ask, self).map_or(Pos::ZERO, |need| books.reach(prompt, need.initial(Pos::of(prompt.len()), books.ahead))),
+            None => {
+                let slots = self.slots.iter().enumerate().map(|(k, slot)| (SlotNo(k as u8), slot));
+                self.earlier_rows(ask, slots).map_or(Pos::ZERO, |(_, start)| start.at())
+            }
+        };
+        Pos::of(prompt.len()).since(there)
+    }
+
+    /// Changes nothing. A question that would be refused finds nothing here.
+    pub fn look(&self, question: &Question) -> Look {
+        let chats = || self.waiting.iter().map(|w| &w.chat).chain(self.running.iter().map(|r| &r.chat));
+        let left = |r: &Running| if r.reads() { r.chat.ask.question.prompt.len() as u64 - u64::from(r.done.0) } else { 0 };
+        let known = if question.prompt.is_empty() || question.prompt.len() >= self.settings.longest.0 as usize {
+            Pos::ZERO
+        } else {
+            let all = question.prompt.len();
+            let there = all - self.missing(&Ask { question: question.clone(), alone: false, every_row: false }).0 as usize;
+            // what another chat reads first need not be read twice
+            let coming = chats().map(|chat| shared(&chat.ask.question.prompt, &question.prompt).min(all - 1) / PAGE as usize * PAGE as usize);
+            Pos::of(coming.chain([there]).max().unwrap_or(0))
+        };
+        Look { known, to_read: self.waiting.iter().map(|w| u64::from(self.to_read(w).0)).chain(self.running.iter().map(left)).sum(), open: chats().count() }
+    }
+
+    /// What the store can give a chat that waits. It may change as long as the chat waits.
+    pub fn offer(&mut self, chat: ChatNo, offer: Option<Offer<M::Memory>>) {
+        let waiting = self.waiting.iter_mut().find(|w| w.chat.no == chat).expect("an offer for a chat that does not wait");
+        let end = Pos::of(waiting.chat.ask.question.prompt.len());
+        assert!(offer.as_ref().is_none_or(|offer| Pos::ZERO < offer.at && offer.at < end), "{chat:?} is offered {offer:?}, and its prompt ends at {end:?}");
+        waiting.offer = offer;
+    }
+
+    /// The client went. False: the chat had ended already.
+    pub fn leave(&mut self, chat: ChatNo) -> bool {
+        if let Some(port) = self.model.batching().and_then(crate::Batching::relay) {
+            port.leave(chat);
+        }
+        if let Some(at) = self.waiting.iter().position(|w| w.chat.no == chat) {
+            self.waiting.remove(at);
+            if let Some(books) = &mut self.books {
+                books.copies.remove(&chat);
+            }
+            return true;
+        }
+        let at = self.running.iter().position(|r| r.chat.no == chat);
+        at.map(|at| self.end(at)).is_some()
+    }
+
+    /// The replies still due for this piece, in row order.
+    pub fn expected(&self, piece: PieceNo) -> &[ChatNo] {
+        &self.flight.iter().find(|f| f.piece == piece).unwrap_or_else(|| panic!("{piece:?} is not under way")).answers
+    }
+
+    /// One result for each chat named by Order::answers, in that order.
+    pub fn done(&mut self, piece: PieceNo, said: Vec<Said<M::Proposal>>) -> Vec<Got> {
+        let at = self.flight.iter().position(|f| f.piece == piece).unwrap_or_else(|| panic!("{piece:?} is done and was not under way"));
+        let expected = &self.flight[at].answers;
+        assert_eq!(expected.len(), said.len(), "{piece:?} expected {expected:?} in order");
+        let flight = self.flight.remove(at);
+        if flight.kind == Kind::Guess {
+            for s in said {
+                assert!(s.words.is_empty(), "a guess is no word of a chat");
+                self.guessed(piece, s.drafts.into());
+            }
+            return vec![];
+        }
+        if let Kind::Borrow { chat, through } = flight.kind {
+            assert_eq!(at, 0, "out-of-order paired receipt");
+            // The next order may already own a later part of the window.
+            // Publish only the rows verified by this receipt.
+            if let Some(r) = self.running.iter().find(|r| r.chat.no == chat && r.last != piece) {
+                assert!(through < r.done && flight.answers.is_empty());
+                let verified = Running { done: through, doing: Doing::Reading, last: piece, ..r.clone() };
+                self.books.as_mut().unwrap().accept(&verified, false);
+            }
+            self.model.batching().unwrap().relay().unwrap().returned(piece);
+        }
+        let got = flight.answers.into_iter().zip(said).filter_map(|(chat, s)| self.receive(chat, s)).collect();
+        if let Some(books) = &mut self.books {
+            for r in self.running.iter().filter(|r| r.last == piece) {
+                books.accept(r, false);
+            }
+        }
+        got
+    }
+
+    fn receive(&mut self, chat: ChatNo, said: Said<M::Proposal>) -> Option<Got> {
+        let rows = said.words.len();
+        // An answer for a chat that has gone is nobody's.
+        let at = self.running.iter().position(|r| r.chat.no == chat)?;
+        let r = &mut self.running[at];
+        let asked = match &r.doing {
+            Doing::Writing { next: Next::UnderWay { rows }, .. } => rows.0,
+            Doing::FirstWord => 1,
+            other => panic!("{chat:?} got words while {other:?}"),
+        };
+        assert!((1..=asked as usize).contains(&rows), "{chat:?} got {rows} words from {asked} rows");
+        r.done = Pos(r.done.0 - (asked - rows as u32));
+        let (mut answer, round) = match std::mem::replace(&mut r.doing, Doing::Reading) {
+            Doing::Writing { answer, round, .. } => (answer, round),
+            _ => (vec![], RoundNo(0)),
+        };
+        let before = answer.len();
+        let mut finish = None;
+        for word in said.words {
+            answer.push(word);
+            let full = r.chat.ask.question.prompt.len() + answer.len() >= self.settings.longest.0 as usize || answer.len() >= r.chat.ask.question.most.0 as usize;
+            finish = if r.chat.ask.question.ends.contains(&word) { Some(Finish::EndWord(word)) } else { full.then_some(Finish::Length) };
+            if finish.is_some() {
+                break;
+            }
+        }
+        let words = answer[before..].to_vec();
+        if let Some(index) = self.books.as_mut().and_then(|b| b.copies.get_mut(&chat)) {
+            index.observe(words.len() - 1);
+        }
+        if self.books.is_some() {
+            r.done = Pos::of(r.chat.ask.question.prompt.len() + answer.len() - 1);
+        }
+        let question = &r.chat.ask.question;
+        let mut logs = said.logs;
+        assert_eq!(logs.is_some(), question.more.as_ref().and_then(|m| m.top()).is_some(), "wrong log probability reply");
+        if let Some(items) = &mut logs {
+            assert_eq!(items.len(), rows);
+            items.truncate(words.len());
+            assert!(items.iter().map(|l| l.drawn.word).eq(words.iter().copied()));
+        }
+        let mut drafts = said.drafts.into();
+        if let Some(history) = &mut r.chat.history {
+            history.accept(question, &words);
+            if finish.is_none() {
+                let limit = self.model.batching().map_or(0, |plan| {
+                    let n = self.model.drafts(1).0;
+                    if n == 0 { plan.max_write().0.min(8) - 1 } else { n }
+                }) as usize;
+                drafts = history.prune(question, drafts, limit.min(question.most.0 as usize - answer.len()));
+            }
+        }
+        r.doing = Doing::Writing { answer, round, next: Next::Ready { drafts } };
+        if finish.is_some() {
+            self.end(at);
+        }
+        Some(Got { chat, words, logs, finish })
+    }
+
+    /// A card failed: nothing the desk knows of the slots holds any longer. Every chat that is open ends here.
+    pub fn fault(self) -> Vec<ChatNo> {
+        self.waiting.iter().map(|w| w.chat.no).chain(self.running.iter().map(|r| r.chat.no)).collect()
+    }
+
+    // -- what goes next -----------------------------------------------------------------
+
+    /// The next order, or none until something else happens. The cards carry out orders in the sequence they were given.
+    pub fn next(&mut self, now: Time) -> Option<Order> {
+        assert!(!self.stores_pages(), "use next_command on a desk with host pages");
+        if self.books.is_some() { return self.next_batch(); }
+        self.settle(now);
+        let turn = self.choose(now);
+        self.carry_out(turn, now)
+    }
+
+    /// What need not be done before the cards can go on. Changes no answer. To be called while they work.
+    pub fn tidy(&mut self) {
+        if let Some(books) = &mut self.books {
+            books.tidy();
+        }
+    }
+
+    pub(crate) fn stages(&self) -> usize {
+        self.model.lag().len() + 1
+    }
+
+    /// Chats that wait or run.
+    pub(crate) fn open(&self) -> usize {
+        self.waiting.len() + self.running.len()
+    }
+
+    /// What follows from what happened, before anything is decided. `next` begins with it.
+    pub fn settle(&mut self, now: Time) {
+        if self.books.is_some() { return; }
+        let (through, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leaving).into_iter().partition(|gone| !self.lanes.holds(gone.chat));
+        self.leaving = still;
+        through.into_iter().for_each(|gone| self.give_back(gone.slot, gone.record));
+        if self.open() > 1 {
+            self.company = Some(now);
+        }
+        if !self.cutting(now) {
+            self.owed.clear();
+            self.had.clear();
+            return;
+        }
+        let running = &self.running;
+        let writes = |chat: &ChatNo| running.iter().any(|r| r.chat.no == *chat && r.writes());
+        self.owed.retain(writes);
+        self.had.retain(writes);
+        for r in running.iter().filter(|r| r.writes()) {
+            if !self.owed.contains(&r.chat.no) && !self.had.contains(&r.chat.no) {
+                if r.can_write() { &mut self.owed } else { &mut self.had }.push(r.chat.no);
+            }
+        }
+    }
+
+    pub(crate) fn carry_out(&mut self, turn: Turn, now: Time) -> Option<Order> {
+        let piece = PieceNo(self.given.pieces + 1);
+        let cutting = self.cutting(now);
+        if !cutting && turn != Turn::Wait {
+            self.crowd = self.crowd();
+        }
+        let order = match turn {
+            Turn::Wait => return None,
+            Turn::Round(chat) => {
+                self.chunks_in_a_row = 0;
+                if cutting {
+                    self.owed.retain(|c| *c != chat);
+                    self.had.push(chat);
+                } else {
+                    self.reader_was_last = true;
+                }
+                Order::Write { piece, rounds: vec![self.round(chat, piece, Rows(u32::MAX))] }
+            }
+            Turn::Whole(reader) => {
+                self.chunks_in_a_row = (self.chunks_in_a_row + 1).min(2);
+                self.has_its_turn(&reader);
+                let (chunk, _) = self.chunk(reader, piece);
+                // Beside writers only a short question goes whole (`read_short`).
+                self.rounds_are_owed();
+                Order::Read { piece, chunks: vec![Chunk::Read(chunk)] }
+            }
+            Turn::Part { enter, parts } => {
+                self.chunks_in_a_row = u8::from(matches!(enter, Enter::One(_)));
+                match &enter {
+                    Enter::One(reader) => self.has_its_turn(reader),
+                    Enter::NoneCould => self.reader_was_last = false,
+                    Enter::Nobody => {}
+                }
+                let enter = if let Enter::One(reader) = enter { Some(self.chunk(reader, piece)) } else { None };
+                let (work, out) = self.lanes.advance(enter, parts, self.model.lag());
+                self.rounds_are_owed();
+                // Without words to wait for, the first stage that works says when it is done: asked at the last one, "done" would come at once.
+                let first = work.iter().position(Option::is_some).filter(|_| out.is_none());
+                let told_by = StageNo(first.unwrap_or(work.len() - 1) as u8);
+                Order::Part { piece, work, out: out.map(|chunk| chunk.no), told_by }
+            }
+        };
+        Some(self.send(order))
+    }
+
+    /// Each writer that had its round is owed the next one, behind those that are owed one already.
+    pub(crate) fn rounds_are_owed(&mut self) {
+        self.owed.extend(self.running.iter().map(|r| r.chat.no).filter(|chat| self.had.contains(chat)));
+        self.had.clear();
+    }
+
+    pub(crate) fn send(&mut self, order: Order) -> Order {
+        let kind = match &order {
+            Order::Write { .. } => Kind::Round,
+            Order::Guess { .. } => Kind::Guess,
+            Order::Read { .. } => Kind::Chunk,
+            Order::Part { work, .. } if self.books.is_some() && matches!(work.as_slice(), [Some(_), None]) => {
+                let p = &work[0].as_ref().unwrap().chunk;
+                Kind::Borrow { chat: p.chat, through: p.from.plus(p.rows) }
+            }
+            Order::Part { .. } => Kind::Part,
+        };
+        self.given.pieces += 1;
+        self.flight.push(Flight { piece: order.piece(), kind, answers: order.answers() });
+        order
+    }
+
+    /// The chunks that end a prompt are no turn of their own. If they were, somebody new would come in behind each of them,
+    /// and a long read would stand still as long as others keep coming.
+    fn has_its_turn(&mut self, reader: &Reader) {
+        match reader {
+            Reader::New(_) => self.reader_was_last = false,
+            Reader::Here(chat) => {
+                let r = self.running.iter().find(|r| r.chat.no == *chat).expect("a turn for a chat that is not here");
+                self.reader_was_last |= self.stretch(r) == Stretch::Head;
+            }
+        }
+    }
+
+    pub(crate) fn round_rows(r: &Running, end: u32, limit: Rows) -> Rows {
+        let Doing::Writing { next: Next::Ready { drafts }, .. } = &r.doing else { panic!("writer is not ready") };
+        let rows = Rows((1 + drafts.count().0).min(end - r.done.0)).min(limit);
+        assert!(rows.0 > 0, "empty writing round");
+        rows
+    }
+
+    pub(crate) fn round(&mut self, chat: ChatNo, piece: PieceNo, limit: Rows) -> Round {
+        let beside_prompt = !self.lanes.is_empty();
+        let r = self.running.iter_mut().find(|r| r.chat.no == chat).expect("a round for a chat that is not here");
+        let end = self.books.as_ref().map_or(self.settings.longest.0 - 1, |b| b.end(chat).0);
+        let rows = Self::round_rows(r, end, limit);
+        let Doing::Writing { round, next, answer } = &mut r.doing else { panic!("a round for a chat that does not write") };
+        let Next::Ready { drafts } = next else { panic!("a second round of a chat") };
+        let (words, parents) = match drafts {
+            Proposed::OnCards(_) => (vec![], vec![]),
+            Proposed::Here(d) => {
+                let keep = rows.0 as usize - 1;
+                d.words.truncate(keep);
+                d.parents.truncate(keep);
+                d.words.insert(0, *answer.last().expect("no last word"));
+                (std::mem::take(&mut d.words), std::mem::take(&mut d.parents))
+            }
+        };
+        *next = Next::UnderWay { rows };
+        *round = RoundNo(round.0 + 1);
+        let pages = self.books.as_mut().map_or_else(Tables::default, |b| b.issue(chat, r.done.plus(rows)));
+        let scores = r.chat.history.as_ref().map_or_else(Vec::new, |h| h.rows(&r.chat.ask.question, &words, &parents));
+        let order = Round { scores, no: *round, chat, slot: r.slot, from: r.done, rows, draw: r.chat.ask.question.draw, pages, words, parents, beside_prompt };
+        r.done = r.done.plus(rows);
+        r.last = piece;
+        self.model.ordered(&mut self.slots[r.slot.0 as usize].memory, r.done, &r.chat.ask.question.prompt);
+        order
+    }
+
+    /// The next chunk of this reader, and its parts.
+    fn chunk(&mut self, reader: Reader, piece: PieceNo) -> (Prompt, Vec<u8>) {
+        self.read_rows(reader, piece, Rows(u32::MAX))
+    }
+
+    pub(crate) fn read_rows(&mut self, reader: Reader, piece: PieceNo, limit: Rows) -> (Prompt, Vec<u8>) {
+        let (chat, start) = match reader {
+            Reader::Here(chat) => (chat, None),
+            Reader::New(entry) => (entry.chat, Some(self.let_in(entry))),
+        };
+        let r = self.running.iter_mut().find(|r| r.chat.no == chat).expect("a chunk for a chat that is not here");
+        let limit = self.books.as_ref().map_or(limit, |b| limit.min(b.pass(chat)));
+        let mut cut = self.model.next_chunk(&r.reading());
+        assert!(cut.rows.0 > 0 && cut.rows <= r.left(), "bad prompt cut");
+        let limit = crate::picture_cut::limit(&r.chat.ask.question, r.done, limit.min(cut.rows));
+        if cut.rows > limit {
+            cut.rows = limit;
+            cut.save = None;
+        }
+        let from = r.done;
+        r.done = from.plus(cut.rows);
+        r.last = piece;
+        let last = (r.done == r.end()).then_some(r.chat.ask.question.draw);
+        if last.is_some() {
+            r.doing = Doing::FirstWord;
+        }
+        self.model.ordered(&mut self.slots[r.slot.0 as usize].memory, r.done, &r.chat.ask.question.prompt);
+        self.given.chunks += 1;
+        let pages = self.books.as_mut().map_or_else(Tables::default, |b| b.issue(chat, r.done));
+        let scores = last.and_then(|_| r.chat.history.as_ref().map(|h| h.scores(&r.chat.ask.question)));
+        let pictures = r.chat.ask.question.more.as_ref().map(|m| m.pictures.clone()).unwrap_or_default();
+        (Prompt { pictures, scores, no: ChunkNo(self.given.chunks), chat, slot: r.slot, start, from, rows: cut.rows, depth: cut.depth, last, save: cut.save, pages, words: r.chat.ask.question.prompt.clone() }, cut.parts)
+    }
+
+    pub(crate) fn let_in(&mut self, Entry { chat, slot, start }: Entry) -> Start {
+        let at = self.waiting.iter().position(|w| w.chat.no == chat).expect("a chat comes in that does not wait");
+        let Waiting { mut chat, offer, .. } = self.waiting.remove(at);
+        if chat.history.is_none() {
+            chat.history = History::start(&chat.ask.question);
+        }
+        if let Some(books) = &mut self.books
+            && !chat.ask.every_row && !chat.ask.alone
+            // Copy proposals arrive after pruning. Keep the form's own drafts.
+            && chat.ask.question.more.as_ref().is_none_or(|m| m.form().is_none())
+            && let Some(plan) = self.model.batching()
+            && plan.drafts.iter().any(|r| r.0 > 0)
+        {
+            let limit = books.end(chat.no).0 as usize + 1;
+            books.copies.entry(chat.no).or_insert_with(|| {
+                crate::copies::Copies::new(chat.ask.question.prompt.len(), limit, plan.window.size().1 as usize)
+            });
+        }
+        let place = &mut self.slots[slot.0 as usize];
+        assert!(place.is_free(), "{slot:?} is taken");
+        place.holds = Holds::Chat(chat.no);
+        self.model.begin(&mut place.memory, start, offer.map(|offer| offer.memory));
+        let at = start.at();
+        self.running.push(Running { chat, slot, start, done: at, last: PieceNo(0), doing: Doing::Reading });
+        start
+    }
+
+    // -- the end of a chat ----------------------------------------------------------------
+
+    /// Called only between single-stage passes. The waiting and running
+    /// lists are adjacent sections of the same arrival order.
+    pub(crate) fn put_back_newest(&mut self) {
+        assert!(self.running.len() > 1, "the oldest chat must fit alone");
+        let at = self.running.len() - 1;
+        let r = &self.running[at];
+        let mut chat = r.chat.clone();
+        assert!(self.running[at - 1].chat.no < chat.no);
+        assert!(self.waiting.first().is_none_or(|w| w.chat.no > chat.no));
+        match &r.doing {
+            Doing::Reading => {}
+            Doing::Writing { answer, next: Next::Ready { .. }, .. } => {
+                let q = &mut chat.ask.question;
+                // Include the last drawn word. Reading it draws the next
+                // word at the same absolute position with the same seed.
+                q.prompt = q.prompt.iter().chain(answer).copied().collect();
+                q.most.0 -= answer.len() as u32;
+                assert!(q.most.0 > 0);
+            }
+            _ => panic!("cannot put back a chat during a pass"),
+        }
+        let index = self.books.as_mut().unwrap().copies.remove(&chat.no);
+        self.end(at);
+        if let Some(index) = index {
+            self.books.as_mut().unwrap().copies.insert(chat.no, index);
+        }
+        let waiting = self.waits(chat);
+        self.waiting.insert(0, waiting);
+    }
+
+    fn end(&mut self, at: usize) {
+        let mut r = self.running.remove(at);
+        if self.tower.as_ref().is_some_and(|t| t.chat == r.chat.no) { self.tower = None; }
+        if let Some(books) = &mut self.books {
+            books.copies.remove(&r.chat.no);
+            if !self.flight.iter().any(|f| f.piece == r.last) {
+                books.accept(&r, true);
+            }
+            r.done = books.release(r.chat.no);
+        }
+        self.crowd.retain(|chat| *chat != r.chat.no);
+        let (chat, slot) = (r.chat.no, r.slot);
+        let record = Record::of(r);
+        if self.lanes.holds(chat) {
+            self.leaving.push(Leaving { chat, slot, record });
+        } else {
+            self.give_back(slot, record);
+        }
+    }
+
+    /// The rows of a chat that was not read to its prompt's end are of no use to another one.
+    fn give_back(&mut self, slot: SlotNo, record: Record) {
+        self.given.releases += 1;
+        let whole = record.done.0 as usize >= record.prompt.len();
+        self.slots[slot.0 as usize].holds = if whole { Holds::Kept { record, since: self.given.releases } } else { Holds::Free };
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.open() == 0 && self.flight.is_empty() && !self.store_busy()
+    }
+}

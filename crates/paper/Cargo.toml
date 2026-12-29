@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "paper"
+description = "A processor that carries out a card's steps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "../muse/build.rs"
+
+[dependencies]
+card.workspace = true
+doors.workspace = true
+model.workspace = true
+pack.workspace = true
+runner.workspace = true
+units.workspace = true
+
+[dev-dependencies]
+layers.workspace = true
+desk.workspace = true
+engine.workspace = true
+muse.workspace = true
+talk.workspace = true
+watch.workspace = true
+
+[lints]
+workspace = true

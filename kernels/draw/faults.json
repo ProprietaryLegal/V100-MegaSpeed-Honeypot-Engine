@@ -1,0 +1,22 @@
+{
+  "build": ["bash", "{dir}/../test/one_kind.sh", "build", "{dir}", "{src}", "{out}"],
+  "code": ["bash", "{dir}/../test/one_kind.sh", "code", "{out}"],
+  "faults": [
+    {"name":"tiles", "file":"draw.cu", "where":"card", "what":"omit the last word in each slice",
+     "old":"max(0, size), first", "new":"max(0, size - 1), first"},
+    {"name":"choose", "file":"draw.cu", "where":"card", "what":"give every bounded row the first row's dice",
+     "old":"choose(s, row, read(a.dice, r))", "new":"choose(s, row, read(a.dice, 0))"},
+    {"name":"pick", "file":"pick.cu", "where":"card", "what":"advance the position on replay",
+     "old":"const Dice dice = read(a.dice, r);", "new":"Dice dice = read(a.dice, r); ++dice.place.x;"},
+    {"name":"pick_share", "file":"pick.cu", "where":"card", "what":"omit the last word of each block",
+     "old":"i < to; i += Threads", "new":"i < to - 1; i += Threads"},
+    {"name":"pick_sums", "file":"pick.cu", "where":"card", "what":"each block cuts by what it counted alone",
+     "old":"return sums[step++ % 3][t];", "new":"return step++, mine;"},
+    {"name":"adjust", "file":"controls.cu", "where":"card", "what":"divide negative repeated scores",
+     "old":"biased * repeat", "new":"biased / repeat"},
+    {"name":"mask", "file":"controls.cu", "where":"card", "what":"reverse each pair of grammar bits",
+     "old":"1ull << (id % 64)", "new":"1ull << ((id % 64) ^ 1)"},
+    {"name":"logprobs", "file":"controls.cu", "where":"card", "what":"report the selected score without normalization",
+     "old":"float(weight(chosen) - normalizer)", "new":"float(weight(chosen))"}
+  ]
+}

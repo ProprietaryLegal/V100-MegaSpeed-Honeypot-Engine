@@ -1,0 +1,19 @@
+[package]
+name = "desk"
+description = "Decides which chat does what next. Events in, orders out: no input or output, no clock, no cards."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+talk.workspace = true
+units.workspace = true
+
+# For a test only: the desk as a child process, beside another scheduler that sees the same events.
+[[bin]]
+name = "desk-lines"
+path = "lockstep/lines.rs"
+
+[lints]
+workspace = true

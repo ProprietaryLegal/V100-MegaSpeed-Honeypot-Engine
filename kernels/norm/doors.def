@@ -1,0 +1,35 @@
+# RMS norms over whole rows in half precision; the squares are summed in FP32.
+kind norm
+
+door first "The first rows of a pass: words -> rows of the table, normed without weights; and those normed again for the first layer. One program"
+  rows       i32 1..=8192
+  width      i32 128..=32768        # a multiple of 128
+  words      i32 1..=16777216       # rows of the table
+  eps        f32
+  scale      f32                    # the table's global scale
+  word       in  i32  [rows]        # a number that is no row of the table gives a row of zeros
+  codes      in  u4   [words][width]        # NVFP4 as in the checkpoint: row after row, the even value in the low half of a byte
+  scales     in  u8   [words][width / 16]
+  next       in  half [width]       # the first layer's norm, which counts as 1 + w
+  past       out half [rows][width]
+  hidden     out half [rows][width]
+
+door sandwich "What a layer gave is normed and added to the rows that go past it; the sum, normed for what comes next, takes its place. One program"
+  rows       i32 1..=8192
+  width      i32 6656..=6656
+  post_eps   f32
+  next_eps   f32
+  next_gemma bool                   # next counts as 1 + w; false only before the head
+  hidden     inout half [rows][width]
+  past       inout half [rows][width]
+  post       in    half [width]     # counts as 1 + w
+  next       in    half [width]
+
+door rms "RMS norm of whole rows"
+  rows       i32 1..=4096
+  width      i32 128..=32768        # a multiple of 8
+  eps        f32
+  gemma      bool                   # the weight counts as 1 + w
+  input      in    half [rows][width]
+  weight     in    half [width]
+  output     out   half [rows][width]       # may be the input itself

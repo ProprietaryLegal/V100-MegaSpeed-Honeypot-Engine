@@ -1,0 +1,22 @@
+[package]
+name = "runner"
+description = "One card's thread, the same for every family: lays the model on the card, records its rounds, and does what the desk orders"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+card.workspace = true
+desk.workspace = true
+doors.workspace = true
+model.workspace = true
+pack.workspace = true
+units.workspace = true
+watch.workspace = true
+
+[features]
+rail-trial = ["card/rail-trial"]
+
+[lints]
+workspace = true

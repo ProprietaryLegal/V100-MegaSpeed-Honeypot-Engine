@@ -1,0 +1,1474 @@
+# Attention with heads of 128 and pages of 16 rows. K and V of a chat lie in slots; a page table says where each 16 rows of the chat lie.
+# A ring for the last 2,048 rows is the same thing with a table that comes round again. Pages that no row looks at any more may be -1; a row
+# that looks at one all the same comes out as no number, and so does one that looks at a row whose K or V was none.
+kind attention
+
+door round_window "One chat, 1 to 8 rows: norm and RoPE of Q and K, K and V to their slots, attention over the last 2,048 rows, gate. One program"
+  rows       i32 1..=8
+  heads      i32 8..=32             # of Q: 8 or 16 over one head of K and V, 32 over two
+  kv_heads   i32 1..=2
+  slots      i32 16..=67108848      # rows that keys and values have room for
+  pages      i32 1..=8388608        # entries of the page table
+  reach      i32 1..=134217728      # positions that angles has
+  eps        f32
+  scale      f32                    # of the scores, before the softmax
+  length     in  i32  [1]           # rows of the chat, those of this round among them
+  positions  in  i32  [rows]
+  places     in  i32  [rows]        # the slot for K and V of each row; -1: they are not kept
+  table      in  i32  [pages]       # page of the chat -> page of keys and values
+  family     in  i32  [rows]        # bits 0 to 7: the rows of this round that a row sees, itself among them; from bit 8 on: how many of the round stand before it. A chain: (2 << r) - 1 + (r << 8)
+  angles     in  f32  [reach][128] @16    # 64 cosines, 64 sines
+  gate       in  half [rows][heads][128]
+  k          in  half [rows][kv_heads][128]
+  v          in  half [rows][kv_heads][128]
+  q          inout half [rows][heads][128]    # normed and turned where it lies
+  keys       inout half [slots][kv_heads][128]
+  values     inout half [slots][kv_heads][128]
+  sums       work f32 [rows][85760] @16
+  output     out  half [rows][heads][128]
+
+door round_all "One chat, 1 to 8 rows: norm of Q and K, K and V to their slots, attention over the whole chat, gate. One program"
+  rows       i32 1..=8
+  heads      i32 8..=32             # of Q: 8 or 16 over one head of K and V, 32 over two
+  kv_heads   i32 1..=2
+  slots      i32 16..=67108848      # rows that keys and values have room for
+  pages      i32 1..=8388608        # entries of the page table
+  eps        f32
+  scale      f32                    # of the scores, before the softmax
+  length     in  i32  [1]           # rows of the chat, those of this round among them
+  places     in  i32  [rows]        # the slot for K and V of each row; -1: they are not kept
+  table      in  i32  [pages]       # page of the chat -> page of keys and values
+  family     in  i32  [rows]        # as in round_window
+  gate       in  half [rows][heads][128]
+  k          in  half [rows][kv_heads][128]
+  v          in  half [rows][kv_heads][128]
+  q          inout half [rows][heads][128]    # normed where it lies
+  keys       inout half [slots][kv_heads][128]
+  values     inout half [slots][kv_heads][128]
+  sums       work f32 [rows][85760] @16
+  output     out  half [rows][heads][128]
+
+# All rows of the round are kept before the first one looks. So the same chat may stand there several times with 8 rows each, as if one round
+# came after the other: up to 64 rows of a prompt in one round, if its ring has room for the window and for all of them.
+
+door rounds_window "Rounds of several chats, 1 to 8 rows of each: what round_window does for one, with the same bits for every row. Three programs"
+  rows       i32 1..=64             # of all chats together
+  chats      i32 1..=64             # entries: a chat with 1 to 8 of its rows, or with none
+  tables     i32 1..=256            # lines of the page tables
+  heads      i32 8..=32             # of Q: 8 or 16 over one head of K and V, 32 over two
+  kv_heads   i32 1..=2
+  slots      i32 16..=67108848
+  pages      i32 1..=8388608        # entries of each chat's page table
+  reach      i32 1..=134217728      # positions that angles has
+  eps        f32
+  scale      f32
+  starts     in  i32  [chats + 1]   # a chat's first row in this round, no more than 8 before the next chat's; the last number is `rows`
+  length     in  i32  [chats]       # rows of each entry's chat up to its last row here
+  whose      in  i32  [chats]       # each entry's line in `table`
+  positions  in  i32  [rows]
+  places     in  i32  [rows]        # the slot for K and V of each row; -1: they are not kept
+  table      in  i32  [tables][pages]   # page of the chat -> page of keys and values
+  family     in  i32  [rows]        # as in round_window; bit 0 is the chat's first row
+  angles     in  f32  [reach][128] @16
+  gate       in  half [rows][heads][128]
+  k          in  half [rows][kv_heads][128]
+  v          in  half [rows][kv_heads][128]
+  q          inout half [rows][heads][128]
+  keys       inout half [slots][kv_heads][128]
+  values     inout half [slots][kv_heads][128]
+  sums       work f32 [rows][85760] @16
+  output     out  half [rows][heads][128]
+
+door rounds_all "Rounds of several chats, 1 to 8 rows of each: what round_all does for one, with the same bits for every row. Three programs"
+  rows       i32 1..=64             # of all chats together
+  chats      i32 1..=64             # entries: a chat with 1 to 8 of its rows, or with none
+  tables     i32 1..=256            # lines of the page tables
+  heads      i32 8..=32             # of Q: 8 or 16 over one head of K and V, 32 over two
+  kv_heads   i32 1..=2
+  slots      i32 16..=67108848
+  pages      i32 1..=8388608        # entries of each chat's page table
+  eps        f32
+  scale      f32
+  starts     in  i32  [chats + 1]   # a chat's first row in this round, no more than 8 before the next chat's; the last number is `rows`
+  length     in  i32  [chats]       # rows of each entry's chat up to its last row here
+  whose      in  i32  [chats]       # each entry's line in `table`
+  places     in  i32  [rows]        # the slot for K and V of each row; -1: they are not kept
+  table      in  i32  [tables][pages]   # page of the chat -> page of keys and values
+  family     in  i32  [rows]        # as in round_window; bit 0 is the chat's first row
+  gate       in  half [rows][heads][128]
+  k          in  half [rows][kv_heads][128]
+  v          in  half [rows][kv_heads][128]
+  q          inout half [rows][heads][128]
+  keys       inout half [slots][kv_heads][128]
+  values     inout half [slots][kv_heads][128]
+  sums       work f32 [rows][85760] @16
+  output     out  half [rows][heads][128]
+
+# The many rows of a prompt go in two steps: keep, then prompt. All rows of the pass are kept before the first one looks, so a ring must have
+# room for the window and for the pass: 2,048 + rows, and up to a page more on either side.
+
+door keep_window "K and V of many rows to their slots, K normed and turned"
+  rows       i32 1..=16384
+  kv_heads   i32 1..=2
+  slots      i32 16..=67108848
+  reach      i32 1..=134217728      # positions that angles has
+  eps        f32
+  positions  in  i32  [rows]
+  places     in  i32  [rows]        # the slot of each row; -1: it is not kept
+  angles     in  f32  [reach][128] @16    # 64 cosines, 64 sines
+  k          in  half [rows][kv_heads][128]
+  v          in  half [rows][kv_heads][128]
+  keys       inout half [slots][kv_heads][128]
+  values     inout half [slots][kv_heads][128]
+
+door keep_all "K and V of many rows to their slots, K normed"
+  rows       i32 1..=16384
+  kv_heads   i32 1..=2
+  slots      i32 16..=67108848
+  eps        f32
+  places     in  i32  [rows]        # the slot of each row; -1: it is not kept
+  k          in  half [rows][kv_heads][128]
+  v          in  half [rows][kv_heads][128]
+  keys       inout half [slots][kv_heads][128]
+  values     inout half [slots][kv_heads][128]
+
+door prompt_window "The last rows of one chat: norm and RoPE of Q, attention over the 2,048 rows up to each, gate"
+  rows       i32 1..=16384
+  heads      i32 8..=32             # of Q: 8 or 16 for each head of K and V
+  kv_heads   i32 1..=2
+  slots      i32 16..=67108848
+  pages      i32 1..=8388608        # entries of the page table
+  reach      i32 1..=134217728      # positions that angles has
+  expected   i32 1..=134217728      # rows that the chat has, as far as is known: only the time hangs on it
+  eps        f32
+  scale      f32                    # of the scores, before the softmax
+  length     in  i32  [1]           # rows of the chat, those of this pass among them
+  positions  in  i32  [rows]
+  table      in  i32  [pages]       # page of the chat -> page of keys and values
+  angles     in  f32  [reach][128] @16
+  q          in  half [rows][heads][128]
+  gate       in  half [rows][heads][128]
+  keys       in  half [slots][kv_heads][128]
+  values     in  half [slots][kv_heads][128]
+  sums       work f32 [320][16640] @16    # 21 MB, however many rows
+  output     out half [rows][heads][128]
+
+door prompt_all "The last rows of one chat: norm of Q, attention over all rows up to each, gate"
+  rows       i32 1..=16384
+  heads      i32 8..=32             # of Q: 8 or 16 for each head of K and V
+  kv_heads   i32 1..=2
+  slots      i32 16..=67108848
+  pages      i32 1..=8388608
+  expected   i32 1..=134217728      # rows that the chat has, as far as is known: only the time hangs on it
+  eps        f32
+  scale      f32
+  length     in  i32  [1]           # rows of the chat, those of this pass among them
+  table      in  i32  [pages]       # page of the chat -> page of keys and values
+  q          in  half [rows][heads][128]
+  gate       in  half [rows][heads][128]
+  keys       in  half [slots][kv_heads][128]
+  values     in  half [slots][kv_heads][128]
+  sums       work f32 [320][16640] @16    # 21 MB, however many rows
+  output     out half [rows][heads][128]
+
+door indexed "Causal QSA on 16-row physical pages and four-row logical groups"
+  rows i32 1..=4096
+  keep i32 1..=8                 # rows at up to 8, one final boundary for longer reads
+  pages i32 1..=65536                  # entries in logical page table
+  slots i32 16..=1048576               # physical rows, multiple of 16
+  first in i32 [1]                     # absolute position of row 0
+  places in i32 [rows]                 # physical row, -1 read only, -2 warmup (zero outputs, no cache access)
+  table in i32 [pages]                 # position p -> table[p/16]*16+p%16
+  projected in half [rows][9856]       # 16*(Q256,gate256), K512, V512, index Q512, index K128
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  angles in f32 [rows][2][64]          # row then group start, each cos[32],sin[32]
+  past in half [3][128]                # first (first % 4) raw index keys, zero rest
+  history out half [keep][3][128]      # update per row, reset on complete group
+  keys inout half [slots][2][256]
+  values inout half [slots][2][256]
+  index inout half [slots/4][128]      # write only on completion, physical row / 4
+  scores work f32 [rows][slots/4]
+  chosen work i32 [rows][512]
+  sums work f32 [rows][4608]           # normalized Q and index queries
+  output out half [rows][16][256]
+# RMS then RoPE per Q,K and index Q head. Rotate (i,i+32) for i<32,
+# angle p*10^(-7*i/32). Index K = RoPE at group start of RMS(mean of 4 raw
+# keys). For row p take only complete groups g < (p+1)/4, top 512 by
+# sum_h relu(dot(iq[h],index[g]))/sqrt(128), tie lower g. Expand in position
+# order and append remaining 0..3 rows through p. KV head h/8 (integer).
+# output[h] = sigmoid(gate[h])*softmax(Q[h] K^T / 16) V over that set.
+
+door index_keys "Write paged MQA and index keys and prepare the index queries"
+  rows i32 1..=4096
+  slots i32 16..=1048576
+  places in i32 [rows]       # physical destination, -1 read only, -2 warmup
+  input in half [rows][3072]
+  kv in half [rows][512]     # K256 V256
+  raw in half [rows][132]    # index K128 and four signed projections
+  qw in half [3072]
+  qb in half [3072]
+  kw in half [128]
+  kb in half [128]
+  normalized out half [rows][3072]
+  cache inout half [slots][640]   # K256 V256 normalized index K128
+# normalized = affine LayerNorm(input,qw,qb), index K = affine
+# LayerNorm(raw[:128],kw,kb), population variance, epsilon 1e-6.
+# All writes complete before lookup. Project normalized to iq by half_rows.
+
+door nano_read "Nano TP4 prompt index and paired attention on replicated FP16 pages"
+  rows i32 65..=4096
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  chats i32 1..=24
+  where_at in i32 [rows][2]
+  table in i32 [chats][pages]
+  q in half [rows][4][256]
+  iq in half [rows][4][128]
+  raw in half [rows][132]
+  cache in half [slots][640]
+  picked work i32 [rows][2048]
+  scores work f32 [rows][2048]
+  scratch work i32 [rows][5120]  # score workspace then packed physical positions and row masks
+  output out half [rows][4][256]
+
+door nano_read_raw "TP4 prompt index keys and weights, projected by row and gathered"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 65..=4096
+  input in half [rows][3072]
+  matrix in half [132][3072]
+  output out half [rows][132]
+
+door nano_read_tp "Share exact prompt index positions among the four attention ranks"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 65..=4096
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  chats i32 1..=24
+  where_at in i32 [rows][2]
+  table in i32 [chats][pages]
+  q in half [rows][4][256]
+  iq in half [rows][4][128]
+  raw in half [rows][132]
+  cache in half [slots][640]
+  picked work i32 [rows][2048]
+  scores work f32 [rows][2048]
+  scratch work i32 [rows][5120]  # score workspace then packed physical positions and row masks
+  output out half [rows][4][256]
+
+door nano_read_rank "Exact picks for rows rank, rank + 4, ... in a Nano pass"
+  rank i32 0..=3
+  rows i32 512..=4096
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  chats i32 1..=24
+  where_at in i32 [rows][2]
+  table in i32 [chats][pages]
+  iq in half [rows][4][128] @16
+  raw in half [rows][132]
+  cache in half [slots][640]
+  picked out i32 [up(rows,4)/4][2048] @16
+  scores work f32 [up(rows,4)/4][2048]
+  scratch work i32 [up(rows,4)/4][8192]
+  sheet work u16 [up(rows,4)/4][pages][16] @16
+
+door nano_read_long "Screen and send a quarter of Nano picks, gather and attend on local heads"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 512..=4096
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  chats i32 1..=24
+  where_at in i32 [rows][2]
+  table in i32 [chats][pages]
+  q in half [rows][4][256]
+  cache in half [slots][640]
+  iq in half [rows][4][128] @16
+  raw in half [rows][132]
+  picked work i32 [rows][2048] @16
+  scores work f32 [rows][2048]
+  scratch work i32 [rows][5120]
+  sheet work u16 [up(rows,4)/4][pages][16] @16
+  output out half [rows][4][256]
+
+door sparse_mqa "Choose individual causal positions by four weighted rectified dots"
+  rows i32 1..=4096
+  heads i32 4..=8
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  chats i32 1..=24
+  where_at in i32 [rows][2]    # slot, absolute position p. slot -1 zero output
+  table in i32 [chats][pages]  # physical page for each logical page
+  q in half [rows][heads][256]
+  iq in half [rows][4][128]
+  raw in half [rows][132]
+  cache in half [slots][640]
+  picked work i32 [rows][2048]
+  scores work f32 [rows][2048]
+  output out half [rows][heads][256]
+# heads=16/T. For t=0..p, page table[slot][t/16]*16+t%16. Keep min(p+1,2048)
+# by sum_h(raw[128+h]*max(0,dot(iq[h],index[t])))/sqrt(512), earlier on ties.
+# In ascending logical order compute stable softmax(Q K^T / 16) V on this set.
+# No RoPE, key grouping, RMS, gate or attention sink. Shared KV for all heads.
+
+# DeepSeek 1214, one chat. ASK6 and KEYS6 take six-row tiles in parallel,
+# including a short last tile. LEAN6, SPLIT6, the two fused reads and
+# SEEK6 still take exactly six. For 1..16 copied rows use the pass dense
+# tiles, window, place, pick, scores and values. Publish committed rows only.
+door latent_ask "ASK6, eight local index heads and their weights in one launch"
+  rows i32 1..=4092
+  low in half [rows][1280]
+  matrix in half [1024][1280]
+  angles in f32 [rows][64]  # 32 cosines then 32 sines at the absolute position
+  hidden in half [rows][5120]
+  project in half [8][5120]
+  query out half [rows][8][128]  # MX4 rounded, expanded to half
+  weights out half [rows][8]    # includes the factor 1/64
+
+door latent_prompt_ask "Four 320-column query products, turn and MX4, forty weight splits"
+  rows i32 7..=4092
+  low in half [rows][1280]
+  matrix in half [1024][1280]
+  angles in f32 [rows][64]  # 32 cosines then 32 sines at the absolute position
+  hidden in half [rows][5120]
+  project in half [8][5120]
+  query out half [rows][8][128]  # MX4 rounded, expanded to half
+  weights out half [rows][8]    # includes the factor 1/64
+
+# DMV13 planes, [N/32,K/128] tiles. Q8 signed codes [4,2,32,16] in a tile,
+# step, half, output lane, byte. Scale pairs [32,4,2] half (step, step).
+# Lane l owns row (l/4 % 4)*8 + l%4 + (l/16)*4 in the tile.
+# Q5 low codes [4,32,4] u32. For weight j=8c+2i+p in each step,
+# word c, bits 16p+4i..+3. High bit in [32,4] u32 at bit 16p+4c+i. Scale pairs [32,4,2] half (step < .0625, offset). No transpose.
+# All four ranks enter together. Fill boxes with 0x7f bytes once and finish
+# a four-rank sum before the next launch. Only the caller's quarter is sent.
+door latent_split "SPLIT_QKV6, Q8 projection and query RMS on six rows"
+  status inout u32 [1] # first fault in this rank's exchange header
+  rows i32 1..=6
+  rank i32 0..=3
+  hidden in half [rows][5120]
+  qa in u8 [1280][5120]
+  qa_scale in half [1280][160][2]
+  kv in u8 [512][5120]
+  kv_scale in half [512][160][2]
+  norm in f32 [1280]
+  box0 inout u16 [6][1792]
+  box1 inout u16 [6][1792]
+  box2 inout u16 [6][1792]
+  box3 inout u16 [6][1792]
+  low out half [6][1280]
+  raw out half [6][512]
+
+door latent_query "LEAN6, six rows to 16 local heads"
+  hidden in half [6][1280]
+  codes0 in u8 [8192][640]
+  high0 in u32 [8192][40]
+  scale0 in half [8192][40][2]
+  output out half [6][8192]
+
+# The mailboxes as latent_split has them. The hidden rows' two projections and the norm between them: latent_split, then latent_query.
+door latent_queries "SPLIT_QKV6 and LEAN6 in one launch: the second projection's weights come while the first one's parts are on the wires"
+  status inout u32 [1] # first fault in this rank's exchange header
+  rows i32 1..=6
+  rank i32 0..=3
+  hidden in half [rows][5120] @16
+  qa in u8 [1280][5120] @16
+  qa_scale in half [1280][160][2] @16
+  kv in u8 [512][5120] @16
+  kv_scale in half [512][160][2] @16
+  norm in f32 [1280] @16
+  codes0 in u8 [8192][640] @16
+  high0 in u32 [8192][40] @16
+  scale0 in half [8192][40][2] @16
+  box0 inout u16 [6][1792] @16
+  box1 inout u16 [6][1792] @16
+  box2 inout u16 [6][1792] @16
+  box3 inout u16 [6][1792] @16
+  work inout u32 [4]                   # zero before and after
+  low out half [6][1280] @16
+  raw out half [6][512] @16
+  output out half [6][8192]
+
+door latent_groups "LEAN6, two groups of eight heads in one launch"
+  hidden in half [6][8192]
+  codes0 in u8 [1024][2048]
+  high0 in u32 [1024][128]
+  scale0 in half [1024][128][2]
+  codes1 in u8 [1024][2048]
+  high1 in u32 [1024][128]
+  scale1 in half [1024][128][2]
+  output out half [6][2048]
+
+door latent_back "LEAN6, six partial rows before the board sum"
+  hidden in half [6][2048]
+  codes0 in u8 [5120][1024]
+  high0 in u32 [5120][64]
+  scale0 in half [5120][64][2]
+  output out half [6][5120]
+
+door latent_engram "LEAN6, this card's quarter of the four keys and the value of six rows' Engram"
+  hidden in half [6][6144]
+  codes0 in u8 [6400][3072]
+  high0 in u32 [6400][192]
+  scale0 in half [6400][192][2]
+  output out half [6][6400]
+
+# State is 26144 bytes per six-row tile aligned to 16, zero on first use. One queue owns
+# it until store returns the six completion counters to zero. For a pair,
+# concatenate Wkv and Wgate, view BF16 [64,8,2,2,10,8,4,8], permute
+# axes 0,3,5,2,4,6,1,7. For a single, Wkv is contiguous FP16.
+door latent_pair "KEYS6 paired compressor, six-row tiles"
+  rows i32 1..=4092
+  hidden in half [rows][5120]
+  matrix in u16 [64][2][8][2][320][8]
+  state inout u8 [up(rows,6)/6][26144]
+
+door latent_single "KEYS6 single compressor, six-row tiles"
+  rows i32 1..=4092
+  hidden in half [rows][5120]
+  matrix in half [512][5120]
+  state inout u8 [up(rows,6)/6][26144]
+
+door latent_prompt_pair "KEYS6 paired compressor, sixteen-row tiles"
+  rows i32 7..=4092
+  hidden in half [rows][5120]
+  matrix in u16 [64][2][8][2][320][8]
+  state inout u8 [up(rows,6)/6][26144]
+
+door latent_prompt_single "KEYS6 single compressor, 128-row tiles"
+  rows i32 7..=4092
+  hidden in half [rows][5120]
+  matrix in half [512][5120]
+  state inout u8 [up(rows,6)/6][26144]
+
+# Only completed groups are published. After verification keep candidate
+# kept as the next partial, advance start by kept, clear metadata[2].
+# All four optional spans are required for pairs and absent for singles.
+# Wk from half to float, view [8,4,4,2,16,16], permute 0,1,4,3,5,2.
+door latent_store "KEYS6 RMS, group-start rotation and NV4/MX4 store, six-row tiles"
+  status inout u32 [1] # first fault in this rank's exchange header
+  rows i32 1..=4092
+  ratio i32 1..=2
+  groups i32 1..=1048576
+  state inout u8 [up(rows,6)/6][26144]
+  positions in u64 [rows]
+  valid in u8 [rows]
+  angles in f32 [rows+1][64]  # previous position last
+  norm in f32 [512]
+  key_norm in f32 [128]
+  wk in f32 [8][4][16][32][4]
+  partial maybe in f32 [2][512]
+  candidates maybe out f32 [rows+1][2][512]
+  metadata maybe inout u64 [3]
+  start maybe in u64 [1]
+  index inout u8 [groups][68]
+  cache inout u8 [groups][288]
+  compact out half [rows][512]
+  turned out half [rows][128]
+
+door latent_near "NEAR6, window only, six rows through inverse rotation and FP8"
+  status inout u32 [1] # first fault in this rank's exchange header
+  query in half [6][16][512]
+  raw in half [6][512]
+  norm in f32 [512]
+  ring inout half [256][512]
+  positions in u64 [6]
+  valid in u8 [6]
+  sink in f32 [16]
+  angles in f32 [6][64]
+  output out half [6][16][512]
+  # The coefficients of the half that this attention is in, out of what the exchange before it left: a block more makes them, for
+  # so many rows. Nothing reads them before the exchange behind. 0: none of the four.
+  late i32 0..=6
+  sums maybe in f32 [6][80][32] @16
+  half maybe in u8 [1976832] @256
+  pre maybe out f32 [late][4] @16
+  mix maybe out f32 [late][20] @16
+
+door latent_read "QUICK6, window and compressed keys, six rows through inverse rotation and FP8"
+  status inout u32 [1] # first fault in this rank's exchange header
+  query in half [6][16][512]
+  raw in half [6][512]
+  norm in f32 [512]
+  ring inout half [256][512]
+  positions in u64 [6]
+  valid in u8 [6]
+  sink in f32 [16]
+  angles in f32 [6][64]
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  chosen in i32 [6][512]  # absolute ids in cache, -1 for unused
+  cache in u8 [groups][288]
+  scores inout u32 [6][16][640]  # all bits set before and after
+  taken inout u32 [6][2][4]     # zero before and after
+  made inout half [7][512]      # last row always zero
+  output out half [6][16][512]
+
+# Four phases, same group capacity on every rank. Parts (box0..3)
+# start all 0xffff. Mail, stats and counts start zero. Call seek, own,
+# send, then best or wide in order on each rank. Before reusing buffers
+# all ranks must finish. Counts belong to one rank and span three launches.
+door latent_seek "SEEK6, score eight heads and post striped partials, six rows"
+  rank i32 0..=3
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  query in half [6][8][128]
+  weights in half [6][8]
+  index in u8 [groups][68]
+  box0 inout u16 [6][up(groups,512)]
+  box1 inout u16 [6][up(groups,512)]
+  box2 inout u16 [6][up(groups,512)]
+  box3 inout u16 [6][up(groups,512)]
+  stats inout u64 [4]
+  counts out i32 [12294]
+
+door latent_own "Sum the four ranks and histogram the local quarter, six rows"
+  status inout u32 [1] # first fault in this rank's exchange header
+  rank i32 0..=3
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  inbox inout u16 [6][up(groups,512)]
+  counts inout i32 [12294]
+  sums out u16 [6][up(groups,512)/4]
+
+door latent_send "Send at most 1024 local contenders per row, six rows"
+  rank i32 0..=3
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  told bool             # behind latent_share: its tables must have come before the counts have
+  positions in u64 [6]
+  valid in u8 [6]
+  sums in u16 [6][up(groups,512)/4]
+  counts inout i32 [12294]
+  mail0 inout u8 [196704]
+  mail1 inout u8 [196704]
+  mail2 inout u8 [196704]
+  mail3 inout u8 [196704]
+
+door latent_best "BEST6, select 512 by score then lower id and return in position order"
+  status inout u32 [1] # first fault in this rank's exchange header
+  groups i32 1..=524800
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  mail inout u8 [196704]
+  chosen out i32 [6][512]
+
+door latent_wide "Six rows beyond the BEST6 bitmap, four radix digits then sort 512"
+  status inout u32 [1] # first fault in this rank's exchange header
+  groups i32 524801..=1048576
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  mail inout u8 [196704]
+  chosen out i32 [6][512]
+
+door latent_norm128 "RMS normalization of 128 columns with four ordered sums per lane"
+  rows i32 1..=4092
+  input in half [rows][128]
+  weight in f32 [128]
+  output out half [rows][128]
+
+door latent_norm512 "RMS normalization of 512 columns with four ordered sums per lane"
+  rows i32 1..=4092
+  input in half [rows][512]
+  weight in f32 [512]
+  output out half [rows][512]
+
+door latent_norm1280 "RMS normalization of 1280 columns with four ordered sums per lane"
+  rows i32 1..=4092
+  input in half [rows][1280]
+  weight in f32 [1280]
+  output out half [rows][1280]
+
+door latent_window "Normalize, rotate last 64, round in groups of 128 to E4M3"
+  rows i32 1..=4092
+  input in half [rows][512]
+  weight in f32 [512]
+  angles in f32 [rows][64]
+  output out half [rows][512]
+
+# Unpacked halves, products side by side, one FP32 chain per output.
+# Tile 0,1,2 = 64x64,64x96,128x64. Our twelve-card build uses 0 through 128 rows then 1 for
+# QA + KV. For the two WO_A groups use 0 through 128, 1 through 192, 2
+# through 256. QB through 128 uses 2. All three also handle copied rows.
+door latent_few "FEW_ROWS, one or two dense projections, input-major weights"
+  rows i32 1..=4092
+  inner i32 64..=15360   # multiple of 64
+  columns i32 8..=129280 # multiple of 8, includes a quarter or the full shared vocabulary
+  groups i32 1..=2
+  tile i32 0..=2
+  input in half [rows][groups][inner]
+  matrix in half [inner][groups][columns]
+  output out half [rows][groups][columns]
+
+# ATTN_LANE. Consecutive positions of one chat, same inputs to both launches.
+# Keep scores (40960 bytes per row) and the old ring until values completes.
+# For a 16-row copy this takes 655360 bytes. For more, split into consecutive
+# chunks of at most 4092, publish between chunks. -1 is an absent choice.
+door latent_scores "Turn the queries and dot with the window and the chosen groups"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [rows]
+  valid in u8 [rows]
+  angles in f32 [rows][64]
+  ring in half [256][512]
+  window in half [rows][512]
+  chosen in i32 [rows][512]
+  cache in u8 [groups][288]
+  query in half [rows][16][512]
+  scores out f32 [rows][16][640]
+
+door latent_values "Sink softmax, multiply by the same keys, inverse turn and FP8 rounding"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [rows]
+  valid in u8 [rows]
+  angles in f32 [rows][64]
+  ring in half [256][512]
+  window in half [rows][512]
+  chosen in i32 [rows][512]
+  cache in u8 [groups][288]
+  sink in f32 [16]
+  scores in f32 [rows][16][640]
+  output out half [rows][16][512]
+
+door latent_publish "Commit the tail of one consecutive prefix after reading the old window"
+  rows i32 1..=4092
+  positions in u64 [rows]
+  window in half [rows][512]
+  ring inout half [256][512]
+
+# Prompt INDEX_SELECT. Call clear, high, low, counts, pick in order.
+# Stride in halves. Use the same row slice, stride and group count throughout.
+# State holds two histograms per row, thresholds and counts per 16384 groups.
+door latent_clear "Initialize prompt histograms and missing choices"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  state out i32 [rows][516+132*(up(groups,16384)/16384)]
+  chosen out i32 [rows][512]
+
+door latent_high "High byte histogram and direct output up to 512 visible groups"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  stride i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [rows]
+  valid in u8 [rows]
+  scores in half [rows][stride]
+  state inout i32 [rows][516+132*(up(groups,16384)/16384)]
+  chosen inout i32 [rows][512]
+
+door latent_low "Threshold bin and low byte histograms"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  stride i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [rows]
+  valid in u8 [rows]
+  scores in half [rows][stride]
+  state inout i32 [rows][516+132*(up(groups,16384)/16384)]
+  chosen inout i32 [rows][512]
+
+door latent_counts "Count greater and equal scores by segment"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  stride i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [rows]
+  valid in u8 [rows]
+  scores in half [rows][stride]
+  state inout i32 [rows][516+132*(up(groups,16384)/16384)]
+  chosen inout i32 [rows][512]
+
+door latent_pick "Stable ascending positions of the greatest 512, lower group first on a tie"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  stride i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [rows]
+  valid in u8 [rows]
+  scores in half [rows][stride]
+  state inout i32 [rows][516+132*(up(groups,16384)/16384)]
+  chosen inout i32 [rows][512]
+
+door latent_pack "INDEX_PLACE, gather these 560-byte questions in rank order"
+  rows i32 1..=4092
+  query in half [rows][8][128]   # E2M1 rounded per 32
+  weights in half [rows][8]
+  packed out u8 [rows][560]
+  status inout u32 [1]            # zero at start, nonzero means invalid input, stop
+
+# Four ranks. Exchange packed questions, call once per slice per rank,
+# fence before pick. Use up(groups,64) as pick stride. Under 193 groups
+# every visible key fits. Skip search and take all visible groups in order.
+# The exchange supplies 48 bytes third + 4*fourth, four per little-endian
+# word. FP16 sum from 8 MiB, as in our twelve-card build. For a short uneven tail below
+# 524288 values the sum order is unknown and the call fails.
+door latent_place "Score one quarter of the places for four owners"
+  rows i32 1..=4092
+  groups i32 193..=1048576
+  live i32 0..=1048576
+  rank i32 0..=3
+  first i32 0..=4091          # multiple of eight
+  count i32 1..=4092
+  part i32 8..=1024           # owner rows, multiple of eight, 4*part >= count
+  tile i32 32..=4096          # multiple of 32, tile*groups <= 2^25
+  orders u32 x12
+  asked in u8 [4][rows][560]
+  index in u8 [groups][68]
+  table0 inout half [part][up(groups,64)]
+  table1 inout half [part][up(groups,64)]
+  table2 inout half [part][up(groups,64)]
+  table3 inout half [part][up(groups,64)]
+
+# INDEX_PUSH / INDEX_LONG for already decoded keys. A slice is a multiple
+# of 4 rows. Each owner takes a quarter. rows/4 * up(groups,64) * 2 <=
+# 17 MiB. 128 flag groups by 128 columns, up(rows,8)/8 * up(groups,1024)/
+# 1024 <= 16384. Zero boxes before call 1. Use successive numbers, fence
+# all four readers before reusing storage. The status word must start zero.
+door latent_push "Send each rank's eight-head partials to the owners of these rows"
+  rows i32 32..=1024
+  groups i32 64..=524288
+  live i32 0..=524288
+  rank i32 0..=3
+  call u32 1..=4294967295
+  query in half [rows][8][128]
+  weights in half [rows][8]
+  keys in half [groups][128]
+  box0 inout u8 [71565312] @256
+  box1 inout u8 [71565312] @256
+  box2 inout u8 [71565312] @256
+  box3 inout u8 [71565312] @256
+
+door latent_take "INDEX_PUSH, add partials in FP32, even widths only"
+  rows i32 32..=1024
+  groups i32 64..=131071
+  rank i32 0..=3
+  call u32 1..=4294967295
+  tile i32 4..=4096         # multiple of four
+  limit u64 1..=4294967295  # device cycles
+  inbox in u8 [71565312] @256
+  scores out half [rows/4][groups]
+  status inout u32 [1]      # nonzero call number on missing peer, stop
+
+door latent_long "INDEX_LONG, same piece orders as latent_place, padded even score stride"
+  rows i32 32..=1024
+  groups i32 131072..=524288
+  rank i32 0..=3
+  call u32 1..=4294967295
+  tile i32 4..=4096         # multiple of four
+  limit u64 1..=4294967295  # device cycles
+  orders u32 x12
+  inbox in u8 [71565312] @256
+  scores out half [rows/4][up(groups,2)]
+  status inout u32 [1]      # nonzero call number on missing peer, stop
+
+# Tile 0..3 accepts the four existing caller hints. All use 128x128 tiles.
+door latent_cut "Grouped FP16 prompt product with ordered FP32 sums"
+  rows i32 1..=4092
+  inner i32 8..=15360    # multiple of eight
+  columns i32 8..=8192   # multiple of eight
+  groups i32 1..=2
+  tile i32 0..=3
+  input in half [rows][groups][inner]
+  matrix in half [inner][groups][columns]
+  output out half [rows][groups][columns]
+
+# Ratio one, finite scores. Run latent_pick for layer 20 itself.
+# Keep these blocks for later layers at the same positions. Both results
+# are ascending with -1 fill. The lower index wins ties.
+door latent_blocks "Layer 20, best 2048 blocks of eight including the newest"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  stride i32 1..=1048576
+  positions in u64 [rows]
+  valid in u8 [rows]
+  scores in half [rows][stride]
+  blocks out i32 [rows][2048]
+  peaks work u16 [rows][up(groups,8)/8]
+
+door latent_refine "Best 512 groups within the layer 20 blocks"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  stride i32 1..=1048576
+  positions in u64 [rows]
+  valid in u8 [rows]
+  scores in half [rows][stride]
+  blocks in i32 [rows][2048]
+  chosen out i32 [rows][512]
+  status inout u32 [1] # set first fault on an invalid shortlist index
+
+# Published weights use groups of 32. These calls share the pass layout
+# with latent_window and latent_values, whose installed scale spans 128.
+# Run latent_fp8 before the published E4M3 projections. Use literal
+# expanded half weights for those products, without another scale.
+door latent_fp8 "Round a dense input through E4M3 with one scale per 32"
+  rows i32 1..=4092
+  columns i32 32..=15360   # multiple of 32
+  input in half [rows][columns]
+  output out half [rows][columns]
+
+door latent_window32 "Normalize, rotate last 64, round in groups of 32 to E4M3"
+  rows i32 1..=4092
+  input in half [rows][512]
+  weight in f32 [512]
+  angles in f32 [rows][64]
+  output out half [rows][512]
+
+door latent_values32 "Sink softmax, multiply by the same keys, inverse turn and FP8 rounding by 32"
+  rows i32 1..=4092
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [rows]
+  valid in u8 [rows]
+  angles in f32 [rows][64]
+  ring in half [256][512]
+  window in half [rows][512]
+  chosen in i32 [rows][512]
+  cache in u8 [groups][288]
+  sink in f32 [16]
+  scores in f32 [rows][16][640]
+  output out half [rows][16][512]
+
+# DeepSeek V4.1 Flash 1214.
+# One chat, TP4, zero-based. Row-major [out,in], no implicit transpose.
+# All reductions, routing, norms, activations and rotations in FP32.
+# RNE to half at output boundaries. Lower id wins ties. See deepseek.md.
+# A weight span is in the named order, 256-byte align BEFORE EACH array.
+# B = raw BF16. F = raw E4M3FN followed by UE8M0 [out/32,in/32].
+# Before F and MX4 GEMMs round input in groups 32 through E4M3FN with
+# scale 2^ceil(log2(max(amax,1e-4)/448)). RMS = wx/sqrt(mean(x*x)+1e-20).
+# meta = active (0 warm-up), first position, chunk lo/hi, piece lo/hi,
+# slot, input count. Warm-up uses valid rows and the normal stage protocol.
+# Use existing links.sum, links.stage and links.receipt in kernels/links.
+# No references beyond first+count, even when old rejected rows are there.
+
+door latent "Rotated queries and FP8-rounded window keys, TP4"
+  rows i32 1..=4092
+  span i32 1..=30000000
+  indexed i32 0..=1
+  meta in i32 [8]
+  matrix in u8 [span]                 # F qa[1280,5120], B qnorm[1280], F qb[8192,1280], F kv[512,5120], B knorm[512]
+  hidden in half [rows][5120]
+  low out half [rows][1280]            # RMS(Wqa*x), also for index queries
+  query out half [rows][16][512]       # rotate Wqb*low
+  window out half [rows][512]          # rotate RMS(Wkv*x), then FP8
+# Rotate last 64 components in adjacent pairs i by p*theta^(-i/32).
+# theta=10000 except indexed. There theta=160000 and multiply angle by
+# 1-15*clamp((i-floor(d32))/(ceil(d1)-floor(d32)),0,1)/16,
+# db=32*log(65536/(2*pi*b))/log(theta). p=meta[1]+row.
+
+door compress "Append complete groups only, with rollback by absolute position"
+  rows i32 1..=4092
+  span i32 1..=12000000
+  ratio i32 1..=2
+  groups i32 1..=1048576
+  meta in i32 [8]
+  matrix in u8 [span]                 # B kv[512,5120], if pairs B gate[512,5120], B norm[512], B wk[128,512], B k_norm[128]
+  hidden in half [rows][5120]
+  temp work f32 [rows][1024]
+  tails maybe inout f32 [256][2][512]  # raw kv,gate at even position p%256 for pairs
+  cache inout u8 [groups][356]
+# Compute in causal order. Pair kv via per-feature softmax(gate) over
+# two projected rows, single via kv alone. z=RMS(kv,norm), k=RMS(wk*z,k_norm).
+# Rotate both at group start. Store z codes[256], E4M3FN scales[32],
+# k codes[64], E8M0 scales[4]. E2M1 low first, bit3 sign, magnitudes
+# 0,.5,1,1.5,2,3,4,6. z groups of 16 scale RNE(max(amax/6,2^-9)),
+# k and index q groups of 32 scale 2^ceil(log2(max(amax/6,2^-126))).
+
+door select "Score complete groups and keep best 512 in position order"
+  rows i32 1..=4092
+  span i32 1..=6000000
+  ratio i32 1..=2
+  groups i32 1..=1048576
+  level i32 0..=2                      # 0 pair, 1 make candidates, 2 filter by them
+  meta in i32 [8]
+  matrix in u8 [span]                 # F qb[4096,1280], B weights[32,5120]
+  hidden in half [rows][5120]
+  low in half [rows][1280]
+  cache in u8 [groups][356]
+  blocks maybe inout i32 [rows][2048]
+  chosen out i32 [rows][512]
+  temp work f32 [rows][8192]
+# For g < floor((p+1)/ratio), stream scores in tiles. q = rotated
+# index qb*low, quantize like k. Sum over 32 heads (weights*x)[h] *
+# relu(dot(q[h],k[g])) / 64. At 20 retain top 2048 blocks of 8 by max
+# score with newest pinned. Keep block numbers in increasing order.
+# Layer 20 chooses 512 positions from ALL complete groups. Later
+# refreshes choose within those blocks only. Pad both lists with -1.
+
+door attend "Sparse sink attention, inverse rotation and grouped output"
+  rows i32 1..=4092
+  span i32 1..=30000000
+  groups i32 1..=1048576
+  draft i32 0..=1
+  meta in i32 [8]
+  matrix in u8 [span]                 # f32 sink[16], F oa[2048,4096], F ob[5120,2048]
+  query in half [rows][16][512]
+  window in half [rows][512]
+  ring inout half [256][512]
+  cache maybe in u8 [groups][356]
+  chosen maybe in i32 [rows][512]
+  temp work f32 [rows][8192+2048]
+  partial out half [rows][5120]
+# Read p-127..p plus chosen if present (even overlap). Draft reads
+# first-128..first-1 then all five local rows. Ignore negative positions.
+# KV shared. Softmax(dot(query,key)/sqrt(512)) including sink as one
+# more logit with value zero. Inverse rotate (indexed iff cache), FP8
+# round, apply oa on two groups of 8 heads each, then ob. After all
+# reads publish current rows to ring at p%256, except draft. links.sum follows.
+# Match the processor check's 64-key reduction order with masked padding.
+
+# The published 1214 checkpoint replicates all 32 index heads. Run the
+# same four eight-head partitions on one card. Input groups have stride
+# 356 and the last 68 bytes hold the index key. No peer scratch required.
+door latent_frame "Native index projection into four ASK6 partitions"
+  rows i32 1..=6
+  first i32 0..=4091
+  span i32 1..=6000000
+  narrow bool
+  meta in i32 [8]
+  matrix in u8 [span]
+  hidden in half [rows][5120]
+  low in half [rows][1280]
+  positions out u64 [6]
+  valid out u8 [6]
+  query out half [4][6][8][128]
+  weights out half [4][6][8]
+  temp work f32 [6][8192]
+  stats out u64 [4]
+
+door latent_scan "SEEK6 over four local head partitions and interleaved keys"
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  capacity i32 1..=1048576
+  positions in u64 [6]
+  valid in u8 [6]
+  query in half [4][6][8][128]
+  weights in half [4][6][8]
+  cache in u8 [capacity][356]
+  blocks maybe in i32 [6][2048]
+  parts out u16 [4][6][up(groups,512)]
+  counts out i32 [4][12294]
+  stats inout u64 [4]
+  mail out u8 [196704]
+  status inout u32 [1] # set first fault on an invalid shortlist index
+
+door latent_sum "OWN6 rank-ordered half scores and per-quarter histograms"
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  parts in u16 [4][6][up(groups,512)]
+  counts inout i32 [4][12294]
+  sums out u16 [4][6][up(groups,512)/4]
+  scores maybe out half [6][up(groups,512)]
+
+door latent_post "SEND6 into local BEST6 inbox"
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  sums in u16 [4][6][up(groups,512)/4]
+  counts inout i32 [4][12294]
+  mail inout u8 [196704]
+
+door latent_remap "Restore absolute group ids from layer 20 blocks"
+  rows i32 1..=6
+  blocks in i32 [rows][2048]
+  chosen inout i32 [rows][512]
+
+door latent_mixed "QUICK6, interleaved index, window and compressed keys, six rows through inverse rotation and FP8"
+  status inout u32 [1] # first fault in this rank's exchange header
+  query in half [6][16][512]
+  raw in half [6][512]
+  norm in f32 [512]
+  ring inout half [256][512]
+  positions in u64 [6]
+  valid in u8 [6]
+  sink in f32 [16]
+  angles in f32 [6][64]
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  chosen in i32 [6][512]  # absolute ids in cache, -1 for unused
+  cache in u8 [groups][356]
+  scores inout u32 [6][16][640]  # all bits set before and after
+  taken inout u32 [6][2][4]     # zero before and after
+  made inout half [7][512]      # last row always zero
+  output out half [6][16][512]
+  # The coefficients of the half that this attention is in, out of what the exchange before it left: a block more makes them, for
+  # so many rows. Nothing reads them before the exchange behind. 0: none of the four.
+  late i32 0..=6
+  sums maybe in f32 [6][80][32] @16
+  half maybe in u8 [1976832] @256
+  pre maybe out f32 [late][4] @16
+  mix maybe out f32 [late][20] @16
+
+door latent_attend "QUICK6 and LEAN6 in one launch: latent_mixed and both output products behind it, whose weights come while it reads"
+  status inout u32 [1] # first fault in this rank's exchange header
+  query in half [6][16][512] @16
+  raw in half [6][512] @16
+  norm in f32 [512] @16
+  ring inout half [256][512] @16
+  positions in u64 [6]
+  valid in u8 [6]
+  sink in f32 [16]
+  angles in f32 [6][64] @16
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  chosen in i32 [6][512]  # absolute ids in cache, -1 for unused
+  cache in u8 [groups][356] @4
+  scores inout u32 [6][16][640] @16  # all bits set before and after
+  taken inout u32 [6][2][4]     # zero before and after
+  made inout half [7][512] @16     # last row always zero
+  # The outputs of the eight heads 0 to 7, then of 8 to 15.
+  codes0 in u8 [1024][2048] @16
+  high0 in u32 [1024][128] @16
+  scale0 in half [1024][128][2] @16
+  codes1 in u8 [1024][2048] @16
+  high1 in u32 [1024][128] @16
+  scale1 in half [1024][128][2] @16
+  # Six partial rows before the board sum.
+  codes2 in u8 [5120][1024] @16
+  high2 in u32 [5120][64] @16
+  scale2 in half [5120][64][2] @16
+  seen inout u16 [6][8192] @16  # the outputs of the reading and of the first product: all bits set before and after
+  mid inout u16 [6][2048] @16
+  laid inout u32 [1]            # zero before and after
+  output out half [6][5120] @16
+  # The coefficients of the half that this attention is in, as latent_mixed makes them.
+  late i32 0..=6
+  sums maybe in f32 [6][80][32] @16
+  half maybe in u8 [1976832] @256
+  pre maybe out f32 [late][4] @16
+  mix maybe out f32 [late][20] @16
+
+door latent_raw "Six-row native projection before NEAR6 or QUICK6"
+  rows i32 1..=6
+  span i32 1..=30000000
+  matrix in u8 [span]
+  hidden in half [rows][5120]
+  low out half [rows][1280]
+  query out half [6][8192]
+  raw out half [6][512]
+  norm out f32 [512]
+
+# With `scores`, `taken` and `made` it also clears the scoreboard of latent_mixed, which leaves it as it found it: a round clears nothing.
+door latent_clock "Absolute row positions and turns, slower ones when indexed"
+  rows i32 1..=6
+  first i32 0..=4091
+  indexed bool
+  meta in i32 [8]
+  positions out u64 [6]
+  valid out u8 [6]
+  angles out f32 [6][64]
+  scores maybe out u32 [6][16][640]
+  taken maybe out u32 [6][2][4]
+  made maybe out half [7][512]
+
+door latent_finish "Native grouped and back projections of the six-row read"
+  rows i32 1..=6
+  span i32 1..=30000000
+  matrix in u8 [span]
+  seen in half [6][8192]
+  temp work f32 [rows][10240]
+  partial out half [rows][5120]
+
+door latent_solo "All Q8 split tiles on one rank, using a local box"
+  status inout u32 [1] # first fault in this rank's exchange header
+  rows i32 1..=6
+  hidden in half [rows][5120]
+  qa in u8 [1280][5120]
+  qa_scale in half [1280][160][2]
+  kv in u8 [512][5120]
+  kv_scale in half [512][160][2]
+  norm in f32 [1280]
+  work work u16 [6][1792]
+  low out half [6][1280]
+  raw out half [6][512]
+
+# Interleaved KEYS6. Reset snapshots a preceding even token before append
+# overwrites its ring generation. Rewind selects by meta[1], no candidate copy.
+door latent_reset "Set group angles, snapshot a partial pair and reset tile counters"
+  status inout u32 [1] # first fault in this rank's exchange header
+  rows i32 1..=4092
+  meta in i32 [8]
+  state out u8 [up(rows,6)/6][26144]
+  positions out u64 [rows]
+  valid out u8 [rows]
+  angles out f32 [rows+1][64]
+  partial maybe out f32 [2][512]
+  tails maybe in f32 [256][2][512]
+
+door latent_append "Append complete KEYS6 groups at absolute positions"
+  status inout u32 [1] # first fault in this rank's exchange header
+  rows i32 1..=4092
+  ratio i32 1..=2
+  groups i32 1..=1048576
+  state inout u8 [up(rows,6)/6][26144]
+  positions in u64 [rows]
+  valid in u8 [rows]
+  angles in f32 [rows+1][64]
+  norm in f32 [512]
+  key_norm in f32 [128]
+  wk in f32 [8][4][16][32][4]
+  partial maybe in f32 [2][512]
+  tails maybe inout f32 [256][2][512]
+  cache inout u8 [groups][356]
+  compact out half [rows][512]
+  turned out half [rows][128]
+
+door latent_seek_mixed "SEEK6, score eight heads and post striped partials, six rows"
+  rank i32 0..=3
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  query in half [6][8][128]
+  weights in half [6][8]
+  capacity i32 1..=1048576
+  cache in u8 [capacity][356]
+  blocks maybe in i32 [6][2048]
+  box0 inout u16 [6][up(groups,512)]
+  box1 inout u16 [6][up(groups,512)]
+  box2 inout u16 [6][up(groups,512)]
+  box3 inout u16 [6][up(groups,512)]
+  stats inout u64 [4]
+  counts out i32 [12294]
+  status inout u32 [1] # set first fault on an invalid shortlist index
+
+door latent_index_clock "ASK6 angles and visible positions in a full or restricted index"
+  rows i32 1..=6
+  narrow bool
+  meta in i32 [8]
+  positions out u64 [6]
+  valid out u8 [6]
+  angles out f32 [6][64]
+  stats out u64 [4]
+  query out half [6][8][128] # clear padded rows before ASK
+  weights out half [6][8]
+
+door latent_share "Layer 20 OWN6 tells all four cards the largest of each four neighbouring sums, as the block search orders them"
+  status inout u32 [1] # first fault in this rank's exchange header
+  rank i32 0..=3
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  inbox inout u16 [6][up(groups,512)]
+  counts inout i32 [12294]
+  sums out u16 [6][up(groups,512)/4]
+  table0 inout u16 [6][up(groups,512)/4]
+  table1 inout u16 [6][up(groups,512)/4]
+  table2 inout u16 [6][up(groups,512)/4]
+  table3 inout u16 [6][up(groups,512)/4]
+
+door latent_short "Layer 20, latent_blocks for a round, from the tables of latent_share"
+  rows i32 1..=6
+  groups i32 1..=1048576
+  positions in u64 [rows]
+  valid in u8 [rows]
+  fours in u16 [rows][up(groups,512)/4] @4
+  blocks out i32 [rows][2048]
+
+# Resident planes of latent_split, latent_query, latent_groups, latent_back,
+# latent_engram, or gate and up of experts.six_moe's shared one. Restore input-major columns for latent_cut.
+door latent_prompt8 "UNPACK16 for the joined query and window projection"
+  codes0 in u8 [1280][5120] @16
+  scale0 in half [1280][160][2] @16
+  codes1 in u8 [512][5120] @16
+  scale1 in half [512][160][2] @16
+  output out half [5120][1792] @4
+
+door latent_prompt5 "UNPACK16 for one Q5_K matrix or two adjacent ones"
+  width i32 128..=6144                # multiple of 128
+  columns i32 32..=8192               # multiple of 32
+  parts i32 1..=2
+  codes0 in u8 [columns][width/2] @16
+  high0 in u8 [columns][width/8] @16
+  scale0 in u8 [columns][width/8] @16
+  codes1 maybe in u8 [columns][width/2] @16
+  high1 maybe in u8 [columns][width/8] @16
+  scale1 maybe in u8 [columns][width/8] @16
+  output out half [width][parts][columns] @4
+
+door indexed_project "Local query and gate heads, one KV pair and the four complete index queries and key"
+  rank i32 0..=3
+  cards i32 2..=4
+  rows i32 1..=4096
+  hidden in half [rows][2048]
+  matrix in half [9856][2048]
+  projected out half [rows][8192/cards+1152]
+
+door indexed_part "Causal QSA over local heads and one KV head"
+  cards i32 2..=4
+  rows i32 1..=4096
+  keep i32 1..=8
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  first in i32 [1]
+  places in i32 [rows]
+  table in i32 [pages]
+  projected in half [rows][8192/cards+1152]
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  angles in f32 [rows][2][64]
+  past in half [3][128]
+  history out half [keep][3][128]
+  keys inout half [slots][256]
+  values inout half [slots][256]
+  index inout half [slots/4][128]
+  scores work f32 [rows][slots/4]
+  chosen work i32 [rows][512]
+  sums work f32 [rows][4608]
+  output out half [rows][16/cards][256]
+
+
+door latent_prompt_split "Split joined Q8 output, stamp positions and turns before normalization"
+  rows i32 7..=4092
+  first i32 0..=4091          # offset of the first projected row in this chunk
+  indexed bool
+  meta in i32 [8]
+  joined in half [rows][1792] @16
+  query out half [rows][1280] @16
+  keys out half [rows][512] @16
+  positions out u64 [rows]
+  valid out u8 [rows]
+  angles out f32 [rows][64] @16
+
+# Two launches on the same queue. The dense layers omit both cache and
+# chosen. The packed key occupies the first 288 bytes of each record.
+door latent_prompt_read "Turn queries, score, sink softmax, inverse turn and round by 128"
+  rows i32 7..=4092
+  keep i32 1..=4092               # compact suffix, scored against the complete window
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [rows]
+  valid in u8 [rows]
+  angles in f32 [rows][64] @16
+  ring in half [256][512] @16
+  window in half [rows][512] @16
+  chosen maybe in i32 [rows][512]
+  cache maybe in u8 [groups][356] @4
+  query in half [keep][16][512] @16
+  sink in f32 [16]
+  scores out f32 [keep][16][640] @16
+  output out half [keep][16][512] @16
+
+# Stage the first 288 bytes of each visible 356-byte row for vector reads.
+# Only rows below min(groups, (meta[1] + rows) / ratio) are consumed.
+door latent_prompt_hot "Gather visible attention keys for the two matrix products"
+  rows i32 7..=4092
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  meta in i32 [8]
+  cache in u8 [groups][356] @4
+  output out u8 [groups][288] @16
+
+# INDEX_PLACE with a live prefix from the letter, pitched 356-byte cache,
+# 32-row sums. Each rank scores a quarter of the live places for all rows.
+# Only the visible prefix of each score row is consumed. Ranks wait before
+# reusing the exchange area, after questions, after scoring and after picks.
+door latent_prompt_keys "Stage the live prefix of the 68-byte index in dense rows"
+  rows i32 7..=4092
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  meta in i32 [8]
+  cache in u8 [groups][356] @4
+  output out u8 [groups][68] @4
+
+door latent_prompt_place "Score the live compact cache into four owners' score rows"
+  rows i32 7..=4092
+  groups i32 1..=1048576
+  rank i32 0..=3
+  ratio i32 1..=2
+  first i32 0..=4091
+  count i32 1..=4092
+  part i32 8..=1024
+  orders u32 x12
+  meta in i32 [8]
+  asked in u8 [4][rows][560] @16
+  keys in u8 [groups][68] @4
+  table0 inout half [part][up(groups,64)] @16
+  table1 inout half [part][up(groups,64)] @16
+  table2 inout half [part][up(groups,64)] @16
+  table3 inout half [part][up(groups,64)] @16
+
+door latent_prompt_spread "Broadcast a disjoint range of questions, choices, blocks or Engram quarters to all ranks"
+  length i32 16..=52377600
+  input in u8 [length] @16
+  dst0 inout u8 [length] @16
+  dst1 inout u8 [length] @16
+  dst2 inout u8 [length] @16
+  dst3 inout u8 [length] @16
+
+door latent_prompt_scatter "Send each quarter of an Engram projection only to the rank applying its gate"
+  rows i32 8..=4092
+  input in half [rows][6400] @16
+  dst0 inout half [up(rows,4)/4][6400] @16
+  dst1 inout half [up(rows,4)/4][6400] @16
+  dst2 inout half [up(rows,4)/4][6400] @16
+  dst3 inout half [up(rows,4)/4][6400] @16
+
+door latent_prompt_meet "Advance the links epoch before using a peer's data or releasing a score slice"
+  rank i32 0..=3
+  rows i32 7..=4092
+  layer i32 0..=39
+  phase i32 0..=65535
+  meta in i32 [8]
+  box0 inout u8 [256] @16
+  box1 inout u8 [256] @16
+  box2 inout u8 [256] @16
+  box3 inout u8 [256] @16
+
+door latent_prompt_product "Prompt activations times contiguous restored planes, one ordered FP32 sum"
+  rows i32 7..=4092
+  inner i32 32..=6144                 # multiple of 32
+  columns i32 32..=8192               # multiple of 32
+  groups i32 1..=2
+  input in half [rows][groups][inner] @16
+  matrix in half [inner][groups][columns] @16
+  output out half [rows][groups][columns] @4
+
+door latent_prompt_output "Project OB straight into the receivers' slots and keep the local quarter"
+  rows i32 8..=4092                 # true count, last quarter can be short or empty
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 6 * stride] @16
+  box1 inout u8 [256 + 6 * stride] @16
+  box2 inout u8 [256 + 6 * stride] @16
+  box3 inout u8 [256 + 6 * stride] @16
+  input in half [rows][2048] @16
+  matrix in half [2048][5120] @16
+  output out half [up(rows,4)/4][5120] @16
+
+door latent_prompt_down "Shared expert output in 576-wide rows with one FP32 sum"
+  rows i32 7..=4092
+  input in half [rows][576] @16
+  matrix in half [5120][576] @16
+  output out half [rows][5120] @4
+
+# INDEX_PUSH and INDEX_LONG use the live width in meta. Each scorer writes
+# one FP16 stripe per owner. A board meeting separates push and take.
+door latent_prompt_expand "Expand the live MX4 keys once for eight-head partials"
+  rows i32 7..=4092
+  groups i32 1..=524288
+  ratio i32 1..=2
+  meta in i32 [8]
+  cache in u8 [groups][356] @4
+  output out half [groups][128] @16
+
+door latent_prompt_push "Post all live index partials of a query slice to their owners"
+  rows i32 7..=4092
+  groups i32 1..=524288
+  rank i32 0..=3
+  ratio i32 1..=2
+  first i32 0..=4091
+  count i32 1..=1024
+  part i32 16..=256
+  meta in i32 [8]
+  query in half [rows][8][128] @16
+  weights in half [rows][8] @16
+  keys in half [groups][128] @16
+  box0 inout half [4][part][up(groups,64)] @256
+  box1 inout half [4][part][up(groups,64)] @256
+  box2 inout half [4][part][up(groups,64)] @256
+  box3 inout half [4][part][up(groups,64)] @256
+
+door latent_prompt_take "Reduce this rank's posted scores in the short or long order of each 32-row tile"
+  rows i32 7..=4092
+  groups i32 1..=524288
+  rank i32 0..=3
+  ratio i32 1..=2
+  count i32 1..=1024
+  part i32 16..=256
+  orders u32 x12
+  meta in i32 [8]
+  inbox in half [4][part][up(groups,64)] @256
+  scores out half [part][up(groups,64)] @16
+
+# The two independent products of latent_prompt_ask on X and P.
+door latent_prompt_queries "P multiplies the normalized rows and turns the query heads"
+  rows i32 7..=4092
+  low in half [rows][1280]
+  matrix in half [1024][1280]
+  angles in f32 [rows][64]
+  query out half [rows][8][128]
+
+door latent_prompt_weights "X retains the forty chains of the head scale projection"
+  rows i32 7..=4092
+  hidden in half [rows][5120]
+  project in half [8][5120]
+  weights out half [rows][8]
+
+door latent_prompt_clock "Same absolute positions and turns as the local prompt split"
+  rows i32 7..=4092
+  indexed bool
+  meta in i32 [8]
+  positions out u64 [rows]
+  valid out u8 [rows]
+  angles out f32 [rows][64] @16
+
+door qwen_long_index "Score disjoint query rows and share just their chosen key groups"
+  rank i32 0..=3
+  cards i32 2..=4
+  state inout u8 [256] @16
+  mail0 inout u8 [768] @16
+  mail1 inout u8 [768] @16
+  mail2 maybe inout u8 [768] @16
+  mail3 maybe inout u8 [768] @16
+  rows i32 512..=4096
+  stripe i32 128..=2048
+  keep i32 1..=1
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  first in i32 [1]
+  places in i32 [rows]
+  table in i32 [pages]
+  projected in half [rows][8192/cards+1152]
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  angles in f32 [rows][2][64]
+  past in half [3][128]
+  history out half [keep][3][128]
+  keys inout half [slots][256]
+  values inout half [slots][256]
+  index inout half [slots/4][128]
+  scores work f32 [stripe][slots/4]
+  chosen work i32 [rows][512] @16
+  peer0 work i32 [rows][512] @16
+  peer1 maybe work i32 [rows][512] @16
+  peer2 maybe work i32 [rows][512] @16
+  sums work f32 [rows][4608]
+  output out half [rows][16/cards][256]

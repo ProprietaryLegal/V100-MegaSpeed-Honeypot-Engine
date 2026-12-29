@@ -1,0 +1,13 @@
+[package]
+name = "card"
+description = "One card and everything that hangs on it: memory, programs, queues, events, recorded rounds, faults"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+rail-trial = []
+
+[lints]
+workspace = true

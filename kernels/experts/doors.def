@@ -1,0 +1,482 @@
+# SPDX-License-Identifier: Apache-2.0
+kind experts
+
+door route "Softmax over 256, select eight, renormalize, group slots by expert"
+  rows i32 1..=4096
+  hidden in half [rows][2048]
+  router in half [256][2048]
+  weights out f32 [rows][8]            # descending score, lower expert on a tie
+  # A nonfinite router score sends slots 0..7 to experts 0..7 with NaN weights.
+  perm out i32 [rows*8]                # slots 8*r+j sorted by (expert,slot)
+  ids out i32 [rows*8]                 # distinct experts ascending, then -1
+  offsets out i32 [rows*8+1]           # prefix counts starting at 0, pad with 8*rows
+
+door skinny "NVFP4 W13 SwiGLU and W2, weighted sum of eight routed experts"
+  rows i32 1..=4096
+  width i32 128..=512                  # only 128 (TP4) or 512 (TP1)
+  hidden in half [rows][2048]
+  weights in f32 [rows][8]
+  perm in i32 [rows*8]
+  ids in i32 [rows*8]
+  offsets in i32 [rows*8+1]
+  w13 in u4 [256][2][width][2048]      # gate then up inside each expert
+  s13 in u8 [256][2][width][128]
+  g13 in f32 [256]                     # one common gate/up global per expert
+  w2 in u4 [256][2048][width]
+  s2 in u8 [256][2048][width/16]
+  g2 in f32 [256]
+  middle work half [rows][8][width]    # SiLU(gate*x) * (up*x), no clamp
+  partial work f32 [rows][8][2048]
+  routed out f32 [rows][2048]          # sum weighted W2*middle, rank-local
+# Generic skinny_moe_nvfp4, Vec4=false. For each [N,K] matrix separately:
+# u = row%32, lane = u%4 + 4*(u/8) + 16*((u/4)%2) with integer division.
+# j = ((row/32)*(K/16)+group)*32+lane. Scale byte j is E4M3FN.
+# Code bytes 8*j..8*j+7 store columns 0,2,4,6,1,3,5,7,8,10,12,14,9,11,13,15
+# relative to 16*group, low first. Sign bit 3, magnitudes 0,.5,1,1.5,2,3,4,6.
+# Multiply by the group and global scales exactly once. No activation scale.
+
+door shared "Add the sigmoid-gated shared SwiGLU to the rank-summed routed output"
+  rows i32 1..=4096
+  hidden in half [rows][2048]
+  routed in f32 [rows][2048]
+  gate in half [512][2048]
+  up in half [512][2048]
+  down in half [2048][512]
+  bypass in half [2048]                # multiply shared output by sigmoid(dot(bypass,hidden))
+  middle work half [rows][512]
+  result out half [rows][2048]
+
+door direct "One group per chosen slot, in row order"
+  rows i32 1..=8
+  hidden in half [rows][2048]
+  router in half [256][2048]
+  weights out f32 [rows][8]
+  perm out i32 [rows*8]
+  ids out i32 [rows*8]
+  offsets out i32 [rows*8+1]
+
+door squared "Tanh-clamped squared ReLU after dense or shared first projection"
+  rows i32 1..=4096
+  width i32 1024..=6144
+  hidden inout half [rows][width]    # max(0,16*tanh(x/16))^2
+
+door nano_read_join "Gather quarter-row routing and latent input for the TP4 prompt"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 512..=4096  # multiple of 512
+  local_ids in i32 [rows/4][10]
+  local_gains in f32 [rows/4][10]
+  local_latent in half [rows/4][768]
+  ids out i32 [rows][10]
+  gains out f32 [rows][10]
+  latent out half [rows][768]
+
+door nano_read_tail "Gather uneven quarters of the Nano routing and latent input"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 512..=4096
+  local_ids in i32 [up(rows-rank,4)/4][10]
+  local_gains in f32 [up(rows-rank,4)/4][10]
+  local_latent in half [up(rows-rank,4)/4][768]
+  ids out i32 [rows][10]
+  gains out f32 [rows][10]
+  latent out half [rows][768]
+
+door nano_read_down "Nano routed projection with 16 ordered FP32 part sums"
+  rows i32 256..=1024  # 256 or 1024
+  input in half [rows][3072]
+  matrix in half [768][3072]
+  output out half [rows][768]
+
+door nano_read_linear "Nano 3072-wide prompt inputs with one FP32 sum"
+  rows i32 65..=4096
+  columns i32 512..=12288
+  input in half [rows][3072]
+  matrix in half [columns][3072]
+  output out half [rows][columns]
+
+door nano_read_router "Nano prompt 512-way router with FP32 scores and ten stable winners"
+  rows i32 65..=4096
+  shortcut in half [rows][3072]
+  gate in half [512][3072]
+  bias in f32 [512]
+  logits work f32 [rows][512]
+  ids out i32 [rows][10]
+  gains out f32 [rows][10]
+
+door choose_ten "Score the pre-mixer shortcut and return ten normalized sigmoid weights"
+  rows i32 1..=4096
+  shortcut in half [rows][3072]
+  gate in half [512][3072]
+  bias in f32 [512]
+  ids out i32 [rows][10]
+  gains out f32 [rows][10]
+# s = sigmoid(gate * shortcut). Decreasing s+bias, lower id on ties.
+# gain = 3.16*s/sum(selected s). Bias never enters the numerator or divisor.
+
+door latent "MXFP4 feed-forward at width 768 with sharded expert interiors"
+  rows i32 1..=4096
+  width i32 1024..=2048
+  x in half [rows][768]
+  ids in i32 [rows][10]
+  gains in f32 [rows][10]
+  w1 in u8 [512][width][384]
+  s1 in u8 [512][width][24]
+  w2 in u8 [512][768][width/2]
+  s2 in u8 [512][768][width/32]
+  mid work half [rows][10][width]
+  output out half [rows][768]
+# width=4096/T contiguous rows W1 and matching columns W2. Each nibble
+# E2M1, even k low, sign bit 3, magnitude [0,.5,1,1.5,2,3,4,6].
+# Multiply by 2^(scale-127) per row per 32 columns. 255 is invalid.
+# mid = max(0,16*tanh((W1*x)/16))^2. Sum gains[i]*(W2*mid[i]) in choice
+# order. Then links.sum, norm.rms(width=768,gemma=false,eps=1e-5) and
+# replicated half_rows up. The shared branch reads the post-mixer input.
+
+door nano_read_beside "One GDP span and its independent prompt experts"
+  rows i32 1024..=4096
+  slots i32 1..=24
+  spans in i32 [1][4]  # 0, rows, slot or -1 for warmup, save prompt
+  projected in half [rows][4632]
+  taps in half [4224][4]
+  decay in half [6]
+  bias in half [6]
+  norm in half [6][64]
+  tail inout half [slots][10][3][4224]
+  state inout f32 [slots][10][6][128][64]
+  mixed out half [rows][6][64]
+  conv work half [rows][4224]
+  gated work f32 [rows][6][64]
+  wy work half [up(rows,16)/16][6][18178]
+  x in half [rows][768]
+  ids in i32 [rows][10]
+  gains in f32 [rows][10]
+  w1 in u8 [512][1024][384]
+  s1 in u8 [512][1024][24]
+  w2 in u8 [512][768][512]
+  s2 in u8 [512][768][32]
+  mid work half [rows][10][1024]
+  output out half [rows][768]
+
+door nano_read "Nano TP4 prompt, both MXFP4 projections in groups of 48"
+  rows i32 65..=4096
+  x in half [rows][768]
+  ids in i32 [rows][10]
+  gains in f32 [rows][10]
+  w1 in u8 [512][1024][384]
+  s1 in u8 [512][1024][24]
+  w2 in u8 [512][768][512]
+  s2 in u8 [512][768][32]
+  mid work half [rows][10][1024]
+  output out half [rows][768]
+# Plain latent planes. ids from choose_ten, each in 0..511. Round W1,
+# clamp, square and W2 to half. Sum in choice order with FP32 gains.
+
+# DeepSeek V4.1 Flash 1214.
+# One chat, TP4, zero-based. Row-major [out,in], no implicit transpose.
+# All reductions, routing, norms, activations and rotations in FP32.
+# RNE to half at output boundaries. Lower id wins ties. See deepseek.md.
+# A weight span is in the named order, 256-byte align BEFORE EACH array.
+# B = raw BF16. F = raw E4M3FN followed by UE8M0 [out/32,in/32].
+# Before F and MX4 GEMMs round input in groups 32 through E4M3FN with
+# scale 2^ceil(log2(max(amax,1e-4)/448)). RMS = wx/sqrt(mean(x*x)+1e-20).
+# meta = active (0 warm-up), first position, chunk lo/hi, piece lo/hi,
+# slot, input count. Warm-up uses valid rows and the normal stage protocol.
+# Use existing links.sum, links.stage and links.receipt in kernels/links.
+# No references beyond first+count, even when old rejected rows are there.
+
+door rank_slots "Six of 384 or three of 128 with correction only at selection"
+  rows i32 1..=4092
+  count i32 128..=384
+  picks i32 3..=6
+  hidden in half [rows][5120]
+  router in u8 [count][5120][2]
+  bias in f32 [count]
+  gains out f32 [rows][picks]
+  perm out i32 [rows*picks]
+  ids out i32 [rows*picks]
+  offsets out i32 [rows*picks+1]
+# u=sqrt(softplus(B router*x)), take descending u+bias. gains=1.5*u/
+# (sum selected u+1e-20). Sort slots picks*r+j by (expert,slot).
+# Qwen4 convention, ids distinct ascending then -1, prefix offsets from
+# 0 padded with rows*picks. All ranks do the same selection.
+
+door bank "Rank share of routed and shared experts, followed by links.sum"
+  rows i32 1..=4092
+  picks i32 3..=6
+  rank i32 0..=3
+  count i32 128..=384                  # 128 drafter or 384 target
+  blocks i32 1..=11000000              # matrix bytes / 256, may exceed 2 GiB
+  hidden in half [rows][5120]
+  gains in f32 [rows][picks]
+  perm in i32 [rows*picks]
+  ids in i32 [rows*picks]
+  offsets in i32 [rows*picks+1]
+  lines maybe in i32 [count][4]
+  matrix in u8 [blocks][256]
+  up maybe in u8 [count][1152][2720] @8    # as six_moe has them: all codes, then all scales
+  down maybe in u8 [count][5120][306] @8   # as six_moe has them
+  temp work f32 [rows][8192]
+  partial out half [rows][5120]
+# lines[e] contains four unsigned 32-bit words in order. Form (0 MX4,
+# 1 NVFP4, 40 or 48 EXL3), LOCAL byte offset from matrix, byte count,
+# rank mask on THIS board (bit r = 1<<r). Skip when bit rank is clear,
+# in which case offset and size are both zero. Widen addresses before
+# multiplication or addition. The shared expert has no line.
+# With up and down there are no lines and the matrix is the shared expert.
+# Shared first, F w1,w3[576,5120], w2[5120,576]. Then ascending local
+# expert id. Forms 0 and 1 have mask 15 and the same matrix shapes
+# as shared. Each has E2M1 codes followed by scales, E8M0 [out,in/32]
+# for MX4 or E4M3FN [out,in/16] times 2^-8 for NVFP4. Both use the
+# same nibble order as compress. Multiply gain INSIDE w2 on
+# silu(min(w1*x,10))*clamp(w3*x,-10,10), shared gain 1. Sum in FP32.
+# Forms bits=40,48 use Mia v3 EXL3 mul1, whole experts id%4==rank only,
+# width 2304, each matrix suh f16[in], svh f16[out], mul1 i32 marker,
+# trellis i16[in/16,out/16,bits]. Shared unchanged. EXL3 decoding
+# (UPSTREAM ExLlamaV3 01194eba7a50 tests/testlib/trellis.py):
+# First multiply the input by suh. Apply H128, the decoded [in,out]
+# matrix, H128, then svh. H acts on each consecutive 128, H[i,j] =
+# (-1)^popcount(i & j)/sqrt(128). Each tile is a circular MSB-first
+# stream of bits*16 bits, packed as little-endian u32. For t=0..255,
+# read the 16 bits ending just BEFORE floor((t+1)*bits/16), wrapping.
+# Let d be the sum of the four unsigned bytes of that value times
+# 0x83dcd12d modulo 2^32. Decode with a single half FMA of (1024+d),
+# half-bits 0x1eee and addend half-bits 0xc931. Position t belongs to
+# row ((t>>2)&6)+(t&1)+4*(t&2), col (t>>5)+2*(t&4) in the tile.
+
+# A round of one to six rows of DeepSeek, on one of four cards. The routes of row r are 6 r to 6 r + 5. Expert e lies at place e.
+# An expert's panels are those of docs/formats.md with one E8M0 scale for 32 values, bytes 99 to 128 as published: gate and up as
+# one matrix of 2 x 576 columns, then down. Each weight is read once a round and leaves the second cache first.
+#
+# The scores are sqrt(softplus(router * hidden)); the choice is by score + bias, the lowest expert first on a tie; the weights are
+# 1.5 * score / (sum of the six + 1e-20). `sums`, `half`, `pre` and `mix`: the coefficients that links.six_settle left to be made, for the
+# half whose numbers are in `half` (24 x 20480 fn, 3 scales, 24 bases, as state.sinkhorn has them). The experts: gate, up, min(gate, 10) as
+# SiLU times up within -10 to 10, down.
+door six_moe "Router, choice, plan and experts of a round in one launch, and the coefficients that links.six_settle left"
+  status inout u32 [1]                 # first fault in this rank's exchange header
+  rows i32 1..=6
+  hidden in half [rows][5120] @16
+  router in u8 [384][5120][2] @16
+  bias in f32 [384] @16
+  sums in f32 [6][80][32] @16
+  half in u8 [1976832] @256
+  pre out f32 [rows][4] @16
+  mix out f32 [rows][20] @16
+  up in u8 [384][1152][2560] @8
+  up_scale in u8 [384][1152][160]
+  down in u8 [384][5120][288] @8
+  down_scale in u8 [384][5120][18]
+  codes0 in u8 [576][2560] @16         # the shared expert's gate, then its up, in planes as attention.latent_query has them
+  high0 in u32 [576][160] @16
+  scale0 in half [576][160][2] @16
+  codes1 in u8 [576][2560] @16
+  high1 in u32 [576][160] @16
+  scale1 in half [576][160][2] @16
+  low in u32 [160][18][32][4] @16      # its third matrix
+  step in f32 [160][18][32][2] @8      # step * 2^130, offset
+  top in u32 [160][18][32]
+  scores out f32 [5][6][384] @16       # of a fifth of the places each
+  weights out f32 [rows][6]
+  ids out i32 [rows][6]
+  jobs out u32 [37][4] @16             # the shared expert, then the chosen ones, ascending; how one is written: six.cu, Job
+  work inout u32 [64]                  # zero before and after
+  middle out half [42][1152] @4        # a route's 576 gates, then what they pass on, in the jobs' order; from 36 on the shared expert's rows
+  routes out half [rows * 6][5120] @4  # not yet weighted
+  shared out half [rows][5120] @4
+
+door six_balance "The coefficients that links.six_settle left, where no other launch takes them along"
+  rows i32 1..=6
+  sums in f32 [6][80][32] @16
+  half in u8 [1976832] @256
+  pre out f32 [rows][4] @16
+  mix out f32 [rows][20] @16
+
+# The shared expert's third matrix, `low`, `step` and `top` of six_moe and of flash_third. It is Q5_K as its file
+# has it, in tiles of 32 columns: lane l of a tile has column 8 ((l >> 2) & 3) + (l & 3) + 4 (l >> 4). For a lane's 32 places five
+# words, places 6 w to 6 w + 5 in word w from bit 2 on, five bits each; place 30 in bits 0 and 1 of words 0 and 1 and bit 0 of word 2,
+# place 31 in bit 1 of word 2 and bits 0 and 1 of words 3 and 4. A weight is code * step + offset, rounded once to a half.
+# The same two panel arrays as six_moe. Native plan, first product
+# with activation, last product. Each of the six routes stays at its own row.
+door flash_read "DeepSeek read, 32 or 40 rows per tile, unweighted routes"
+  status inout u32 [1] # first fault in this rank's exchange header
+  rows i32 7..=4092
+  hidden in half [rows][5120] @16
+  ids in i32 [rows][6]
+  gate in u8 [384][1152][2560] @8
+  gate_scale in u8 [384][1152][160]
+  down in u8 [384][5120][288] @8
+  down_scale in u8 [384][5120][18]
+  plan out u32 [1153][4] @16
+  order out u16 [rows][6]
+  mid out half [rows * 6][576] @16
+  output out half [rows * 6][5120] @8
+
+door flash_third "DOWN_Q5, restore the third matrix in output-major order"
+  low in u32 [160][18][32][4] @16
+  scale in f32 [160][18][32][2] @8
+  top in u32 [160][18][32]
+  output out half [5120][576] @16
+
+door flash_act "Clipped SwiGLU on the paired shared projection"
+  rows i32 7..=4092
+  middle in half [rows][1152]
+  output out half [rows][576]
+
+door flash_join "Weight the six routes, round once, add the shared part and round again"
+  rows i32 7..=4092
+  routes in half [rows * 6][5120] @8
+  gains in f32 [rows][6]
+  shared in half [rows][5120] @8
+  output out half [rows][5120] @8
+
+door flash_join_post "Join the six routes and the shared part directly into the receivers' slots"
+  rows i32 8..=4092                 # true count, last quarter can be short or empty
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 6 * stride] @16
+  box1 inout u8 [256 + 6 * stride] @16
+  box2 inout u8 [256 + 6 * stride] @16
+  box3 inout u8 [256 + 6 * stride] @16
+  routes in half [rows * 6][5120] @8
+  gains in f32 [rows][6]
+  shared in half [rows][5120] @8
+  output out half [up(rows,4)/4][5120] @16
+
+door qwen_route "Group the winning slots and compute this rank's shared expert inputs"
+  rank i32 0..=3
+  cards i32 2..=4
+  rows i32 1..=4096
+  hidden in half [rows][2048]
+  router in half [256][2048]
+  gate in half [512/cards][2048]
+  up in half [512/cards][2048]
+  bypass in half [2048]
+  middle out half [rows][512/cards]
+  gain out f32 [rows]
+  weights out f32 [rows][8]
+  perm out i32 [rows*8]
+  ids out i32 [rows*8]
+  offsets out i32 [rows*8+1]
+  scores work f32 [rows][256]
+
+door qwen_send "Add the local shared expert to routed outputs and post to the next mixer"
+  rank i32 0..=3
+  cards i32 2..=4
+  most i32 1..=32768
+  columns i32 1024..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768 * most + 4 * cards * most * columns]
+  mail1 inout u8 [768 * most + 4 * cards * most * columns]
+  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows i32 1..=4096
+  routed in f32 [rows][2048]
+  middle in half [rows][512/cards]
+  gain in f32 [rows]
+  down in half [2048][512]
+
+door qwen_moe "A round's experts on one of four cards in one launch: router, choice, plan, the chosen experts and the shared one; then the next mixer"
+  rank i32 0..=3
+  rows i32 1..=8
+  state inout u8 [256]
+  post0 inout u8 [507136]              # links/qwen_letters.cuh
+  post1 inout u8 [507136]
+  post2 inout u8 [507136]
+  post3 inout u8 [507136]
+  hidden inout half [rows][2048] @16   # taken by the experts, then given by the mixer
+  router in half [256][2048] @16
+  gate in half [128][2048] @16         # this card's quarter of the shared expert
+  up in half [128][2048] @16
+  bypass in half [2048] @16
+  down in half [2048][512] @16         # whole; read are this card's 128 places
+  w13 in u4 [256][2][128][2048] @8     # as skinny has them
+  s13 in u8 [256][2][128][128]
+  g13 in f32 [256]
+  w2 in u4 [256][2048][128] @8
+  s2 in u8 [256][2048][8]
+  g2 in f32 [256]
+  scores out f32 [8][3][32][4] @16     # of a row for eight experts each: the four best, the other four, who they are
+  jobs out f32 [65][12] @16            # the chosen experts, ascending, then the shared one's gains: qwen_moe.cu, Job
+  middle out half [65][16][8][8] @16   # what gate and up let through, in the jobs' order: eight places of all rows lie together
+  work inout u32 [224] @16             # zero before and after
+  wide inout f32 [rows][4][2048] @16   # from here on the mixer behind the experts, as state's qwen_mixer has it
+  gains inout f32 [rows][4]
+  mixed maybe out half [rows][2048] @16  # if named, the mixer gives its rows here
+  mix_norm in half [4][2048] @16
+  mix_down in half [256][8192] @16
+  mix_up in half [8192][256] @16
+  mix_block maybe in half [4][8192] @16
+  mix_work inout f32 [36960] @16
+
+
+# GATE_ROWS assigns ceil(rows / 4) adjacent rows to each rank. The last
+# rank may have none. Six FP32 weights per row, then six i32 IDs per row.
+door flash_logits "Full FP32 gate projection on this rank's quarter of a prompt"
+  rows i32 7..=4092
+  rank i32 0..=3
+  hidden in half [rows][5120] @16
+  router in u8 [384][5120][2] @16
+  logits out f32 [up(rows,4)/4][384] @16
+
+door flash_choose "Biased top six with unbiased gains, posted to all four ranks"
+  rows i32 7..=4092
+  rank i32 0..=3
+  logits in f32 [up(rows,4)/4][384] @16
+  bias in f32 [384] @16
+  dst0 inout u8 [rows][48] @16
+  dst1 inout u8 [rows][48] @16
+  dst2 inout u8 [rows][48] @16
+  dst3 inout u8 [rows][48] @16
+
+door qwen_long_route "Choose experts by row stripe, share winners, then group slots in order"
+  rank i32 0..=3
+  cards i32 2..=4
+  rows i32 1024..=4096
+  hidden in half [rows][2048]
+  router in half [256][2048]
+  gate in half [512/cards][2048]
+  up in half [512/cards][2048]
+  bypass in half [2048]
+  middle out half [rows][512/cards]
+  gain out f32 [rows]
+  weights out f32 [rows][8]
+  perm out i32 [rows*8]
+  ids out i32 [rows*8]
+  offsets out i32 [rows*8+1]
+  scores work f32 [rows][256] @16
+  state inout u8 [256]
+  mail0 inout u8 [768]
+  mail1 inout u8 [768]
+  mail2 maybe inout u8 [768]
+  mail3 maybe inout u8 [768]
+  peer0 out f32 [rows][16] @16
+  peer1 maybe out f32 [rows][16] @16
+  peer2 maybe out f32 [rows][16] @16
+
+door qwen_rows "Four-card QPN2 prompt experts with vector partial products"
+  rows i32 512..=4096
+  hidden in half [rows][2048]
+  weights in f32 [rows][8]
+  perm in i32 [rows*8]
+  ids in i32 [rows*8]
+  offsets in i32 [rows*8+1]
+  w13 in u4 [256][2][128][2048]      # gate then up inside each expert
+  s13 in u8 [256][2][128][128]
+  g13 in f32 [256]                     # one common gate/up global per expert
+  w2 in u4 [256][2048][128]
+  s2 in u8 [256][2048][8]
+  g2 in f32 [256]
+  middle work half [rows][8][128]    # SiLU(gate*x) * (up*x), no clamp
+  partial work f32 [rows][8][2048] @16
+  routed out f32 [rows][2048] @16
