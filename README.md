@@ -39,6 +39,8 @@ Several chats of 32,768 tokens at once:
 
 Greedy, thinking off, prompts the server has never seen, over HTTP, 185 to 200 W a card. [Every figure](docs/deepseek-bench.md).
 
+**Its answers, on public test sets:** HumanEval 98.2 %, HumanEval+ 93.3 %, MBPP 97.6 %, MBPP+ 83.3 %, GSM8K 96.2 %, MATH-500 97.0 %. Twelve cards, thinking on, temperature 0, eight questions at a time, December 29, 2026. [How it was tested](docs/deepseek-bench.md#public-test-sets).
+
 **Muse Glimmer 1.5 30B**, tokens a second:
 
 | Cards | Reads 1,000 | 8,000 | 30,000 | Writes code | Writes prose | Several chats | Next turn of 900 | Room for chats |
@@ -97,9 +99,10 @@ How the other models are packed stands with each: [DeepSeek](crates/deepseek/REA
 - For the V100 only. The kernels run on an RTX 3090 too, for tests, but not fast.
 - Two or four cards that share one model need NVLink between them. Without it each card holds the whole of Muse, and one server spreads the chats over them (`CARDS_EACH=1 scripts/muse.sh 0 1`). DeepSeek's three boards talk over PCIe.
 - DeepSeek keeps 203 GB of word tables locked in the computer's memory. We measured it on twelve cards, and `scripts/deepseek.sh` makes only that pack; eight and four are to come.
+- `scripts/deepseek.sh` starts with eight chats of up to 270,336 tokens. With `LONGEST=524288` it read one of 478,156 tokens in 33.3 s.
 - Muse and DeepSeek need cards with 32 GB. We have not tried 16 GB cards, a V100S, or anybody else's machine.
 - By default it listens on loopback. `--host` changes the bind address. No login unless you set `HONEYPOT_API_KEY` or pass `--api-key KEY`. No TLS.
-- We have not tested the answers for quality. We check Muse against Meta's decoder on the first eight layers, DeepSeek's packed weights against its makers' code through all forty layers on a short prompt, and compare sample continuations with recorded runs.
+- Only DeepSeek has been through public test sets on this engine, not yet the other models. We check Muse against Meta's decoder on the first eight layers, DeepSeek's packed weights against its makers' code through all forty layers on a short prompt, and compare sample continuations with recorded runs.
 
 ## Read on
 

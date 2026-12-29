@@ -19,7 +19,7 @@ Each six-word ending links to an older ending in the same bucket. Check the actu
 
 **MEASURED** on the CPU, 2026-12-28. The replay used the recorded continuations as target predictions. The recordings contain no neural proposals. The baseline is one word per write. With copying, the two quotations took 38 rounds for 418 words and the identifier rename took 256 rounds for 1,812 words. The twelve code answers took 7,074 rounds for 7,080 words. The twelve prose answers took 7,056 rounds for 7,068 words. Each text individually passed an estimated cost check charging 1.5 ordinary rounds per wide pass. No rule can guarantee a speedup on unseen words. Time the real drafter separately.
 
-The optional replay uses Python with `tokenizers`. Set `HONEYPOT_PACKS` as in [Testing](../../docs/testing.md) and `HONEYPOT_REPLAY` to a Muse benchmark checkout containing `tests/data/{code,legal}.txt` and `results/tree-ab2/2-tree2.json`.
+The recordings are not published. To replay your own, use Python with `tokenizers`, set `HONEYPOT_PACKS` as in [Testing](../../docs/testing.md) and `HONEYPOT_REPLAY` to a folder with the three files that [copy-replay.py](examples/copy-replay.py) describes in its first lines.
 
 ```bash
 set -o pipefail
@@ -148,7 +148,7 @@ Batching wins all four elapsed comparisons. Choose the wait limit according to t
 
 Reference scheduler `ffab85b` used three stages of 14, 14 and 12 layers, eight chats, 4,092 rows a step, five drafts, `READ_SLICES=30` and `slices=1 groups=0`.
 READ = read in the source. RUN = seen when the reference scheduler ran on the CPU. The files lie in `vllm/v1/core/sched/` unless a path is given:
-MS `v41_multi_seq.py`, RS `v41_read_slices.py`, S `scheduler.py`, U `utils.py`, ST `v41_store.py`, KM `vllm/v1/core/kv_cache_manager.py`, KS `vllm/v1/core/single_type_kv_cache_manager.py`, C `vllm/v1/engine/core.py`.
+MS `v41_multi_seq.py`, RS `v41_read_slices.py`, S `scheduler.py`, U `utils.py`, ST `v41_store.py`, KM `vllm/v1/core/kv_cache_manager.py`, KS `vllm/v1/core/single_type_kv_cache_manager.py`, C `vllm/v1/engine/core.py`. That state of the scheduler is not published. The same files in another state, with other line numbers, are in [the V-12 package](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-12-DeepSeek-V4.1-Flash-1214-NVFP4-12x32GB-PP3xTP4/tree/main/engine/src/vllm/v1/core/sched).
 
 Words: a **round** is one step of a chat that writes. A **chunk** is one step's worth of prompt. A **part** is about 30 ms of work on every stage at once, cut between layers. The pipeline holds one in-flight chunk per stage.
 

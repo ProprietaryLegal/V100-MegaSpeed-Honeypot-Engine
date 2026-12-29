@@ -822,11 +822,11 @@ Defines soak limits, steady temperatures and host-side patterns.
 
 **HBM2 standard mirror** · StudyLib · JESD235C, 2020 · [Address](https://studylib.net/doc/28046328/hbm2) · Checked 2026-12-28 · No local file or SHA-256. The mirror returned HTTP 403. Use the later D preview for the sections it covers.
 
-**NVML reference** · NVIDIA · R580 · [Address](https://docs.nvidia.com/deploy/archive/R580/pdf/NVML_API_Reference_Guide.pdf) · Checked 2026-12-28 · No local file or SHA-256. This archive address returned HTTP 404. The R550 and R620 device command pages bracket the installed driver.
+**NVML reference** · NVIDIA · R580 · (page gone; [the current release](https://docs.nvidia.com/deploy/pdf/NVML_API_Reference_Guide.pdf)) · Checked 2026-12-28 · No local file or SHA-256. This archive address returned HTTP 404. The R550 and R620 device command pages bracket the installed driver.
 
-**Temperature estimation** · Hanyang University · 2023 · [Address](https://repository.hanyang.ac.kr/bitstream/20.500.11754/183601/1/98532_%EB%B0%B1%EC%83%81%ED%98%84.pdf) · Checked 2026-12-28 · No local file or SHA-256. The repository hostname did not resolve. The complete publisher PDF is saved above.
+**Temperature estimation** · Hanyang University · 2023 · (page gone) · Checked 2026-12-28 · No local file or SHA-256. The repository hostname did not resolve. The complete publisher PDF is saved above.
 
-**Samsung 4 GB HBM2** · Samsung Electronics · 2016 · [Address](https://news.samsung.com/global/samsung-electronics-begins-mass-production-of-industrys-first-4-gigabyte-dram-package-based-on-second-generation-high-bandwidth-memory-hbm2-interface) · Checked 2026-12-28 · No local file or SHA-256. The live request stalled and the archive returned HTTP 404. The archived 8 GB announcement above includes first-generation speeds.
+**Samsung 4 GB HBM2** · Samsung Electronics · 2016 · (page gone) · Checked 2026-12-28 · No local file or SHA-256. The live request stalled and the archive returned HTTP 404. The archived 8 GB announcement above includes first-generation speeds.
 
 **V100 PCIe HBM2 trial** · r/v100 · post 1y7qhl8 · [Address](https://www.reddit.com/r/v100/comments/1y7qhl8/v100_pcie_hbm2_can_be_overclocked_mine_passed_a/) · Checked 2026-12-28 · No local file or SHA-256. The HTML returned a challenge, alternate and JSON addresses returned 403 and the archive lookup returned 503. The Windows stability report above gives the operator data.
 

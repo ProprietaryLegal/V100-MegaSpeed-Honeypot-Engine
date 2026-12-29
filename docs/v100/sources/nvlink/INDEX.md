@@ -463,5 +463,5 @@ Links the reference drawings and their status.
 
 ## Not obtained · checked 2026-12-28
 
-- No NVIDIA production SXM2 pin book or complete Volta on-wire protocol and training specification located in the [V100 product literature](https://www.nvidia.com/en-us/data-center/v100/). The electrical references and counter studies above have narrower scope.
+- No NVIDIA production SXM2 pin book or complete Volta on-wire protocol and training specification located in the V100 product literature (page gone). The electrical references and counter studies above have narrower scope.
 - No model-specific factory manual found for YMZX-4GPU-Q1 in [the carrier inventory](https://proprietarylegal.github.io/volta-v100-research/hardware.html). See the Suqiao and Supermicro manuals for those boards only.

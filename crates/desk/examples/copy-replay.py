@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Feed the paired public-desk replay. Print word IDs only to the consumer."""
+"""Feed the paired public-desk replay. Print word IDs only to the consumer.
+
+HONEYPOT_REPLAY names a folder with three files. Ours are not published; make your own:
+  tests/data/code.txt, tests/data/legal.txt   two long plain texts, source code and law
+  results/tree-ab2/2-tree2.json               a list of recorded answers, each {"kind": "code" or "prose", "text": which one, from 0, "context": tokens before it, "answer": its text}
+"""
 import json
 import os
 from pathlib import Path
