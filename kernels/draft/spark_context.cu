@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // PLI Labs' twelve-card build e1bc3acc3a2a355b, v41draft5/round.cu. Changed for Honeypot.
-// TAIL6. Use the merged main and KV projection on the three target taps.
+// Use the merged main and KV projection on the three target taps.
 // Each card here has the full merged table and computes its local ring.
 // A prompt reuses a weight across four eight-row tiles. Keep the same
 // sixteen sums and the same order within each as in a six-row round.

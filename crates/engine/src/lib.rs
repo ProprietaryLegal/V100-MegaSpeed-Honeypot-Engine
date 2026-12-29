@@ -21,8 +21,11 @@ pub use teams::Teams;
 use units::{CardNo, ChatNo, PieceNo, Pos, Rows, Time};
 use watch::{Idle, Watch, Writer};
 
-/// While a chat runs the next event comes within this time, and a thread that sleeps would find it later than one that looks.
-const AWAKE: Duration = Duration::from_millis(5);
+/// Behind one event the next often comes within this time: what the other cards say, a question behind an answer. It sleeps only after that. The first card wakes it before
+/// the end of a round.
+const AWAKE: Duration = Duration::from_micros(100);
+/// So long it sleeps at most while the cards work, for nobody tells it of a fault.
+const NAP: Duration = Duration::from_millis(50);
 
 /// So many orders can be under way at the same time. Several boards may have a round for each chat in line, two orders more, one that is only a guess and one that shows
 /// life.
@@ -33,7 +36,10 @@ enum Event {
     Look { question: Question, reply: SyncSender<Look> },
     Asked { question: Question, reply: SyncSender<Result<Answer, Refusal>> },
     Gone(ChatNo),
-    Done(Receipt),
+    /// The next answer of the cards is near.
+    Soon,
+    Said(PieceNo, Vec<Said>),
+    Checked(PieceNo),
     /// Nobody can ask any more: the answers that are open are still given.
     Closed,
     /// The program is to end: nobody is answered any more.
@@ -84,7 +90,11 @@ impl Teller {
     }
 
     pub fn report(&self, receipt: Receipt) {
-        let _ = self.0.send(Event::Done(receipt));
+        let _ = self.0.send(match receipt {
+            Receipt::Soon => Event::Soon,
+            Receipt::Answer(piece, said) => Event::Said(piece, said),
+            Receipt::Checked(piece) => Event::Checked(piece),
+        });
     }
 }
 
@@ -135,6 +145,8 @@ pub struct Work<M: Model> {
     /// Orders the cards have not done yet.
     under_way: usize,
     waiting: HashMap<PieceNo, Waiting>,
+    /// So many answers are near: the cards that will give them look for the end of their rounds, and it is worth looking for the answers, too.
+    near: usize,
     /// No question comes, or none is taken, any more.
     closed: bool,
     trace: Option<Trace>,
@@ -188,7 +200,7 @@ pub fn open_stored<M: Model<Proposal = Drafts>>(
 fn begin<M: Model>(facts: Facts, desk: Desk<M>, settings: Settings, cards: Cards, watch: Watch) -> (Running, Teller, Work<M>) {
     let (inbox, events) = channel();
     let running = Running { facts, inbox: inbox.clone(), watch: watch.clone() };
-    let work = Work { desk, longest: settings.longest, cards, watch, inbox: events, back: inbox.clone(), open: HashMap::new(), under_way: 0, waiting: HashMap::new(), closed: false, trace: std::env::var_os("HONEYPOT_TRACE_LINE").map(|_| Default::default()) };
+    let work = Work { desk, longest: settings.longest, cards, watch, inbox: events, back: inbox.clone(), open: HashMap::new(), under_way: 0, waiting: HashMap::new(), near: 0, closed: false, trace: std::env::var_os("HONEYPOT_TRACE_LINE").map(|_| Default::default()) };
     (running, Teller(inbox), work)
 }
 
@@ -217,7 +229,7 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
         let overlap = !cfg!(feature = "ordinary-read") && matches!(&self.cards, Cards::Plain(cards) if cards.len() == 12);
         // A failed round closes the answers without posting a Done event.
         while !self.watch.stop().load(std::sync::atomic::Ordering::Acquire) {
-            let event = if self.under_way > 0 || last.elapsed() < AWAKE {
+            let event = if self.near > 0 || last.elapsed() < AWAKE {
                 match self.inbox.try_recv() {
                     Ok(event) => event,
                     Err(TryRecvError::Empty) => {
@@ -233,7 +245,7 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
                     None => return,
                 }
             };
-            self.take(event, now());
+            let gots = self.take(event, now());
             while let Some(command) = if overlap {
                 self.desk.next_pipeline(now())
             } else {
@@ -242,6 +254,10 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
                 if !self.order(command) {
                     return;
                 }
+            }
+            // The cards have work again: now there is time to tell the clients.
+            for got in gots {
+                self.tell(got);
             }
             if self.under_way > 0 {
                 self.desk.tidy();
@@ -258,17 +274,22 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
         }
     }
 
-    /// Nobody asks anything. The cards show from time to time that they still work. None: the engine has met a fault.
+    /// Until something happens. If nobody asks anything the cards show from time to time that they still work. None: the engine has met a fault.
     fn sleep(&self) -> Option<Result<Event, RecvTimeoutError>> {
+        if self.under_way > 0 {
+            return Some(self.inbox.recv_timeout(NAP));
+        }
         match self.watch.idle(self.watch.late()).ok()? {
             Idle::Sleep(time) => Some(self.inbox.recv_timeout(time)),
-            Idle::Busy => Some(self.inbox.recv_timeout(AWAKE)),
+            Idle::Busy => Some(self.inbox.recv_timeout(NAP)),
             Idle::Probe(round) => self.cards.probe(round).then_some(Err(RecvTimeoutError::Timeout)),
         }
     }
 
-    fn take(&mut self, event: Event, now: Time) {
+    /// What the clients are to hear of it, once the next orders have gone out.
+    fn take(&mut self, event: Event, now: Time) -> Vec<Got> {
         match event {
+            Event::Soon => self.near += 1,
             Event::Copied(piece, rank) => {
                 self.desk.copied(piece, rank);
                 self.under_way -= 1;
@@ -286,38 +307,8 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
                     self.desk.leave(chat);
                 }
             }
-            Event::Done(receipt) => {
-                let (piece, said) = match receipt {
-                    Receipt::Answer(piece, said) => (piece, Some(said)),
-                    Receipt::Checked(piece) => (piece, None),
-                };
-                let pending = self.waiting.get_mut(&piece).unwrap_or_else(|| panic!("{piece:?} is done and was not ordered"));
-                pending.checked += 1;
-                if let Some(said) = said {
-                    pending.heard = if pending.writes {
-                        let answered = self.trace.is_some().then(runner::clock);
-                        let gots = self.desk.done(piece, said);
-                        if let (Some(trace), Some(answered)) = (&mut self.trace, answered) {
-                            (trace.answered, trace.known) = (answered, runner::clock());
-                        }
-                        Heard::Known(gots)
-                    } else {
-                        Heard::Said(said)
-                    };
-                }
-                if pending.checked < self.cards.len() {
-                    return;
-                }
-                self.under_way -= 1;
-                let gots = match self.waiting.remove(&piece).unwrap().heard {
-                    Heard::Known(gots) => gots,
-                    Heard::Said(said) => self.desk.done(piece, said),
-                    Heard::Nothing => panic!("no card reported the words"),
-                };
-                for got in gots {
-                    self.tell(got);
-                }
-            }
+            Event::Said(piece, said) => return self.done(piece, Some(said)),
+            Event::Checked(piece) => return self.done(piece, None),
             Event::Closed => self.closed = true,
             Event::End => {
                 self.closed = true;
@@ -325,6 +316,35 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
                     self.desk.leave(chat);
                 }
             }
+        }
+        vec![]
+    }
+
+    /// A card has done its part of a piece. `said`: what came of it, if this card says it.
+    fn done(&mut self, piece: PieceNo, said: Option<Vec<Said>>) -> Vec<Got> {
+        let pending = self.waiting.get_mut(&piece).unwrap_or_else(|| panic!("{piece:?} is done and was not ordered"));
+        pending.checked += 1;
+        if let Some(said) = said {
+            self.near = self.near.saturating_sub(1); // cards played by a test say nothing beforehand
+            pending.heard = if pending.writes {
+                let answered = self.trace.is_some().then(runner::clock);
+                let gots = self.desk.done(piece, said);
+                if let (Some(trace), Some(answered)) = (&mut self.trace, answered) {
+                    (trace.answered, trace.known) = (answered, runner::clock());
+                }
+                Heard::Known(gots)
+            } else {
+                Heard::Said(said)
+            };
+        }
+        if pending.checked < self.cards.len() {
+            return vec![];
+        }
+        self.under_way -= 1;
+        match self.waiting.remove(&piece).unwrap().heard {
+            Heard::Known(gots) => gots,
+            Heard::Said(said) => self.desk.done(piece, said),
+            Heard::Nothing => panic!("no card reported the words"),
         }
     }
 

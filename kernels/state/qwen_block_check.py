@@ -4,6 +4,12 @@
 record ROOT FILE runs the CPU paper driver on the long prompt. check FILE
 LIB CARDS runs all four shards on each visible test card and checks the
 returned half rows, unrounded outputs, recurrent state and exact history.
+
+The bar comes from the arithmetic: a number rounded to a half is off by
+1.9e-4 of itself (root of the mean square, 2**-11 / sqrt(3) for a number
+just above a power of two and half that just below the next), and a result passes at most ten such roundings that
+know nothing of each other: keys, queries, T, M, the state's halves, r
+and d, each with a scale of its own.
 """
 from __future__ import annotations
 
@@ -18,6 +24,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "links"))
 from qwen_check import columns
 from doors import Card, Kind, Room
+
+
+Bar = 1.9e-4 * 10 ** .5
 
 
 def projected(root: Path, ids: np.ndarray) -> dict[str, np.ndarray]:
@@ -87,6 +96,14 @@ def record(root: Path, file: Path) -> None:
         np.savez(stream, **left, **reference(left))
 
 
+def unrounded(scratch: np.ndarray, rows: int) -> np.ndarray:
+    """The outputs before their norm, as qwen_tensor.cuh lays them: [head][32 rows][16 values each][row][value]."""
+    blocks = (rows + 31) // 32
+    halves = blocks * 4 * 64 * 128 + blocks * 8 * 64 * 32
+    values = scratch.reshape(-1)[halves // 2:][:blocks * 8 * 32 * 128].reshape(8, blocks, 8, 32, 16)
+    return values.transpose(1, 3, 0, 2, 4).reshape(blocks * 32, 1024)[:rows]
+
+
 def evaluate(card: Card, api: Kind, data: dict[str, np.ndarray], name: str,
              sizes: tuple[int, ...], spoil: bool) -> dict[str, np.ndarray]:
     assert sum(sizes) == 4096
@@ -112,7 +129,7 @@ def evaluate(card: Card, api: Kind, data: dict[str, np.ndarray], name: str,
             np.testing.assert_array_equal(past.view(np.uint16), inputs[-3:, :2048].view(np.uint16))
             state = buffers["matrices"].get()
             outputs.append(buffers["output"].get())
-            raw.append(buffers["scratch"].get()[:, 1024:])
+            raw.append(unrounded(buffers["scratch"].get(), n) if name == "qwen_block_delta" else buffers["scratch"].get()[:, 1024:])
             for buf in buffers.values():
                 buf.get()
                 buf.free()
@@ -130,7 +147,7 @@ def check(file: Path, lib: Path, cards: int, spoil: bool) -> None:
         card = Card(index)
         api = Kind(card, lib, "state")
         serial = evaluate(card, api, data, "qwen_long_delta", (4096,), False)
-        for sizes in ((4096,), (1031, 2041, 1024)):
+        for sizes in ((4096,), (1031, 2041, 1024), (300, 700, 257, 511, 1000, 256, 1072)):
             block = evaluate(card, api, data, "qwen_block_delta", sizes, spoil)
             for key, rows in block.items():
                 if index == 0:
@@ -138,11 +155,10 @@ def check(file: Path, lib: Path, cards: int, spoil: bool) -> None:
                 else:
                     np.testing.assert_array_equal(rows.view(np.uint8), first[sizes, key].view(np.uint8))
                 truth = data[key].reshape(rows.shape)
-                old = np.abs(serial[key] - truth)
-                new = np.abs(rows - truth)
-                print(index, sizes, key, "mean", old.mean(), new.mean(), "max", old.max(), new.max(), flush=True)
-                assert np.isfinite(old).all() and np.isfinite(new).all()
-                assert new.mean() <= old.mean() and new.max() <= old.max(), (index, sizes, key)
+                assert np.isfinite(serial[key]).all() and np.isfinite(rows).all()
+                old, new = (np.sqrt(np.mean((x - truth) ** 2) / np.mean(truth ** 2)) for x in (serial[key], rows))
+                print(index, sizes, key, "error of the whole, single numbers and halves", old, new, flush=True)
+                assert new <= Bar, (index, sizes, key)
 
 
 if __name__ == "__main__":

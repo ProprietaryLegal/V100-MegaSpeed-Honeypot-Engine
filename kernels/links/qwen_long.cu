@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "qwen_out.cuh"
+#include "../common/lines.cuh"
 #include "../experts/qwen.cuh"
 #include "../round/mixer.cuh"
 
@@ -143,30 +144,19 @@ __global__ void reduce(Sum a) {
   if (!lane) ++m.head(row).turn[0];
 }
 
-#include "qwen_long_mix.cuh"
+#include "qwen_stripes.cuh"
 
-Kernels programs(send_rows<qwen::Out<2>, 2, 8>, send_rows<qwen::Out<4>, 4, 4>,
-                 send_rows<qwen::SharedDown<2>, 2, 4>, send_rows<qwen::SharedDown<4>, 4, 4>, share, finish, reduce<2>, reduce<4>);
+Kernels programs(send_rows<qwen::Out<2>, 2, 8>, send_rows<qwen::SharedDown<2>, 2, 4>, share, finish, reduce<2>);
 }  // namespace
 
 int32_t links_qwen_long_out(const links_qwen_long_out_t* d, void* queue) {
   if (const char* e = qwen::wrong(*d)) return refuse("links_qwen_long_out", e);
-  return d->cards == 2 ? project<2>(*d, queue, "links_qwen_long_out") : project<4>(*d, queue, "links_qwen_long_out");
-}
-
-int32_t links_qwen_turn_out(const links_qwen_turn_out_t* d, void* queue) {
-  if (const char* e = qwen::wrong(*d)) return refuse("links_qwen_turn_out", e);
-  return d->cards == 2 ? project<2>(*d, queue, "links_qwen_turn_out") : project<4>(*d, queue, "links_qwen_turn_out");
+  return project<2>(*d, queue, "links_qwen_long_out");
 }
 
 int32_t links_qwen_long_send(const links_qwen_long_send_t* d, void* queue) {
   if (const char* e = qwen::wrong(*d)) return refuse("links_qwen_long_send", e);
-  return d->cards == 2 ? combine<2>(*d, queue, "links_qwen_long_send") : combine<4>(*d, queue, "links_qwen_long_send");
-}
-
-int32_t links_qwen_turn_send(const links_qwen_turn_send_t* d, void* queue) {
-  if (const char* e = qwen::wrong(*d)) return refuse("links_qwen_turn_send", e);
-  return d->cards == 2 ? combine<2>(*d, queue, "links_qwen_turn_send") : combine<4>(*d, queue, "links_qwen_turn_send");
+  return combine<2>(*d, queue, "links_qwen_long_send");
 }
 
 template <class D>
@@ -194,10 +184,6 @@ int32_t links_qwen_long_gather(const links_qwen_long_gather_t* d, void* queue) {
   return gather_rows(d, queue, "links_qwen_long_gather");
 }
 
-int32_t links_qwen_turn_gather(const links_qwen_turn_gather_t* d, void* queue) {
-  return gather_rows(d, queue, "links_qwen_turn_gather");
-}
-
 int32_t links_qwen_lexical_gather(const links_qwen_lexical_gather_t* d, void* queue) {
   return gather_rows(d, queue, "links_qwen_lexical_gather");
 }
@@ -209,15 +195,21 @@ int32_t links_qwen_long_reduce(const links_qwen_long_reduce_t* d, void* queue) {
   if (d->owned != min(stripe, d->rows - stripe * d->rank)) return refuse(name, "wrong number of owned rows");
   const Mail m = mail_of(*d);
   if (int e = launch(name, finish, 1, 1, Meeting4{m, d->rows, false}, queue)) return e;
-  return launch(name, d->cards == 2 ? reduce<2> : reduce<4>, 8 * d->owned, 256, Sum{m, static_cast<half*>(d->result)}, queue);
+  return launch(name, reduce<2>, 8 * d->owned, 256, Sum{m, static_cast<half*>(d->result)}, queue);
 }
 
-int32_t links_qwen_long_mix(const links_qwen_long_mix_t* d, void* queue) {
-  constexpr auto name = "links_qwen_long_mix";
-  if (const char* e = qwen::wrong(*d)) return refuse(name, e);
-  const int stripe = (d->rows + d->cards - 1) / d->cards;
-  if (d->owned != min(stripe, d->rows - stripe * d->rank)) return refuse(name, "wrong number of owned rows");
-  const Mail m = mail_of(*d);
-  if (int e = launch(name, finish, 1, 1, Meeting4{m, d->rows, false}, queue)) return e;
-  return local_mix::run(*d, m, queue);
+int32_t links_qwen_share_heads(const links_qwen_share_heads_t* d, void* queue) {
+  constexpr auto name = "links_qwen_share_heads";
+  if (const char* e = stripes::wrong(*d)) return refuse(name, e);
+  return stripes::post(stripes::Heads{d->rows, stripes::shares_of(*d), static_cast<const half*>(d->input), static_cast<const half*>(d->matrix)}, queue, name);
 }
+
+int32_t links_qwen_share_experts(const links_qwen_share_experts_t* d, void* queue) {
+  constexpr auto name = "links_qwen_share_experts";
+  if (const char* e = stripes::wrong(*d)) return refuse(name, e);
+  const stripes::Experts of{d->rows, stripes::shares_of(*d), static_cast<const half*>(d->middle), static_cast<const half*>(d->down),
+                            static_cast<const half*>(d->parts), static_cast<const float*>(d->gain)};
+  return stripes::post(of, queue, name);
+}
+
+int32_t links_qwen_long_mix(const links_qwen_long_mix_t* d, void* queue) { return stripes::mix(*d, queue); }

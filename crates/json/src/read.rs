@@ -172,7 +172,7 @@ impl Reader<'_> {
             let _sign = self.takes(b'+') || self.takes(b'-');
             self.digits()?;
         }
-        Ok(Value::Number(Number(self.text[from..self.at].into())))
+        Ok(Value::Number(Number::new(&self.text[from..self.at])))
     }
 
     fn string(&mut self) -> Result<String, Broken> {

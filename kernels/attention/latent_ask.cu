@@ -131,7 +131,7 @@ __global__ void __launch_bounds__(Threads) ask6_kernel(const __grid_constant__ A
     weights(a, room);
 }
 
-// ASK6 repeats a projection for each set of six. On a long read keep
+// latent_ask repeats a projection for each set of six. On a long read keep
 // the four 320-column partial sums but tile their inputs 128 by 128.
 struct QueryMatrix {
   static constexpr int width = Low, columns = Heads * Head;

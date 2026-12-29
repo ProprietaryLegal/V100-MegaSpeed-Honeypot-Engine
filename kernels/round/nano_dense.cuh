@@ -33,6 +33,9 @@ struct DenseRoom {
 };
 static_assert(sizeof(DenseRoom) <= sizeof(walk::Hall::room));
 
+// A half as it is goes from card to card in a word of its own, behind another that is nothing but the mark.
+__device__ __forceinline__ uint32_t exact(float x, unsigned turn) { return as_bits(__floats2half2_rn(0.f, x)) | links::mark(turn); }
+
 // Two columns of a row are done.
 __device__ __forceinline__ void put(const Here& here, const Dense& a, int row, int column, float x, float y) {
   const int second = column >= a.first, c = column - second * a.first, columns = second ? a.columns - a.first : a.first;
@@ -42,6 +45,15 @@ __device__ __forceinline__ void put(const Here& here, const Dense& a, int row, i
 #pragma unroll
     for (int i = 0; i < 4; ++i)
       if (i < a.mail.cards) a.mail.row(i, a.mail.rank, row, turn)[c / 2] = word;
+  } else if (Drafts && how == Put::Exact) {
+    // The other half of the line's words are nothing, but their marks have to turn as well.
+    const unsigned turn = links::now_here(&a.mail.head(a.exchange + row).turn[0]);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      if (i >= a.mail.cards) break;
+      uint2* const to = reinterpret_cast<uint2*>(a.mail.row(i, a.mail.rank, a.exchange + row, turn) + c);
+      to[0] = {exact(x, turn), exact(y, turn)}, to[a.columns / 2] = {exact(0.f, turn), exact(0.f, turn)};
+    }
   } else if (how == Put::Sigmoids) {
     static_cast<float2*>(a.output[second])[(row * columns + c) / 2] = {rows::sigmoid(x), rows::sigmoid(y)};
   } else {
@@ -115,7 +127,7 @@ __device__ __forceinline__ void dense_step(Here& here) {
   int strip = here.block() * door().each + own;
   if (own >= door().each) strip = 1 << 20;  // there may be more warps than strips
   ask_codes(strip, 0, 0);
-  here.wait();
+  here.wait_for_all();
   const bool raw = door().raw;  // the rows are the mixer's, and nobody has normed them yet
   if (raw) norm_rows(here, door(), room.whole);
   else ask_inputs(0, 0);
@@ -131,10 +143,10 @@ __device__ __forceinline__ void dense_step(Here& here) {
       for (int at = 0; at < span; at += Window) {
         __syncthreads();  // nobody needs what lies there any more
 #pragma unroll
-        for (int i = 0; i < 8; ++i) room.strip[warp].weights[group][i][line ^ i] = codes[i];
+        for (int i = 0; i < 8; ++i) room.strip[warp].weights[group][i][turned(line ^ i, group)] = codes[i];
         if (!raw)
 #pragma unroll
-          for (int k = 0; k < 2; ++k) room.rows[k][warp][group][line ^ warp] = inputs[k];
+          for (int k = 0; k < 2; ++k) room.rows[k][warp][group][turned(line ^ warp, group)] = inputs[k];
         int next = at + Window, then = phase, later = strip;
         if (next >= span) {
           next = 0;
@@ -150,8 +162,8 @@ __device__ __forceinline__ void dense_step(Here& here) {
 #pragma unroll
           for (int i = 0; i < 8; ++i) {
             if (at + i * 8 >= span) continue;
-            const uint4 x = raw ? reinterpret_cast<const uint4*>(room.whole)[seat.line * (width / 8 + 1) + ((4 * phase + seat.group) * span + at) / 8 + i] : room.rows[side][seat.line][seat.group][i ^ seat.line],
-                        w = room.strip[warp].weights[seat.group][seat.line][i ^ seat.line];
+            const uint4 x = raw ? reinterpret_cast<const uint4*>(room.whole)[seat.line * (width / 8 + 1) + ((4 * phase + seat.group) * span + at) / 8 + i] : room.rows[side][seat.line][seat.group][turned(i ^ seat.line, seat.group)],
+                        w = room.strip[warp].weights[seat.group][seat.line][turned(i ^ seat.line, seat.group)];
             Tile few = sum;
             if constexpr (Few) few.clear();
             few.add_row_column(make_uint2(x.x, x.y), make_uint2(w.x, w.y));
@@ -213,44 +225,40 @@ __device__ __forceinline__ void columns_step(Here& here) {
       if (t + i * 256 < many() * Each * 32) to[i] = __ldcg(reinterpret_cast<const uint4*>(door().input) + (first + (t + i * 256) / (Each * 32)) * (D / 8) + round * Each * 32 + (t + i * 256) % (Each * 32));
   };
 
-#pragma unroll 1
-  for (int column = own * BlockWarps + warp, upto = door().columns;; column += upto, upto += 4) {
-    const bool works = column < upto;
-    uint4 codes[Pieces] = {}, coming[2][Each] = {};
+  const int column = own * BlockWarps + warp;
+  const bool works = column < door().columns;
+  uint4 codes[Pieces] = {}, coming[2][Each] = {};
+  if (works)
+#pragma unroll
+    for (int i = 0; i < Pieces; ++i) codes[i] = __ldcs(reinterpret_cast<const uint4*>(door().matrix) + column * (D / 8) + i * 32 + lane);
+  here.wait();
+  float sum[8] = {};
+  ask(coming[0], 0);
+  ask(coming[1], 1);
+#pragma unroll
+  for (int round = 0; round < Rounds; ++round) {
+    uint4(&x)[Each] = coming[round & 1];
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < Each; ++i) {
+      reinterpret_cast<uint4*>(room.column[warp])[i * 32 + lane] = codes[round * Each + i];
+      if (t + i * 256 < 8 * Each * 32) reinterpret_cast<uint4*>(room.rows[(t + i * 256) / (Each * 32)])[(t + i * 256) % (Each * 32)] = x[i];
+    }
+    if (round + 2 < Rounds) ask(x, round + 2);
+    __syncthreads();
     if (works)
-#pragma unroll
-      for (int i = 0; i < Pieces; ++i) codes[i] = __ldcs(reinterpret_cast<const uint4*>(door().matrix) + column * (D / 8) + i * 32 + lane);
-    if (upto == door().columns) here.wait();
-    float sum[8] = {};
-    ask(coming[0], 0);
-    ask(coming[1], 1);
-#pragma unroll
-    for (int round = 0; round < Rounds; ++round) {
-      uint4(&x)[Each] = coming[round & 1];
-      __syncthreads();
-#pragma unroll
-      for (int i = 0; i < Each; ++i) {
-        reinterpret_cast<uint4*>(room.column[warp])[i * 32 + lane] = codes[round * Each + i];
-        if (t + i * 256 < 8 * Each * 32) reinterpret_cast<uint4*>(room.rows[(t + i * 256) / (Each * 32)])[(t + i * 256) % (Each * 32)] = x[i];
-      }
-      if (round + 2 < Rounds) ask(x, round + 2);
-      __syncthreads();
-      if (works)
 #pragma unroll 1
-        for (int i = lane; i < Each * 256; i += 32) {
-          const float weight = float(room.column[warp][i]);
+      for (int i = lane; i < Each * 256; i += 32) {
+        const float weight = float(room.column[warp][i]);
 #pragma unroll
-          for (int r = 0; r < 8; ++r)
-            if (r < many()) sum[r] = fmaf(float(room.rows[r][i]), weight, sum[r]);
-        }
-    }
+        for (int r = 0; r < 8; ++r)
+          if (r < many()) sum[r] = fmaf(float(room.rows[r][i]), weight, sum[r]);
+      }
+  }
 #pragma unroll
-    for (int r = 0; r < 8; ++r) {
-      const float all = warp_sum(sum[r]);
-      if (works && r < many() && !lane) door().output[(first + r) * door().stride + column] = all;
-    }
-    // The four weights of a search are columns behind these.
-    if (upto > door().columns || own || !door().texts || !any_searched(static_cast<const int2*>(door().texts) + first, many())) break;
+  for (int r = 0; r < 8; ++r) {
+    const float all = warp_sum(sum[r]);
+    if (works && r < many() && !lane) door().output[(first + r) * door().stride + column] = all;
   }
   here.block_tells();
 }

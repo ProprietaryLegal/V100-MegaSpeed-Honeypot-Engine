@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check the Q8 and Q5 stripes of the cut against CPU and LEAN6."""
+"""Check the Q8 and Q5 stripes of the cut against CPU and latent_query."""
 from pathlib import Path
 import ctypes as C
 from statistics import median

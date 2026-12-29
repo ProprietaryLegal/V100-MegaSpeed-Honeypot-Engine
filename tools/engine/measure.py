@@ -44,11 +44,11 @@ def part(values: list[float], share: float) -> float:
 class Case:
     """The server under measure and the text it is asked about."""
 
-    def __init__(self, url: str, extra: dict) -> None:
+    def __init__(self, url: str, extra: dict, texts: int = 0) -> None:
         self.server = Server(url, "")
         self.port, self.model, self.longest = self.server.port, self.server.model, self.server.longest
         self.pid = outside.listener(self.port)
-        self.text = Text(self.server)
+        self.text = Text(self.server, 3_000_000 * texts)  # every server is asked the same
         self.extra = extra
         self.figures: dict[str, dict] = {}
         self.noise = 0.0
@@ -271,7 +271,7 @@ PLAN: dict[str, Callable[[Case], None]] = {
 
 
 def run(arguments: argparse.Namespace) -> int:
-    case = Case(arguments.url, json.loads(arguments.extra))
+    case = Case(arguments.url, json.loads(arguments.extra), arguments.texts)
     names = arguments.only.split(",") if arguments.only else list(PLAN)
     if arguments.seats != 16:
         PLAN["leaver"] = leaver(arguments.seats)
@@ -360,6 +360,7 @@ def main() -> int:
     one.add_argument("url")
     one.add_argument("--only", default="")
     one.add_argument("--seats", type=int, default=16, help="so many chats the server writes at one time")
+    one.add_argument("--texts", type=int, default=0, help="0 to 3: another number asks about other texts, for a server that knows these already")
     two = does.add_parser("start")
     two.add_argument("--url", required=True)
     two.add_argument("--cold", nargs="*", default=[], help="files or folders the system forgets first")

@@ -181,7 +181,7 @@ impl<M: Model> Desk<M> {
         }
         self.given.chats += 1;
         let no = ChatNo(self.given.chats);
-        let waiting = self.waits(Chat { no, came: now, ask, history: None });
+        let waiting = self.waits(Chat { no, came: now, ask, history: None, luck: Default::default() });
         self.waiting.push(waiting);
         Ok(no)
     }
@@ -317,9 +317,7 @@ impl<M: Model> Desk<M> {
             }
         }
         let words = answer[before..].to_vec();
-        if let Some(index) = self.books.as_mut().and_then(|b| b.copies.get_mut(&chat)) {
-            index.observe(words.len() - 1);
-        }
+        let copied = self.books.as_mut().and_then(|b| b.copies.get_mut(&chat)).is_some_and(|index| index.observe(words.len() - 1));
         if self.books.is_some() {
             r.done = Pos::of(r.chat.ask.question.prompt.len() + answer.len() - 1);
         }
@@ -332,6 +330,17 @@ impl<M: Model> Desk<M> {
             assert!(items.iter().map(|l| l.drawn.word).eq(words.iter().copied()));
         }
         let mut drafts = said.drafts.into();
+        if self.model.batching().is_some_and(crate::Batching::knows_times)
+            && let crate::Proposed::Here(d) = &mut drafts
+            && d.chances.is_empty()
+        {
+            // The family does not say how sure its guesses are: what became of this chat's last ones tells it.
+            assert!(d.parents.is_empty(), "a tree of guesses, and not how sure each is");
+            if !copied {
+                r.chat.luck.round(asked as usize - 1, words.len() - 1);
+            }
+            d.chances = r.chat.luck.chances(d.words.len());
+        }
         if let Some(history) = &mut r.chat.history {
             history.accept(question, &words);
             if finish.is_none() {

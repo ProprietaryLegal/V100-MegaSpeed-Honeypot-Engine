@@ -81,7 +81,7 @@ def replay(card: Card, libs: list[Kind], vectors: Path, count: int, spoil: bool,
                    conv=np.full((count, heads*704), np.nan, np.float16),
                    gated=np.full(expected.shape, np.nan, np.float32))
     mem = {k: Room(card, v) for k, v in (fields | buffers).items()}
-    mem["spans"] = Room(card, np.array([0, count, 0, 1], np.int32))
+    mem["banked"] = Room(card, np.array([0, count, 0, 1], np.int32))
     try:
         calls = [lib.door("gdp", rows=count, heads=heads, slots=1, groups=1, **mem) for lib in libs]
         baseline = {}

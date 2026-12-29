@@ -97,28 +97,30 @@ def state():
     y,s,t=(d.pop(k) for k in ("output","state","tail"))
     n,h,_=y.shape
 
+    # What lies in ten banks behind a span that began in one of the first nine: row j left what it made j banks behind that, going round.
+    def laid(tape,begin,length,keeps):
+        banks=np.zeros_like(tape)
+        for j in range(length+1):
+            banks[(begin+j)%9]=tape[j]
+        if keeps:
+            banks[9]=tape[length]
+        return banks
+
     def launch(fields,wanted,spans,initial_s,initial_t):
         count=len(wanted["output"])
         return run("gdp",count,wanted,**fields,heads=h,slots=len(initial_s),groups=len(spans),
-                   spans=np.array(spans,I),output=np.zeros_like(wanted["output"]),state=initial_s,tail=initial_t,
+                   banked=np.array(spans,I),output=np.zeros_like(wanted["output"]),state=initial_s,tail=initial_t,
                    conv=np.empty((count,h*704),H),gated=np.empty((count,h,64),F))
 
     # Two independent chat slots in reverse order, save only the second.
     both=np.concatenate([y,y])
-    ss,tt=np.stack([s,s]),np.stack([t,t])
-    ss[1,9],tt[1,9]=0,0
+    ss,tt=[np.stack([laid(tape,7,n,True),laid(tape,5,n,False)]) for tape in (s,t)]
     got=launch({**d,"projected":np.tile(d["projected"],(2,1))},dict(state=ss,tail=tt,output=both),
-               [[0,n,1,0],[n,n,0,1]],np.zeros_like(ss),np.zeros_like(tt))
-    # Refuse the suffix and resume from exactly the second candidate.
+               [[0,n,1,16*5],[n,n,0,16*7+1]],np.zeros_like(ss),np.zeros_like(tt))
+    # Refuse the suffix and resume from exactly the second candidate: from its bank, with the same rows behind it.
     skip=2
-    for bank in (got["state"],got["tail"]):
-        bank[:,0]=bank[:,skip]
-    expected_s,expected_t=ss.copy(),tt.copy()
-    for bank in (expected_s,expected_t):
-        bank[:,0]=bank[:,skip]
-        bank[0,1:n-skip+1]=bank[0,skip+1:n+1].copy()
-    launch({**d,"projected":d["projected"][skip:]},dict(state=expected_s,tail=expected_t,output=y[skip:]),
-           [[0,n-skip,0,0]],got["state"],got["tail"])
+    launch({**d,"projected":d["projected"][skip:]},dict(state=ss,tail=tt,output=y[skip:]),
+           [[0,n-skip,0,16*((7+skip)%9)]],got["state"],got["tail"])
 
     # Every allowed length occurs, with different starting offsets and save flags.
     inputs,outputs,groups=[],[],[]
@@ -128,11 +130,11 @@ def state():
     for slot in reversed(range(24)):
         length=1+slot%8
         x=d["projected"][(slot+np.arange(length))%n]
-        groups.append([start,length,slot,slot%2])
+        begin=slot*5%9
+        groups.append([start,length,slot,16*begin+slot%2])
         start+=length
-        out,ss[slot],tt[slot]=gdp(**{**d,"projected":x})
-        if slot%2==0:
-            ss[slot,9],tt[slot,9]=0,0
+        out,left_s,left_t=gdp(**{**d,"projected":x})
+        ss[slot],tt[slot]=laid(left_s,begin,length,slot%2),laid(left_t,begin,length,slot%2)
         inputs.append(x)
         outputs.append(out)
     launch({**d,"projected":np.concatenate(inputs)},dict(state=ss,tail=tt,output=np.concatenate(outputs)),
@@ -300,17 +302,17 @@ def draft():
     tokens=source["ids"].astype(I)
     hidden=source["hidden"].astype(H)
     assert len(tokens)==5
-    spans=np.array([[0,3,1,1],[3,2,0,0]],I)
+    spans=np.array([[0,3,1,16*7+1],[3,2,0,16*4]],I)
     where=np.array([[1,0],[1,1],[1,2],[0,3],[0,4]],I)
     history=np.zeros((2,10,3072),H)
-    history[0,0]=hidden[2]
+    history[0,4]=hidden[2]
     expected=history.copy()
-    expected[1,1:4]=hidden[:3]
+    expected[1,[8,0,1]]=hidden[:3]
     expected[1,9]=hidden[2]
-    expected[0,1:3]=hidden[3:]
+    expected[0,5:7]=hidden[3:]
     previous=np.vstack([np.zeros_like(hidden[:1]),hidden[:-1]])
     run("prior",5,dict(previous=previous,places=np.array([-2,16,17,2,3],I),history=expected),
-        groups=2,chats=2,pitch=16,spans=spans,where_at=where,target=hidden,history=history,
+        groups=2,chats=2,pitch=16,banked=spans,where_at=where,target=hidden,history=history,
         previous=np.empty_like(previous),places=np.empty(5,I))
     best=tokens[[1,0,3,4]]
     for level in range(3):

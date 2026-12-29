@@ -8,13 +8,13 @@ from collections.abc import Callable
 import numpy as np
 from card import Card, Room
 
-CARDS, ROWS, HIDDEN, STREAMS, INNER = 4, 8, 2048, 4, 256
+CARDS, ROWS, MOST, HIDDEN, STREAMS, INNER = 4, 8, 16, 2048, 4, 256  # MOST: rows of a launch, ROWS of a tile
 HALF, FLOAT = np.float16, np.float32
-LETTER = np.dtype([("sums", HALF, (ROWS, HIDDEN)), ("hidden", HALF, (ROWS, HIDDEN // CARDS)), ("inner", HALF, (ROWS, INNER // CARDS)), ("gains", FLOAT, ROWS),
-                   ("spare", np.uint32, 56)])
+LETTER = np.dtype([("sums", HALF, (MOST, HIDDEN)), ("hidden", HALF, (MOST, HIDDEN // CARDS)), ("inner", HALF, (MOST, INNER // CARDS)), ("gains", FLOAT, MOST),
+                   ("spare", np.uint32, 48)])
 POST = np.dtype([("page", np.uint32), ("through", np.uint32), ("ready", np.uint32), ("spare", np.uint32, 61), ("pages", LETTER, (3, CARDS))])
-WORK = np.dtype([("between", np.uint32, ROWS * 4 * (64 * 16 + 64 * 2)), ("size", FLOAT, (3, ROWS, STREAMS))])
-assert POST.itemsize == 507136 and WORK.itemsize == 147840
+WORK = np.dtype([("between", np.uint32, MOST * 4 * (64 * 16 + 64 * 2)), ("size", FLOAT, (3, MOST, STREAMS))])
+assert POST.itemsize == 1010944 and WORK.itemsize == 295680
 Said = dict[str, np.ndarray]
 
 
@@ -35,6 +35,12 @@ def errors(got: np.ndarray, want: np.ndarray) -> tuple[float, float]:
     return float(np.sqrt((off**2).mean() / (want**2).mean())), float(np.abs(off).max())
 
 
+def rounded(want: np.ndarray) -> float:
+    """The most that a result in halves may be off: one and a half times what rounding the right one costs. A launch rounds once at its end and once
+    or twice before, where a sum or a row goes into the tensor cores."""
+    return 1.5 * errors(want.astype(HALF), want)[0]
+
+
 def sigmoid(x: np.ndarray) -> np.ndarray:
     return 1 / (1 + np.exp(-x))
 
@@ -48,11 +54,11 @@ def mixed(wide: np.ndarray, gains: np.ndarray, total: np.ndarray, w: dict[str, n
     f = {k: v.astype(np.float64) for k, v in w.items()}
     wide = wide.astype(np.float64) + gains.astype(np.float64)[..., None] * total[:, None]
     x = wide / np.sqrt((wide**2).mean(-1, keepdims=True) + 1e-6)
-    x = x.reshape(ROWS, -1) * (1 + f["norm"].reshape(-1))
+    x = x.reshape(len(x), -1) * (1 + f["norm"].reshape(-1))
     inner = .25 * (x @ f["down"].T)
     inner = inner * sigmoid(inner)
     mask = sigmoid(inner @ f["up"].T)
-    return {"wide": wide, "inner": inner, "gain": x @ f["block"].T, "hidden": .25 * (mask * x).reshape(ROWS, STREAMS, HIDDEN).sum(1)}
+    return {"wide": wide, "inner": inner, "gain": x @ f["block"].T, "hidden": .25 * (mask * x).reshape(-1, STREAMS, HIDDEN).sum(1)}
 
 
 def told(of: Said) -> Said:
@@ -64,8 +70,8 @@ class Rank:
     def __init__(self, card: Card, rank: int, wide: np.ndarray, gains: np.ndarray, rows_are: str = "hidden") -> None:
         """`rows_are`: what the launch calls the rows that the mixer gives."""
         self.card, self.rank, self.rows_are = card, rank, rows_are
-        self.start = {"wide": wide, "gains": gains, rows_are: np.full((ROWS, HIDDEN), 7, HALF)}
-        self.has = {k: Room(card, v) for k, v in self.start.items()}
+        self.start = {"wide": wide, "gains": gains, rows_are: np.full((len(wide), HIDDEN), 7, HALF)}
+        self.has = {k: Room(card, np.zeros((MOST, *v.shape[1:]), v.dtype)) for k, v in self.start.items()}
         self.state = Room(card, np.zeros(256, np.uint8))
         self.work = Room(card, np.zeros(WORK.itemsize // 4, np.uint32))
         self.posts = [Room(card, np.zeros(POST.itemsize, np.uint8)) for _ in range(CARDS)]
@@ -73,12 +79,16 @@ class Rank:
     def names(self) -> dict[str, Room]:
         return {f"post{k}": p for k, p in enumerate(self.posts)}
 
-    def go(self, door: Callable[[], None], rows: int, page: int, others: Said, own: bool = False) -> Said:
-        """Runs a launch that ends with a mixer. `others`: what the cards say; without "sums" nothing is added to the streams. `own`: this
-        rank's sums come out of the launch itself."""
-        keys = ("inner", "gains", "hidden") + (("sums",) if own else ())
+    def afresh(self) -> None:
+        """The streams, gains and rows as they were before the first launch."""
         for k, v in self.start.items():
-            self.has[k].put(v)
+            self.has[k].put(np.concatenate([v, np.full((MOST - len(v), *v.shape[1:]), 5, v.dtype)]))
+
+    def go(self, door: Callable[[], None], rows: int, page: int, others: Said, own: bool = False, trial: bool = False) -> Said:
+        """Runs a launch that ends with a mixer. `others`: what the cards say; without "sums" nothing is added to the streams. `own`: this
+        rank's sums come out of the launch itself. `trial`: a launch whose end does not count: it may have waited for something in vain."""
+        keys = ("inner", "gains", "hidden") + (("sums",) if own else ())
+        self.afresh()
         mine = np.zeros(1, POST)
         mine["page"] = page
         for k in range(CARDS):
@@ -94,6 +104,9 @@ class Rank:
         self.work.put(old.view(np.uint32))
         door()
         self.card.wait()
+        if trial:
+            self.state.put(np.zeros(256, np.uint8))
+            return {}
         assert not self.state.get().any(), "a fault"
         posts = [p.get().view(POST)[0] for p in self.posts]
         head = posts[self.rank]

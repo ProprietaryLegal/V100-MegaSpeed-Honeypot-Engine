@@ -2,6 +2,7 @@
 //! Parts of a model that more than one family has. What only one family has stays with it.
 
 mod angles;
+pub mod codes;
 pub mod dice;
 mod pages;
 mod pieces;

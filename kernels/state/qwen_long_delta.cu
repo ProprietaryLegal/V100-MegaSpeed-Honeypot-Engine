@@ -90,31 +90,26 @@ __global__ void walk(Delta<Cards> a) {
     dst[384] = state[j].w;
   }
 }
-#include "qwen_tile.cuh"
-Kernels kernels(tile::gram, tile::sweep, prepare<2>, prepare<4>, walk<2>, walk<4>, finish<2>, finish<4>);
+#include "qwen_tensor.cuh"
+Kernels kernels(prepare<2>, prepare<4>, walk<2>, walk<4>, finish<2>, finish<4>, tensor::prepare, tensor::sweep, tensor::settle);
 
-template <int Cards, bool Block = false>
+template <int Cards>
 int run(const state_delta_part_t& d, void* queue, const char* name) {
   if (int e = launch(name, prepare<Cards>, dim3(8 / Cards, d.rows), 256, d, queue)) return e;
-  if constexpr (Block) {
-    static_assert(Cards == 4);
-    if (int e = launch(name, tile::gram, dim3(4, (d.rows + tile::T - 1) / tile::T), 256, d, queue)) return e;
-    if (int e = launch(name, tile::sweep, 64, 128, d, queue)) return e;
-  } else if (int e = launch(name, walk<Cards>, 512 / Cards, 32, d, queue)) return e;
+  if (int e = launch(name, walk<Cards>, 512 / Cards, 32, d, queue)) return e;
   return launch(name, finish<Cards>, dim3(4 / Cards, d.rows), 256, d, queue);
 }
 
-template <int First, int Last, bool Block = false, class D>
+template <int First, int Last, bool Tensor = false, class D>
 int advance(const D* d, void* queue, const char* name) {
   if ((d->cards != 2 && d->cards != 4) || d->rank < 0 || d->rank >= d->cards ||
       d->rows < First || d->rows > Last || d->keep != 1 || uintptr_t(d->scratch) % 16)
     return honeypot::refuse(name, "invalid rank, rows, snapshot count or alignment");
   const state_delta_part_t a{d->rank, d->cards, d->rows, d->keep, d->projected, d->conv, d->decay, d->bias,
                              d->norm, d->past, d->before, d->history, d->matrices, d->output, d->scratch};
-  if constexpr (Block) {
-    if (d->cards != 4 || uintptr_t(d->output) % 16)
-      return honeypot::refuse(name, "expected four cards and a 16-byte aligned output");
-    return run<4, true>(a, queue, name);
+  if constexpr (Tensor) {
+    if (d->cards != 4) return honeypot::refuse(name, "expected four cards");
+    return tensor::run(a, queue, name);
   }
   return d->cards == 2 ? run<2>(a, queue, name) : run<4>(a, queue, name);
 }
@@ -128,6 +123,7 @@ int32_t state_qwen_turn_delta(const state_qwen_turn_delta_t* d, void* queue) {
   return honeypot::delta::wide::advance<512, 1023>(d, queue, "state_qwen_turn_delta");
 }
 
+// The scratch of a pass is enough for the blocks from 227 rows on.
 int32_t state_qwen_block_delta(const state_qwen_block_delta_t* d, void* queue) {
-  return honeypot::delta::wide::advance<1024, 4096, true>(d, queue, "state_qwen_block_delta");
+  return honeypot::delta::wide::advance<256, 4096, true>(d, queue, "state_qwen_block_delta");
 }

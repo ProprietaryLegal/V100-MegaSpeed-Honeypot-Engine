@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The mixer over four cards as a launch of its own, or behind the last matrix of the attention or of the recurrence: a block for each part.
+// The mixer over four cards as a launch of its own, or behind the last matrix of the attention or of the recurrence: a block for each part, as
+// far as the card has room for blocks that wait for each other. With more than eight rows the first ones, which wait for nobody, take a second.
 #include "../links/qwen_mixer.cuh"
 
 #include "../common/door.hpp"
@@ -8,25 +9,29 @@
 namespace {
 using namespace honeypot;
 namespace mixer = qwen::mixer;
-constexpr int Threads = 256;
+constexpr int Threads = 256, Crew = 160;
 
+template <int Eights>
 __global__ void __launch_bounds__(Threads, 2) mix(const __grid_constant__ state_qwen_mixer_t d) {
-  __shared__ mixer::Hall hall;
+  __shared__ mixer::Hall<Eights> hall;
   const auto post = [](void* p) { return static_cast<qwen::Post*>(p); };
   const auto halves = [](const void* p) { return static_cast<const half*>(p); };
   const mixer::Round a{d.rank, d.rows, d.incoming, d.state, post(d.post0), post(d.post1), post(d.post2), post(d.post3),
                        static_cast<float*>(d.wide), halves(d.norm), halves(d.down), halves(d.up), halves(d.block), static_cast<half*>(d.hidden),
                        static_cast<float*>(d.gains), static_cast<mixer::Work*>(d.work)};
-  const int number = blockIdx.x, blocks = mixer::parts(a), last = number - (blocks - mixer::Ups);
+  const int block = blockIdx.x, blocks = gridDim.x, last = block - (blocks - mixer::Outs);
   if (d.matrix && last >= 0) {
-    mixer::out(a, hall.sums, last, halves(d.matrix), [&] { return static_cast<const uint4*>(d.seen); }, [] {});
+    mixer::out<Eights>(a, hall.sums, last, halves(d.matrix), [&] { return static_cast<const uint4*>(d.seen); }, [] {});
     __syncthreads();
   }
-  mixer::part(a, hall, number, [] {});  // a block has but one
-  __syncthreads();
+#pragma unroll 1
+  for (int part = block; part < mixer::parts(a); part += blocks) {
+    mixer::part(a, hall, part, [] {});  // nobody asks for another
+    __syncthreads();
+  }
   if (!threadIdx.x && count_up(&a.own().through) == unsigned(blocks) - 1) mixer::turn_page(a);
 }
-Kernels programs(mix);
+Kernels programs(mix<1>, mix<2>);
 }  // namespace
 
 int32_t state_qwen_mixer(const state_qwen_mixer_t* d, void* queue) {
@@ -35,5 +40,6 @@ int32_t state_qwen_mixer(const state_qwen_mixer_t* d, void* queue) {
     for (int j = 0; j < i; ++j)
       if (posts[i] == posts[j]) return refuse("state_qwen_mixer", "two cards share a post");
   if (!d->matrix != !d->seen || (d->matrix && !d->incoming)) return refuse("state_qwen_mixer", "a matrix needs what it is multiplied with, and brings sums");
-  return launch_together("state_qwen_mixer", mix, mixer::Downs + mixer::Quarters * d->rows + mixer::Ups, Threads, *d, queue);
+  const int blocks = min(mixer::Downs + mixer::Quarters * d->rows + mixer::Ups, Crew);
+  return launch_together("state_qwen_mixer", d->rows > qwen::Rows ? mix<2> : mix<1>, blocks, Threads, *d, queue);
 }

@@ -5,7 +5,7 @@ use crate::{Proposal, draft};
 use crate::share::relay::{Space, Transfer};
 use crate::memory::{Layer, Memory, ROUND, Sheet};
 use crate::sizes::{Reach, Sizes};
-use doors::{Spot, attention, draw, head, multiply, norm};
+use doors::{Launch, Spot, attention, draw, head, multiply, norm};
 use layers::{Matrix, Pieces, dice::Route};
 use model::Step;
 
@@ -203,10 +203,44 @@ pub(crate) fn between(sizes: &Sizes, memory: &Memory, shape: &Shape, mut loan: O
     if !guest && let Some(d) = &memory.draft {
         draft::finish(&mut round.steps, memory, d, shape, asks.len() as i32);
     }
-    match &memory.mesh {
+    let mut steps = match &memory.mesh {
         Some(mesh) => mesh.join(round.steps, &memory.pieces),
         None => round.steps,
+    };
+    // Choose only products left standing after the mesh combined exchange and multiply.
+    if shape.rows() >= 1024 && memory.work.lt.is_some() {
+        for step in &mut steps {
+            if let Step::Run(job) = step {
+                choose_product(job, &memory.work);
+            }
+        }
     }
+    steps
+}
+
+// MEASURED on V100 at 185 W, 2026-12-29. Only shapes winning every paired lap.
+fn choose_product(job: &mut Launch, work: &crate::memory::Work) {
+    use multiply::{LtPlain, LtSilu, LtSplit};
+    *job = match (*job, work.lt, work.lt_split) {
+        (Launch::MultiplyTallPlain(d), Some(space), _) if d.columns == 6656 && matches!((d.width, d.rows), (4096, 1024..=4096) | (19968, 2048..=4096)) => {
+            let multiply::TallPlain { rows, width, columns, scale, codes, scales, input, output } = d;
+            let expanded = space.part(0, LtPlain::expanded_bytes(columns, width).unwrap());
+            Launch::MultiplyLtPlain(LtPlain { rows, width, columns, scale, codes, scales, input, expanded, output })
+        }
+        (Launch::MultiplyTallSplit(d), _, Some(space)) if d.width == 6656 && d.rows == 4096 && (d.columns, d.kv_columns) == (4096, 256) => {
+            let multiply::TallSplit { rows, width, columns, kv_columns, scale, codes, scales, input, q, gate, k, v } = d;
+            let expanded = space.part(0, LtSplit::expanded_bytes(columns, kv_columns, width).unwrap());
+            let sums = space.part(expanded.bytes, LtSplit::sums_bytes(rows, columns, kv_columns).unwrap());
+            Launch::MultiplyLtSplit(LtSplit { rows, width, columns, kv_columns, scale, codes, scales, input, expanded, sums, q, gate, k, v })
+        }
+        (Launch::MultiplyTallSilu(d), Some(all), _) if (d.width, d.columns, d.rows) == (6656, 19968, 4096) => {
+            let multiply::TallSilu { rows, width, columns, scale, codes, scales, input, output } = d;
+            let expanded = all.part(0, LtSilu::expanded_bytes(columns, width).unwrap());
+            let sums = all.part(expanded.bytes, LtSilu::sums_bytes(rows, columns).unwrap());
+            Launch::MultiplyLtSilu(LtSilu { rows, width, columns, scale, codes, scales, input, expanded, sums, output })
+        }
+        _ => return,
+    };
 }
 
 pub(crate) fn draw_steps(sizes: &Sizes, memory: &Memory, shape: &Shape) -> Vec<Step> {

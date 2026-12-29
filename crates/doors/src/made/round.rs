@@ -12,6 +12,7 @@ pub struct Round {
     qwen: unsafe extern "C" fn(*const RawQwen, Handle) -> i32,
     qwen_cards: unsafe extern "C" fn(*const RawQwenCards, Handle) -> i32,
     nano: unsafe extern "C" fn(*const RawNano, Handle) -> i32,
+    nano_draft: unsafe extern "C" fn(*const RawNanoDraft, Handle) -> i32,
 }
 
 impl Round {
@@ -19,7 +20,7 @@ impl Round {
         let library = Library::own(&file(folder, "round")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("round", library.entry::<unsafe extern "C" fn() -> u64>("round_doors")?(), 0x8f248486b2c4f7cd)?;
+            fits("round", library.entry::<unsafe extern "C" fn() -> u64>("round_doors")?(), 0x22113287212f10fe)?;
             Ok(Self {
                 why: library.entry("round_why")?,
                 ready: library.entry("round_open")?,
@@ -27,6 +28,7 @@ impl Round {
                 qwen: library.entry("round_qwen")?,
                 qwen_cards: library.entry("round_qwen_cards")?,
                 nano: library.entry("round_nano")?,
+                nano_draft: library.entry("round_nano_draft")?,
             })
         }
     }
@@ -325,5 +327,75 @@ impl Nano {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.nano)(&raw, queue) }, of.why)
+    }
+}
+
+/// The drafter's launches of a Nano round: the keys of its rows and up to three guesses for each chat, joined by round_nano_list
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NanoDraft {
+    /// 1..=16384
+    pub steps: i32,
+    /// 8..=32. which program, as for nano
+    pub rows: i32,
+    /// read: u8 [steps][192], at a multiple of 16
+    pub list: Spot,
+    /// read and written: u32 [256], at a multiple of 16
+    pub counts: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawNanoDraft {
+    steps: i32,
+    rows: i32,
+    list: u64,
+    counts: u64,
+}
+const _: () = assert!(size_of::<RawNanoDraft>() == 24 && std::mem::offset_of!(RawNanoDraft, counts) == 16);
+
+impl NanoDraft {
+    pub const NAME: &'static str = "round_nano_draft";
+
+    /// So many bytes `list` has; none if the numbers make no size.
+    pub fn list_bytes(steps: i32) -> Option<u64> {
+        bytes(8, &[whole(steps), whole(192)])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(256)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("steps", &[self.steps], 1..=16384)?;
+        range("rows", &[self.rows], 8..=32)?;
+        self.list.takes("list", Self::list_bytes(self.steps), 16)?;
+        self.counts.takes("counts", Self::counts_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "list", self.list.first(Self::list_bytes(self.steps))),
+            (Use::InOut, "counts", self.counts.first(Self::counts_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawNanoDraft> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawNanoDraft {
+            steps: self.steps,
+            rows: self.rows,
+            list: ground.address(self.list)?,
+            counts: ground.address(self.counts)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Round, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.nano_draft)(&raw, queue) }, of.why)
     }
 }

@@ -41,7 +41,7 @@ mod transfer;
 #[cfg(test)]
 mod walk;
 
-pub use batching::{Batching, Pass, Window};
+pub use batching::{Batching, Drafter, Pass, Window};
 pub use chat::{Ask, Finish, Offer, Record, Refusal, shared};
 pub use pages::Pool;
 pub use deepseek_v41::{DeepSeekV41, Layers, Memory, Ring};

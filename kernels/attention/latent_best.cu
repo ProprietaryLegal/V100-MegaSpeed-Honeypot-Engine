@@ -221,7 +221,7 @@ static honeypot::Kernels ready(shared_bytes(Widest), best6_kernel);
 
 int32_t attention_latent_best(const attention_latent_best_t* d, void* queue) {
   if (d->groups < 1 || d->groups > Widest || d->ratio < 1 || d->ratio > 2)
-    return honeypot::refuse(__func__, "BEST6 bitmap requires 1 to 524800 groups and ratio one or two");
+    return honeypot::refuse(__func__, "the bitmap requires 1 to 524800 groups and ratio one or two");
   const Args a{static_cast<unsigned*>(d->status), static_cast<Mail*>(d->mail), static_cast<const int64_t*>(d->positions),
                static_cast<const bool*>(d->valid), static_cast<int*>(d->chosen), d->groups, d->ratio - 1};
   best6_kernel<<<Rows, Threads, shared_bytes(d->groups), static_cast<cudaStream_t>(queue)>>>(a);

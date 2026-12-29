@@ -128,6 +128,31 @@ pub struct CopyAttributes {
     pub flags: c_uint,
 }
 
+/// `CUDA_MEMCPY2D_v2`: lines of `width` bytes, `pitch` apart. The sides are `UNIFIED`: an address says by itself whether it is the host's or a card's.
+#[repr(C)]
+pub struct Lines {
+    pub from: Side,
+    pub to: Side,
+    pub width: usize,
+    pub lines: usize,
+}
+#[repr(C)]
+pub struct Side {
+    x: usize,
+    y: usize,
+    sort: c_int,
+    host: *mut c_void,
+    at: u64,
+    array: *mut c_void,
+    pitch: usize,
+}
+impl Side {
+    pub fn new(at: u64, pitch: u64) -> Self {
+        const UNIFIED: c_int = 4;
+        Self { x: 0, y: 0, sort: UNIFIED, host: ptr::null_mut(), at, array: ptr::null_mut(), pitch: pitch as usize }
+    }
+}
+
 macro_rules! driver {
     ($($name:ident = $symbol:literal ($($arg:ident: $kind:ty),*);)*) => {
         pub struct Driver {
@@ -193,6 +218,7 @@ driver! {
     query = "cuStreamQuery"(stream: Stream);
     copy = "cuMemcpyAsync"(to: u64, from: u64, bytes: usize, on: Stream);
     batch = "cuMemcpyBatchAsync"(to: *mut u64, from: *mut u64, sizes: *mut usize, count: usize, attrs: *mut CopyAttributes, indices: *mut usize, n: usize, failed: *mut usize, on: Stream);
+    copy_lines = "cuMemcpy2DAsync_v2"(what: *const Lines, on: Stream);
     write = "cuMemcpyHtoDAsync_v2"(to: u64, from: *const c_void, bytes: usize, on: Stream);
     fill8 = "cuMemsetD8Async"(to: u64, value: u8, count: usize, on: Stream);
     fill16 = "cuMemsetD16Async"(to: u64, value: u16, count: usize, on: Stream);

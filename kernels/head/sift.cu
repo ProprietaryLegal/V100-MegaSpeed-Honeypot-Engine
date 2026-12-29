@@ -6,59 +6,17 @@
 // of head_shortlist and head_winner, to the last bit. head_guess, for the drafter, has codes in the reduced basis and multiplies in full the two that look best in each part.
 //
 // A block has a processor for itself, and its rows lie in shared memory once for all its words.
-#include "../common/tensor.cuh"
 #include "../include/head_doors.h"
-#include "../state/rows.cuh"
+#include "codes.cuh"
 
 namespace {
 using namespace honeypot;
+using namespace honeypot::head;
 using rows::h;
 
-constexpr int Blocks = 80, Warps = 16, Rows = 8, Full = 3072, Columns = 65536;
-constexpr int Strips = Columns / 8, MostStrips = Strips / Blocks + 1;  // a strip: eight words
-constexpr int Slots = 128;                                             // offers of a card for a row, each block one
-constexpr unsigned Nobody = UINT_MAX, Turns = 2048;                    // the count of a meeting goes on by so many a launch
-constexpr float Least = -3.402823466e+38f;
-
-struct Offer {
-  float score;
-  unsigned id;
-};
-__device__ __forceinline__ Offer better(Offer x, Offer y) {
-  if (x.id == Nobody || y.id == Nobody) return {0.f, Nobody};
-  return y.score > x.score || (y.score == x.score && y.id < x.id) ? y : x;
-}
-__device__ __forceinline__ uint64_t packed(Offer x) { return uint64_t(__float_as_uint(x.score)) << 32 | x.id; }
-
-// 32 codes of a word: four bits each, and for six bits the two low ones apart. Stored are code + 8 or code + 32. In a word of eight codes the inputs 0 2 4 6 1 3 5 7 follow each other, so that a
-// shift and a mask give two neighbours as the halves that a tensor step takes; the two low bits lie so that this fits them too.
-template <int Bits>
-struct Codes {
-  static constexpr int Bytes = Bits == 6 ? 768 : 512;  // of a step: 32 codes for each quarter of the width and each word of a strip
-  uint4 high{};
-  uint2 low{};
-  __device__ __forceinline__ void ask(const uint8_t* step, int seat) {
-    high = __ldcs(reinterpret_cast<const uint4*>(step) + seat);
-    if constexpr (Bits == 6) low = __ldcs(reinterpret_cast<const uint2*>(step + 512) + seat);
-  }
-  __device__ __forceinline__ static unsigned pair(unsigned four, unsigned two, int at) {
-    if constexpr (Bits == 6) {
-      const unsigned up = at ? four >> (4 * at - 2) : four << 2, code = (up & 0x003c003cu) | (two >> (2 * at) & 0x00030003u);
-      return as_bits(__hsub2(as_halves(code | 0x64006400u), as_halves(0x64206420u)));  // 1024 + code + 32, less 1056
-    } else {
-      return as_bits(__hsub2(as_halves((four >> (4 * at) & 0x000f000fu) | 0x64006400u), as_halves(0x64086408u)));
-    }
-  }
-  __device__ __forceinline__ void multiply(Tile& sum, const uint4* rows) const {
-    const unsigned fours[4] = {high.x, high.y, high.z, high.w}, twos[4] = {low.x, low.x >> 8, low.y, low.y >> 8};
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-      const uint4 x = rows[j * 32];
-      sum.add_row_column(make_uint2(x.x, x.y), make_uint2(pair(fours[j], twos[j], 0), pair(fours[j], twos[j], 1)));
-      sum.add_row_column(make_uint2(x.z, x.w), make_uint2(pair(fours[j], twos[j], 2), pair(fours[j], twos[j], 3)));
-    }
-  }
-};
+constexpr int Blocks = 80, Warps = 16, Rows = 8, MostStrips = Strips / Blocks + 1;
+constexpr int Slots = 128;         // offers of a card for a row, each block one
+constexpr unsigned Turns = 2048;  // the count of a meeting goes on by so many a launch
 
 template <int Width>
 struct Room {
@@ -115,8 +73,8 @@ __device__ __forceinline__ void scan(Room<Width>& room, const uint8_t* codes, co
   ask(odd, warp, 1);
 #pragma unroll 1
   for (int strip = warp; strip < share.many; strip += Warps) {
-    Tile sum;
-    sum.clear();
+    Tile sum[1];
+    sum[0].clear();
 #pragma unroll 1
     for (int step = 0; step < Steps; step += 2) {
       const Codes<Bits> one = even;
@@ -127,7 +85,7 @@ __device__ __forceinline__ void scan(Room<Width>& room, const uint8_t* codes, co
       two.multiply(sum, &room.rows[step + 1][0][lane]);
     }
     const auto quarters = [](float v) { return v += __shfl_xor_sync(~0u, v, 4), v + __shfl_xor_sync(~0u, v, 8); };
-    Tile all{quarters(sum.v0), quarters(sum.v1), quarters(sum.v2), quarters(sum.v3), quarters(sum.v4), quarters(sum.v5), quarters(sum.v6), quarters(sum.v7)};
+    Tile all{quarters(sum[0].v0), quarters(sum[0].v1), quarters(sum[0].v2), quarters(sum[0].v3), quarters(sum[0].v4), quarters(sum[0].v5), quarters(sum[0].v6), quarters(sum[0].v7)};
     if (seat.group) continue;
     const int column = strip * 8 + seat.column;
 #pragma unroll
@@ -154,38 +112,7 @@ __device__ __forceinline__ int look(const Room<Width>& room, const Half& half, i
   Offer best{Least, unsigned(half.from)};
   for (int j = half.from + (threadIdx.x & 31); j < half.upto; j += 32)
     if (j != had && room.looks[half.row][j] > best.score) best = {room.looks[half.row][j], unsigned(j)};
-#pragma unroll
-  for (int mask = 16; mask; mask >>= 1) best = better(best, {__shfl_xor_sync(~0u, best.score, mask), __shfl_xor_sync(~0u, best.id, mask)});
-  return int(best.id);
-}
-
-// Words in full, with the sums of rows::dots(). What sixteen products of a thread need is asked for at once.
-template <int Many>
-__device__ __forceinline__ Offer in_full(const half* row, const half* matrix, int first, const int (&words)[Many]) {
-  constexpr int Each = 16;
-  const int lane = threadIdx.x & 31;
-  float sum[Many]{};
-#pragma unroll 1
-  for (int at = lane; at < Full; at += Each * 32) {
-    half x[Each], w[Many][Each];
-#pragma unroll
-    for (int i = 0; i < Each; ++i) x[i] = row[at + i * 32];
-#pragma unroll
-    for (int k = 0; k < Many; ++k)
-#pragma unroll
-      for (int i = 0; i < Each; ++i) w[k][i] = matrix[size_t(words[k]) * Full + at + i * 32];
-#pragma unroll
-    for (int k = 0; k < Many; ++k)
-#pragma unroll
-      for (int i = 0; i < Each; ++i) sum[k] = fmaf(float(x[i]), float(w[k][i]), sum[k]);
-  }
-  Offer best{Least, 0};
-#pragma unroll
-  for (int k = 0; k < Many; ++k) {
-    const float score = warp_sum(sum[k]);
-    best = better(best, {score, isfinite(score) ? unsigned(first + words[k]) : Nobody});
-  }
-  return best;
+  return int(best_of_warp(best).id);
 }
 
 // The better of the two halves' offers, for the first eight warps.

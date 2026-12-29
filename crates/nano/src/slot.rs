@@ -4,7 +4,7 @@ use crate::draw::{Asking, Choice, LOG_BYTES, group_at, read_logs};
 use crate::family::ROW_BYTES;
 use desk::{Chunk, Depth, Draw, Order, Pages, Prompt, Round, Save, Start};
 use model::{Letter, Part, Plan, Said, Spot, Step, numbers};
-use units::{ChatNo, PAGE, Pos, Word};
+use units::{CardNo, ChatNo, PAGE, Pos, Word};
 
 // Only the span letter changes between equal shapes. A pass without a
 // final row has no asks and therefore no head or winner exchange.
@@ -13,13 +13,23 @@ pub struct Shape {
     pub(crate) rows: i32,
     pub(crate) groups: i32,
     pub(crate) asks: i32,
+    /// So many words the drafter offers each chat.
+    pub(crate) guesses: i32,
     pub(crate) choices: Vec<Choice>,
 }
 
+/// A slot's banks as `kernels/state/banks.cuh` has them: a round begins in one of the first nine and leaves what each of its rows makes in those behind that, going round. The last one keeps
+/// the end of a prompt.
+const BANKS: u64 = 10;
+const ROUND_BANKS: u32 = 9;
+const PROMPT_BANK: u64 = 9;
+
+/// Where a chat's mixers go on.
 #[derive(Clone, Copy)]
 enum Seed {
     Empty,
-    Bank(u64),
+    Prompt,
+    Bank(u32),
 }
 
 #[derive(Clone)]
@@ -27,6 +37,8 @@ struct Recent {
     chat: ChatNo,
     from: Pos,
     end: Pos,
+    /// Where what came before `from` lies.
+    bank: u32,
 }
 
 #[derive(Default, Clone)]
@@ -48,7 +60,7 @@ impl Slot {
                 }
                 Start::Slot { at, from_copy: true } => {
                     assert_eq!(self.prompt, Some(at), "no matching Nano prompt snapshot");
-                    return Seed::Bank(9);
+                    return Seed::Prompt;
                 }
                 Start::Slot { from_copy: false, .. } => (),
                 Start::Pages { .. } | Start::Fork { .. } | Start::Store { .. } => panic!("Nano needs GDP and convolution history with its pages"),
@@ -65,9 +77,9 @@ impl Slot {
         let offset = row.from.0 - recent.from.0;
         if recent.end.0 - recent.from.0 > 8 && offset != 0 {
             assert_eq!(row.from, recent.end, "long reads retain only the last boundary");
-            Seed::Bank(1)
+            Seed::Bank((recent.bank + 1) % ROUND_BANKS)
         } else {
-            Seed::Bank(u64::from(offset))
+            Seed::Bank((recent.bank + offset) % ROUND_BANKS)
         }
     }
 }
@@ -139,6 +151,17 @@ impl<'a> Span<'a> {
             Order::Part { .. } | Order::Guess { .. } => panic!("Nano has one stage"),
         }
     }
+
+    /// The spans in the sequence in which their rows lie, each with its place in the order. In a round the chats that draw stand in front, side by side, those with
+    /// score edits behind them, then those that take the best word: drawn rows then share one projection and one exchange, whoever else writes, and a round of
+    /// so many drawn rows is one shape wherever these chats sit.
+    fn laid(order: &'a Order) -> Vec<(usize, Self)> {
+        let mut spans: Vec<_> = Self::all(order).into_iter().enumerate().collect();
+        if matches!(order, Order::Write { .. }) {
+            spans.sort_by_key(|(_, s)| if !s.scores.is_empty() { 1 } else if s.draw != Draw::Greedy { 0 } else { 2 });
+        }
+        spans
+    }
 }
 
 fn put(letter: &mut Letter, spot: Spot, values: &[i32]) {
@@ -148,24 +171,34 @@ fn put(letter: &mut Letter, spot: Spot, values: &[i32]) {
 }
 
 impl Share {
-    fn resume(&mut self, row: &Span<'_>, letter: &mut Letter) {
+    /// So many words the drafter offers each chat in a pass of so many.
+    fn guesses(&self, chats: i32) -> i32 {
+        self.draft.as_ref().map_or(0, |m| m.pass.guesses(CardNo(self.rank.index() as u8), chats as usize).0 as i32)
+    }
+
+    /// The bank that this span begins in. From one round to the next nothing is copied: sixty-five copies a chat took a fifteenth of a round of one chat, and of eight ever more.
+    fn resume(&mut self, row: &Span<'_>, letter: &mut Letter) -> u32 {
         let count = self.slots.len() as u64;
         let slot = &mut self.slots[row.slot];
         let seed = slot.seed(row);
-        let planes = self
-            .tapes
-            .iter()
-            .flat_map(|t| [t.state, t.tail])
-            .chain(self.draft.iter().map(|m| m.history));
-        for plane in planes {
-            let bytes = plane.bytes / (count * 10);
-            let bank = |k| plane.part((row.slot as u64 * 10 + k) * bytes, bytes);
-            match seed {
-                Seed::Empty => letter.copy(bank(0), self.zero.part(0, bytes)),
-                Seed::Bank(0) => (),
-                Seed::Bank(k) => letter.copy(bank(0), bank(k)),
+        let mut first = |whence: Option<u64>| {
+            let planes = self
+                .tapes
+                .iter()
+                .flat_map(|t| [t.state, t.tail])
+                .chain(self.draft.iter().map(|m| m.history));
+            for plane in planes {
+                let bytes = plane.bytes / (count * BANKS);
+                let bank = |k| plane.part((row.slot as u64 * BANKS + k) * bytes, bytes);
+                letter.copy(bank(0), whence.map_or(self.zero.part(0, bytes), bank));
             }
-        }
+            0
+        };
+        let bank = match seed {
+            Seed::Empty => first(None),
+            Seed::Prompt => first(Some(PROMPT_BANK)),
+            Seed::Bank(k) => k,
+        };
         let p = row.pages;
         if !p.add.is_empty() {
             let previous = slot.pages.len();
@@ -193,10 +226,12 @@ impl Share {
             chat: row.chat,
             from: row.from,
             end,
+            bank,
         });
         if row.save {
             slot.prompt = Some(end)
         }
+        bank
     }
 }
 
@@ -214,12 +249,14 @@ impl Part for Share {
                 rows: n,
                 groups: 1,
                 asks: n,
+                guesses: self.guesses(1),
                 choices: vec![],
             })
             .chain((2..=self.slots.len() as i32).map(|n| Shape {
                 rows: n,
                 groups: n,
                 asks: n,
+                guesses: self.guesses(n),
                 choices: vec![],
             }))
             .collect()
@@ -227,24 +264,31 @@ impl Part for Share {
     fn comes_again(&self, s: &Shape) -> bool {
         // The letter carries fresh tokens, page addresses, seeds and score edits.
         // Only the layout of a complete verification round can be reused here.
-        s.asks == s.rows && (!s.choices.is_empty() || (s.groups > 1 && s.rows > s.groups))
+        // Those recorded at the start are there already, unless the start chose another number of guesses.
+        s.asks == s.rows
     }
     fn others(&self) -> Vec<Shape> {
         let groups = self.slots.len() as i32;
+        let round = crate::family::round_rows(self.rank.count(), groups as u32) as i32;
         vec![
             Shape {
                 rows: self.read as i32,
                 groups: 1,
                 asks: 1,
+                guesses: self.guesses(1),
                 choices: vec![],
             },
             Shape {
-                rows: groups * 8,
+                rows: round,
                 groups,
-                asks: groups * 8,
+                asks: round,
+                guesses: self.guesses(groups),
                 choices: vec![],
             },
         ]
+    }
+    fn shorter(&self, s: &Shape, rows: u32) -> Option<Shape> {
+        (s.groups == 1 && s.asks == 1 && (8..s.rows).contains(&(rows as i32))).then(|| Shape { rows: rows as i32, ..s.clone() })
     }
     fn steps(&self, s: &Shape) -> Vec<Step> {
         self.compile(s)
@@ -267,7 +311,7 @@ impl Part for Share {
     }
 
     fn letter(&mut self, order: &Order, letter: &mut Letter) -> Shape {
-        let input = Span::all(order);
+        let input = Span::laid(order);
         let groups = input.len() as i32;
         assert!(!input.is_empty() && input.len() <= self.slots.len());
         let mut seen = vec![false; self.slots.len()];
@@ -275,13 +319,13 @@ impl Part for Share {
         let mut ranges = Vec::new();
         let mut choices = vec![];
         let mut offset = 0;
-        for (group, row) in input.into_iter().enumerate() {
+        for (group, (_, row)) in input.into_iter().enumerate() {
             assert!(!std::mem::replace(&mut seen[row.slot], true), "duplicate Nano slot");
             assert!(!row.words.is_empty());
-            self.resume(&row, letter);
+            let bank = self.resume(&row, letter) as i32;
             let pages = &self.slots[row.slot].pages;
             let first = tokens.len() as i32;
-            spans.extend([first, row.words.len() as i32, row.slot as i32, i32::from(row.save)]);
+            spans.extend([first, row.words.len() as i32, row.slot as i32, 16 * bank + i32::from(row.save)]);
             for (k, word) in row.words.iter().enumerate() {
                 assert!(word.0 < self.sizes.vocab);
                 let p = row.from.0 + k as u32;
@@ -329,6 +373,7 @@ impl Part for Share {
             rows: tokens.len() as i32,
             groups,
             asks: asks.len() as i32,
+            guesses: self.guesses(groups),
             choices,
         }
     }
@@ -341,7 +386,9 @@ impl Part for Share {
         let data = answer;
         let mut ids = numbers(&data[..self.best.bytes as usize]);
         let mut result = Vec::new();
-        for (group, row) in Span::all(order).into_iter().enumerate() {
+        let spans = Span::laid(order);
+        let groups = spans.len() as i32;
+        for (group, (place, row)) in spans.into_iter().enumerate() {
             let count = match row.ask {
                 Ask::None => continue,
                 Ask::Last => 1,
@@ -374,7 +421,7 @@ impl Part for Share {
             }
             let mut drafts = desk::Drafts::default();
             if let Some(m) = &self.draft {
-                for result in &m.predictions {
+                for result in &m.predictions[..self.guesses(groups) as usize] {
                     let at = (result.at - self.best.at) as usize + group * 4;
                     let token = numbers(data.get(at..at + 4).ok_or("missing Nano draft")?)
                         .next()
@@ -385,9 +432,10 @@ impl Part for Share {
                     drafts.words.push(Word(token));
                 }
             }
-            result.push(Said { words, logs, drafts });
+            result.push((place, Said { words, logs, drafts }));
         }
-        Ok(result)
+        result.sort_by_key(|&(place, _)| place);
+        Ok(result.into_iter().map(|(_, said)| said).collect())
     }
 }
 
@@ -438,7 +486,7 @@ mod tests {
                 )
                 .append(&mut choices);
         }
-        Shape { rows: 4 * groups, groups, asks: 4 * groups, choices }
+        Shape { rows: 4 * groups, groups, asks: 4 * groups, guesses: 3, choices }
     }
 
     #[test]

@@ -181,7 +181,8 @@ impl Card {
         }
         #[allow(unreachable_patterns)] // Future doors must fail by name.
         match door {
-            Launch::MultiplyTallPlain(doors::multiply::TallPlain {
+            Launch::MultiplyLtPlain(doors::multiply::LtPlain { rows, width, columns, scale, codes, scales, input, output, .. })
+            | Launch::MultiplyTallPlain(doors::multiply::TallPlain {
                 rows,
                 width,
                 columns,
@@ -203,7 +204,8 @@ impl Card {
                 met: None,
                 output,
             }),
-            Launch::MultiplyTallSplit(doors::multiply::TallSplit {
+            Launch::MultiplyLtSplit(doors::multiply::LtSplit { rows, width, columns, kv_columns, scale, codes, scales, input, q, gate, k, v, .. })
+            | Launch::MultiplyTallSplit(doors::multiply::TallSplit {
                 rows,
                 width,
                 columns,
@@ -233,7 +235,8 @@ impl Card {
                 k,
                 v,
             }),
-            Launch::MultiplyTallSilu(doors::multiply::TallSilu {
+            Launch::MultiplyLtSilu(doors::multiply::LtSilu { rows, width, columns, scale, codes, scales, input, output, .. })
+            | Launch::MultiplyTallSilu(doors::multiply::TallSilu {
                 rows,
                 width,
                 columns,

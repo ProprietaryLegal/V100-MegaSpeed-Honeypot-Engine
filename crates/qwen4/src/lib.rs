@@ -16,6 +16,7 @@ mod panels;
 mod mesh;
 mod round;
 mod share;
+mod sift;
 mod slot;
 mod weights;
 pub use {

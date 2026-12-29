@@ -4,7 +4,7 @@
 
 **One serving engine for all our models on Tesla V100 cards from 2018, written in Rust and CUDA** · Nick Mermiges, Esq., [PLI Labs](https://proprietarylegal.com/labs.html)
 
-One program, `honeypot`. A model is a file for each card; the program looks into it and knows what to do. It answers over the OpenAI and the Anthropic protocol. The card programs are CUDA kernels for the V100, most of them our own; [CREDITS.md](CREDITS.md) names what comes from others. Serving on cards needs the NVIDIA driver and the built kernels. It uses no Python, PyTorch or third-party Rust crates.
+One program, `honeypot`. A model is a file for each card; the program looks into it and knows what to do. It answers over the OpenAI and the Anthropic protocol. The card programs are CUDA kernels for the V100, most of them our own; [CREDITS.md](CREDITS.md) names what comes from others. Serving on cards needs the NVIDIA driver, the built kernels and NVIDIA's cuBLASLt from the CUDA 12.8 toolkit (`libcublasLt.so.12`). It uses no Python, PyTorch or third-party Rust crates.
 
 **It is young: begun on December 28, 2026.** DeepSeek and Muse Glimmer run well today. The other models follow one by one.
 
@@ -60,6 +60,7 @@ git clone https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine.git
 cd honeypot
 scripts/muse.sh 0              # one card: number 0 of nvidia-smi
 scripts/muse.sh 0 1 2 3        # or four, or two, linked by NVLink
+PICTURES=1 scripts/muse.sh 0   # with the part that reads pictures: it is left out unless you ask for it
 scripts/deepseek.sh 0 1 2 3 4 5 6 7 8 9 10 11   # DeepSeek: twelve, each four in a row on one NVLink board
 ```
 
@@ -99,7 +100,7 @@ How the other models are packed stands with each: [DeepSeek](crates/deepseek/REA
 - For the V100 only. The kernels run on an RTX 3090 too, for tests, but not fast.
 - Two or four cards that share one model need NVLink between them. Without it each card holds the whole of Muse, and one server spreads the chats over them (`CARDS_EACH=1 scripts/muse.sh 0 1`). DeepSeek's three boards talk over PCIe.
 - DeepSeek keeps 203 GB of word tables locked in the computer's memory. We measured it on twelve cards, and `scripts/deepseek.sh` makes only that pack; eight and four are to come.
-- `scripts/deepseek.sh` starts with eight chats of up to 270,336 tokens. With `LONGEST=524288` it read one of 478,156 tokens in 33.3 s.
+- `scripts/deepseek.sh` starts with eight chats of up to 524,288 tokens. One of 478,156 tokens was read in 33.3 s.
 - Muse and DeepSeek need cards with 32 GB. We have not tried 16 GB cards, a V100S, or anybody else's machine.
 - By default it listens on loopback. `--host` changes the bind address. No login unless you set `HONEYPOT_API_KEY` or pass `--api-key KEY`. No TLS.
 - Only DeepSeek has been through public test sets on this engine, not yet the other models. We check Muse against Meta's decoder on the first eight layers, DeepSeek's packed weights against its makers' code through all forty layers on a short prompt, and compare sample continuations with recorded runs.

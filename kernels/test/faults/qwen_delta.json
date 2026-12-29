@@ -1,0 +1,76 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "state",
+  "qwen_delta.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "taps-swapped",
+   "file": "../../links/qwen_delta.cuh",
+   "what": "the convolution's two nearest numbers change places",
+   "where": "card",
+   "old": "fmaf(back(0), near.y, fmaf(back(1), near.x,",
+   "new": "fmaf(back(0), near.x, fmaf(back(1), near.y,"
+  },
+  {
+   "name": "one-stays-less",
+   "file": "../../links/qwen_delta.cuh",
+   "what": "the last of the rows that stayed is not brought in",
+   "where": "card",
+   "old": "for (int r = 0; r < rows; ++r) take_in(",
+   "new": "for (int r = 0; r + 1 < rows; ++r) take_in("
+  },
+  {
+   "name": "wrong-stays",
+   "file": "../../links/qwen_delta.cuh",
+   "what": "the tape says for a row how much comes in, not how much stays",
+   "where": "card",
+   "old": "tape.stays[row - a.chats.first(chat)][own.head] = __uint_as_float(stays);",
+   "new": "tape.stays[row - a.chats.first(chat)][own.head] = __uint_as_float(comes);"
+  },
+  {
+   "name": "tape-one-bit-off",
+   "file": "../../links/qwen_delta.cuh",
+   "what": "the tape has the last bit of a number wrong",
+   "where": "card",
+   "old": "tape.rises[r - first][own.value + place.column] = rise;",
+   "new": "tape.rises[r - first][own.value + place.column] = __uint_as_float(__float_as_uint(rise) ^ 1u);"
+  },
+  {
+   "name": "window-of-another",
+   "file": "../../links/qwen_delta.cuh",
+   "what": "a row's convolution begins in the window of the chat before",
+   "where": "card",
+   "old": "return Past * (g.chat(row) + 1) + row;",
+   "new": "return Past * (g.chat(row) + (g.chat(row) == 0)) + row;"
+  },
+  {
+   "name": "head-of-28",
+   "file": "../../links/qwen_delta.cuh",
+   "what": "a head is brought to size without the first four columns",
+   "where": "card",
+   "old": "return there(square) && there(open);\n  }, a.state);\n",
+   "new": "return there(square) && there(open);\n  }, a.state);\n  if (!lane) square = 0;\n"
+  },
+  {
+   "name": "page-left",
+   "file": "../../links/qwen_delta.cuh",
+   "what": "the page of the turn before keeps its squares",
+   "where": "card",
+   "old": "else if (t < 3 * Sides * Most) *reinterpret_cast<uint4*>",
+   "new": "else if (t < 3 * Sides * Most && part) *reinterpret_cast<uint4*>"
+  }
+ ]
+}

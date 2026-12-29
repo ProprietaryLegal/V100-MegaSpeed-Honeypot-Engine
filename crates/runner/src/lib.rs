@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! Bare::new       the card is open, the kernels are on it: how much room is left?
-//! Bare::lay       memory taken, weights loaded, rounds recorded and each run once with nothing in it
+//! Bare::lay       memory taken, weights loaded, rounds recorded and each kernel run once with nothing in it
 //! Runner::work    order after order: letter --> card, round, answer --> host, what it says --> desk
 //! ```
 //! Errands are put in line as they come, at most [`AHEAD`] of them, so that the card finds the next one waiting. The first fault ends the thread, and with it
@@ -17,17 +17,21 @@ use pack::Pack;
 use std::collections::VecDeque;
 pub mod graphs;
 mod mail;
+mod load;
+mod pace;
 pub mod pipeline;
 mod rails;
 mod relay;
-use graphs::{Graphs, Joined, LEARNED};
+use graphs::{Graphs, Joined, LISTS};
 use mail::{State, Tick};
+use pace::{Pace, Size};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 use units::{CardNo, PieceNo};
 
 mod pages;
+mod firsts;
 mod times;
 pub use times::clock;
 pub use pages::{Archive, PageErrand, PageLayout, PagePool, StoredRunner};
@@ -59,6 +63,8 @@ impl Errand {
 /// Only the first rank interprets model answers. Every other rank confirms
 /// the same order after checking its local exchange status.
 pub enum Receipt {
+    /// The next answer is near: whoever sleeps until then had better wake.
+    Soon,
     Answer(PieceNo, Vec<Said>),
     Checked(PieceNo),
 }
@@ -72,6 +78,9 @@ const STEP_TIMED: Duration = Duration::from_millis(20);
 
 /// While a chat runs the next order comes within this time, and a thread that sleeps would find it later than one that looks.
 const AWAKE: Duration = Duration::from_millis(5);
+
+/// So long a thread sleeps at most while its card works. Then it looks: whether the end has come though nobody expected it, and whether the program is to stop.
+const NAP: Duration = Duration::from_micros(500);
 
 /// A card with the kernels on it and nothing else.
 pub struct Bare<'c, 'id> {
@@ -111,6 +120,15 @@ impl<'c, 'id> Bare<'c, 'id> {
     /// The address belongs to the process-wide ordinal. Every team starts
     /// over at rank zero, even when several teams share the process.
     pub fn lay_with<P: Part>(self, part: P, pack: &Pack, port: Option<peers::Port>, ordinal: u8) -> Done<Runner<'c, 'id, P>> {
+        self.lay_and(part, pack, port, ordinal, |_, _| Ok(()))
+    }
+
+    /// The same, and `then` has the card as soon as its rounds take the time they are going to take: when the weights are there, or before, if the part says that they
+    /// make no difference. Until all are there it calls what it is given besides, whenever it waits.
+    pub fn lay_and<P: Part>(
+        self, part: P, pack: &Pack, port: Option<peers::Port>, ordinal: u8,
+        then: impl FnOnce(&mut Runner<'c, 'id, P>, &mut dyn FnMut() -> Done) -> Done,
+    ) -> Done<Runner<'c, 'id, P>> {
         let Bare { card, me, kernels, queue, relay } = self;
         let rank = pack.head().rank;
         if rank.index() != usize::from(me.0) || (rank.count() > 1) != port.is_some() {
@@ -122,7 +140,7 @@ impl<'c, 'id> Bare<'c, 'id> {
         if bytes > APART {
             return Err(Fault::refused("model exceeds the terabyte reserved for its card"));
         }
-        let reserved = bytes + Joined::most(&part) + LEARNED;
+        let reserved = bytes + Joined::most(&part);
         #[cfg(feature = "rail-trial")]
         let (base, mut space) = if port.as_ref().is_some_and(peers::Port::paired) {
             card.trial_space(reserved)?
@@ -147,7 +165,7 @@ impl<'c, 'id> Bare<'c, 'id> {
         };
         let relay = relay::Mode::open(relay, card, plan, rank, ordinal, &mut host)?;
         // so much of the host's memory for each order in line: its letter, then its answer
-        let letter = letter.next_multiple_of(4096);
+        let letter = letter.next_multiple_of(4096) + LISTS;
         let rails = passes.map(|p| rails::Rails::new(card, p, &part)).transpose()?;
         let reply = if rails.is_some() { rails::POCKET } else { answer.bytes };
         let each = letter + reply.next_multiple_of(4096);
@@ -157,38 +175,71 @@ impl<'c, 'id> Bare<'c, 'id> {
         let mut ground = Ground { here: block, host: host.unwrap_or(nothing), peers };
 
         queue.fill(block, Fill::Bytes(0))?;
-        load(card, &queue, pack, ground.place(weights)?)?;
-        for (spot, bytes) in fixed {
-            // Like the card's block, these constants survive even a failed startup with copies pending.
-            queue.write(ground.place(spot)?, bytes.leak())?;
-        }
-        part.begin().iter().try_for_each(|step| graphs::put(kernels, &ground, &queue, step))?;
-        let mut joined = Joined::of(kernels, &ground, &part, bytes)?;
-        let room = joined.room();
-        if room > 0 {
-            space.lay(base + bytes, &[&card.pages(room)?])?;
-            ground.here = space.place(base, bytes + room).expect("the lists lie right behind the block");
-        }
-        let rounds = Graphs::record(card, &queue, kernels, &ground, &part, joined)?;
-        let trace = match (rails.is_some(), std::env::var_os("HONEYPOT_TRACE_STAGED")) {
-            (false, _) | (_, None) => None,
-            (_, Some(v)) => {
-                let named = v.to_str().and_then(|v| v.split(',').map(Named::read).collect());
-                let named = named.ok_or_else(|| Fault::refused("HONEYPOT_TRACE_STAGED: what to time step by step, with commas: 60 is the sixtieth round of writing, r3 the third pass of reading"))?;
-                Some(Trace { rounds: 0, passes: 0, named })
+        let (loads, zeros) = (card.queue(0, 0)?, card.event()?);
+        queue.set(&zeros)?;
+        loads.after(&zeros)?;
+        load::beside(card, &loads, pack, ground.place(weights)?, move |loading| {
+            let early = part.timed_without_weights();
+            if !early {
+                loading.rest()?;
             }
-        };
-        let times = std::env::var_os("HONEYPOT_TRACE_LINE").filter(|_| rails.is_some());
-        let times = times.map(|_| times::Times::new(card, me, &queue)).transpose()?;
-        let mut runner = Runner { trace, times, card, me, kernels, queue, ground, part, rounds, desks, rails, relay, line: VecDeque::new() };
-        if let Some(ready) = ready {
-            runner.queue.finish(START)?;
-            ready.wait()?;
-        }
-        // In this order. While 32 threads still read and lock the host's tables, the driver waits for them, and at a first run cards already wait for each other, 100 ms at most.
-        runner.part.settle().map_err(Fault::refused)?;
-        runner.warm()?;
-        Ok(runner)
+            let loaded = Instant::now();
+            for (spot, bytes) in fixed {
+                // Like the card's block, these constants survive even a failed startup with copies pending.
+                queue.write(ground.place(spot)?, bytes.leak())?;
+            }
+            part.begin().iter().try_for_each(|step| graphs::put(kernels, &ground, &queue, step))?;
+            let mut joined = Joined::of(kernels, &ground, &part, bytes)?;
+            let room = joined.room();
+            if room > 0 {
+                space.lay(base + bytes, &[&card.pages(room)?])?;
+                ground.here = space.place(base, bytes + room).expect("the lists lie right behind the block");
+            }
+            let rounds = Graphs::record(card, &queue, kernels, &ground, &part, joined)?;
+            let recorded = Instant::now();
+            let trace = match (rails.is_some(), std::env::var_os("HONEYPOT_TRACE_STAGED")) {
+                (false, _) | (_, None) => None,
+                (_, Some(v)) => {
+                    let named = v.to_str().and_then(|v| v.split(',').map(Named::read).collect());
+                    let named = named.ok_or_else(|| Fault::refused("HONEYPOT_TRACE_STAGED: what to time step by step, with commas: 60 is the sixtieth round of writing, r3 the third pass of reading"))?;
+                    Some(Trace { rounds: 0, passes: 0, named })
+                }
+            };
+            let times = std::env::var_os("HONEYPOT_TRACE_LINE").filter(|_| rails.is_some());
+            let times = times.map(|_| times::Times::new(card, me, &queue)).transpose()?;
+            let stages = Stages { loaded, recorded, warm: recorded };
+            let mut runner = Runner { stages, trace, times, card, me, kernels, queue, ground, part, rounds, desks, rails, relay, line: VecDeque::new(), pace: Pace::default() };
+            // The host's tables first, and no card goes on before they are there, also one that has none: from a slow drive they can come minutes after the weights. While 32
+            // threads still read and lock them the driver waits for them, and at a first run cards already wait for each other, 100 ms at most.
+            let mut settled = || runner.part.settle().map_err(Fault::refused);
+            match ready {
+                Some(ready) => ready.wait(|| settled().and_then(|()| runner.queue.finish(START)))?,
+                None => settled()?,
+            }
+            runner.warm(&mut || loading.some())?;
+            runner.stages.warm = Instant::now();
+            then(&mut runner, &mut || loading.some())?;
+            if early {
+                loading.rest()?;
+                runner.stages.loaded = Instant::now();
+            }
+            Ok(runner)
+        })
+    }
+}
+
+/// When a card had its weights, when its rounds were recorded, and when each had run once.
+#[derive(Clone, Copy, Debug)]
+pub struct Stages {
+    pub loaded: Instant,
+    pub recorded: Instant,
+    pub warm: Instant,
+}
+
+impl Stages {
+    /// When both cards were so far.
+    pub fn both(self, other: Self) -> Self {
+        Self { loaded: self.loaded.max(other.loaded), recorded: self.recorded.max(other.recorded), warm: self.warm.max(other.warm) }
     }
 }
 
@@ -225,9 +276,27 @@ struct InLine<'id> {
     errand: Errand,
     state: State<'id>,
     desk: usize,
+    size: Size,
+    /// The card did not come to it before.
+    begun: Instant,
+    /// It was not done then.
+    seen: Instant,
+    /// Its end cannot be far, and the desk knows that.
+    near: bool,
+}
+
+impl<'id> InLine<'id> {
+    fn new(errand: Errand, state: State<'id>, desk: usize, begun: Instant) -> Self {
+        let size = match &errand {
+            Errand::Order(order, _) => Size::from(&**order),
+            Errand::Probe(_) => Size::Probe,
+        };
+        Self { errand, state, desk, size, begun, seen: begun, near: false }
+    }
 }
 
 pub struct Runner<'c, 'id, P: Part> {
+    pub stages: Stages,
     card: &'c Card<'id>,
     me: CardNo,
     kernels: &'c Kernels,
@@ -239,6 +308,7 @@ pub struct Runner<'c, 'id, P: Part> {
     rails: Option<rails::Rails<'id>>,
     relay: relay::Mode<'id>,
     line: VecDeque<InLine<'id>>,
+    pace: Pace,
     trace: Option<Trace>,
     times: Option<times::Times<'id>>,
 }
@@ -284,11 +354,18 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
     }
 
     fn post(&self, desk: usize, parts: &[(Spot, usize)], copies: &[(Spot, Spot)]) -> Done {
-        for (to, from) in parts {
+        let parts = parts.iter().map(|(to, from)| {
             let from = self.desks[desk].letter.part(*from as u64, to.bytes).expect("a letter lies in its room");
-            self.queue.copy(self.ground.place(*to)?, from)?;
-        }
-        copies.iter().try_for_each(|(to, from)| self.queue.copy(self.ground.place(*to)?, self.ground.place(*from)?))
+            Ok((self.ground.place(*to)?, from))
+        });
+        let copies = copies.iter().map(|(to, from)| Ok((self.ground.place(*to)?, self.ground.place(*from)?)));
+        self.bring(&parts.chain(copies).collect::<Done<Vec<_>>>()?)
+    }
+
+    /// As copies one behind the other. What is short goes in one launch: the driver takes up to 3 us for each copy, and a card that is through with a round stands
+    /// still meanwhile.
+    fn bring(&self, all: &[card::Pair<'id>]) -> Done {
+        card::sets(all).try_for_each(|set| if card::short(set) { self.kernels.letter(&self.queue, set) } else { self.queue.copies(set) })
     }
 
     /// Move only the read tables out of the ordinary letter. Recorded
@@ -343,7 +420,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             (from.bytes - 16, 16)
         };
         let to = answer.part(start, bytes).expect("the answer fits the plan");
-        self.queue.copy(to, self.ground.place(from.part(start, bytes))?)?;
+        self.bring(&[(to, self.ground.place(from.part(start, bytes))?)])?;
         Ok(Tick::Main(self.queue.tick()?))
     }
 
@@ -373,16 +450,20 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         Ok(())
     }
 
-    /// Every recorded round, and one of every other kind, runs once before anything counts: what the driver does only at a first time, it has done.
-    fn warm(&mut self) -> Done {
+    /// Every kernel runs once before anything counts: what the driver does only at a first time, it has done. Where several boards meet in a round, every kind of round does:
+    /// there a first time is also the first meeting.
+    fn warm(&mut self, meanwhile: &mut dyn FnMut() -> Done) -> Done {
+        let turns = self.part.recorded().into_iter().map(|s| (s, false));
+        let passes = self.part.others().into_iter().map(|s| (s, true));
+        let mut rounds: Vec<_> = turns.chain(passes).collect();
         if let Some(rails) = &self.rails {
             for shape in self.part.others() {
                 rails.acquaint(&self.ground, &self.part.steps(&shape))?;
             }
+        } else {
+            rounds = firsts::firsts(rounds, |(shape, _)| self.part.steps(shape).iter().map(name).collect(), |(shape, pass), rows| Some((self.part.shorter(shape, rows)?, *pass)));
         }
-        let turns = self.part.recorded().into_iter().map(|s| (s, false));
-        let passes = self.part.others().into_iter().map(|s| (s, true));
-        for (shape, pass) in turns.chain(passes) {
+        for (shape, pass) in rounds {
             // The last board's card waits 99 ms at most for what comes from the others, and at a first run the driver takes its time: all begin together.
             // The last board itself waits for nobody at the end of a round.
             self.rails.as_ref().map_or(Ok(()), rails::Rails::meet)?;
@@ -405,6 +486,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             if let Some(times) = &mut self.times {
                 times.first(&shape, [met, sent, clock()], &calls);
             }
+            meanwhile()?;
         }
         Ok(())
     }
@@ -462,7 +544,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
     }
 
     fn start(&mut self, errand: Errand) -> Done {
-        let taken = clock();
+        let (taken, begun) = (clock(), Instant::now());
         if let Some(rails) = &mut self.rails {
             rails.order(&self.queue, &errand)?;
         }
@@ -470,11 +552,11 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         let desk = (0..AHEAD).find(|desk| !used.contains(desk)).expect("no more errands are taken than there are desks");
         if let Errand::Order(order, _) = &errand && matches!(**order, Order::Guess { .. }) && usize::from(self.me.0) + 4 < self.ground.peers.len() {
             // Only the last board has anything to do, and the round behind it is not to wait for a letter that says nothing.
-            self.line.push_back(InLine { errand, state: State::Answered, desk });
+            self.line.push_back(InLine::new(errand, State::Answered, desk, begun));
             return Ok(());
         }
         if let Errand::Order(order, _) = &errand && let Some(tick) = self.paired(desk, order)? {
-            self.line.push_back(InLine { errand, state: State::OnCard(tick), desk });
+            self.line.push_back(InLine::new(errand, State::OnCard(tick), desk, begun));
             return Ok(());
         }
         // SAFETY: nothing in line has this desk, so the card is through with it.
@@ -490,6 +572,9 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             }
         };
         let pass = matches!(&errand, Errand::Order(o, _) if o.reads());
+        if !pass && self.rails.is_none() {
+            self.rounds.ready(self.kernels, &self.ground, &self.part, &shape, &mut letter)?;
+        }
         let tick = if let (Some(trace), Errand::Order(order, _)) = (&mut self.trace, &errand) {
             let named = !matches!(**order, Order::Guess { .. }) && trace.begins(pass);
             // Observe the previous tick after writing this letter, without
@@ -528,7 +613,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         } else {
             self.send(desk, letter.parts(), letter.copies(), &shape, pass)?
         };
-        self.line.push_back(InLine { errand, state: State::OnCard(tick), desk });
+        self.line.push_back(InLine::new(errand, State::OnCard(tick), desk, begun));
         self.rounds.learn(self.card, &self.queue, self.kernels, &self.ground, &self.part, &shape)
     }
 
@@ -560,15 +645,21 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         if self.line.is_empty() {
             return Ok(None);
         }
-        let (main, back) = self.ticks();
+        let (now, (main, back)) = (Instant::now(), self.ticks());
         for one in &mut self.line {
             one.state.observe(main, back, || self.desks[one.desk].status(self.me))?;
         }
         let head = self.line.front_mut().unwrap();
         if !head.state.ready(head.errand.piece(), |bytes| self.desks[head.desk].put(bytes))? || !self.relay.ready(head.desk)? {
+            head.seen = now;
             return Ok(None);
         }
         let one = self.line.pop_front().unwrap();
+        self.pace.took(one.size, one.seen - one.begun);
+        if let Some(next) = self.line.front_mut() {
+            next.begun = next.begun.max(now);
+            next.seen = next.begun;
+        }
         if let (Some(times), Errand::Order(order, _)) = (&mut self.times, &one.errand) {
             times.ends(order.piece());
         }
@@ -590,34 +681,54 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         Ok(Some(told))
     }
 
-    /// Time real orders between warm-up and service. Page letters establish the slots without
-    /// reading prompts. Only write orders run the model. One lap a call; all ranks are given the same calls, even the slowest.
-    pub fn measure(&mut self, end: Instant, play: impl FnOnce(&mut dyn FnMut(&Order) -> Done<units::Time>) -> Done) -> Done {
+    /// Times real orders between warm-up and service: how long the card took for each that writes. `orders` puts them in line, the ones that lay the chats first (their
+    /// prompts are not read), all ranks the same ones. The card looks at its own clock in front of a round and behind it, and by then the next is in line: what the host
+    /// does meanwhile is in no time, and the card never waits for it.
+    pub fn measure(&mut self, end: Instant, orders: impl FnOnce(&mut dyn FnMut(&Order) -> Done) -> Done, meanwhile: &mut dyn FnMut() -> Done) -> Done<Vec<units::Time>> {
         if self.rails.is_some() || !self.line.is_empty() {
             return Err(Fault::refused("startup timing needs an idle single board"));
         }
-        let remaining = || end.checked_duration_since(Instant::now()).ok_or_else(|| Fault::refused("late timing rounds"));
-        play(&mut |order| {
-            // SAFETY: no errands are in line, and the queue finishes before this desk is reused.
-            let room = unsafe { self.desks[0].letter.on_host() }.expect("a letter lies on the host");
+        let in_time = || if Instant::now() < end { Ok(()) } else { Err(Fault::refused("late timing rounds")) };
+        let (mut line, mut clocks) = (VecDeque::new(), vec![]);
+        orders(&mut |order| {
+            let desk = if line.len() < AHEAD { line.len() } else { self.through(&mut line, meanwhile)? };
+            // SAFETY: the card is through with the order that had this desk.
+            let room = unsafe { self.desks[desk].letter.on_host() }.expect("a letter lies on the host");
             let mut letter = Letter::new(room);
             let shape = self.part.letter(order, &mut letter);
             if matches!(order, Order::Read { .. }) {
-                self.post(0, letter.parts(), letter.copies())?;
-                self.queue.finish(remaining()?)?;
-                return Ok(units::Time(0));
+                self.post(desk, letter.parts(), letter.copies())?;
+            } else {
+                // It has its recording before it is timed, if it is one that gets one.
+                self.rounds.ready(self.kernels, &self.ground, &self.part, &shape, &mut letter)?;
+                self.post(desk, letter.parts(), letter.copies())?;
+                self.rounds.keep(self.card, &self.queue, self.kernels, &self.ground, &shape)?;
+                let round = || self.send(desk, letter.parts(), letter.copies(), &shape, false).map(|_| ());
+                if clocks.is_empty() {
+                    round()?; // it counts for nothing: the card has something to do until the first that counts is in line
+                }
+                let clock = [self.card.stamp()?, self.card.stamp()?];
+                self.queue.look(&clock[0])?;
+                round()?;
+                self.queue.look(&clock[1])?;
+                clocks.push(clock);
             }
-            self.rounds.keep(self.card, &self.queue, self.kernels, &self.ground, &self.part, &shape)?;
-            self.queue.finish(remaining()?)?;
-            let began = Instant::now();
-            self.send(0, letter.parts(), letter.copies(), &shape, false)?;
-            self.queue.finish(remaining()?)?;
-            let time = units::Time(began.elapsed().as_micros() as u64);
-            self.answer(0)?;
-            Ok(time)
+            line.push_back((desk, self.queue.tick()?));
+            in_time()
         })?;
-        remaining()?;
-        Ok(())
+        while !line.is_empty() {
+            self.through(&mut line, meanwhile)?;
+        }
+        in_time()?;
+        clocks.iter().map(|[from, to]| Ok(units::Time(to.since(from)?.as_micros() as u64))).collect()
+    }
+
+    /// Waits until the card is through with the first of these orders, and gives its desk back.
+    fn through(&self, line: &mut VecDeque<(usize, u32)>, meanwhile: &mut dyn FnMut() -> Done) -> Done<usize> {
+        let (desk, tick) = line.pop_front().expect("an order in line");
+        until(self.card, &self.queue, tick, meanwhile)?;
+        self.answer(desk)?;
+        Ok(desk)
     }
 
     /// How long the card takes for this order, over so many laps: the round as it is served, and each of its steps alone, in their sequence.
@@ -629,7 +740,10 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         let room = unsafe { self.desks[0].letter.on_host() }.expect("a letter lies on the host");
         let mut letter = Letter::new(room);
         let shape = self.part.letter(order, &mut letter);
-        self.rounds.keep(self.card, &self.queue, self.kernels, &self.ground, &self.part, &shape)?;
+        // It has its recording before it is timed, if it is one that gets one.
+        self.rounds.ready(self.kernels, &self.ground, &self.part, &shape, &mut letter)?;
+        self.post(0, letter.parts(), letter.copies())?;
+        self.rounds.keep(self.card, &self.queue, self.kernels, &self.ground, &shape)?;
         let round = self.laps(ROUND_TIMED, || self.send(0, letter.parts(), letter.copies(), &shape, false).map(|_| ()))?;
         let steps = self.part.steps(&shape);
         let alone = steps.iter().map(|step| {
@@ -649,7 +763,10 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         let room = unsafe { self.desks[0].letter.on_host() }.expect("a letter lies on the host");
         let mut letter = Letter::new(room);
         let shape = self.part.letter(order, &mut letter);
-        self.rounds.keep(self.card, &self.queue, self.kernels, &self.ground, &self.part, &shape)?;
+        // It has its recording before it is timed, if it is one that gets one.
+        self.rounds.ready(self.kernels, &self.ground, &self.part, &shape, &mut letter)?;
+        self.post(0, letter.parts(), letter.copies())?;
+        self.rounds.keep(self.card, &self.queue, self.kernels, &self.ground, &shape)?;
         let rounds = |laps: u32| {
             let start = Instant::now();
             (0..laps).try_for_each(|_| self.send(0, letter.parts(), letter.copies(), &shape, false).map(|_| ()))?;
@@ -704,6 +821,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         }
         self.serve(errands, |receipt| match receipt {
             Receipt::Answer(piece, said) => tell(piece, said),
+            Receipt::Soon => (),
             Receipt::Checked(_) => unreachable!("the only card answers"),
         })
     }
@@ -712,23 +830,19 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
     pub fn serve(mut self, errands: &Receiver<Errand>, mut tell: impl FnMut(Receipt)) -> Done {
         let mut last = Instant::now();
         loop {
-            if self.line.len() < AHEAD {
-                let asleep = self.line.is_empty() && last.elapsed() > AWAKE;
-                let next = if asleep { errands.recv().map_err(|_| TryRecvError::Disconnected) } else { errands.try_recv() };
-                match next {
-                    Ok(errand) => {
-                        self.start(errand)?;
-                        last = Instant::now();
-                        continue;
-                    }
-                    Err(TryRecvError::Disconnected) if self.line.is_empty() => {
-                        if let Some(rails) = &self.rails { rails.drained()?; }
-                        return Ok(());
-                    }
-                    Err(_) => (),
+            match self.next(errands, last, true) {
+                Ok(errand) => {
+                    self.start(errand)?;
+                    last = Instant::now();
+                    continue;
                 }
+                Err(TryRecvError::Disconnected) if self.line.is_empty() => {
+                    if let Some(rails) = &self.rails { rails.drained()?; }
+                    return Ok(());
+                }
+                Err(_) => (),
             }
-            if let Some(told) = self.end()? {
+            if let Some(told) = self.look(&mut tell)? {
                 if let Some(receipt) = told {
                     tell(receipt);
                 }
@@ -738,6 +852,42 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             self.card.go_on()?;
             std::hint::spin_loop();
         }
+    }
+
+    /// The next errand, if there is one and room for it. `quiet`: nothing else is on its way that this thread has to care for. Then it sleeps, until an errand comes or
+    /// the end of the first in line is near.
+    fn next<E>(&self, errands: &Receiver<E>, last: Instant, quiet: bool) -> Result<E, TryRecvError> {
+        let rest = match self.line.front() {
+            Some(head) if quiet && !head.near => (head.begun + self.pace.quiet(&head.size)).saturating_duration_since(Instant::now()).min(NAP),
+            _ => Duration::ZERO,
+        };
+        if self.line.len() == AHEAD {
+            if !rest.is_zero() {
+                std::thread::sleep(rest);
+            }
+            return Err(TryRecvError::Empty);
+        }
+        if quiet && self.line.is_empty() && last.elapsed() > AWAKE {
+            return errands.recv().map_err(|_| TryRecvError::Disconnected);
+        }
+        if rest.is_zero() {
+            return errands.try_recv();
+        }
+        errands.recv_timeout(rest).map_err(|why| match why {
+            RecvTimeoutError::Timeout => TryRecvError::Empty,
+            RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
+        })
+    }
+
+    /// Looks for the end of the first in line. When it cannot be far the desk hears that its answer is near.
+    fn look(&mut self, tell: &mut impl FnMut(Receipt)) -> Done<Option<Told>> {
+        if let Some(head) = self.line.front_mut().filter(|head| !head.near) && head.begun.elapsed() >= self.pace.quiet(&head.size) {
+            head.near = true;
+            if matches!(&head.errand, Errand::Order(order, _) if usize::from(self.me.0) == order.teller(self.ground.peers.len())) {
+                tell(Receipt::Soon);
+            }
+        }
+        self.end()
     }
 }
 
@@ -751,46 +901,18 @@ fn name(step: &Step) -> &'static str {
 /// An order that is done, and what each chat drew; none for a probe.
 type Told = Option<Receipt>;
 
-/// Returns when the card has passed this tick.
-fn until(card: &Card, queue: &Queue, tick: u32) -> Done {
+/// Returns when the card has passed this tick. `meanwhile` is what the thread does until then, over and over.
+fn until(card: &Card, queue: &Queue, tick: u32, meanwhile: &mut dyn FnMut() -> Done) -> Done {
     let start = Instant::now();
     while queue.passed() < tick {
         card.go_on()?;
         if start.elapsed() > START {
             return Err(Fault::new(What::Late { after: START }));
         }
+        meanwhile()?;
         std::hint::spin_loop();
     }
     Ok(())
-}
-
-/// The pack's data part to its place on the card: some threads read and check blocks into pinned memory, this one has the card fetch them.
-fn load<'id>(card: &Card<'id>, queue: &Queue<'id>, pack: &Pack, weights: Place<'id>) -> Done {
-    const READERS: usize = 8;
-    /// One the card fetches from, one that is full, one that is read into, for each reader.
-    const BUFFERS: usize = 3 * READERS;
-    let staging = card.host_block(BUFFERS * pack::BLOCK)?;
-    let pinned = staging.place();
-    // SAFETY: only a completed copy returns its buffer. On failure the readers stop before
-    // pending blocks drop, and the pinned memory stays mapped for the life of the process.
-    let mut buffers: Vec<&mut [u8]> = unsafe { staging.bytes() }.chunks_exact_mut(pack::BLOCK).collect();
-    let loaded = pack.with_blocks(READERS, &mut buffers, |blocks| {
-        let mut held = VecDeque::new();
-        while let Some(block) = blocks.next() {
-            let block = block?;
-            let bytes = block.bytes();
-            let from = pinned.part(bytes.as_ptr() as u64 - pinned.address(), bytes.len() as u64).expect("a block lies in the pinned memory");
-            let to = weights.part(block.offset as u64, bytes.len() as u64).ok_or_else(|| Fault::refused("the pack's data is longer than its place"));
-            let tick = to.and_then(|to| queue.copy(to, from)).and_then(|()| queue.tick()).inspect_err(|_| blocks.cancel())?;
-            held.push_back((tick, block));
-            if held.len() == READERS && let Some((tick, _block)) = held.pop_front() {
-                until(card, queue, tick).inspect_err(|_| blocks.cancel())?;
-            }
-        }
-        Ok(queue.finish(START).inspect_err(|_| blocks.cancel())?)
-    });
-    let fault = |why: std::io::Error| why.downcast::<Fault>().unwrap_or_else(|why| Fault::refused(why.to_string()));
-    loaded.map_err(fault).at(|| "loading the weights".into())
 }
 
 #[cfg(test)]

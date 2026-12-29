@@ -93,7 +93,8 @@ pub struct Fabric<'id> {
 /// before warming the first shape. The other cards may still be loading, from
 /// a slower drive or behind other readers, so this wait has no clock of its
 /// own: a card that fails wakes the others, and the program's time for a whole
-/// start ends a load that hangs.
+/// start ends a load that hangs. Every wait after it has a clock. So whatever
+/// only some of the cards have to wait for goes in `first`.
 pub struct Ready {
     rank: usize,
     all: Arc<(Mutex<Loading>, Condvar)>,
@@ -106,7 +107,8 @@ enum Loading {
 }
 
 impl Ready {
-    pub fn wait(self) -> Done {
+    pub fn wait(self, first: impl FnOnce() -> Done) -> Done {
+        first()?;
         let (state, wake) = &*self.all;
         let mut loading = state.lock().expect("loading meeting");
         if let Loading::Left(left) = *loading {
@@ -398,7 +400,7 @@ mod tests {
         let failed = team.pop().unwrap();
         let waiter = team.pop().unwrap().ready;
         let (send, receive) = channel();
-        let thread = std::thread::spawn(move || send.send(waiter.wait()).unwrap());
+        let thread = std::thread::spawn(move || send.send(waiter.wait(|| Ok(()))).unwrap());
         // Leave rank zero loading throughout. Rank ten must hear about eleven independently.
         std::thread::sleep(Duration::from_millis(50));
         drop(failed);
@@ -422,17 +424,36 @@ mod tests {
         let [first, second] = pair();
         let loads = std::thread::spawn(move || {
             std::thread::sleep(4 * STEP);
-            second.ready.wait()
+            second.ready.wait(|| Ok(()))
         });
-        first.ready.wait().unwrap();
+        first.ready.wait(|| Ok(())).unwrap();
         loads.join().unwrap().unwrap();
+        // nor has what only one card waits for on the host: nobody goes on without it
+        let [first, second] = pair();
+        let there = Arc::new(Mutex::new(false));
+        let tables = Arc::clone(&there);
+        let loads = std::thread::spawn(move || {
+            second.ready.wait(|| {
+                std::thread::sleep(4 * STEP);
+                *tables.lock().unwrap() = true;
+                Ok(())
+            })
+        });
+        first.ready.wait(|| Ok(())).unwrap();
+        assert!(*there.lock().unwrap(), "card 0 went on without card 1's tables");
+        loads.join().unwrap().unwrap();
+        let [first, second] = pair();
+        let fails = std::thread::spawn(move || second.ready.wait(|| Err(Fault::refused("no tables"))));
+        let gone = first.ready.wait(|| Ok(())).unwrap_err().to_string();
+        assert!(gone.contains("card 0 lost card 1"), "{gone}");
+        assert!(fails.join().unwrap().unwrap_err().to_string().contains("no tables"));
         // and whoever fails while it loads never comes, but is missed at once
         let [first, second] = pair();
         let fails = std::thread::spawn(move || {
             std::thread::sleep(STEP);
             drop(second);
         });
-        let gone = first.ready.wait().unwrap_err().to_string();
+        let gone = first.ready.wait(|| Ok(())).unwrap_err().to_string();
         assert!(gone.contains("card 0 lost card 1"), "{gone}");
         fails.join().unwrap();
     }

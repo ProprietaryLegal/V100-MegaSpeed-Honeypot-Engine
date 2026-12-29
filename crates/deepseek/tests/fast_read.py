@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compare QUICK6 against the served library, including every byte of the ring."""
+"""Compare latent_read against the served library, including every byte of the ring."""
 from pathlib import Path
 import ctypes as C
 from statistics import median
@@ -46,7 +46,7 @@ times = {old: [], fast: []}
 for pair in ((old,fast),(fast,old))*3:
     for fn in pair:
         times[fn].append(card.microseconds(fn, 10))
-print(f"QUICK6 vs interleaved {median(times[old]):.2f} -> {median(times[fast]):.2f} us")
+print(f"latent_read vs interleaved {median(times[old]):.2f} -> {median(times[fast]):.2f} us")
 check()
 for bad in (512, 1 << 29):
     status.put(np.zeros(1, np.uint32))

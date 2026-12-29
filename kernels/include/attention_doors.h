@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from attention_doors(): the engine refuses one that was built for other doors. */
-#define ATTENTION_DOORS 0x048e195ad93fdaccull
+#define ATTENTION_DOORS 0x1a43132766b64925ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -407,7 +407,7 @@ DOORS_CHECK(sizeof(attention_sparse_mqa_t) == 96, "layout");
 DOORS_CHECK(offsetof(attention_sparse_mqa_t, output) == 88, "layout");
 int32_t attention_sparse_mqa(const attention_sparse_mqa_t* d, void* queue);
 
-/* ASK6, eight local index heads and their weights in one launch */
+/* Eight local index heads and their weights in one launch */
 typedef struct attention_latent_ask_t {
   int32_t rows; /* 1..=4092 */
   const void* low; /* read: half [rows][1280], at a multiple of 16 */
@@ -437,7 +437,7 @@ DOORS_CHECK(sizeof(attention_latent_prompt_ask_t) == 64, "layout");
 DOORS_CHECK(offsetof(attention_latent_prompt_ask_t, weights) == 56, "layout");
 int32_t attention_latent_prompt_ask(const attention_latent_prompt_ask_t* d, void* queue);
 
-/* SPLIT_QKV6, Q8 projection and query RMS on six rows */
+/* Q8 projection and query RMS on six rows */
 typedef struct attention_latent_split_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   int32_t rows; /* 1..=6 */
@@ -459,7 +459,7 @@ DOORS_CHECK(sizeof(attention_latent_split_t) == 112, "layout");
 DOORS_CHECK(offsetof(attention_latent_split_t, raw) == 104, "layout");
 int32_t attention_latent_split(const attention_latent_split_t* d, void* queue);
 
-/* LEAN6, six rows to 16 local heads */
+/* Six rows to 16 local heads */
 typedef struct attention_latent_query_t {
   const void* hidden; /* read: half [6][1280], at a multiple of 16 */
   const void* codes0; /* read: u8 [8192][640], at a multiple of 16 */
@@ -471,7 +471,7 @@ DOORS_CHECK(sizeof(attention_latent_query_t) == 40, "layout");
 DOORS_CHECK(offsetof(attention_latent_query_t, output) == 32, "layout");
 int32_t attention_latent_query(const attention_latent_query_t* d, void* queue);
 
-/* SPLIT_QKV6 and LEAN6 in one launch: the second projection's weights come while the first one's parts are on the wires */
+/* latent_split and latent_query in one launch: the second projection's weights come while the first one's parts are on the wires */
 typedef struct attention_latent_queries_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   int32_t rows; /* 1..=6 */
@@ -498,7 +498,7 @@ DOORS_CHECK(sizeof(attention_latent_queries_t) == 152, "layout");
 DOORS_CHECK(offsetof(attention_latent_queries_t, output) == 144, "layout");
 int32_t attention_latent_queries(const attention_latent_queries_t* d, void* queue);
 
-/* LEAN6, two groups of eight heads in one launch */
+/* Two groups of eight heads in one launch */
 typedef struct attention_latent_groups_t {
   const void* hidden; /* read: half [6][8192], at a multiple of 16 */
   const void* codes0; /* read: u8 [1024][2048], at a multiple of 16 */
@@ -513,7 +513,7 @@ DOORS_CHECK(sizeof(attention_latent_groups_t) == 64, "layout");
 DOORS_CHECK(offsetof(attention_latent_groups_t, output) == 56, "layout");
 int32_t attention_latent_groups(const attention_latent_groups_t* d, void* queue);
 
-/* LEAN6, six partial rows before the board sum */
+/* Six partial rows before the board sum */
 typedef struct attention_latent_back_t {
   const void* hidden; /* read: half [6][2048], at a multiple of 16 */
   const void* codes0; /* read: u8 [5120][1024], at a multiple of 16 */
@@ -525,7 +525,7 @@ DOORS_CHECK(sizeof(attention_latent_back_t) == 40, "layout");
 DOORS_CHECK(offsetof(attention_latent_back_t, output) == 32, "layout");
 int32_t attention_latent_back(const attention_latent_back_t* d, void* queue);
 
-/* LEAN6, this card's quarter of the four keys and the value of six rows' Engram */
+/* This card's quarter of the four keys and the value of six rows' Engram */
 typedef struct attention_latent_engram_t {
   const void* hidden; /* read: half [6][6144], at a multiple of 16 */
   const void* codes0; /* read: u8 [6400][3072], at a multiple of 16 */
@@ -537,7 +537,7 @@ DOORS_CHECK(sizeof(attention_latent_engram_t) == 40, "layout");
 DOORS_CHECK(offsetof(attention_latent_engram_t, output) == 32, "layout");
 int32_t attention_latent_engram(const attention_latent_engram_t* d, void* queue);
 
-/* KEYS6 paired compressor, six-row tiles */
+/* Paired compressor of keys, six-row tiles */
 typedef struct attention_latent_pair_t {
   int32_t rows; /* 1..=4092 */
   const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
@@ -548,7 +548,7 @@ DOORS_CHECK(sizeof(attention_latent_pair_t) == 32, "layout");
 DOORS_CHECK(offsetof(attention_latent_pair_t, state) == 24, "layout");
 int32_t attention_latent_pair(const attention_latent_pair_t* d, void* queue);
 
-/* KEYS6 single compressor, six-row tiles */
+/* Single compressor of keys, six-row tiles */
 typedef struct attention_latent_single_t {
   int32_t rows; /* 1..=4092 */
   const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
@@ -559,7 +559,7 @@ DOORS_CHECK(sizeof(attention_latent_single_t) == 32, "layout");
 DOORS_CHECK(offsetof(attention_latent_single_t, state) == 24, "layout");
 int32_t attention_latent_single(const attention_latent_single_t* d, void* queue);
 
-/* KEYS6 paired compressor, sixteen-row tiles */
+/* Paired compressor of keys, sixteen-row tiles */
 typedef struct attention_latent_prompt_pair_t {
   int32_t rows; /* 7..=4092 */
   const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
@@ -570,7 +570,7 @@ DOORS_CHECK(sizeof(attention_latent_prompt_pair_t) == 32, "layout");
 DOORS_CHECK(offsetof(attention_latent_prompt_pair_t, state) == 24, "layout");
 int32_t attention_latent_prompt_pair(const attention_latent_prompt_pair_t* d, void* queue);
 
-/* KEYS6 single compressor, 128-row tiles */
+/* Single compressor of keys, 128-row tiles */
 typedef struct attention_latent_prompt_single_t {
   int32_t rows; /* 7..=4092 */
   const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
@@ -581,7 +581,7 @@ DOORS_CHECK(sizeof(attention_latent_prompt_single_t) == 32, "layout");
 DOORS_CHECK(offsetof(attention_latent_prompt_single_t, state) == 24, "layout");
 int32_t attention_latent_prompt_single(const attention_latent_prompt_single_t* d, void* queue);
 
-/* KEYS6 RMS, group-start rotation and NV4/MX4 store, six-row tiles */
+/* RMS, group-start rotation and NV4/MX4 store of the compressed keys, six-row tiles */
 typedef struct attention_latent_store_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   int32_t rows; /* 1..=4092 */
@@ -607,7 +607,7 @@ DOORS_CHECK(sizeof(attention_latent_store_t) == 144, "layout");
 DOORS_CHECK(offsetof(attention_latent_store_t, turned) == 136, "layout");
 int32_t attention_latent_store(const attention_latent_store_t* d, void* queue);
 
-/* NEAR6, window only, six rows through inverse rotation and FP8 */
+/* Window only, six rows through inverse rotation and FP8 */
 typedef struct attention_latent_near_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   const void* query; /* read: half [6][16][512], at a multiple of 16 */
@@ -629,7 +629,7 @@ DOORS_CHECK(sizeof(attention_latent_near_t) == 120, "layout");
 DOORS_CHECK(offsetof(attention_latent_near_t, mix) == 112, "layout");
 int32_t attention_latent_near(const attention_latent_near_t* d, void* queue);
 
-/* QUICK6, window and compressed keys, six rows through inverse rotation and FP8 */
+/* Window and compressed keys, six rows through inverse rotation and FP8 */
 typedef struct attention_latent_read_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   const void* query; /* read: half [6][16][512], at a multiple of 16 */
@@ -653,7 +653,7 @@ DOORS_CHECK(sizeof(attention_latent_read_t) == 128, "layout");
 DOORS_CHECK(offsetof(attention_latent_read_t, output) == 120, "layout");
 int32_t attention_latent_read(const attention_latent_read_t* d, void* queue);
 
-/* SEEK6, score eight heads and post striped partials, six rows */
+/* Score eight heads and post striped partials, six rows */
 typedef struct attention_latent_seek_t {
   int32_t rank; /* 0..=3 */
   int32_t groups; /* 1..=1048576 */
@@ -709,7 +709,7 @@ DOORS_CHECK(sizeof(attention_latent_send_t) == 80, "layout");
 DOORS_CHECK(offsetof(attention_latent_send_t, mail3) == 72, "layout");
 int32_t attention_latent_send(const attention_latent_send_t* d, void* queue);
 
-/* BEST6, select 512 by score then lower id and return in position order */
+/* Select 512 by score then lower id and return in position order */
 typedef struct attention_latent_best_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   int32_t groups; /* 1..=524800 */
@@ -723,7 +723,7 @@ DOORS_CHECK(sizeof(attention_latent_best_t) == 48, "layout");
 DOORS_CHECK(offsetof(attention_latent_best_t, chosen) == 40, "layout");
 int32_t attention_latent_best(const attention_latent_best_t* d, void* queue);
 
-/* Six rows beyond the BEST6 bitmap, four radix digits then sort 512 */
+/* Six rows beyond the bitmap of latent_best, four radix digits then sort 512 */
 typedef struct attention_latent_wide_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   int32_t groups; /* 524801..=1048576 */
@@ -1170,7 +1170,7 @@ DOORS_CHECK(sizeof(attention_attend_t) == 88, "layout");
 DOORS_CHECK(offsetof(attention_attend_t, partial) == 80, "layout");
 int32_t attention_attend(const attention_attend_t* d, void* queue);
 
-/* Native index projection into four ASK6 partitions */
+/* Native index projection into the four partitions of latent_ask */
 typedef struct attention_latent_frame_t {
   int32_t rows; /* 1..=6 */
   int32_t first; /* 0..=4091 */
@@ -1191,7 +1191,7 @@ DOORS_CHECK(sizeof(attention_latent_frame_t) == 96, "layout");
 DOORS_CHECK(offsetof(attention_latent_frame_t, stats) == 88, "layout");
 int32_t attention_latent_frame(const attention_latent_frame_t* d, void* queue);
 
-/* SEEK6 over four local head partitions and interleaved keys */
+/* Score four local head partitions over interleaved keys */
 typedef struct attention_latent_scan_t {
   int32_t groups; /* 1..=1048576 */
   int32_t ratio; /* 1..=2 */
@@ -1227,7 +1227,7 @@ DOORS_CHECK(sizeof(attention_latent_sum_t) == 56, "layout");
 DOORS_CHECK(offsetof(attention_latent_sum_t, scores) == 48, "layout");
 int32_t attention_latent_sum(const attention_latent_sum_t* d, void* queue);
 
-/* SEND6 into local BEST6 inbox */
+/* Post scores into the inbox of latent_best on this card */
 typedef struct attention_latent_post_t {
   int32_t groups; /* 1..=1048576 */
   int32_t ratio; /* 1..=2 */
@@ -1251,7 +1251,7 @@ DOORS_CHECK(sizeof(attention_latent_remap_t) == 24, "layout");
 DOORS_CHECK(offsetof(attention_latent_remap_t, chosen) == 16, "layout");
 int32_t attention_latent_remap(const attention_latent_remap_t* d, void* queue);
 
-/* QUICK6, interleaved index, window and compressed keys, six rows through inverse rotation and FP8 */
+/* Interleaved index, window and compressed keys, six rows through inverse rotation and FP8 */
 typedef struct attention_latent_mixed_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   const void* query; /* read: half [6][16][512], at a multiple of 16 */
@@ -1280,7 +1280,7 @@ DOORS_CHECK(sizeof(attention_latent_mixed_t) == 168, "layout");
 DOORS_CHECK(offsetof(attention_latent_mixed_t, mix) == 160, "layout");
 int32_t attention_latent_mixed(const attention_latent_mixed_t* d, void* queue);
 
-/* QUICK6 and LEAN6 in one launch: latent_mixed and both output products behind it, whose weights come while it reads */
+/* In one launch latent_mixed and both output products behind it, whose weights come while it reads */
 typedef struct attention_latent_attend_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   const void* query; /* read: half [6][16][512], at a multiple of 16 */
@@ -1321,7 +1321,7 @@ DOORS_CHECK(sizeof(attention_latent_attend_t) == 264, "layout");
 DOORS_CHECK(offsetof(attention_latent_attend_t, mix) == 256, "layout");
 int32_t attention_latent_attend(const attention_latent_attend_t* d, void* queue);
 
-/* Six-row native projection before NEAR6 or QUICK6 */
+/* Six-row native projection before latent_near or latent_read */
 typedef struct attention_latent_raw_t {
   int32_t rows; /* 1..=6 */
   int32_t span; /* 1..=30000000 */
@@ -1400,7 +1400,7 @@ DOORS_CHECK(sizeof(attention_latent_reset_t) == 72, "layout");
 DOORS_CHECK(offsetof(attention_latent_reset_t, tails) == 64, "layout");
 int32_t attention_latent_reset(const attention_latent_reset_t* d, void* queue);
 
-/* Append complete KEYS6 groups at absolute positions */
+/* Append complete groups of compressed keys at absolute positions */
 typedef struct attention_latent_append_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
   int32_t rows; /* 1..=4092 */
@@ -1423,7 +1423,7 @@ DOORS_CHECK(sizeof(attention_latent_append_t) == 120, "layout");
 DOORS_CHECK(offsetof(attention_latent_append_t, turned) == 112, "layout");
 int32_t attention_latent_append(const attention_latent_append_t* d, void* queue);
 
-/* SEEK6, score eight heads and post striped partials, six rows */
+/* Score eight heads and post striped partials, six rows */
 typedef struct attention_latent_seek_mixed_t {
   int32_t rank; /* 0..=3 */
   int32_t groups; /* 1..=1048576 */
@@ -1447,7 +1447,7 @@ DOORS_CHECK(sizeof(attention_latent_seek_mixed_t) == 128, "layout");
 DOORS_CHECK(offsetof(attention_latent_seek_mixed_t, status) == 120, "layout");
 int32_t attention_latent_seek_mixed(const attention_latent_seek_mixed_t* d, void* queue);
 
-/* ASK6 angles and visible positions in a full or restricted index */
+/* Angles of the index questions and visible positions in a full or restricted index */
 typedef struct attention_latent_index_clock_t {
   int32_t rows; /* 1..=6 */
   int32_t narrow;
@@ -1496,7 +1496,7 @@ DOORS_CHECK(sizeof(attention_latent_short_t) == 40, "layout");
 DOORS_CHECK(offsetof(attention_latent_short_t, blocks) == 32, "layout");
 int32_t attention_latent_short(const attention_latent_short_t* d, void* queue);
 
-/* UNPACK16 for the joined query and window projection */
+/* Eight-bit codes to halves for the joined query and window projection */
 typedef struct attention_latent_prompt8_t {
   const void* codes0; /* read: u8 [1280][5120], at a multiple of 16 */
   const void* scale0; /* read: half [1280][160][2], at a multiple of 16 */
@@ -1508,7 +1508,7 @@ DOORS_CHECK(sizeof(attention_latent_prompt8_t) == 40, "layout");
 DOORS_CHECK(offsetof(attention_latent_prompt8_t, output) == 32, "layout");
 int32_t attention_latent_prompt8(const attention_latent_prompt8_t* d, void* queue);
 
-/* UNPACK16 for one Q5_K matrix or two adjacent ones */
+/* Five-bit codes to halves for one matrix or two adjacent ones */
 typedef struct attention_latent_prompt5_t {
   int32_t width; /* 128..=6144. multiple of 128 */
   int32_t columns; /* 32..=8192. multiple of 32 */
@@ -1567,6 +1567,55 @@ typedef struct attention_indexed_part_t {
 DOORS_CHECK(sizeof(attention_indexed_part_t) == 168, "layout");
 DOORS_CHECK(offsetof(attention_indexed_part_t, output) == 160, "layout");
 int32_t attention_indexed_part(const attention_indexed_part_t* d, void* queue);
+
+/* All of a layer of heads that comes before its experts, for up to sixteen rows of up to eight chats on one of four cards, with the mixer behind it */
+typedef struct attention_qwen_heads_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=16. one chat's stand together */
+  int32_t slots; /* 1..=64. chats that the card has room for */
+  int32_t which[8]; /* 0..=63. each chat's slot */
+  int32_t counts[8]; /* 0..=8. each chat's rows; 0 behind the last one */
+  int32_t room; /* 16..=1048576. words that the cache has room for, a multiple of 16 */
+  int32_t stride; /* 16..=67108864. bytes from a slot's letters to those of the next one; this and the next four are multiples of 16 */
+  int32_t first; /* 0..=67108848. where in a slot's letters its first row's place in the chat stands, i32 */
+  int32_t places; /* 0..=67108848. each row's place in the cache, i32; -1 if what is there stays, -2 in a round that only warms up */
+  int32_t angles; /* 0..=67108848. each row's 32 cosines and 32 sines, then those of its group's first word, f32 */
+  int32_t table; /* 0..=67108848. page of the chat -> page of the cache, i32 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [1010944], at a multiple of 16 */
+  void* post1; /* read and written: u8 [1010944], at a multiple of 16 */
+  void* post2; /* read and written: u8 [1010944], at a multiple of 16 */
+  void* post3; /* read and written: u8 [1010944], at a multiple of 16 */
+  void* far0; /* read and written: u8 [1245696], at a multiple of 16. what the cards tell each other of the groups that a row far in its chat reads */
+  void* far1; /* read and written: u8 [1245696], at a multiple of 16 */
+  void* far2; /* read and written: u8 [1245696], at a multiple of 16 */
+  void* far3; /* read and written: u8 [1245696], at a multiple of 16 */
+  void* hidden; /* read and written: half [rows][2048], at a multiple of 16. taken by the projection, then given by the mixer */
+  const void* matrix; /* read: half [9856][2048], at a multiple of 16 */
+  const void* qnorm; /* read: half [256], at a multiple of 16 */
+  const void* knorm; /* read: half [256], at a multiple of 16 */
+  const void* iqnorm; /* read: half [128], at a multiple of 16 */
+  const void* iknorm; /* read: half [128], at a multiple of 16 */
+  const void* letters; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* past; /* read: half [slots][3][128], at a multiple of 16. raw index keys of the words behind a chat's last whole group */
+  void* history; /* read and written: half [slots][8][3][128], at a multiple of 16. the same behind each row of this round */
+  void* keys; /* read and written: half [room][256], at a multiple of 16 */
+  void* values; /* read and written: half [room][256], at a multiple of 16 */
+  void* index; /* read and written: half [room / 4][128], at a multiple of 16 */
+  const void* last; /* read: half [2048][4096], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: half [256][8192], at a multiple of 16 */
+  const void* mix_up; /* read: half [8192][256], at a multiple of 16 */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing. if named, the mixer gives its rows here */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* mix_work; /* read and written: f32 [73920], at a multiple of 16 */
+  void* work; /* read and written: u32 [1704320], at a multiple of 16 */
+} attention_qwen_heads_t;
+DOORS_CHECK(sizeof(attention_qwen_heads_t) == 352, "layout");
+DOORS_CHECK(offsetof(attention_qwen_heads_t, work) == 344, "layout");
+int32_t attention_qwen_heads(const attention_qwen_heads_t* d, void* queue);
 
 /* Split joined Q8 output, stamp positions and turns before normalization */
 typedef struct attention_latent_prompt_split_t {

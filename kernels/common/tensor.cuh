@@ -24,6 +24,11 @@ struct Seat {
         column(((lane >> 2) & 3) * 8 + (lane & 2)) {}
 };
 
+// Where sixteen bytes of what a group of the tile is multiplied with lie in shared memory: for every other group four such places on or back. The memory serves eight threads beside each other at
+// once if no two of them meet a bank, and eight threads beside each other are four lines of two groups: without the turn a warp's load of sixteen bytes a thread takes eight steps of the clock, with
+// it four (MEASURED on a V100). The lines have to be turned as well: line by line one place on, or place ^ line.
+__device__ __forceinline__ int turned(int place, int group) { return place ^ (group & 1) * 4; }
+
 // The eight results of a thread: v0 v1 v4 v5 in `row`, v2 v3 v6 v7 two rows below; each four in the columns
 // `column` + 0, 1, 4, 5. Eight names and not an array, so that nothing can end in the card's memory.
 struct Tile {
@@ -44,6 +49,15 @@ struct Tile {
   __device__ __forceinline__ void add_row_row(uint2 a, uint2 b) {
     asm volatile(
         "mma.sync.aligned.m8n8k4.row.row.f32.f16.f16.f32 "
+        "{%0,%1,%2,%3,%4,%5,%6,%7}, {%8,%9}, {%10,%11}, {%0,%1,%2,%3,%4,%5,%6,%7};\n"
+        : "+f"(v0), "+f"(v1), "+f"(v2), "+f"(v3), "+f"(v4), "+f"(v5), "+f"(v6), "+f"(v7)
+        : "r"(a.x), "r"(a.y), "r"(b.x), "r"(b.y));
+  }
+
+  // The left matrix lying in columns: a thread brings the upper or the lower four values of column `lane & 3`.
+  __device__ __forceinline__ void add_column_row(uint2 a, uint2 b) {
+    asm volatile(
+        "mma.sync.aligned.m8n8k4.col.row.f32.f16.f16.f32 "
         "{%0,%1,%2,%3,%4,%5,%6,%7}, {%8,%9}, {%10,%11}, {%0,%1,%2,%3,%4,%5,%6,%7};\n"
         : "+f"(v0), "+f"(v1), "+f"(v2), "+f"(v3), "+f"(v4), "+f"(v5), "+f"(v6), "+f"(v7)
         : "r"(a.x), "r"(a.y), "r"(b.x), "r"(b.y));

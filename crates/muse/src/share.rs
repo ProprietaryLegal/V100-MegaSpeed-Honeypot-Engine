@@ -134,6 +134,11 @@ impl Share {
         self.draft.as_ref().map_or(Proposal::None, |policy| policy.proposal(chats))
     }
 
+    /// A pass over a whole prompt of so many rows.
+    fn prompt(&self, rows: i32) -> Shape {
+        Shape::Pass { chats: vec![Look { line: 0, rows, length: rows, gone: (rows - WINDOW as i32).max(0) }], asks: vec![rows - 1], route: Route::Greedy, drafts: self.proposal(1) }
+    }
+
     fn requests(&self, letter: &mut Letter, proposal: Proposal, requests: &[[i32; 5]]) {
         let Some(d) = &self.memory.draft else { return };
         if requests.is_empty() {
@@ -353,6 +358,10 @@ impl Part for Share {
         }
     }
 
+    fn timed_without_weights(&self) -> bool {
+        true // every row goes through every matrix
+    }
+
     fn plan(&self) -> &Plan {
         &self.memory.plan
     }
@@ -431,9 +440,13 @@ impl Part for Share {
             others.push(Shape::Groups { rows, groups: n as i32, asks: (0..rows).collect(), route: Route::Bounded, drafts });
         }
         if pass > round {
-            others.push(Shape::Pass { chats: vec![Look { line: 0, rows: pass, length: pass, gone: (pass - WINDOW as i32).max(0) }], asks: vec![pass - 1], route: Route::Greedy, drafts: self.proposal(1) });
+            others.push(self.prompt(pass));
         }
         others
+    }
+
+    fn shorter(&self, shape: &Shape, rows: u32) -> Option<Shape> {
+        (matches!(shape, Shape::Pass { .. }) && (ROUND + 1..shape.rows() as u32).contains(&rows)).then(|| self.prompt(rows as i32))
     }
 
     fn steps(&self, shape: &Shape) -> Vec<Step> {

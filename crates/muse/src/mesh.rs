@@ -514,7 +514,7 @@ mod tests {
                     }
                 }
                 let mut bytes = vec![0; fit.parts[0].plan().letter as usize];
-                let sizes = [1, 8, 9, 64, 65, 80, 81, 127, 128, 129, 255, 256, 257, 511, 512, 513, 1024, 4095, 4096, 4097, 6145, 8191, 8192];
+                let sizes = [1, 8, 9, 64, 65, 80, 81, 127, 128, 129, 255, 256, 257, 511, 512, 513, 1023, 1024, 2047, 2048, 4095, 4096, 4097, 6145, 8191, 8192];
                 let single = sizes.into_iter().filter(|&n| n <= pass).map(|n| (n, 0));
                 for (one, two) in single.chain((pass == 8192).then_some((3000, 5192))) {
                     let n = one + two;
@@ -548,6 +548,10 @@ mod tests {
                         // One pick switches to the round path in the last layer. Two picks keep both passes.
                         let layers = if two > 0 { 52 } else { 51 };
                         assert_eq!(count("links_deal"), if large { 2 * layers } else { 0 });
+                        let plain_lt = if cards == 1 && n <= 4096 { usize::from(n >= 1024) + usize::from(n >= 2048) } else { 0 };
+                        assert_eq!(count("multiply_lt_plain"), plain_lt * layers, "{cards} cards, {n} rows");
+                        assert_eq!(count("multiply_lt_silu"), if cards == 1 && n == 4096 { layers } else { 0 });
+                        assert_eq!(count("multiply_lt_split"), if cards == 1 && n == 4096 { 52 } else { 0 });
                         assert_eq!(count("links_own"), count("links_deal"));
                         assert_eq!(count("links_relay"), 0);
                         // Few rows: only the first layer's Q, gate, K and V stand alone, every other matrix goes in the program before it.

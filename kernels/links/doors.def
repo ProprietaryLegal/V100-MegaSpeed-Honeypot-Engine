@@ -668,7 +668,7 @@ door shuttle "Read a checked X/P question or answer through a mapped host slot"
 
 door qwen_long_out "Post each attention contribution to the card mixing its row"
   rank i32 0..=3
-  cards i32 2..=4
+  cards i32 2..=2
   most i32 1..=32768
   columns i32 1024..=1024
   state inout u8 [256]
@@ -682,7 +682,7 @@ door qwen_long_out "Post each attention contribution to the card mixing its row"
 
 door qwen_long_send "Post each combined expert contribution to the card mixing its row"
   rank i32 0..=3
-  cards i32 2..=4
+  cards i32 2..=2
   most i32 1..=32768
   columns i32 1024..=1024
   state inout u8 [256]
@@ -698,7 +698,7 @@ door qwen_long_send "Post each combined expert contribution to the card mixing i
 
 door qwen_long_gather "Share the mixed FP16 rows with all other ranks in rank order"
   rank i32 0..=3
-  cards i32 2..=4
+  cards i32 2..=2
   most i32 1..=32768
   columns i32 1024..=1024
   state inout u8 [256]
@@ -714,7 +714,7 @@ door qwen_long_gather "Share the mixed FP16 rows with all other ranks in rank or
 
 door qwen_long_reduce "Sum each owned stripe in rank order after all senders finish"
   rank i32 0..=3
-  cards i32 2..=4
+  cards i32 2..=2
   most i32 1..=32768
   columns i32 1024..=1024
   state inout u8 [256]
@@ -726,26 +726,57 @@ door qwen_long_reduce "Sum each owned stripe in rank order after all senders fin
   owned i32 254..=2048
   result out half [owned][2048]
 
-door qwen_long_mix "Receive the local rows and mix their four residual streams"
+door qwen_share_heads "Hand every row's card this card's share of an output projection, as halves"
   rank i32 0..=3
-  cards i32 2..=4
-  most i32 1..=32768
-  columns i32 1024..=1024
-  state inout u8 [256]
-  mail0 inout u8 [768 * most + 4 * cards * most * columns]
-  mail1 inout u8 [768 * most + 4 * cards * most * columns]
-  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
-  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
+  cards i32 4..=4
   rows i32 512..=4096
-  owned i32 126..=2048
-  wide inout f32 [owned][4][2048]
-  norm in half [4][2048]
+  stripe i32 128..=1024
+  state inout u8 [256]
+  share0 inout half [cards][stripe][2048] @16
+  share1 inout half [cards][stripe][2048] @16
+  share2 inout half [cards][stripe][2048] @16
+  share3 inout half [cards][stripe][2048] @16
+  input in half [rows][4096/cards] @16
+  matrix in half [2048][4096] @16
+
+door qwen_share_experts "Hand every row's card this card's share of the experts, the shared one with it, as halves"
+  rank i32 0..=3
+  cards i32 4..=4
+  rows i32 512..=4096
+  stripe i32 128..=1024
+  state inout u8 [256]
+  share0 inout half [cards][stripe][2048] @16
+  share1 inout half [cards][stripe][2048] @16
+  share2 inout half [cards][stripe][2048] @16
+  share3 inout half [cards][stripe][2048] @16
+  parts in half [rows][8][2048] @16     # of experts qwen_rows
+  middle in half [rows][512/cards] @16
+  gain in f32 [rows]
+  down in half [2048][512] @16
+
+door qwen_long_mix "Add the four cards' shares to a card's own rows, read their four streams and hand the finished rows to all cards"
+  rank i32 0..=3
+  cards i32 4..=4
+  rows i32 512..=4096
+  stripe i32 128..=1024
+  owned i32 125..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768]
+  mail1 inout u8 [768]
+  mail2 inout u8 [768]
+  mail3 inout u8 [768]
+  share in half [cards][stripe][2048] @16
+  wide inout f32 [owned][4][2048] @16
+  norm in half [4][2048] @16
   down in half [256][8192] @16
   up in half [8192][256] @16
   block maybe in half [4][8192] @16
-  hidden out half [owned][2048]
   gains inout f32 [owned][4]
   scratch work f32 [owned][8192+256] @16
+  hidden out half [owned][2048] @16
+  peer0 out half [owned][2048] @16
+  peer1 out half [owned][2048] @16
+  peer2 out half [owned][2048] @16
 
 door qwen_delta "QPN8 on local recurrent heads with the two FP16 gates"
   rank i32 0..=3
@@ -792,53 +823,6 @@ door qwen_pick "Compare the exact rescored shortlist winner of each rank"
   scores in f32 [rows]
   local in i32 [rows]
   best out i32 [rows]
-
-# Smaller prompt pieces share the long projections and gather.
-door qwen_turn_out "Post each attention contribution to the card mixing its row"
-  rank i32 0..=3
-  cards i32 2..=4
-  most i32 1..=32768
-  columns i32 1024..=1024
-  state inout u8 [256]
-  mail0 inout u8 [768 * most + 4 * cards * most * columns]
-  mail1 inout u8 [768 * most + 4 * cards * most * columns]
-  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
-  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
-  rows i32 512..=1023
-  input in half [rows][4096/cards]
-  matrix in half [2048][4096]
-
-door qwen_turn_send "Post each combined expert contribution to the card mixing its row"
-  rank i32 0..=3
-  cards i32 2..=4
-  most i32 1..=32768
-  columns i32 1024..=1024
-  state inout u8 [256]
-  mail0 inout u8 [768 * most + 4 * cards * most * columns]
-  mail1 inout u8 [768 * most + 4 * cards * most * columns]
-  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
-  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
-  rows i32 512..=1023
-  routed in f32 [rows][2048]
-  middle in half [rows][512/cards]
-  gain in f32 [rows]
-  down in half [2048][512]
-
-door qwen_turn_gather "Share the mixed FP16 rows with all other ranks in rank order"
-  rank i32 0..=3
-  cards i32 2..=4
-  most i32 1..=32768
-  columns i32 1024..=1024
-  state inout u8 [256]
-  mail0 inout u8 [768 * most + 4 * cards * most * columns]
-  mail1 inout u8 [768 * most + 4 * cards * most * columns]
-  mail2 maybe inout u8 [768 * most + 4 * cards * most * columns]
-  mail3 maybe inout u8 [768 * most + 4 * cards * most * columns]
-  rows i32 512..=1023
-  hidden inout half [rows][2048] @16
-  peer0 out half [rows][2048] @16
-  peer1 maybe out half [rows][2048] @16
-  peer2 maybe out half [rows][2048] @16
 
 door qwen_lexical_gather "Share hidden rows after all ranks have consumed the full lexical input"
   rank i32 0..=3

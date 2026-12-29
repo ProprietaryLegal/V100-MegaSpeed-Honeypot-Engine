@@ -3,8 +3,9 @@
 """How long the cards stand still between two rounds of writing, and what a question costs before they hear of it. Looks at the server from outside: its calls to the driver
 (bpftrace, needs root) and, for a server started with cards.so, the cards' own clocks.
 
-  rounds.py URL --out FILE [--only 1,4,16,read,question,long,leaver] [--seen PATTERN] [--cards FILE] [--extra JSON]
+  rounds.py URL --out FILE [--only 1,1@0,4,16,read,question,long,leaver] [--seen PATTERN] [--cards FILE] [--extra JSON]
 
+4      so many chats that write at temperature 1; 4@0: at temperature 0, where every engine writes about the same text
 --seen   the function a server enters when it knows that a card is through, for one that looks into memory instead of waiting in the driver
 --cards  the file named by CARDS_OUT when the server was started"""
 from __future__ import annotations
@@ -62,6 +63,11 @@ def steady(answers: list[Answer]) -> Window:
     return nanos(max(a.arrivals[0] for a in answers)), nanos(min(a.arrivals[-1] for a in answers))
 
 
+def said(answer: Answer, window: Window) -> float:
+    """So many words of it came in this time, if every piece of text brings equally many."""
+    return answer.words * sum(window[0] < nanos(at) <= window[1] for at in answer.arrivals) / len(answer.arrivals)
+
+
 def still(work: dict[int, list[timeline.Span]], ends: list[int]) -> list[float]:
     """For each end of a round: how long the card that waited longest stood still around it, in microseconds. A card that had more in line did not wait."""
     out = []
@@ -87,21 +93,23 @@ class Look:
         time.sleep(1.5)
         return timeline.read(self.cards, *window)
 
-    def write(self, count: int) -> None:
+    def write(self, count: int, temperature: float) -> None:
         case = self.case
         chats = [case.chat(1000) for _ in range(count)]
         case.all([case.ask(chat, 1) for chat in chats])
         answers: list[Answer] = []
-        watched = self.watch(lambda: answers.extend(case.all([case.ask(chat, 400, seed=k) for k, chat in enumerate(chats)])))
+        watched = self.watch(lambda: answers.extend(case.all([case.ask(chat, 800, seed=k, temperature=temperature) for k, chat in enumerate(chats)])))
         window = steady(answers)
         seconds = (window[1] - window[0]) / 1e9
         found = turns(watched.moments, window)
         if len(found) < 20:
             raise RuntimeError(f"only {len(found)} rounds were seen: what does the server call when a card is through?")
-        name, rounds = f"rounds {count}: ", len(found)
+        name, rounds = f"rounds {count}{'' if temperature else ' at temperature 0'}: ", len(found)
         put, first, last = ([(getattr(t, which) - t.seen) / 1000 for t in found] for which in ("put", "first", "last"))
         case.tell(name + "last card launched behind the end of the last", middle(last), "us", "less", one_in_ten=round(part(last, .9), 1), longest=round(max(last), 1), first_put=round(middle(put), 1), first_launch=round(middle(first), 1), rounds=rounds)
         lengths = [(b.seen - a.seen) / 1000 for a, b in zip(found, found[1:])]
+        words = sum(said(a, window) for a in answers)
+        case.tell(name + "words a round", words / rounds, "", "more", words_a_second=round(words / seconds, 1))
         case.tell(name + "length of a round", 1e6 * seconds / rounds, "us", "less", middle=round(middle(lengths)), one_in_ten=round(part(lengths, .9)), longest=round(max(lengths)))
         case.tell(name + "calls of the driver a round", sum(watched.calls.values()) / rounds, "", "less", most=sorted(((n, f"{t} {c}") for (t, c), n in watched.calls.items()), reverse=True)[:6])
         case.tell(name + "time in those calls a round", sum(watched.inside.values()) / 1000 / rounds, "us", "less",
@@ -144,27 +152,32 @@ class Look:
         case.tell("leaver: the cards get work for it for", middle(still_), "ms", "less", all=[round(ms, 1) for ms in still_])
 
     def question(self, words: int, times: int = 9) -> None:
-        """A known conversation asked again: from its last byte to the first thing in line for a card, and from the cards' end to the last byte of the answer."""
+        """The next turn of a known conversation: from its last byte to the first launch, and from the cards' end to the last byte of the answer."""
         case = self.case
         chat = case.chat(min(words, case.longest - 5000))
-        case.one(case.ask(chat, 1))
-        chat += [{"role": "assistant", "content": "Yes."}, {"role": "user", "content": "Go on."}]
-        case.one(case.ask(chat, 1))
         answers: list[Answer] = []
+
+        def turn() -> None:
+            time.sleep(.1)
+            answers.append(case.one(case.ask(chat, 1)))
+            chat.extend([{"role": "assistant", "content": "Yes."}, {"role": "user", "content": f"Go on, part {len(answers)}."}])
 
         def laps() -> None:
             for _ in range(times):
-                time.sleep(.1)
-                answers.append(case.one(case.ask(chat, 1)))
+                turn()
+        turn()  # nobody has read it before
+        turn()
+        answers.clear()
         watched = self.watch(laps)
-        before, after = [], []
+        puts, goes, after = [], [], []
         for a in answers:
-            mine = [m for m in watched.moments if nanos(a.began) <= m.at <= nanos(a.ended) + 5_000_000]
-            put = min(m.at for m in mine if m.what in ("put", "go"))
-            before.append((put - max(m.at for m in mine if m.what == "heard" and m.at < put)) / 1000)
+            mine = [m for m in watched.moments if nanos(a.sent) <= m.at <= nanos(a.ended) + 5_000_000]
+            # from the caller's own last byte: a server also hears itself, and files, at its descriptors
+            goes.append((min(m.at for m in mine if m.what == "go") - nanos(a.sent)) / 1000)
+            puts.append((min(m.at for m in mine if m.what in ("put", "go")) - nanos(a.sent)) / 1000)
             after.append((max(m.at for m in mine if m.what == "told") - max(m.at for m in mine if m.what == "seen")) / 1000)
         name = f"question of {words}: "
-        case.tell(name + "before the cards hear of it", middle(before), "us", "less", words=answers[-1].usage["prompt_tokens"], all=[round(b) for b in before])
+        case.tell(name + "from its last byte to the first launch", middle(goes), "us", "less", words=answers[-1].usage["prompt_tokens"], first_put=round(middle(puts), 1), all=[round(b) for b in goes])
         case.tell(name + "from the cards' end to its last byte", middle(after), "us", "less", all=[round(a) for a in after])
 
 
@@ -172,20 +185,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("url")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--only", default="1,4,16,read,question,long,leaver")
+    parser.add_argument("--only", default="1,1@0,4,16,read,question,long,leaver")
     parser.add_argument("--seen", default="")
     parser.add_argument("--cards", default="")
     parser.add_argument("--extra", default="{}", help="more fields of every question, as JSON")
+    parser.add_argument("--texts", type=int, default=1, help="0 to 3: another number asks about other texts, for a server that knows these already (measure.py has 0)")
     parser.add_argument("--words", default="", help="the conditions, for whoever reads the record")
     arguments = parser.parse_args()
-    case = Case(arguments.url, json.loads(arguments.extra))
+    case = Case(arguments.url, json.loads(arguments.extra), arguments.texts)
     look = Look(case, arguments.seen, arguments.cards)
     record = dict(begun=time.strftime("%FT%TZ", time.gmtime()), url=arguments.url, model=case.model, longest=case.longest, words=arguments.words, figures=case.figures, failed={})
     for name in arguments.only.split(","):
         print(name, flush=True)
         try:
-            if name.isdigit():
-                look.write(int(name))
+            if name[0].isdigit():
+                count, _, temperature = name.partition("@")
+                look.write(int(count), float(temperature or 1))
             else:
                 {"read": look.read, "leaver": look.leaver, "question": lambda: look.question(1000), "long": lambda: look.question(LONG)}[name]()
         except Exception as why:  # one figure that cannot be had is told as such, and the others are still wanted

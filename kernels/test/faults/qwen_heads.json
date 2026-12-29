@@ -1,0 +1,124 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "attention",
+  "qwen_heads.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "page-left-out",
+   "file": "../../links/qwen_heads.cuh",
+   "what": "the first share leaves out its last page",
+   "where": "card",
+   "old": "pages = (last / Leaf + every - share) / every;",
+   "new": "pages = (last / Leaf + every - share) / every - (share == 0 && last >= 2 * Leaf * every);"
+  },
+  {
+   "name": "one-word-ahead",
+   "file": "../../links/qwen_heads.cuh",
+   "what": "a row sees the word behind it",
+   "where": "card",
+   "old": "c.first + row - in.group[lane] * Group : -1;",
+   "new": "c.first + row + 1 - in.group[lane] * Group : -1;"
+  },
+  {
+   "name": "shares-all-alike",
+   "file": "../../links/qwen_heads.cuh",
+   "what": "what the shares found is added up without regard to their highest scores",
+   "where": "card",
+   "old": "expf(high(i) - highest) : 0.f;",
+   "new": "1.f : 0.f;"
+  },
+  {
+   "name": "twice-counted",
+   "file": "../../links/qwen_heads.cuh",
+   "what": "with more than 32 groups their weights count twice in the sum",
+   "where": "card",
+   "old": "turn < 0 ? 0 : mass;",
+   "new": "mass;"
+  },
+  {
+   "name": "gate-as-it-comes",
+   "file": "../../links/qwen_heads.cuh",
+   "what": "the gates are not brought between 0 and 1",
+   "where": "card",
+   "old": "gates ? make_float2(sigmoid(v[e].x), sigmoid(v[e].y)) : v[e];",
+   "new": "gates ? make_float2(v[e].x, sigmoid(v[e].y)) : v[e];"
+  },
+  {
+   "name": "sums-left",
+   "file": "../../links/qwen_heads.cuh",
+   "what": "the sums of the launch before are still there",
+   "where": "card",
+   "old": "if (own < shares) *reinterpret_cast<uint4*>(sums[own] + 4 * quad) = {};",
+   "new": "if (own < shares && own) *reinterpret_cast<uint4*>(sums[own] + 4 * quad) = {};"
+  },
+  {
+   "name": "index-turned-by-the-row",
+   "file": "../../links/qwen_heads.cuh",
+   "what": "an index key is turned by the place of its group's last word",
+   "where": "card",
+   "old": "+ row * 128 + 64);",
+   "new": "+ row * 128);"
+  },
+  {
+   "name": "history-one-late",
+   "file": "../../links/qwen_heads.cuh",
+   "what": "the next round gets the raw index keys of one word before",
+   "where": "card",
+   "old": "room.raw[open - 1 - warp][lane] : uint2{};",
+   "new": "room.raw[open - warp][lane] : uint2{};"
+  },
+  {
+   "name": "later-of-two-alike",
+   "file": "../../links/qwen_choice.cuh",
+   "what": "of two groups with the same score the one that stands behind is read",
+   "where": "card",
+   "old": "unsigned((1 << GroupBits) - 1 - group); }",
+   "new": "unsigned(group); }"
+  },
+  {
+   "name": "less-than-nothing-counts",
+   "file": "../../links/qwen_choice.cuh",
+   "what": "a query that a group's key is against counts as if it were for it",
+   "where": "card",
+   "old": "return fmaxf(v, 0.f); };",
+   "new": "return fabsf(v); };"
+  },
+  {
+   "name": "open-group-forgotten",
+   "file": "../../links/qwen_choice.cuh",
+   "what": "the group behind the last whole one is not read",
+   "where": "card",
+   "old": "four |= 1u << whole % Fours;",
+   "new": "four |= 0u << whole % Fours;"
+  },
+  {
+   "name": "one-too-few",
+   "file": "../../links/qwen_choice.cuh",
+   "what": "511 groups are read",
+   "where": "card",
+   "old": "order_of(score, page * Fours + which) >= least)",
+   "new": "order_of(score, page * Fours + which) > least)"
+  },
+  {
+   "name": "choice-left",
+   "file": "../../links/qwen_heads.cuh",
+   "what": "what the cards told of the launch before is still there",
+   "where": "card",
+   "old": "if (own < pages) *word = {};",
+   "new": "if (own < pages && own) *word = {};"
+  }
+ ]
+}

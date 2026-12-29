@@ -1,0 +1,149 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "head",
+  "qwen_sift.cu",
+  "greedy_half.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "no-rest",
+   "file": "../../head/qwen_sift.cu",
+   "what": "a word is left out as if its codes were the word",
+   "where": "card",
+   "old": "most = look + (after.lengths[row] * room.misses[word] + fabsf(look) * 0x1p-11f + 0x1p-24f);",
+   "new": "most = look + (fabsf(look) * 0x1p-11f + 0x1p-24f);"
+  },
+  {
+   "name": "no-rounding",
+   "file": "../../head/qwen_sift.cu",
+   "what": "a word is left out as if a half said its look to the last bit",
+   "where": "card",
+   "old": "most = look + (after.lengths[row] * room.misses[word] + fabsf(look) * 0x1p-11f + 0x1p-24f);",
+   "new": "most = look + after.lengths[row] * room.misses[word];"
+  },
+  {
+   "name": "neighbours-rest",
+   "file": "../../head/qwen_sift.cu",
+   "what": "a word is left out by what the codes of its neighbour miss",
+   "where": "card",
+   "old": "after.lengths[row] * room.misses[word]",
+   "new": "after.lengths[row] * room.misses[word ^ 1]"
+  },
+  {
+   "name": "half-a-length",
+   "file": "../../head/qwen_sift.cu",
+   "what": "a row's length without half of its places",
+   "where": "card",
+   "old": "    square += __shfl_xor_sync(~0u, square, 8);\n",
+   "new": ""
+  },
+  {
+   "name": "last-strip",
+   "file": "../../head/qwen_sift.cu",
+   "what": "the last strip of a block is added up without one warp's part",
+   "where": "card",
+   "old": "for (int i = 0; i < Warps; ++i) all += after.parts[i][t];",
+   "new": "for (int i = 1; i < Warps; ++i) all += after.parts[i][t];"
+  },
+  {
+   "name": "neighbours-scale",
+   "file": "../../head/qwen_sift.cu",
+   "what": "every second word has its neighbour's scale",
+   "where": "card",
+   "old": "look(row, word + 1, sum[e].v1, front.z)",
+   "new": "look(row, word + 1, sum[e].v1, front.x)"
+  },
+  {
+   "name": "dead-word-first",
+   "file": "../../head/qwen_sift.cu",
+   "what": "a word behind the last one may be the one that looks best",
+   "where": "card",
+   "old": "word_of(i) < d.columns && look > best.score",
+   "new": "look > best.score"
+  },
+  {
+   "name": "dead-word-later",
+   "file": "../../head/qwen_sift.cu",
+   "what": "a word behind the last one may win in full",
+   "where": "card",
+   "old": " && word != after.firsts[row] && word_of(word) < d.columns) todo",
+   "new": " && word != after.firsts[row]) todo"
+  },
+  {
+   "name": "first-rows-bar",
+   "file": "../../head/qwen_sift.cu",
+   "what": "all rows are held against the bar of the first one",
+   "where": "card",
+   "old": "!(most < after.bars[row])",
+   "new": "!(most < after.bars[0])"
+  },
+  {
+   "name": "a-warp-forgotten",
+   "file": "../../head/qwen_sift.cu",
+   "what": "what the last warp found is left out",
+   "where": "card",
+   "old": "for (int i = 1; i < Warps; ++i) best = better(best, after.best[i][row]);",
+   "new": "for (int i = 1; i < Warps - 1; ++i) best = better(best, after.best[i][row]);"
+  },
+  {
+   "name": "no-number",
+   "file": "../../head/qwen_sift.cu",
+   "what": "a row with something in it that is no number gets a word",
+   "where": "card",
+   "old": "best.id == Nobody ? -1 : int(best.id);",
+   "new": "best.id == Nobody ? 0 : int(best.id);"
+  },
+  {
+   "name": "three-cards-told",
+   "file": "../../head/qwen_sift.cu",
+   "what": "the last card is not told the first scores",
+   "where": "card",
+   "old": "if (lane < Cards) qwen::tell(",
+   "new": "if (lane < Cards - 1) qwen::tell("
+  },
+  {
+   "name": "page-left",
+   "file": "../../head/qwen_sift.cu",
+   "what": "half of the page of the launch before is not emptied",
+   "where": "card",
+   "old": "i < sizeof(Page) / 16; i += Blocks * Threads",
+   "new": "i < sizeof(Page) / 32; i += Blocks * Threads"
+  },
+  {
+   "name": "higher-wins",
+   "file": "../../head/codes.cuh",
+   "what": "of equal scores the higher word wins",
+   "where": "card",
+   "old": "(y.score == x.score && y.id < x.id)",
+   "new": "(y.score == x.score && y.id > x.id)"
+  },
+  {
+   "name": "low-bits",
+   "file": "../../head/codes.cuh",
+   "what": "the two low bits of the codes go to the wrong inputs",
+   "where": "card",
+   "old": "(two >> (2 * at) & 0x00030003u)",
+   "new": "(two >> (6 - 2 * at) & 0x00030003u)"
+  },
+  {
+   "name": "other-order",
+   "file": "../../head/codes.cuh",
+   "what": "a word in full is added up from its last products to its first ones",
+   "where": "card",
+   "old": "sum[k] = fmaf(float(x[i]), float(w[k][i]), sum[k]);",
+   "new": "sum[k] = fmaf(float(x[Each - 1 - i]), float(w[k][Each - 1 - i]), sum[k]);"
+  }
+ ]
+}

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compare both KEYS6 modes, including rewinding to an unfinished pair."""
+"""Compare both compressed-key modes, including rewinding to an unfinished pair."""
 import ctypes as C
 from pathlib import Path
 from statistics import median
@@ -51,7 +51,7 @@ for ratio in (1,2):
             call()
     fast()
     card.wait()
-    equal("interleaved KEYS6",cache.get(),expected)
+    equal("interleaved compressed-key",cache.get(),expected)
     if pair:
         # Keep rows 0,1, reject 2..5. Position 4 is now half of a pair.
         equal("old half",tails.get()[4],candidates.get()[2])
@@ -67,7 +67,7 @@ for ratio in (1,2):
                 metadata.put(np.zeros(3,np.uint64))
             times[fn].append(card.microseconds(fn,1))
     equal("after timing",cache.get(),expected)
-    print(f"KEYS6 including position preparation {median(times[old]):.2f} -> {median(times[fast]):.2f} us")
+    print(f"compressed-key including position preparation {median(times[old]):.2f} -> {median(times[fast]):.2f} us")
     np.testing.assert_array_equal(status.get(), [0])
     for bad,code in ((-1,14), (1048576,14), (16*ratio,15)):
         status.put(np.zeros(1, np.uint32))
@@ -75,7 +75,7 @@ for ratio in (1,2):
             call()
         card.wait()
         np.testing.assert_array_equal(status.get(), [code])
-        equal("damaged position left KEYS6 cache intact",cache.get(),expected)
+        equal("damaged position left compressed-key cache intact",cache.get(),expected)
     print("bad start and capacity contained")
 for buf in slots:
     buf.free()

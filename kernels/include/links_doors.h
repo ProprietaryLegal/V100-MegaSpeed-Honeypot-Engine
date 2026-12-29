@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from links_doors(): the engine refuses one that was built for other doors. */
-#define LINKS_DOORS 0xd5fbe146d6111ee0ull
+#define LINKS_DOORS 0x9eced5e92d0665faull
 
 #ifdef __cplusplus
 extern "C" {
@@ -825,7 +825,7 @@ int32_t links_shuttle(const links_shuttle_t* d, void* queue);
 /* Post each attention contribution to the card mixing its row */
 typedef struct links_qwen_long_out_t {
   int32_t rank; /* 0..=3 */
-  int32_t cards; /* 2..=4 */
+  int32_t cards; /* 2..=2 */
   int32_t most; /* 1..=32768 */
   int32_t columns; /* 1024..=1024 */
   void* state; /* read and written: u8 [256], at a multiple of 16 */
@@ -844,7 +844,7 @@ int32_t links_qwen_long_out(const links_qwen_long_out_t* d, void* queue);
 /* Post each combined expert contribution to the card mixing its row */
 typedef struct links_qwen_long_send_t {
   int32_t rank; /* 0..=3 */
-  int32_t cards; /* 2..=4 */
+  int32_t cards; /* 2..=2 */
   int32_t most; /* 1..=32768 */
   int32_t columns; /* 1024..=1024 */
   void* state; /* read and written: u8 [256], at a multiple of 16 */
@@ -865,7 +865,7 @@ int32_t links_qwen_long_send(const links_qwen_long_send_t* d, void* queue);
 /* Share the mixed FP16 rows with all other ranks in rank order */
 typedef struct links_qwen_long_gather_t {
   int32_t rank; /* 0..=3 */
-  int32_t cards; /* 2..=4 */
+  int32_t cards; /* 2..=2 */
   int32_t most; /* 1..=32768 */
   int32_t columns; /* 1024..=1024 */
   void* state; /* read and written: u8 [256], at a multiple of 16 */
@@ -886,7 +886,7 @@ int32_t links_qwen_long_gather(const links_qwen_long_gather_t* d, void* queue);
 /* Sum each owned stripe in rank order after all senders finish */
 typedef struct links_qwen_long_reduce_t {
   int32_t rank; /* 0..=3 */
-  int32_t cards; /* 2..=4 */
+  int32_t cards; /* 2..=2 */
   int32_t most; /* 1..=32768 */
   int32_t columns; /* 1024..=1024 */
   void* state; /* read and written: u8 [256], at a multiple of 16 */
@@ -902,30 +902,71 @@ DOORS_CHECK(sizeof(links_qwen_long_reduce_t) == 72, "layout");
 DOORS_CHECK(offsetof(links_qwen_long_reduce_t, result) == 64, "layout");
 int32_t links_qwen_long_reduce(const links_qwen_long_reduce_t* d, void* queue);
 
-/* Receive the local rows and mix their four residual streams */
+/* Hand every row's card this card's share of an output projection, as halves */
+typedef struct links_qwen_share_heads_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t rows; /* 512..=4096 */
+  int32_t stripe; /* 128..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* share0; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
+  void* share1; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
+  void* share2; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
+  void* share3; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
+  const void* input; /* read: half [rows][4096 / cards], at a multiple of 16 */
+  const void* matrix; /* read: half [2048][4096], at a multiple of 16 */
+} links_qwen_share_heads_t;
+DOORS_CHECK(sizeof(links_qwen_share_heads_t) == 72, "layout");
+DOORS_CHECK(offsetof(links_qwen_share_heads_t, matrix) == 64, "layout");
+int32_t links_qwen_share_heads(const links_qwen_share_heads_t* d, void* queue);
+
+/* Hand every row's card this card's share of the experts, the shared one with it, as halves */
+typedef struct links_qwen_share_experts_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t rows; /* 512..=4096 */
+  int32_t stripe; /* 128..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* share0; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
+  void* share1; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
+  void* share2; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
+  void* share3; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
+  const void* parts; /* read: half [rows][8][2048], at a multiple of 16. of experts qwen_rows */
+  const void* middle; /* read: half [rows][512 / cards], at a multiple of 16 */
+  const void* gain; /* read: f32 [rows], at a multiple of 4 */
+  const void* down; /* read: half [2048][512], at a multiple of 16 */
+} links_qwen_share_experts_t;
+DOORS_CHECK(sizeof(links_qwen_share_experts_t) == 88, "layout");
+DOORS_CHECK(offsetof(links_qwen_share_experts_t, down) == 80, "layout");
+int32_t links_qwen_share_experts(const links_qwen_share_experts_t* d, void* queue);
+
+/* Add the four cards' shares to a card's own rows, read their four streams and hand the finished rows to all cards */
 typedef struct links_qwen_long_mix_t {
   int32_t rank; /* 0..=3 */
-  int32_t cards; /* 2..=4 */
-  int32_t most; /* 1..=32768 */
-  int32_t columns; /* 1024..=1024 */
-  void* state; /* read and written: u8 [256], at a multiple of 16 */
-  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
-  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
-  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
-  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  int32_t cards; /* 4..=4 */
   int32_t rows; /* 512..=4096 */
-  int32_t owned; /* 126..=2048 */
-  void* wide; /* read and written: f32 [owned][4][2048], at a multiple of 4 */
+  int32_t stripe; /* 128..=1024 */
+  int32_t owned; /* 125..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [768], at a multiple of 16 */
+  const void* share; /* read: half [cards][stripe][2048], at a multiple of 16 */
+  void* wide; /* read and written: f32 [owned][4][2048], at a multiple of 16 */
   const void* norm; /* read: half [4][2048], at a multiple of 16 */
   const void* down; /* read: half [256][8192], at a multiple of 16 */
   const void* up; /* read: half [8192][256], at a multiple of 16 */
   const void* block; /* read: half [4][8192], at a multiple of 16; may be missing */
-  void* hidden; /* written: half [owned][2048], at a multiple of 16 */
   void* gains; /* read and written: f32 [owned][4], at a multiple of 4 */
   void* scratch; /* work space: f32 [owned][8192 + 256], at a multiple of 16 */
+  void* hidden; /* written: half [owned][2048], at a multiple of 16 */
+  void* peer0; /* written: half [owned][2048], at a multiple of 16 */
+  void* peer1; /* written: half [owned][2048], at a multiple of 16 */
+  void* peer2; /* written: half [owned][2048], at a multiple of 16 */
 } links_qwen_long_mix_t;
-DOORS_CHECK(sizeof(links_qwen_long_mix_t) == 128, "layout");
-DOORS_CHECK(offsetof(links_qwen_long_mix_t, scratch) == 120, "layout");
+DOORS_CHECK(sizeof(links_qwen_long_mix_t) == 160, "layout");
+DOORS_CHECK(offsetof(links_qwen_long_mix_t, peer2) == 152, "layout");
 int32_t links_qwen_long_mix(const links_qwen_long_mix_t* d, void* queue);
 
 /* QPN8 on local recurrent heads with the two FP16 gates */
@@ -993,67 +1034,6 @@ typedef struct links_qwen_pick_t {
 DOORS_CHECK(sizeof(links_qwen_pick_t) == 88, "layout");
 DOORS_CHECK(offsetof(links_qwen_pick_t, best) == 80, "layout");
 int32_t links_qwen_pick(const links_qwen_pick_t* d, void* queue);
-
-/* Post each attention contribution to the card mixing its row */
-typedef struct links_qwen_turn_out_t {
-  int32_t rank; /* 0..=3 */
-  int32_t cards; /* 2..=4 */
-  int32_t most; /* 1..=32768 */
-  int32_t columns; /* 1024..=1024 */
-  void* state; /* read and written: u8 [256], at a multiple of 16 */
-  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
-  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
-  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
-  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
-  int32_t rows; /* 512..=1023 */
-  const void* input; /* read: half [rows][4096 / cards], at a multiple of 16 */
-  const void* matrix; /* read: half [2048][4096], at a multiple of 16 */
-} links_qwen_turn_out_t;
-DOORS_CHECK(sizeof(links_qwen_turn_out_t) == 80, "layout");
-DOORS_CHECK(offsetof(links_qwen_turn_out_t, matrix) == 72, "layout");
-int32_t links_qwen_turn_out(const links_qwen_turn_out_t* d, void* queue);
-
-/* Post each combined expert contribution to the card mixing its row */
-typedef struct links_qwen_turn_send_t {
-  int32_t rank; /* 0..=3 */
-  int32_t cards; /* 2..=4 */
-  int32_t most; /* 1..=32768 */
-  int32_t columns; /* 1024..=1024 */
-  void* state; /* read and written: u8 [256], at a multiple of 16 */
-  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
-  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
-  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
-  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
-  int32_t rows; /* 512..=1023 */
-  const void* routed; /* read: f32 [rows][2048], at a multiple of 4 */
-  const void* middle; /* read: half [rows][512 / cards], at a multiple of 16 */
-  const void* gain; /* read: f32 [rows], at a multiple of 4 */
-  const void* down; /* read: half [2048][512], at a multiple of 16 */
-} links_qwen_turn_send_t;
-DOORS_CHECK(sizeof(links_qwen_turn_send_t) == 96, "layout");
-DOORS_CHECK(offsetof(links_qwen_turn_send_t, down) == 88, "layout");
-int32_t links_qwen_turn_send(const links_qwen_turn_send_t* d, void* queue);
-
-/* Share the mixed FP16 rows with all other ranks in rank order */
-typedef struct links_qwen_turn_gather_t {
-  int32_t rank; /* 0..=3 */
-  int32_t cards; /* 2..=4 */
-  int32_t most; /* 1..=32768 */
-  int32_t columns; /* 1024..=1024 */
-  void* state; /* read and written: u8 [256], at a multiple of 16 */
-  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
-  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
-  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
-  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
-  int32_t rows; /* 512..=1023 */
-  void* hidden; /* read and written: half [rows][2048], at a multiple of 16 */
-  void* peer0; /* written: half [rows][2048], at a multiple of 16 */
-  void* peer1; /* written: half [rows][2048], at a multiple of 16; may be missing */
-  void* peer2; /* written: half [rows][2048], at a multiple of 16; may be missing */
-} links_qwen_turn_gather_t;
-DOORS_CHECK(sizeof(links_qwen_turn_gather_t) == 96, "layout");
-DOORS_CHECK(offsetof(links_qwen_turn_gather_t, peer2) == 88, "layout");
-int32_t links_qwen_turn_gather(const links_qwen_turn_gather_t* d, void* queue);
 
 /* Share hidden rows after all ranks have consumed the full lexical input */
 typedef struct links_qwen_lexical_gather_t {

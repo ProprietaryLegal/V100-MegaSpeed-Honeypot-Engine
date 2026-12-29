@@ -68,6 +68,8 @@ pub struct Sheet {
 /// Where the rows are between two steps.
 #[derive(Clone, Debug)]
 pub struct Work {
+    pub lt: Option<Spot>,
+    pub lt_split: Option<Spot>,
     pub past: Spot,
     pub hidden: Spot,
     pub q: Spot,
@@ -221,20 +223,47 @@ impl Places {
             sums = sums.max(doors::draft::Look::sums_bytes(16, 4));
         }
         let from = lay.used().next_multiple_of(256);
+        let past = lay.fit(half(pass, sizes.width));
+        let hidden = lay.fit(half(pass, sizes.width));
+        // Lt itself uses zero workspace. O uses seen, but can borrow scores,
+        // Q/G/K/V and attention sums. Gate and down can borrow seen as well.
+        let mut product = lay.clone();
+        let lt = match head.rank.count() {
+            1 if pass >= 4096 => {
+                let matrix = multiply::LtSilu::expanded_bytes(sizes.mlp, sizes.width).unwrap();
+                let sums = multiply::LtSilu::sums_bytes(4096, sizes.mlp).unwrap();
+                Some(product.take(matrix + sums))
+            }
+            1 if pass >= 2048 => Some(product.fit(multiply::LtPlain::expanded_bytes(sizes.width, sizes.mlp))),
+            1 if pass >= 1024 => Some(product.fit(multiply::LtPlain::expanded_bytes(sizes.width, sizes.q()))),
+            _ => None,
+        };
+        let scores = multiply::TallPlain::output_bytes(round, sizes.columns);
+        let early = lt.map(|_| lay.fit(scores));
+        let q = lay.fit(half(pass, sizes.q()));
+        let gate = lay.fit(half(pass, sizes.q()));
+        let k = lay.fit(half(pass, sizes.kv()));
+        let v = lay.fit(half(pass, sizes.kv()));
+        let sums = lay.fit(sums);
+        let seen = lay.fit(half(pass, sizes.q()));
+        if product.used() > lay.used() {
+            *lay = product;
+        }
+        let mlp = if head.pictures {
+            crate::eyes::scratch(lay, from, half(pass, sizes.mlp).unwrap(), half(round, sizes.mlp).unwrap())
+        } else { lay.fit(half(pass, sizes.mlp)) };
+        let asking = lay.fit(half(round, sizes.width));
+        let scores = early.unwrap_or_else(|| lay.fit(scores));
+        // Q/G/K/V run before attention or the MLP needs this region.
+        let lt_split = (head.rank.count() == 1 && pass >= 4096).then(|| {
+            let matrix = multiply::LtSplit::expanded_bytes(sizes.q(), sizes.kv(), sizes.width).unwrap();
+            let bytes = multiply::LtSplit::sums_bytes(4096, sizes.q(), sizes.kv()).unwrap();
+            let idle = Spot { bytes: mlp.end() - sums.at, ..sums };
+            idle.part(0, matrix + bytes)
+        });
         let work = Work {
-            past: lay.fit(half(pass, sizes.width)),
-            hidden: lay.fit(half(pass, sizes.width)),
-            q: lay.fit(half(pass, sizes.q())),
-            gate: lay.fit(half(pass, sizes.q())),
-            k: lay.fit(half(pass, sizes.kv())),
-            v: lay.fit(half(pass, sizes.kv())),
-            sums: lay.fit(sums),
-            seen: lay.fit(half(pass, sizes.q())),
-            mlp: if head.pictures {
-                crate::eyes::scratch(lay, from, half(pass, sizes.mlp).unwrap(), half(round, sizes.mlp).unwrap())
-            } else { lay.fit(half(pass, sizes.mlp)) },
-            asking: lay.fit(half(round, sizes.width)),
-            scores: lay.fit(multiply::TallPlain::output_bytes(round, sizes.columns)),
+            past, hidden, lt, lt_split, q, gate, k, v, sums, seen, mlp,
+            asking, scores,
             found: lay.fit(head::Capped::found_bytes()),
             tiles: lay.fit(draw::Tiles::best_bytes(round, sizes.columns)),
         };

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+use crate::sift::Sift;
 use crate::slot::Track;
 use crate::weights::{Experts, Lexical, Mix, Projection, Weights};
 use crate::{Sizes, mesh::Mesh};
@@ -9,9 +10,14 @@ use pack::{Head, qwen4::Mixer};
 pub const ROWS: i32 = 8;
 pub const PASS: u32 = 4096;
 
+/// One live or saved state of the state layers.
+fn deltas(layers: usize, cards: usize) -> u64 {
+    layers as u64 / 4 * 3 * (32 * 128 * 128 * 4 + 3 * 8192 * 2) / cards as u64
+}
+
 /// One live or saved state. The trial has the same lexical layer as the full pack.
 fn state(layers: usize, cards: usize) -> u64 {
-    layers as u64 / 4 * (3 * (32 * 128 * 128 * 4 + 3 * 8192 * 2) / cards as u64 + 3 * 128 * 2) + 9 * 8192 * 2
+    deltas(layers, cards) + layers as u64 / 4 * 3 * 128 * 2 + 9 * 8192 * 2
 }
 
 fn kv_heads(cards: usize) -> i32 {
@@ -24,26 +30,26 @@ pub fn local_page_bytes(layers: usize, pass: u32, cards: usize) -> u64 {
     layers::Pool::page_bytes_with(attention, kv_heads(cards), 256) + attention as u64 * 4 * 128 * 2 + u64::from(pass - 8) * 16
 }
 
-/// ESTIMATE. Eight candidate states, live input and saved prompt. The
+/// ESTIMATE. Eight candidate states, live input and saved prompt; of the
+/// state layers one candidate if written rounds go by letters. The
 /// 512 MiB reserve includes 384 MiB for driver and graphs. Each extra row
 /// takes 201,496 bytes before alignment, rounded up to 200 KiB.
 pub fn fixed(head: &Head, layers: usize, pass: u32, chats: u8, drafts: u32) -> u64 {
     let peers = if head.rank.count() == 1 { 0 } else { Mesh::bytes(head, pass).unwrap() };
+    let (spared, sift) = if Mesh::by_letters(head) { (7 * deltas(layers, 4), Sift::bytes()) } else { (0, 0) };
     head.data_bytes as u64
         + if head.drafter.is_some() && drafts > 0 { crate::draft::reserve(pass, chats, head.rank.count()) } else { 0 }
         + peers
-        + 10 * state(layers, head.rank.count()) * u64::from(chats)
+        + sift
+        + (10 * state(layers, head.rank.count()) - spared) * u64::from(chats)
         + u64::from(chats - 1) * (32 << 20)
         + (512 << 20)
         + u64::from(pass - 8) * (200 << 10)
 }
 
-/// In the place of all their outputs; `first`: the matrices of the first of them.
-fn tapes(first: Track, layers: usize) -> Spot {
-    let deltas = delta_layers(layers);
-    let bytes = state::QwenSettle::tapes_bytes(deltas as i32).unwrap();
-    assert!(bytes <= deltas as u64 * first.after.bytes);
-    Spot { bytes, ..first.after }
+/// Of so many places one behind the other, all of them.
+fn repeated(first: Spot, places: usize) -> Spot {
+    Spot { bytes: first.bytes * places as u64, ..first }
 }
 
 /// Three of four.
@@ -61,8 +67,7 @@ pub struct Layer {
 }
 
 pub enum Operator {
-    /// `number`: which of the state layers it is.
-    Delta { conv: Spot, decay: Spot, bias: Spot, norm: Spot, tail: Track, matrices: Track, number: u64 },
+    Delta { conv: Spot, decay: Spot, bias: Spot, norm: Spot, tail: Track, matrices: Track },
     Indexed { qnorm: Spot, knorm: Spot, iqnorm: Spot, iknorm: Spot, tail: Track, pages: Cache },
 }
 
@@ -85,7 +90,7 @@ pub struct Sheet {
     pub which: Spot,
     pub allowed: Spot,
     pub requests: Spot,
-    /// How many rows of the last written round stay, see `Boundary::pending`.
+    /// How many rows of the last written round stay, see `Boundary::pending`. All slots' lie one behind the other.
     pub pending: Spot,
 }
 
@@ -118,11 +123,14 @@ pub struct Memory {
     pub slots: i32,
     pub pass: u32,
     pub sheets: Vec<Sheet>,
+    /// All sheets, one behind the other, each of the same size.
+    pub letters: Spot,
     pub work: Work,
     pub tracks: Vec<Track>,
-    /// For written rounds over four cards: what the rows of two rounds do to the state layers. They lie where a pass that reads puts out
-    /// its states: it takes what stayed out of the tapes before that, and a written round has its states in place before it writes a tape.
-    pub tapes: Option<Track>,
+    /// Whether written rounds leave what their rows do to the state layers in tapes: over four cards. A chat's two tapes of a layer lie where
+    /// a pass that reads puts out its states: it takes what stayed out of them before that, and a written round has its states in place
+    /// before it writes a tape.
+    pub taped: bool,
     pub zero: Spot,
     pub embed: Spot,
     pub lexical: Lexical,
@@ -131,6 +139,8 @@ pub struct Memory {
     pub last: Mix,
     pub head: Spot,
     pub shard: Option<Spot>,
+    /// Greedy rows find their words by these.
+    pub sift: Option<Sift>,
     pub scan: Option<crate::panels::Scan>,
     pub rank: pack::Rank,
     pub mesh: Option<Mesh>,
@@ -144,21 +154,23 @@ impl Memory {
         self.plan.answer.part(slot as u64 * self.reply_bytes, self.reply_bytes)
     }
 
-    /// The two tapes of each of a chat's state layers, one behind the other.
-    pub fn tapes(&self, slot: usize) -> Spot {
-        tapes(self.tapes.expect("written rounds over four cards").at(slot), self.layers.len())
+    /// One layer's place of all slots, of which `first` is slot 0's.
+    pub fn of_slots(&self, first: Spot) -> Spot {
+        repeated(first, self.sheets.len())
     }
 
-    /// The states of a chat's state layers, one behind the other, and the rows before them.
-    pub fn states(&self, slot: usize) -> (Spot, Spot) {
+    /// Of all state layers and all slots: the states, the rows before them, and the places of the tapes.
+    pub fn states(&self) -> [Spot; 3] {
         let mut deltas = self.layers.iter().filter_map(|layer| match layer.mixer {
-            Operator::Delta { tail, matrices, .. } => Some((matrices.at(slot).before, tail.at(slot).before)),
+            Operator::Delta { tail, matrices, .. } => Some([matrices.before, tail.before, matrices.after].map(|first| self.of_slots(first))),
             Operator::Indexed { .. } => None,
         });
         let first = deltas.next().expect("a state layer");
-        deltas.fold(first, |(states, tails), (state, tail)| {
-            assert!(state.at == states.end() && tail.at == tails.end(), "the state layers lie one behind the other");
-            (Spot { bytes: states.bytes + state.bytes, ..states }, Spot { bytes: tails.bytes + tail.bytes, ..tails })
+        deltas.fold(first, |whole, next| {
+            std::array::from_fn(|i| {
+                assert_eq!(next[i].at, whole[i].end(), "the state layers lie one behind the other");
+                Spot { bytes: whole[i].bytes + next[i].bytes, ..whole[i] }
+            })
         })
     }
 
@@ -170,8 +182,10 @@ impl Memory {
         let slots = (pages * 16) as i32;
         let capacity = pass as i32;
         let mut kept = Vec::new();
+        let letter_from = lay.used();
+        let pending = lay.fit(state::QwenDelta::pending_bytes(i32::from(chats)));
         let sheets: Vec<_> = (0..chats)
-            .map(|_| {
+            .map(|slot| {
                 let sheet = Sheet {
                     words: lay.fit(state::Expand::words_bytes(capacity)),
                     places: lay.fit(Indexed::places_bytes(capacity)),
@@ -183,7 +197,7 @@ impl Memory {
                     which: lay.fit(draw::Mask::which_bytes(ROWS)),
                     allowed: lay.fit(draw::Mask::allowed_bytes(ROWS, sizes.vocab as i32)),
                     requests: lay.fit(draw::Logprobs::requests_bytes(ROWS)),
-                    pending: lay.fit(state::QwenDelta::pending_bytes()),
+                    pending: pending.part(u64::from(slot) * 16, 16),
                     features: lay.fit(state::Lexical::features_bytes(capacity)),
                 };
                 kept.extend([sheet.words, sheet.places, sheet.first, sheet.angles, sheet.table, sheet.dice, sheet.features]);
@@ -193,7 +207,10 @@ impl Memory {
             .collect();
         let words = lay.fit(state::Expand::words_bytes(capacity));
         kept.push(words);
-        let mut letter = lay.used() - sheets[0].words.at;
+        let letters = Spot { bytes: words.at - sheets[0].words.at, ..sheets[0].words };
+        assert!(sheets.iter().zip(0..).all(|(sheet, slot)| sheet.words.at == letters.at + slot * (letters.bytes / u64::from(chats))));
+        kept.push(letters);
+        let mut letter = lay.used() - letter_from;
         let cards = head.rank.count() as i32;
         let zero = lay.fit(state::DeltaPart::before_bytes(cards));
         kept.push(zero);
@@ -243,10 +260,10 @@ impl Memory {
         };
         let mut tails = deltas(state::DeltaPart::past_bytes(cards)).into_iter();
         let matrices = deltas(state::DeltaPart::before_bytes(cards));
-        let first = by_letters.then_some(matrices[0]);
-        kept.extend((0..usize::from(chats)).filter_map(|slot| Some(tapes(first?.at(slot), count))));
+        if by_letters {
+            kept.push(repeated(matrices[0].after, delta_layers(count) * usize::from(chats)));
+        }
         let mut matrices = matrices.into_iter();
-        let mut numbers = 0..;
         let pool = layers::Pool::with_head_width(&mut lay, count / 4, kv_heads(cards as usize), pages, 256);
         for (i, kind) in sizes.layers[..count].iter().enumerate() {
             let name = format!("layers.{i}");
@@ -265,7 +282,6 @@ impl Memory {
                         norm: w.half(&format!("{p}.norm.weight"), &[128])?,
                         tail: tails.next().ok_or("more than three of four layers have a state")?,
                         matrices: matrices.next().ok_or("more than three of four layers have a state")?,
-                        number: numbers.next().expect("a number for every layer"),
                     };
                     (projection, mixer, w.output(&format!("{p}.out_proj"))?)
                 }
@@ -274,12 +290,16 @@ impl Memory {
                     let projection = w.input(&p, *kind)?;
                     let pages = Cache { keys: pool.keys[i / 4], values: pool.values[i / 4], index: lay.fit(Indexed::index_bytes(slots)) };
                     kept.extend([pages.keys, pages.values, pages.index]);
+                    let tail = Track::new(&mut lay, &mut tracks, chats, Indexed::past_bytes().unwrap());
+                    if by_letters {
+                        kept.push(repeated(tail.after, usize::from(chats)));
+                    }
                     let mixer = Operator::Indexed {
                         qnorm: w.half(&format!("{p}.q_norm.weight"), &[256])?,
                         iqnorm: w.half(&format!("{p}.indexer.q_layernorm.weight"), &[128])?,
                         knorm: w.half(&format!("{p}.k_norm.weight"), &[256])?,
                         iknorm: w.half(&format!("{p}.indexer.k_layernorm.weight"), &[128])?,
-                        tail: Track::new(&mut lay, &mut tracks, chats, Indexed::past_bytes().unwrap()),
+                        tail,
                         pages,
                     };
                     (projection, mixer, w.output(&format!("{p}.o_proj"))?)
@@ -300,6 +320,7 @@ impl Memory {
         let scan = panel.filter(|_| mesh.is_none()).map(|(doors, panel)| crate::panels::Scan {
             door: doors.scan, panel, matrix: output,
         });
+        let sift = mesh.as_ref().filter(|_| by_letters).map(|mesh| Sift::new(&mut lay, mesh, &mut kept, &mut w.fixed));
         let draft = crate::draft::Draft::read(head, &mut w, &mut lay, &mut kept, pass, chats, drafts, pages * 16)?;
         if draft.is_some() {
             letter += u64::from(chats) * (u64::from(pass.min(2048)) * 516 + 16384);
@@ -321,9 +342,10 @@ impl Memory {
             slots,
             pass,
             sheets,
+            letters,
             work,
             tracks,
-            tapes: first,
+            taped: by_letters,
             zero,
             embed,
             lexical: lexical.ok_or("missing PLE")?,
@@ -332,6 +354,7 @@ impl Memory {
             last,
             head: output,
             shard,
+            sift,
             scan,
             rank: head.rank,
             mesh,

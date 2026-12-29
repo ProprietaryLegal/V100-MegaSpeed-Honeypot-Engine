@@ -22,6 +22,7 @@ pub use read::{Broken, parse};
 pub use write::write_text;
 
 use std::fmt;
+use std::io::Write;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -33,32 +34,66 @@ pub enum Value {
     Object(Object),
 }
 
-/// A number, as it was written.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Number(pub(crate) String);
+/// A number, as it was written. A short one lies in the value itself: the words of a long conversation are a quarter of a million numbers, and to look for a place in memory for
+/// each of them took four times as long as to write them all down.
+#[derive(Clone)]
+pub struct Number(Digits);
+
+#[derive(Clone)]
+enum Digits {
+    Short { length: u8, text: [u8; Number::SHORT] },
+    Long(Box<str>),
+}
 
 /// Names and values in the order they came. No name twice.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Object(pub(crate) Vec<(String, Value)>);
 
+impl fmt::Debug for Number {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Number({})", self.as_written())
+    }
+}
+
+impl PartialEq for Number {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_written() == other.as_written()
+    }
+}
+
+impl Eq for Number {}
+
 impl Number {
+    /// Any whole number of 64 bits is this short, and most others are.
+    const SHORT: usize = 22;
+
+    pub(crate) fn new(text: &str) -> Self {
+        let mut short = [0; Self::SHORT];
+        let Some(room) = short.get_mut(..text.len()) else { return Self(Digits::Long(text.into())) };
+        room.copy_from_slice(text.as_bytes());
+        Self(Digits::Short { length: text.len() as u8, text: short })
+    }
     pub fn as_written(&self) -> &str {
-        &self.0
+        match &self.0 {
+            Digits::Short { length, text } => std::str::from_utf8(&text[..usize::from(*length)]).expect("digits and signs"),
+            Digits::Long(text) => text,
+        }
     }
     /// Written without a point and without an exponent.
     pub fn is_whole(&self) -> bool {
-        !self.0.contains(['.', 'e', 'E'])
+        !self.as_written().contains(['.', 'e', 'E'])
     }
     pub fn real(&self) -> f64 {
-        self.0.parse().expect("the reader lets only numbers through")
+        self.as_written().parse().expect("the reader lets only numbers through")
     }
 
     // Moving the decimal point must not round a fraction into a valid token number.
     fn integer(&self) -> Option<i64> {
+        let text = self.as_written();
         if self.is_whole() {
-            return self.0.parse().ok();
+            return text.parse().ok();
         }
-        let (base, exp) = self.0.split_once(['e', 'E']).unwrap_or((&self.0, "0"));
+        let (base, exp) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
         let places = base.split_once('.').map_or(0, |(_, tail)| tail.len());
         let digits = base.trim_start_matches('-').replace('.', "");
         let trimmed = digits.trim_end_matches('0');
@@ -152,7 +187,11 @@ impl<T: Into<Value>> From<Vec<T>> for Value {
 macro_rules! whole {
     ($($kind:ty)*) => {$(impl From<$kind> for Value {
         fn from(value: $kind) -> Self {
-            Value::Number(Number(value.to_string()))
+            let mut text = [0; Number::SHORT];
+            let mut room = &mut text[..];
+            write!(room, "{value}").expect("at most twenty signs");
+            let length = (Number::SHORT - room.len()) as u8;
+            Value::Number(Number(Digits::Short { length, text }))
         }
     })*};
 }
@@ -161,7 +200,7 @@ impl From<f64> for Value {
     /// JSON has no word for what is not a number, nor for the endless.
     fn from(value: f64) -> Self {
         assert!(value.is_finite(), "{value} cannot be written as JSON");
-        Value::Number(Number(format!("{value:?}")))
+        Value::Number(Number::new(&format!("{value:?}")))
     }
 }
 
@@ -249,6 +288,6 @@ impl<'a> At<'a> {
     /// A whole number that fits the type it is wanted in. `8.0` counts as whole: some clients write numbers that way.
     pub fn whole<T: TryFrom<i64>>(&self) -> Result<T, Wrong> {
         let Value::Number(number) = self.value else { return Err(self.not("a whole number")) };
-        number.integer().and_then(|n| T::try_from(n).ok()).ok_or_else(|| self.wrong(format!("is {}, a whole number in range is wanted", number.0)))
+        number.integer().and_then(|n| T::try_from(n).ok()).ok_or_else(|| self.wrong(format!("is {}, a whole number in range is wanted", number.as_written())))
     }
 }

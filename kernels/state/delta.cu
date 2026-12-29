@@ -240,7 +240,7 @@ int32_t state_delta_project(const state_delta_project_t* d, void* queue) {
 int32_t state_delta_part(const state_delta_part_t* d, void* queue) {
   if ((d->cards != 2 && d->cards != 4) || d->rank < 0 || d->rank >= d->cards)
     return honeypot::refuse("state_delta_part", "invalid rank");
-  if (d->keep != (d->rows > 8 ? 1 : d->rows) || uintptr_t(d->scratch) % 16)
+  if ((d->keep != 1 && d->keep != d->rows) || uintptr_t(d->scratch) % 16)
     return honeypot::refuse("state_delta_part", "wrong snapshot count or unaligned scratch");
   return d->cards == 2 ? delta_part<2>(*d, queue) : delta_part<4>(*d, queue);
 }

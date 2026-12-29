@@ -26,10 +26,14 @@ class Idle:
 def read(path: Path, begin: int, end: int) -> dict[int, list[Span]]:
     """The work of each card between two moments, one behind the other."""
     spans: dict[int, list[Span]] = {}
+    timeless = 0
     for line in path.read_text().splitlines():
         word = line.split()
         if word[0] == "lost":
             raise ValueError(f"the timeline lost {word[1]} pieces of work")
+        if word[0] == "timeless":
+            timeless += 1
+            continue
         if len(word) != 4:
             continue  # the last line may be half written
         a, b = int(word[2]), int(word[3])
@@ -37,6 +41,8 @@ def read(path: Path, begin: int, end: int) -> dict[int, list[Span]]:
             continue
         if a and b > begin and a < end:
             spans.setdefault(int(word[0]), []).append((max(a, begin), min(b, end)))
+    if timeless:
+        raise ValueError(f"the driver had no time for {timeless} pieces of work: start the server with CARDS_LAUNCHES=1, too")
     return {card: together(all_) for card, all_ in sorted(spans.items())}
 
 

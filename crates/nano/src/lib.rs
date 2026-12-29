@@ -3,7 +3,6 @@
 pub use pack::nano::{Block, FAMILY, Feed, Mixer, Sizes};
 pub use policy::Policy;
 
-mod codes;
 mod draw;
 mod family;
 mod mail;

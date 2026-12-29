@@ -119,7 +119,7 @@ impl<'a, 'id> Stream<'a, 'id> {
             queue.write(ground.place(*spot)?, fixed.clone().leak())?;
         }
         queue.finish(WAIT)?;
-        ready.wait()?;
+        ready.wait(|| Ok(()))?;
         Ok(Self { rank, launch, card, kernels, queue, ground, letter, weights, plan: plan.clone() })
     }
 

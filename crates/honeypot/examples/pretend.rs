@@ -104,6 +104,8 @@ struct Due {
     card: usize,
     order: Arc<Order>,
     round: watch::Round,
+    /// The desk hears a quarter of a millisecond before that an answer is near, as from a card's thread.
+    soon: Option<u64>,
 }
 
 /// Takes the orders of all twelve cards and says for each card, at its own time, that it is through. The first card says it when the last board does: the words come from there.
@@ -114,8 +116,12 @@ fn cards(orders: Vec<Receiver<Errand>>, teller: engine::Teller, faster: f64, mut
     std::thread::spawn(move || {
         let mut waiting: Vec<Due> = vec![];
         loop {
-            let next = waiting.iter().enumerate().min_by_key(|(_, d)| (d.when, d.piece, d.card)).map(|(at, d)| (at, d.when));
+            let next = waiting.iter().enumerate().min_by_key(|(_, d)| (d.soon.unwrap_or(d.when), d.piece, d.card)).map(|(at, d)| (at, d.soon.unwrap_or(d.when)));
             let more = match next {
+                Some((at, when)) if when <= micros() && waiting[at].soon.take().is_some() => {
+                    teller.report(Receipt::Soon);
+                    continue;
+                }
                 Some((at, when)) if when <= micros() => {
                     let Due { card, order, round, .. } = waiting.swap_remove(at);
                     round.done(CardNo(card as u8), round.number()).expect("in time");
@@ -145,7 +151,8 @@ fn cards(orders: Vec<Receiver<Errand>>, teller: engine::Teller, faster: f64, mut
                 let of = |card: usize| if card == order.teller(CARDS) { done[2] } else { done[card / 4] };
                 let due = (0..CARDS).map(|card| {
                     last[card] = last[card].max(of(card));
-                    Due { when: last[card], piece: order.piece().0, card, order: order.clone(), round: round.clone() }
+                    let soon = (card == order.teller(CARDS)).then(|| last[card].saturating_sub((250. * faster) as u64));
+                    Due { when: last[card], piece: order.piece().0, card, order: order.clone(), round: round.clone(), soon }
                 });
                 line.send(due.collect()).expect("the clock runs");
             }

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from head_doors(): the engine refuses one that was built for other doors. */
-#define HEAD_DOORS 0xe3d0eb2fa0ca1bdaull
+#define HEAD_DOORS 0x64a41fc9cf9ac90eull
 
 #ifdef __cplusplus
 extern "C" {
@@ -69,7 +69,7 @@ typedef struct head_sift_t {
   int32_t first; /* 0..=196608 */
   const void* ask; /* read: i32 [rows], at a multiple of 4 */
   const void* input; /* read: half [count][3072], at a multiple of 16 */
-  const void* codes; /* read: u8 [65536][2304], at a multiple of 16. strips of eight words, crates/nano/src/codes.rs */
+  const void* codes; /* read: u8 [65536][2304], at a multiple of 16. strips of eight words, crates/layers/src/codes.rs */
   const void* scales; /* read: f32 [65536][2], at a multiple of 4. of a word's codes, and the length of what they get wrong */
   const void* matrix; /* read: half [65536][3072], at a multiple of 16 */
   void* bars; /* work space: f32 [rows][80], at a multiple of 4 */
@@ -124,6 +124,26 @@ typedef struct head_scan_t {
 DOORS_CHECK(sizeof(head_scan_t) == 72, "layout");
 DOORS_CHECK(offsetof(head_scan_t, ids) == 64, "layout");
 int32_t head_scan(const head_scan_t* d, void* queue);
+
+/* The next word of up to sixteen rows over four cards in one launch: the greatest FP32 score, that of greedy_half and links.qwen_best to the last bit. Six-bit codes say which words cannot win, the others are multiplied in full, and the cards tell each other what they have */
+typedef struct head_qwen_sift_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=16 */
+  int32_t columns; /* 80..=62080. of this card's that are words; the last card has some that are none */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [123136], at a multiple of 16 */
+  void* post1; /* read and written: u8 [123136], at a multiple of 16 */
+  void* post2; /* read and written: u8 [123136], at a multiple of 16 */
+  void* post3; /* read and written: u8 [123136], at a multiple of 16 */
+  const void* input; /* read: half [rows][2048], at a multiple of 16 */
+  const void* codes; /* read: u8 [62080][1536], at a multiple of 16. of the card's words number 0, 80, 160 ... 62000, 1, 81 ...; strips of eight, crates/layers/src/codes.rs */
+  const void* scales; /* read: f32 [62080][2], at a multiple of 16. in the same order: of a word's codes, and the length of what they get wrong */
+  const void* matrix; /* read: half [62080][2048], at a multiple of 16. in the words' own order */
+  void* best; /* written: i32 [rows], at a multiple of 4. -1 if a score of the row is no number */
+} head_qwen_sift_t;
+DOORS_CHECK(sizeof(head_qwen_sift_t) == 96, "layout");
+DOORS_CHECK(offsetof(head_qwen_sift_t, best) == 88, "layout");
+int32_t head_qwen_sift(const head_qwen_sift_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

@@ -47,14 +47,13 @@ pub struct Links {
     qwen_long_send: unsafe extern "C" fn(*const RawQwenLongSend, Handle) -> i32,
     qwen_long_gather: unsafe extern "C" fn(*const RawQwenLongGather, Handle) -> i32,
     qwen_long_reduce: unsafe extern "C" fn(*const RawQwenLongReduce, Handle) -> i32,
+    qwen_share_heads: unsafe extern "C" fn(*const RawQwenShareHeads, Handle) -> i32,
+    qwen_share_experts: unsafe extern "C" fn(*const RawQwenShareExperts, Handle) -> i32,
     qwen_long_mix: unsafe extern "C" fn(*const RawQwenLongMix, Handle) -> i32,
     qwen_delta: unsafe extern "C" fn(*const RawQwenDelta, Handle) -> i32,
     qwen_indexed: unsafe extern "C" fn(*const RawQwenIndexed, Handle) -> i32,
     qwen_packed_out: unsafe extern "C" fn(*const RawQwenPackedOut, Handle) -> i32,
     qwen_pick: unsafe extern "C" fn(*const RawQwenPick, Handle) -> i32,
-    qwen_turn_out: unsafe extern "C" fn(*const RawQwenTurnOut, Handle) -> i32,
-    qwen_turn_send: unsafe extern "C" fn(*const RawQwenTurnSend, Handle) -> i32,
-    qwen_turn_gather: unsafe extern "C" fn(*const RawQwenTurnGather, Handle) -> i32,
     qwen_lexical_gather: unsafe extern "C" fn(*const RawQwenLexicalGather, Handle) -> i32,
     qwen_rank: unsafe extern "C" fn(*const RawQwenRank, Handle) -> i32,
     qwen_project: unsafe extern "C" fn(*const RawQwenProject, Handle) -> i32,
@@ -65,7 +64,7 @@ impl Links {
         let library = Library::own(&file(folder, "links")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("links", library.entry::<unsafe extern "C" fn() -> u64>("links_doors")?(), 0xd5fbe146d6111ee0)?;
+            fits("links", library.entry::<unsafe extern "C" fn() -> u64>("links_doors")?(), 0x9eced5e92d0665fa)?;
             Ok(Self {
                 why: library.entry("links_why")?,
                 ready: library.entry("links_open")?,
@@ -108,14 +107,13 @@ impl Links {
                 qwen_long_send: library.entry("links_qwen_long_send")?,
                 qwen_long_gather: library.entry("links_qwen_long_gather")?,
                 qwen_long_reduce: library.entry("links_qwen_long_reduce")?,
+                qwen_share_heads: library.entry("links_qwen_share_heads")?,
+                qwen_share_experts: library.entry("links_qwen_share_experts")?,
                 qwen_long_mix: library.entry("links_qwen_long_mix")?,
                 qwen_delta: library.entry("links_qwen_delta")?,
                 qwen_indexed: library.entry("links_qwen_indexed")?,
                 qwen_packed_out: library.entry("links_qwen_packed_out")?,
                 qwen_pick: library.entry("links_qwen_pick")?,
-                qwen_turn_out: library.entry("links_qwen_turn_out")?,
-                qwen_turn_send: library.entry("links_qwen_turn_send")?,
-                qwen_turn_gather: library.entry("links_qwen_turn_gather")?,
                 qwen_lexical_gather: library.entry("links_qwen_lexical_gather")?,
                 qwen_rank: library.entry("links_qwen_rank")?,
                 qwen_project: library.entry("links_qwen_project")?,
@@ -6255,7 +6253,7 @@ impl Shuttle {
 pub struct QwenLongOut {
     /// 0..=3
     pub rank: i32,
-    /// 2..=4
+    /// 2..=2
     pub cards: i32,
     /// 1..=32768
     pub most: i32,
@@ -6337,7 +6335,7 @@ impl QwenLongOut {
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rank", &[self.rank], 0..=3)?;
-        range("cards", &[self.cards], 2..=4)?;
+        range("cards", &[self.cards], 2..=2)?;
         range("most", &[self.most], 1..=32768)?;
         range("columns", &[self.columns], 1024..=1024)?;
         self.state.takes("state", Self::state_bytes(), 16)?;
@@ -6395,7 +6393,7 @@ impl QwenLongOut {
 pub struct QwenLongSend {
     /// 0..=3
     pub rank: i32,
-    /// 2..=4
+    /// 2..=2
     pub cards: i32,
     /// 1..=32768
     pub most: i32,
@@ -6493,7 +6491,7 @@ impl QwenLongSend {
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rank", &[self.rank], 0..=3)?;
-        range("cards", &[self.cards], 2..=4)?;
+        range("cards", &[self.cards], 2..=2)?;
         range("most", &[self.most], 1..=32768)?;
         range("columns", &[self.columns], 1024..=1024)?;
         self.state.takes("state", Self::state_bytes(), 16)?;
@@ -6557,7 +6555,7 @@ impl QwenLongSend {
 pub struct QwenLongGather {
     /// 0..=3
     pub rank: i32,
-    /// 2..=4
+    /// 2..=2
     pub cards: i32,
     /// 1..=32768
     pub most: i32,
@@ -6655,7 +6653,7 @@ impl QwenLongGather {
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rank", &[self.rank], 0..=3)?;
-        range("cards", &[self.cards], 2..=4)?;
+        range("cards", &[self.cards], 2..=2)?;
         range("most", &[self.most], 1..=32768)?;
         range("columns", &[self.columns], 1024..=1024)?;
         self.state.takes("state", Self::state_bytes(), 16)?;
@@ -6719,7 +6717,7 @@ impl QwenLongGather {
 pub struct QwenLongReduce {
     /// 0..=3
     pub rank: i32,
-    /// 2..=4
+    /// 2..=2
     pub cards: i32,
     /// 1..=32768
     pub most: i32,
@@ -6796,7 +6794,7 @@ impl QwenLongReduce {
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rank", &[self.rank], 0..=3)?;
-        range("cards", &[self.cards], 2..=4)?;
+        range("cards", &[self.cards], 2..=2)?;
         range("most", &[self.most], 1..=32768)?;
         range("columns", &[self.columns], 1024..=1024)?;
         self.state.takes("state", Self::state_bytes(), 16)?;
@@ -6848,32 +6846,324 @@ impl QwenLongReduce {
     }
 }
 
-/// Receive the local rows and mix their four residual streams
+/// Hand every row's card this card's share of an output projection, as halves
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenShareHeads {
+    /// 0..=3
+    pub rank: i32,
+    /// 4..=4
+    pub cards: i32,
+    /// 512..=4096
+    pub rows: i32,
+    /// 128..=1024
+    pub stripe: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: half [cards][stripe][2048], at a multiple of 16
+    pub share0: Spot,
+    /// read and written: half [cards][stripe][2048], at a multiple of 16
+    pub share1: Spot,
+    /// read and written: half [cards][stripe][2048], at a multiple of 16
+    pub share2: Spot,
+    /// read and written: half [cards][stripe][2048], at a multiple of 16
+    pub share3: Spot,
+    /// read: half [rows][4096 / cards], at a multiple of 16
+    pub input: Spot,
+    /// read: half [2048][4096], at a multiple of 16
+    pub matrix: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenShareHeads {
+    rank: i32,
+    cards: i32,
+    rows: i32,
+    stripe: i32,
+    state: u64,
+    share0: u64,
+    share1: u64,
+    share2: u64,
+    share3: u64,
+    input: u64,
+    matrix: u64,
+}
+const _: () = assert!(size_of::<RawQwenShareHeads>() == 72 && std::mem::offset_of!(RawQwenShareHeads, matrix) == 64);
+
+impl QwenShareHeads {
+    pub const NAME: &'static str = "links_qwen_share_heads";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `share0` has; none if the numbers make no size.
+    pub fn share0_bytes(cards: i32, stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(cards), whole(stripe), whole(2048)])
+    }
+
+    /// So many bytes `share1` has; none if the numbers make no size.
+    pub fn share1_bytes(cards: i32, stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(cards), whole(stripe), whole(2048)])
+    }
+
+    /// So many bytes `share2` has; none if the numbers make no size.
+    pub fn share2_bytes(cards: i32, stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(cards), whole(stripe), whole(2048)])
+    }
+
+    /// So many bytes `share3` has; none if the numbers make no size.
+    pub fn share3_bytes(cards: i32, stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(cards), whole(stripe), whole(2048)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32, cards: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), over(whole(4096), whole(cards))])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(2048), whole(4096)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("cards", &[self.cards], 4..=4)?;
+        range("rows", &[self.rows], 512..=4096)?;
+        range("stripe", &[self.stripe], 128..=1024)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.share0.takes("share0", Self::share0_bytes(self.cards, self.stripe), 16)?;
+        self.share1.takes("share1", Self::share1_bytes(self.cards, self.stripe), 16)?;
+        self.share2.takes("share2", Self::share2_bytes(self.cards, self.stripe), 16)?;
+        self.share3.takes("share3", Self::share3_bytes(self.cards, self.stripe), 16)?;
+        self.input.takes("input", Self::input_bytes(self.rows, self.cards), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "state", self.state.first(Self::state_bytes())),
+            (Use::InOut, "share0", self.share0.first(Self::share0_bytes(self.cards, self.stripe))),
+            (Use::InOut, "share1", self.share1.first(Self::share1_bytes(self.cards, self.stripe))),
+            (Use::InOut, "share2", self.share2.first(Self::share2_bytes(self.cards, self.stripe))),
+            (Use::InOut, "share3", self.share3.first(Self::share3_bytes(self.cards, self.stripe))),
+            (Use::In, "input", self.input.first(Self::input_bytes(self.rows, self.cards))),
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenShareHeads> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenShareHeads {
+            rank: self.rank,
+            cards: self.cards,
+            rows: self.rows,
+            stripe: self.stripe,
+            state: ground.address(self.state)?,
+            share0: ground.address(self.share0)?,
+            share1: ground.address(self.share1)?,
+            share2: ground.address(self.share2)?,
+            share3: ground.address(self.share3)?,
+            input: ground.address(self.input)?,
+            matrix: ground.address(self.matrix)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Links, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_share_heads)(&raw, queue) }, of.why)
+    }
+}
+
+/// Hand every row's card this card's share of the experts, the shared one with it, as halves
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenShareExperts {
+    /// 0..=3
+    pub rank: i32,
+    /// 4..=4
+    pub cards: i32,
+    /// 512..=4096
+    pub rows: i32,
+    /// 128..=1024
+    pub stripe: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: half [cards][stripe][2048], at a multiple of 16
+    pub share0: Spot,
+    /// read and written: half [cards][stripe][2048], at a multiple of 16
+    pub share1: Spot,
+    /// read and written: half [cards][stripe][2048], at a multiple of 16
+    pub share2: Spot,
+    /// read and written: half [cards][stripe][2048], at a multiple of 16
+    pub share3: Spot,
+    /// read: half [rows][8][2048], at a multiple of 16. of experts qwen_rows
+    pub parts: Spot,
+    /// read: half [rows][512 / cards], at a multiple of 16
+    pub middle: Spot,
+    /// read: f32 [rows], at a multiple of 4
+    pub gain: Spot,
+    /// read: half [2048][512], at a multiple of 16
+    pub down: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenShareExperts {
+    rank: i32,
+    cards: i32,
+    rows: i32,
+    stripe: i32,
+    state: u64,
+    share0: u64,
+    share1: u64,
+    share2: u64,
+    share3: u64,
+    parts: u64,
+    middle: u64,
+    gain: u64,
+    down: u64,
+}
+const _: () = assert!(size_of::<RawQwenShareExperts>() == 88 && std::mem::offset_of!(RawQwenShareExperts, down) == 80);
+
+impl QwenShareExperts {
+    pub const NAME: &'static str = "links_qwen_share_experts";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `share0` has; none if the numbers make no size.
+    pub fn share0_bytes(cards: i32, stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(cards), whole(stripe), whole(2048)])
+    }
+
+    /// So many bytes `share1` has; none if the numbers make no size.
+    pub fn share1_bytes(cards: i32, stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(cards), whole(stripe), whole(2048)])
+    }
+
+    /// So many bytes `share2` has; none if the numbers make no size.
+    pub fn share2_bytes(cards: i32, stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(cards), whole(stripe), whole(2048)])
+    }
+
+    /// So many bytes `share3` has; none if the numbers make no size.
+    pub fn share3_bytes(cards: i32, stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(cards), whole(stripe), whole(2048)])
+    }
+
+    /// So many bytes `parts` has; none if the numbers make no size.
+    pub fn parts_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(8), whole(2048)])
+    }
+
+    /// So many bytes `middle` has; none if the numbers make no size.
+    pub fn middle_bytes(rows: i32, cards: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), over(whole(512), whole(cards))])
+    }
+
+    /// So many bytes `gain` has; none if the numbers make no size.
+    pub fn gain_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `down` has; none if the numbers make no size.
+    pub fn down_bytes() -> Option<u64> {
+        bytes(16, &[whole(2048), whole(512)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("cards", &[self.cards], 4..=4)?;
+        range("rows", &[self.rows], 512..=4096)?;
+        range("stripe", &[self.stripe], 128..=1024)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.share0.takes("share0", Self::share0_bytes(self.cards, self.stripe), 16)?;
+        self.share1.takes("share1", Self::share1_bytes(self.cards, self.stripe), 16)?;
+        self.share2.takes("share2", Self::share2_bytes(self.cards, self.stripe), 16)?;
+        self.share3.takes("share3", Self::share3_bytes(self.cards, self.stripe), 16)?;
+        self.parts.takes("parts", Self::parts_bytes(self.rows), 16)?;
+        self.middle.takes("middle", Self::middle_bytes(self.rows, self.cards), 16)?;
+        self.gain.takes("gain", Self::gain_bytes(self.rows), 4)?;
+        self.down.takes("down", Self::down_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "state", self.state.first(Self::state_bytes())),
+            (Use::InOut, "share0", self.share0.first(Self::share0_bytes(self.cards, self.stripe))),
+            (Use::InOut, "share1", self.share1.first(Self::share1_bytes(self.cards, self.stripe))),
+            (Use::InOut, "share2", self.share2.first(Self::share2_bytes(self.cards, self.stripe))),
+            (Use::InOut, "share3", self.share3.first(Self::share3_bytes(self.cards, self.stripe))),
+            (Use::In, "parts", self.parts.first(Self::parts_bytes(self.rows))),
+            (Use::In, "middle", self.middle.first(Self::middle_bytes(self.rows, self.cards))),
+            (Use::In, "gain", self.gain.first(Self::gain_bytes(self.rows))),
+            (Use::In, "down", self.down.first(Self::down_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenShareExperts> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenShareExperts {
+            rank: self.rank,
+            cards: self.cards,
+            rows: self.rows,
+            stripe: self.stripe,
+            state: ground.address(self.state)?,
+            share0: ground.address(self.share0)?,
+            share1: ground.address(self.share1)?,
+            share2: ground.address(self.share2)?,
+            share3: ground.address(self.share3)?,
+            parts: ground.address(self.parts)?,
+            middle: ground.address(self.middle)?,
+            gain: ground.address(self.gain)?,
+            down: ground.address(self.down)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Links, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_share_experts)(&raw, queue) }, of.why)
+    }
+}
+
+/// Add the four cards' shares to a card's own rows, read their four streams and hand the finished rows to all cards
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QwenLongMix {
     /// 0..=3
     pub rank: i32,
-    /// 2..=4
+    /// 4..=4
     pub cards: i32,
-    /// 1..=32768
-    pub most: i32,
-    /// 1024..=1024
-    pub columns: i32,
-    /// read and written: u8 [256], at a multiple of 16
-    pub state: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16
-    pub mail0: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16
-    pub mail1: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing
-    pub mail2: Option<Spot>,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing
-    pub mail3: Option<Spot>,
     /// 512..=4096
     pub rows: i32,
-    /// 126..=2048
+    /// 128..=1024
+    pub stripe: i32,
+    /// 125..=1024
     pub owned: i32,
-    /// read and written: f32 [owned][4][2048], at a multiple of 4
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail0: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail1: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail2: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail3: Spot,
+    /// read: half [cards][stripe][2048], at a multiple of 16
+    pub share: Spot,
+    /// read and written: f32 [owned][4][2048], at a multiple of 16
     pub wide: Spot,
     /// read: half [4][2048], at a multiple of 16
     pub norm: Spot,
@@ -6883,37 +7173,46 @@ pub struct QwenLongMix {
     pub up: Spot,
     /// read: half [4][8192], at a multiple of 16; may be missing
     pub block: Option<Spot>,
-    /// written: half [owned][2048], at a multiple of 16
-    pub hidden: Spot,
     /// read and written: f32 [owned][4], at a multiple of 4
     pub gains: Spot,
     /// work space: f32 [owned][8192 + 256], at a multiple of 16
     pub scratch: Spot,
+    /// written: half [owned][2048], at a multiple of 16
+    pub hidden: Spot,
+    /// written: half [owned][2048], at a multiple of 16
+    pub peer0: Spot,
+    /// written: half [owned][2048], at a multiple of 16
+    pub peer1: Spot,
+    /// written: half [owned][2048], at a multiple of 16
+    pub peer2: Spot,
 }
 
 #[repr(C)]
 pub(crate) struct RawQwenLongMix {
     rank: i32,
     cards: i32,
-    most: i32,
-    columns: i32,
+    rows: i32,
+    stripe: i32,
+    owned: i32,
     state: u64,
     mail0: u64,
     mail1: u64,
     mail2: u64,
     mail3: u64,
-    rows: i32,
-    owned: i32,
+    share: u64,
     wide: u64,
     norm: u64,
     down: u64,
     up: u64,
     block: u64,
-    hidden: u64,
     gains: u64,
     scratch: u64,
+    hidden: u64,
+    peer0: u64,
+    peer1: u64,
+    peer2: u64,
 }
-const _: () = assert!(size_of::<RawQwenLongMix>() == 128 && std::mem::offset_of!(RawQwenLongMix, scratch) == 120);
+const _: () = assert!(size_of::<RawQwenLongMix>() == 160 && std::mem::offset_of!(RawQwenLongMix, peer2) == 152);
 
 impl QwenLongMix {
     pub const NAME: &'static str = "links_qwen_long_mix";
@@ -6924,23 +7223,28 @@ impl QwenLongMix {
     }
 
     /// So many bytes `mail0` has; none if the numbers make no size.
-    pub fn mail0_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
+    pub fn mail0_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
     }
 
     /// So many bytes `mail1` has; none if the numbers make no size.
-    pub fn mail1_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
+    pub fn mail1_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
     }
 
     /// So many bytes `mail2` has; none if the numbers make no size.
-    pub fn mail2_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
+    pub fn mail2_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
     }
 
     /// So many bytes `mail3` has; none if the numbers make no size.
-    pub fn mail3_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
+    pub fn mail3_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `share` has; none if the numbers make no size.
+    pub fn share_bytes(cards: i32, stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(cards), whole(stripe), whole(2048)])
     }
 
     /// So many bytes `wide` has; none if the numbers make no size.
@@ -6968,11 +7272,6 @@ impl QwenLongMix {
         bytes(16, &[whole(4), whole(8192)])
     }
 
-    /// So many bytes `hidden` has; none if the numbers make no size.
-    pub fn hidden_bytes(owned: i32) -> Option<u64> {
-        bytes(16, &[whole(owned), whole(2048)])
-    }
-
     /// So many bytes `gains` has; none if the numbers make no size.
     pub fn gains_bytes(owned: i32) -> Option<u64> {
         bytes(32, &[whole(owned), whole(4)])
@@ -6983,27 +7282,50 @@ impl QwenLongMix {
         bytes(32, &[whole(owned), plus(whole(8192), whole(256))])
     }
 
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(owned: i32) -> Option<u64> {
+        bytes(16, &[whole(owned), whole(2048)])
+    }
+
+    /// So many bytes `peer0` has; none if the numbers make no size.
+    pub fn peer0_bytes(owned: i32) -> Option<u64> {
+        bytes(16, &[whole(owned), whole(2048)])
+    }
+
+    /// So many bytes `peer1` has; none if the numbers make no size.
+    pub fn peer1_bytes(owned: i32) -> Option<u64> {
+        bytes(16, &[whole(owned), whole(2048)])
+    }
+
+    /// So many bytes `peer2` has; none if the numbers make no size.
+    pub fn peer2_bytes(owned: i32) -> Option<u64> {
+        bytes(16, &[whole(owned), whole(2048)])
+    }
+
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rank", &[self.rank], 0..=3)?;
-        range("cards", &[self.cards], 2..=4)?;
-        range("most", &[self.most], 1..=32768)?;
-        range("columns", &[self.columns], 1024..=1024)?;
-        self.state.takes("state", Self::state_bytes(), 16)?;
-        self.mail0.takes("mail0", Self::mail0_bytes(self.most, self.cards, self.columns), 16)?;
-        self.mail1.takes("mail1", Self::mail1_bytes(self.most, self.cards, self.columns), 16)?;
-        self.mail2.map_or(Ok(()), |spot| spot.takes("mail2", Self::mail2_bytes(self.most, self.cards, self.columns), 16))?;
-        self.mail3.map_or(Ok(()), |spot| spot.takes("mail3", Self::mail3_bytes(self.most, self.cards, self.columns), 16))?;
+        range("cards", &[self.cards], 4..=4)?;
         range("rows", &[self.rows], 512..=4096)?;
-        range("owned", &[self.owned], 126..=2048)?;
-        self.wide.takes("wide", Self::wide_bytes(self.owned), 4)?;
+        range("stripe", &[self.stripe], 128..=1024)?;
+        range("owned", &[self.owned], 125..=1024)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.mail0.takes("mail0", Self::mail0_bytes(), 16)?;
+        self.mail1.takes("mail1", Self::mail1_bytes(), 16)?;
+        self.mail2.takes("mail2", Self::mail2_bytes(), 16)?;
+        self.mail3.takes("mail3", Self::mail3_bytes(), 16)?;
+        self.share.takes("share", Self::share_bytes(self.cards, self.stripe), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(self.owned), 16)?;
         self.norm.takes("norm", Self::norm_bytes(), 16)?;
         self.down.takes("down", Self::down_bytes(), 16)?;
         self.up.takes("up", Self::up_bytes(), 16)?;
         self.block.map_or(Ok(()), |spot| spot.takes("block", Self::block_bytes(), 16))?;
-        self.hidden.takes("hidden", Self::hidden_bytes(self.owned), 16)?;
         self.gains.takes("gains", Self::gains_bytes(self.owned), 4)?;
         self.scratch.takes("scratch", Self::scratch_bytes(self.owned), 16)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.owned), 16)?;
+        self.peer0.takes("peer0", Self::peer0_bytes(self.owned), 16)?;
+        self.peer1.takes("peer1", Self::peer1_bytes(self.owned), 16)?;
+        self.peer2.takes("peer2", Self::peer2_bytes(self.owned), 16)?;
         Ok(())
     }
 
@@ -7011,18 +7333,22 @@ impl QwenLongMix {
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
         [
             Some((Use::InOut, "state", self.state.first(Self::state_bytes()))),
-            Some((Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes(self.most, self.cards, self.columns)))),
-            Some((Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes(self.most, self.cards, self.columns)))),
-            self.mail2.map(|spot| (Use::InOut, "mail2", spot.first(Self::mail2_bytes(self.most, self.cards, self.columns)))),
-            self.mail3.map(|spot| (Use::InOut, "mail3", spot.first(Self::mail3_bytes(self.most, self.cards, self.columns)))),
+            Some((Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes()))),
+            Some((Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes()))),
+            Some((Use::InOut, "mail2", self.mail2.first(Self::mail2_bytes()))),
+            Some((Use::InOut, "mail3", self.mail3.first(Self::mail3_bytes()))),
+            Some((Use::In, "share", self.share.first(Self::share_bytes(self.cards, self.stripe)))),
             Some((Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.owned)))),
             Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
             Some((Use::In, "down", self.down.first(Self::down_bytes()))),
             Some((Use::In, "up", self.up.first(Self::up_bytes()))),
             self.block.map(|spot| (Use::In, "block", spot.first(Self::block_bytes()))),
-            Some((Use::Out, "hidden", self.hidden.first(Self::hidden_bytes(self.owned)))),
             Some((Use::InOut, "gains", self.gains.first(Self::gains_bytes(self.owned)))),
             Some((Use::Work, "scratch", self.scratch.first(Self::scratch_bytes(self.owned)))),
+            Some((Use::Out, "hidden", self.hidden.first(Self::hidden_bytes(self.owned)))),
+            Some((Use::Out, "peer0", self.peer0.first(Self::peer0_bytes(self.owned)))),
+            Some((Use::Out, "peer1", self.peer1.first(Self::peer1_bytes(self.owned)))),
+            Some((Use::Out, "peer2", self.peer2.first(Self::peer2_bytes(self.owned)))),
         ].into_iter().flatten().collect()
     }
 
@@ -7032,23 +7358,26 @@ impl QwenLongMix {
         Ok(RawQwenLongMix {
             rank: self.rank,
             cards: self.cards,
-            most: self.most,
-            columns: self.columns,
+            rows: self.rows,
+            stripe: self.stripe,
+            owned: self.owned,
             state: ground.address(self.state)?,
             mail0: ground.address(self.mail0)?,
             mail1: ground.address(self.mail1)?,
-            mail2: self.mail2.map_or(Ok(0), |spot| ground.address(spot))?,
-            mail3: self.mail3.map_or(Ok(0), |spot| ground.address(spot))?,
-            rows: self.rows,
-            owned: self.owned,
+            mail2: ground.address(self.mail2)?,
+            mail3: ground.address(self.mail3)?,
+            share: ground.address(self.share)?,
             wide: ground.address(self.wide)?,
             norm: ground.address(self.norm)?,
             down: ground.address(self.down)?,
             up: ground.address(self.up)?,
             block: self.block.map_or(Ok(0), |spot| ground.address(spot))?,
-            hidden: ground.address(self.hidden)?,
             gains: ground.address(self.gains)?,
             scratch: ground.address(self.scratch)?,
+            hidden: ground.address(self.hidden)?,
+            peer0: ground.address(self.peer0)?,
+            peer1: ground.address(self.peer1)?,
+            peer2: ground.address(self.peer2)?,
         })
     }
 
@@ -7530,470 +7859,6 @@ impl QwenPick {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_pick)(&raw, queue) }, of.why)
-    }
-}
-
-/// Post each attention contribution to the card mixing its row
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct QwenTurnOut {
-    /// 0..=3
-    pub rank: i32,
-    /// 2..=4
-    pub cards: i32,
-    /// 1..=32768
-    pub most: i32,
-    /// 1024..=1024
-    pub columns: i32,
-    /// read and written: u8 [256], at a multiple of 16
-    pub state: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16
-    pub mail0: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16
-    pub mail1: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing
-    pub mail2: Option<Spot>,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing
-    pub mail3: Option<Spot>,
-    /// 512..=1023
-    pub rows: i32,
-    /// read: half [rows][4096 / cards], at a multiple of 16
-    pub input: Spot,
-    /// read: half [2048][4096], at a multiple of 16
-    pub matrix: Spot,
-}
-
-#[repr(C)]
-pub(crate) struct RawQwenTurnOut {
-    rank: i32,
-    cards: i32,
-    most: i32,
-    columns: i32,
-    state: u64,
-    mail0: u64,
-    mail1: u64,
-    mail2: u64,
-    mail3: u64,
-    rows: i32,
-    input: u64,
-    matrix: u64,
-}
-const _: () = assert!(size_of::<RawQwenTurnOut>() == 80 && std::mem::offset_of!(RawQwenTurnOut, matrix) == 72);
-
-impl QwenTurnOut {
-    pub const NAME: &'static str = "links_qwen_turn_out";
-
-    /// So many bytes `state` has; none if the numbers make no size.
-    pub fn state_bytes() -> Option<u64> {
-        bytes(8, &[whole(256)])
-    }
-
-    /// So many bytes `mail0` has; none if the numbers make no size.
-    pub fn mail0_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `mail1` has; none if the numbers make no size.
-    pub fn mail1_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `mail2` has; none if the numbers make no size.
-    pub fn mail2_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `mail3` has; none if the numbers make no size.
-    pub fn mail3_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `input` has; none if the numbers make no size.
-    pub fn input_bytes(rows: i32, cards: i32) -> Option<u64> {
-        bytes(16, &[whole(rows), over(whole(4096), whole(cards))])
-    }
-
-    /// So many bytes `matrix` has; none if the numbers make no size.
-    pub fn matrix_bytes() -> Option<u64> {
-        bytes(16, &[whole(2048), whole(4096)])
-    }
-
-    /// Whether numbers and places are what the door takes.
-    pub fn check(&self) -> Result<(), String> {
-        range("rank", &[self.rank], 0..=3)?;
-        range("cards", &[self.cards], 2..=4)?;
-        range("most", &[self.most], 1..=32768)?;
-        range("columns", &[self.columns], 1024..=1024)?;
-        self.state.takes("state", Self::state_bytes(), 16)?;
-        self.mail0.takes("mail0", Self::mail0_bytes(self.most, self.cards, self.columns), 16)?;
-        self.mail1.takes("mail1", Self::mail1_bytes(self.most, self.cards, self.columns), 16)?;
-        self.mail2.map_or(Ok(()), |spot| spot.takes("mail2", Self::mail2_bytes(self.most, self.cards, self.columns), 16))?;
-        self.mail3.map_or(Ok(()), |spot| spot.takes("mail3", Self::mail3_bytes(self.most, self.cards, self.columns), 16))?;
-        range("rows", &[self.rows], 512..=1023)?;
-        self.input.takes("input", Self::input_bytes(self.rows, self.cards), 16)?;
-        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
-        Ok(())
-    }
-
-    /// What it reads and what it writes, as much as it really touches.
-    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
-        [
-            Some((Use::InOut, "state", self.state.first(Self::state_bytes()))),
-            Some((Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes(self.most, self.cards, self.columns)))),
-            Some((Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes(self.most, self.cards, self.columns)))),
-            self.mail2.map(|spot| (Use::InOut, "mail2", spot.first(Self::mail2_bytes(self.most, self.cards, self.columns)))),
-            self.mail3.map(|spot| (Use::InOut, "mail3", spot.first(Self::mail3_bytes(self.most, self.cards, self.columns)))),
-            Some((Use::In, "input", self.input.first(Self::input_bytes(self.rows, self.cards)))),
-            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
-        ].into_iter().flatten().collect()
-    }
-
-    /// What the library is given.
-    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenTurnOut> {
-        self.check().map_err(|what| refused(Self::NAME, what))?;
-        Ok(RawQwenTurnOut {
-            rank: self.rank,
-            cards: self.cards,
-            most: self.most,
-            columns: self.columns,
-            state: ground.address(self.state)?,
-            mail0: ground.address(self.mail0)?,
-            mail1: ground.address(self.mail1)?,
-            mail2: self.mail2.map_or(Ok(0), |spot| ground.address(spot))?,
-            mail3: self.mail3.map_or(Ok(0), |spot| ground.address(spot))?,
-            rows: self.rows,
-            input: ground.address(self.input)?,
-            matrix: ground.address(self.matrix)?,
-        })
-    }
-
-    pub(crate) fn go(&self, of: &Links, ground: &Ground, queue: Handle) -> Done {
-        let raw = self.raw(ground)?;
-        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
-        answer(Self::NAME, unsafe { (of.qwen_turn_out)(&raw, queue) }, of.why)
-    }
-}
-
-/// Post each combined expert contribution to the card mixing its row
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct QwenTurnSend {
-    /// 0..=3
-    pub rank: i32,
-    /// 2..=4
-    pub cards: i32,
-    /// 1..=32768
-    pub most: i32,
-    /// 1024..=1024
-    pub columns: i32,
-    /// read and written: u8 [256], at a multiple of 16
-    pub state: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16
-    pub mail0: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16
-    pub mail1: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing
-    pub mail2: Option<Spot>,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing
-    pub mail3: Option<Spot>,
-    /// 512..=1023
-    pub rows: i32,
-    /// read: f32 [rows][2048], at a multiple of 4
-    pub routed: Spot,
-    /// read: half [rows][512 / cards], at a multiple of 16
-    pub middle: Spot,
-    /// read: f32 [rows], at a multiple of 4
-    pub gain: Spot,
-    /// read: half [2048][512], at a multiple of 16
-    pub down: Spot,
-}
-
-#[repr(C)]
-pub(crate) struct RawQwenTurnSend {
-    rank: i32,
-    cards: i32,
-    most: i32,
-    columns: i32,
-    state: u64,
-    mail0: u64,
-    mail1: u64,
-    mail2: u64,
-    mail3: u64,
-    rows: i32,
-    routed: u64,
-    middle: u64,
-    gain: u64,
-    down: u64,
-}
-const _: () = assert!(size_of::<RawQwenTurnSend>() == 96 && std::mem::offset_of!(RawQwenTurnSend, down) == 88);
-
-impl QwenTurnSend {
-    pub const NAME: &'static str = "links_qwen_turn_send";
-
-    /// So many bytes `state` has; none if the numbers make no size.
-    pub fn state_bytes() -> Option<u64> {
-        bytes(8, &[whole(256)])
-    }
-
-    /// So many bytes `mail0` has; none if the numbers make no size.
-    pub fn mail0_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `mail1` has; none if the numbers make no size.
-    pub fn mail1_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `mail2` has; none if the numbers make no size.
-    pub fn mail2_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `mail3` has; none if the numbers make no size.
-    pub fn mail3_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `routed` has; none if the numbers make no size.
-    pub fn routed_bytes(rows: i32) -> Option<u64> {
-        bytes(32, &[whole(rows), whole(2048)])
-    }
-
-    /// So many bytes `middle` has; none if the numbers make no size.
-    pub fn middle_bytes(rows: i32, cards: i32) -> Option<u64> {
-        bytes(16, &[whole(rows), over(whole(512), whole(cards))])
-    }
-
-    /// So many bytes `gain` has; none if the numbers make no size.
-    pub fn gain_bytes(rows: i32) -> Option<u64> {
-        bytes(32, &[whole(rows)])
-    }
-
-    /// So many bytes `down` has; none if the numbers make no size.
-    pub fn down_bytes() -> Option<u64> {
-        bytes(16, &[whole(2048), whole(512)])
-    }
-
-    /// Whether numbers and places are what the door takes.
-    pub fn check(&self) -> Result<(), String> {
-        range("rank", &[self.rank], 0..=3)?;
-        range("cards", &[self.cards], 2..=4)?;
-        range("most", &[self.most], 1..=32768)?;
-        range("columns", &[self.columns], 1024..=1024)?;
-        self.state.takes("state", Self::state_bytes(), 16)?;
-        self.mail0.takes("mail0", Self::mail0_bytes(self.most, self.cards, self.columns), 16)?;
-        self.mail1.takes("mail1", Self::mail1_bytes(self.most, self.cards, self.columns), 16)?;
-        self.mail2.map_or(Ok(()), |spot| spot.takes("mail2", Self::mail2_bytes(self.most, self.cards, self.columns), 16))?;
-        self.mail3.map_or(Ok(()), |spot| spot.takes("mail3", Self::mail3_bytes(self.most, self.cards, self.columns), 16))?;
-        range("rows", &[self.rows], 512..=1023)?;
-        self.routed.takes("routed", Self::routed_bytes(self.rows), 4)?;
-        self.middle.takes("middle", Self::middle_bytes(self.rows, self.cards), 16)?;
-        self.gain.takes("gain", Self::gain_bytes(self.rows), 4)?;
-        self.down.takes("down", Self::down_bytes(), 16)?;
-        Ok(())
-    }
-
-    /// What it reads and what it writes, as much as it really touches.
-    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
-        [
-            Some((Use::InOut, "state", self.state.first(Self::state_bytes()))),
-            Some((Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes(self.most, self.cards, self.columns)))),
-            Some((Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes(self.most, self.cards, self.columns)))),
-            self.mail2.map(|spot| (Use::InOut, "mail2", spot.first(Self::mail2_bytes(self.most, self.cards, self.columns)))),
-            self.mail3.map(|spot| (Use::InOut, "mail3", spot.first(Self::mail3_bytes(self.most, self.cards, self.columns)))),
-            Some((Use::In, "routed", self.routed.first(Self::routed_bytes(self.rows)))),
-            Some((Use::In, "middle", self.middle.first(Self::middle_bytes(self.rows, self.cards)))),
-            Some((Use::In, "gain", self.gain.first(Self::gain_bytes(self.rows)))),
-            Some((Use::In, "down", self.down.first(Self::down_bytes()))),
-        ].into_iter().flatten().collect()
-    }
-
-    /// What the library is given.
-    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenTurnSend> {
-        self.check().map_err(|what| refused(Self::NAME, what))?;
-        Ok(RawQwenTurnSend {
-            rank: self.rank,
-            cards: self.cards,
-            most: self.most,
-            columns: self.columns,
-            state: ground.address(self.state)?,
-            mail0: ground.address(self.mail0)?,
-            mail1: ground.address(self.mail1)?,
-            mail2: self.mail2.map_or(Ok(0), |spot| ground.address(spot))?,
-            mail3: self.mail3.map_or(Ok(0), |spot| ground.address(spot))?,
-            rows: self.rows,
-            routed: ground.address(self.routed)?,
-            middle: ground.address(self.middle)?,
-            gain: ground.address(self.gain)?,
-            down: ground.address(self.down)?,
-        })
-    }
-
-    pub(crate) fn go(&self, of: &Links, ground: &Ground, queue: Handle) -> Done {
-        let raw = self.raw(ground)?;
-        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
-        answer(Self::NAME, unsafe { (of.qwen_turn_send)(&raw, queue) }, of.why)
-    }
-}
-
-/// Share the mixed FP16 rows with all other ranks in rank order
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct QwenTurnGather {
-    /// 0..=3
-    pub rank: i32,
-    /// 2..=4
-    pub cards: i32,
-    /// 1..=32768
-    pub most: i32,
-    /// 1024..=1024
-    pub columns: i32,
-    /// read and written: u8 [256], at a multiple of 16
-    pub state: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16
-    pub mail0: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16
-    pub mail1: Spot,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing
-    pub mail2: Option<Spot>,
-    /// read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing
-    pub mail3: Option<Spot>,
-    /// 512..=1023
-    pub rows: i32,
-    /// read and written: half [rows][2048], at a multiple of 16
-    pub hidden: Spot,
-    /// written: half [rows][2048], at a multiple of 16
-    pub peer0: Spot,
-    /// written: half [rows][2048], at a multiple of 16; may be missing
-    pub peer1: Option<Spot>,
-    /// written: half [rows][2048], at a multiple of 16; may be missing
-    pub peer2: Option<Spot>,
-}
-
-#[repr(C)]
-pub(crate) struct RawQwenTurnGather {
-    rank: i32,
-    cards: i32,
-    most: i32,
-    columns: i32,
-    state: u64,
-    mail0: u64,
-    mail1: u64,
-    mail2: u64,
-    mail3: u64,
-    rows: i32,
-    hidden: u64,
-    peer0: u64,
-    peer1: u64,
-    peer2: u64,
-}
-const _: () = assert!(size_of::<RawQwenTurnGather>() == 96 && std::mem::offset_of!(RawQwenTurnGather, peer2) == 88);
-
-impl QwenTurnGather {
-    pub const NAME: &'static str = "links_qwen_turn_gather";
-
-    /// So many bytes `state` has; none if the numbers make no size.
-    pub fn state_bytes() -> Option<u64> {
-        bytes(8, &[whole(256)])
-    }
-
-    /// So many bytes `mail0` has; none if the numbers make no size.
-    pub fn mail0_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `mail1` has; none if the numbers make no size.
-    pub fn mail1_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `mail2` has; none if the numbers make no size.
-    pub fn mail2_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `mail3` has; none if the numbers make no size.
-    pub fn mail3_bytes(most: i32, cards: i32, columns: i32) -> Option<u64> {
-        bytes(8, &[plus(times(whole(768), whole(most)), times(times(times(whole(4), whole(cards)), whole(most)), whole(columns)))])
-    }
-
-    /// So many bytes `hidden` has; none if the numbers make no size.
-    pub fn hidden_bytes(rows: i32) -> Option<u64> {
-        bytes(16, &[whole(rows), whole(2048)])
-    }
-
-    /// So many bytes `peer0` has; none if the numbers make no size.
-    pub fn peer0_bytes(rows: i32) -> Option<u64> {
-        bytes(16, &[whole(rows), whole(2048)])
-    }
-
-    /// So many bytes `peer1` has; none if the numbers make no size.
-    pub fn peer1_bytes(rows: i32) -> Option<u64> {
-        bytes(16, &[whole(rows), whole(2048)])
-    }
-
-    /// So many bytes `peer2` has; none if the numbers make no size.
-    pub fn peer2_bytes(rows: i32) -> Option<u64> {
-        bytes(16, &[whole(rows), whole(2048)])
-    }
-
-    /// Whether numbers and places are what the door takes.
-    pub fn check(&self) -> Result<(), String> {
-        range("rank", &[self.rank], 0..=3)?;
-        range("cards", &[self.cards], 2..=4)?;
-        range("most", &[self.most], 1..=32768)?;
-        range("columns", &[self.columns], 1024..=1024)?;
-        self.state.takes("state", Self::state_bytes(), 16)?;
-        self.mail0.takes("mail0", Self::mail0_bytes(self.most, self.cards, self.columns), 16)?;
-        self.mail1.takes("mail1", Self::mail1_bytes(self.most, self.cards, self.columns), 16)?;
-        self.mail2.map_or(Ok(()), |spot| spot.takes("mail2", Self::mail2_bytes(self.most, self.cards, self.columns), 16))?;
-        self.mail3.map_or(Ok(()), |spot| spot.takes("mail3", Self::mail3_bytes(self.most, self.cards, self.columns), 16))?;
-        range("rows", &[self.rows], 512..=1023)?;
-        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
-        self.peer0.takes("peer0", Self::peer0_bytes(self.rows), 16)?;
-        self.peer1.map_or(Ok(()), |spot| spot.takes("peer1", Self::peer1_bytes(self.rows), 16))?;
-        self.peer2.map_or(Ok(()), |spot| spot.takes("peer2", Self::peer2_bytes(self.rows), 16))?;
-        Ok(())
-    }
-
-    /// What it reads and what it writes, as much as it really touches.
-    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
-        [
-            Some((Use::InOut, "state", self.state.first(Self::state_bytes()))),
-            Some((Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes(self.most, self.cards, self.columns)))),
-            Some((Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes(self.most, self.cards, self.columns)))),
-            self.mail2.map(|spot| (Use::InOut, "mail2", spot.first(Self::mail2_bytes(self.most, self.cards, self.columns)))),
-            self.mail3.map(|spot| (Use::InOut, "mail3", spot.first(Self::mail3_bytes(self.most, self.cards, self.columns)))),
-            Some((Use::InOut, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
-            Some((Use::Out, "peer0", self.peer0.first(Self::peer0_bytes(self.rows)))),
-            self.peer1.map(|spot| (Use::Out, "peer1", spot.first(Self::peer1_bytes(self.rows)))),
-            self.peer2.map(|spot| (Use::Out, "peer2", spot.first(Self::peer2_bytes(self.rows)))),
-        ].into_iter().flatten().collect()
-    }
-
-    /// What the library is given.
-    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenTurnGather> {
-        self.check().map_err(|what| refused(Self::NAME, what))?;
-        Ok(RawQwenTurnGather {
-            rank: self.rank,
-            cards: self.cards,
-            most: self.most,
-            columns: self.columns,
-            state: ground.address(self.state)?,
-            mail0: ground.address(self.mail0)?,
-            mail1: ground.address(self.mail1)?,
-            mail2: self.mail2.map_or(Ok(0), |spot| ground.address(spot))?,
-            mail3: self.mail3.map_or(Ok(0), |spot| ground.address(spot))?,
-            rows: self.rows,
-            hidden: ground.address(self.hidden)?,
-            peer0: ground.address(self.peer0)?,
-            peer1: self.peer1.map_or(Ok(0), |spot| ground.address(spot))?,
-            peer2: self.peer2.map_or(Ok(0), |spot| ground.address(spot))?,
-        })
-    }
-
-    pub(crate) fn go(&self, of: &Links, ground: &Ground, queue: Handle) -> Done {
-        let raw = self.raw(ground)?;
-        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
-        answer(Self::NAME, unsafe { (of.qwen_turn_gather)(&raw, queue) }, of.why)
     }
 }
 

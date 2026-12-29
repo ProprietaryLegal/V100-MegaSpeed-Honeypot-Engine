@@ -28,7 +28,7 @@ The head, including padding, may occupy up to 64 MiB. The writer reserves ten de
 | `tensors` | Array in increasing address order. Each weight has a unique `name`, `layout`, logical `shape`, byte `offset` and `bytes`. NVFP4 code entries also have `global_scale`. |
 | `data_bytes`, `crc32c` | Image size rounded up to 2 MiB and an array of unsigned 32-bit checksums |
 
-Place the first tensor at zero. Place each subsequent tensor at the previous end rounded up to 256 bytes. This aligns a whole 32-lane group of eight-byte code loads and the smaller vector loads. The 2 MiB outer alignment permits whole-page direct reads even for the last half-block.
+Place the first tensor at zero. Place each subsequent tensor at the previous end rounded up to 256 bytes. This aligns a whole 32-lane group of eight-byte code loads and the smaller vector loads. The 2 MiB outer alignment permits whole-page direct writes even for the last half-block.
 
 Block i covers image bytes `[i * 4194304, min((i+1) * 4194304, data_bytes))`, including all padding. CRC-32C uses the reflected Castagnoli polynomial `0x82f63b78` with initial and final XOR `0xffffffff`. The check value for ASCII `123456789` is `0xe3069283`.
 
@@ -140,7 +140,7 @@ P=$T/release/pack
 
 Use a fresh output directory. Omit the final drafter argument for text alone. In Rust call `pack_checkpoint(source, drafter, output, cards, workers)`. Add a family by declaring its plan in its own module and registering its configuration name in `write.rs`.
 
-`Pack::open` checks the head and file length. Supply `Pack::with_blocks` with a reader count, mutable 4 MiB slices aligned to 4096 and a closure consuming its iterator. Each successful block gives `offset` and `bytes()`. Submit that slice at the offset and keep the block alive until the copy completes. Dropping the block makes its storage available again. Release each slot before the iterator comes back to it. The CLI uses three buffers per reader. Linux direct I/O and SSE4.2 are required. A failed block terminates iteration with its rank and block index.
+`Pack::open` checks the head and file length. Supply `Pack::with_blocks` with a reader count, mutable 4 MiB slices aligned to 4096 and a closure consuming its iterator. Each successful block gives `offset` and `bytes()`. Submit that slice at the offset and keep the block alive until the copy completes. Dropping the block makes its storage available again. Release each slot before the iterator comes back to it. The CLI uses three buffers per reader. The reads go through the system's file cache: a pack that was loaded lately comes from memory. The packer writes past it. SSE4.2 is required. A failed block terminates iteration with its rank and block index.
 
 The independent tests live under `crates/pack/tests`. With Python 3.9 or later, NumPy, safetensors and the original checkpoint, check the tensor inventory and the packed values. `scales` wants eight processor threads and room for a second copy of the rank file.
 

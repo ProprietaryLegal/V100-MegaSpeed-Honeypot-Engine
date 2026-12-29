@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::Share;
-use crate::codes::{Bits, encode};
+use layers::codes::{Bits, encode};
 use model::{Lay, Spot};
 use pack::Pack;
 use std::fs::{self, File};
@@ -201,6 +201,7 @@ mod tests {
                     rows: n * 4,
                     groups: n,
                     asks: n * 4,
+                    guesses: 3,
                     choices: vec![],
                 };
                 let steps = part.steps(&shape);

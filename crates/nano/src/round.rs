@@ -132,7 +132,7 @@ impl Share {
                             heads,
                             slots: chats,
                             groups: s.groups,
-                            spans: self.spans,
+                            banked: self.spans,
                             projected: self.projected,
                             taps: self.packed(&a, "q_conv1d.weight", "v_conv1d.weight"),
                             decay: self.w(&a, "decay.A_log"),
@@ -663,7 +663,7 @@ impl Share {
                 groups,
                 chats,
                 pitch: m.pitch,
-                spans: self.spans,
+                banked: self.spans,
                 where_at: self.positions,
                 target: m.target,
                 history: m.history,
@@ -679,7 +679,7 @@ impl Share {
             return;
         }
         let mut last = None;
-        for (level, &prediction) in m.predictions.iter().enumerate() {
+        for (level, &prediction) in m.predictions[..s.guesses as usize].iter().enumerate() {
             steps.push(
                 draft::Branch {
                     rows,

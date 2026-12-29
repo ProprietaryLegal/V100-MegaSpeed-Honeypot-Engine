@@ -4,12 +4,12 @@
  * the card, what it was (round: a recorded one; launch, copy, fill), when it began and when it ended, in nanoseconds of CLOCK_MONOTONIC.
  * cc -O2 -shared -fPIC -I$CUDA/include cards.c -o cards.so -L$CUDA/lib64 -lcupti -Wl,-rpath,$CUDA/lib64 */
 #include <cupti.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
-/* CUPTI gives out only full buffers, however often it looks: small ones, so that the last seconds are in the file when somebody reads it. */
-enum { BUFFER = 8 << 10, EVERY_MS = 100 };
+enum { BUFFER = 1 << 20, EVERY_MS = 200 };
 static FILE* out;
 
 static void check(CUptiResult result, const char* what) {
@@ -33,7 +33,8 @@ static void CUPTIAPI wanted(uint8_t** buffer, size_t* bytes, size_t* records) {
 }
 
 static void line(const char* what, uint32_t card, uint64_t begin, uint64_t end) {
-  fprintf(out, "%u %s %llu %llu\n", card, what, (unsigned long long)begin, (unsigned long long)end);
+  if (!begin || !end) fprintf(out, "timeless %s\n", what);
+  else fprintf(out, "%u %s %llu %llu\n", card, what, (unsigned long long)begin, (unsigned long long)end);
 }
 
 static void CUPTIAPI filled(CUcontext context, uint32_t stream, uint8_t* buffer, size_t bytes, size_t valid) {
@@ -62,6 +63,13 @@ static void CUPTIAPI filled(CUcontext context, uint32_t stream, uint8_t* buffer,
 
 static void last(void) { cuptiActivityFlushAll(1); }
 
+/* CUPTI's own flush gives out only what is full, some ten seconds late. This one gives out whatever is complete. */
+static void* often(void* nothing) {
+  const struct timespec rest = {0, EVERY_MS * 1000000};
+  while (nanosleep(&rest, NULL) == 0) check(cuptiActivityFlushAll(0), "the flush");
+  return nothing;
+}
+
 /* The name is CUDA's. */
 int InitializeInjection(void) {
   const char* path = getenv("CARDS_OUT");
@@ -71,11 +79,16 @@ int InitializeInjection(void) {
   }
   check(cuptiActivityRegisterTimestampCallback(host_clock), "the clock");
   check(cuptiActivityRegisterCallbacks(wanted, filled), "the buffers");
-  check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_GRAPH_TRACE), "recorded rounds");
+  /* As one piece each, a recorded round costs nothing to look at; but on some cards the driver has no time for it. Then every launch of it is looked at. */
+  if (!getenv("CARDS_LAUNCHES")) check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_GRAPH_TRACE), "recorded rounds");
   check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL), "launches");
   check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMCPY), "copies");
   check(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMSET), "fills");
-  check(cuptiActivityFlushPeriod(EVERY_MS), "the flush");
   atexit(last);
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, often, NULL)) {
+    fprintf(stderr, "cards: no thread for the flush\n");
+    exit(1);
+  }
   return 1;
 }

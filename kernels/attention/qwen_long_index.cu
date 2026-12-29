@@ -90,10 +90,18 @@ int run(const attention_qwen_long_index_t& d, void* queue) {
   if (int e = launch(name, ready, 1, 1, Fence{p, a, 0}, queue)) return e;
   if (int e = launch(name, screen::finish, part.rows, screen::Threads, search, queue)) return e;
   if (int e = launch(name, ready, 1, 256, Fence{p, a, 1}, queue)) return e;
-  return launch(name, Cards == 4 ? read_four : read_indexed<2>, dim3(4 / Cards, a.rows), 256, a, queue);
+  if constexpr (Cards == 4) {
+    if (stripe > 512) {
+      if (int e = launch(name, arrange_keys, min(1024, a.pages), 256, a, queue)) return e;
+      return launch(name, read_four<true>, dim3(1, a.rows), 256, a, queue);
+    }
+    return launch(name, read_four<false>, dim3(1, a.rows), 256, a, queue);
+  }
+  return launch(name, read_indexed<2>, dim3(2, a.rows), 256, a, queue);
 }
 
-Kernels programs(cache<2>, cache<4>, screen::score, ready, screen::finish, read_indexed<2>, read_four);
+Kernels programs(cache<2>, cache<4>, screen::score, ready, screen::finish, read_indexed<2>,
+                 arrange_keys, read_four<false>, read_four<true>);
 }  // namespace honeypot::indexed::stripes
 
 int32_t attention_qwen_long_index(const attention_qwen_long_index_t* d, void* queue) {

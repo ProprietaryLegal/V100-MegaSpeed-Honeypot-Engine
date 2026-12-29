@@ -49,7 +49,7 @@ def old(file: str, name: str, *args: object) -> None:
 
 
 def check_ask() -> None:
-    assert "attention_latent_ask" in attention.forms, "missing ASK6"
+    assert "attention_latent_ask" in attention.forms, "missing latent_ask"
     data = np.load(home / "input.npz")
     args = {k: put(data[k]) for k in ("low", "matrix", "angles", "hidden", "project")}
     query, weights = zero(6, 8, 128), zero(6, 8)
@@ -58,8 +58,8 @@ def check_ask() -> None:
     attention.door("latent_ask", rows=6, **args, query=query, weights=weights)()
     card.wait()
     assert np.any(before.get()) and np.any(scales.get())
-    equal("ASK6 queries", query.get(), before.get())
-    equal("ASK6 weights", weights.get(), scales.get())
+    equal("latent_ask queries", query.get(), before.get())
+    equal("latent_ask weights", weights.get(), scales.get())
 
 
 def check_dense() -> None:
@@ -124,7 +124,7 @@ def check_dense() -> None:
 
 
 def check_read() -> None:
-    assert "attention_latent_near" in attention.forms, "missing NEAR6"
+    assert "attention_latent_near" in attention.forms, "missing latent_near"
     data = np.load(home / "input.npz")
     for door in ("latent_near", "latent_read"):
         query, raw, norm, sink, angles = (put(data[k]) for k in ("query", "raw", "norm", "sink", "angles"))
@@ -166,7 +166,7 @@ def check_read() -> None:
 
 
 def check_keys() -> None:
-    assert "attention_latent_store" in attention.forms, "missing KEYS6 store"
+    assert "attention_latent_store" in attention.forms, "missing compressed-key store"
     data = np.load(home / "input.npz")
     hidden, turns, pos, norm, knorm, wk = (put(data[k]) for k in
         ("hidden", "turns", "positions", "cnorm", "knorm", "wk"))
@@ -204,7 +204,7 @@ def check_keys() -> None:
         np.testing.assert_array_equal(status.get(), [0])
         for name, want in orig.items():
             if want:
-                equal("KEYS6 "+name, values[name].get(), want.get())
+                equal("compressed-key "+name, values[name].get(), want.get())
         cache = orig["cache"].get()
         assert np.flatnonzero(cache.any(axis=1)).tolist() == ([1,2,3] if pair else list(range(3,9)))
         if not pair:
@@ -213,7 +213,7 @@ def check_keys() -> None:
 
 
 def check_index() -> None:
-    assert "attention_latent_seek" in attention.forms, "missing SEEK6"
+    assert "attention_latent_seek" in attention.forms, "missing latent_seek"
     raw = np.load(home / "keys.npy")
     code = np.stack((raw[:,:64] & 15, raw[:,:64] >> 4), -1).reshape(-1,128)
     key = np.take(np.array([0,.5,1,1.5,2,3,4,6], np.float32), code & 7)

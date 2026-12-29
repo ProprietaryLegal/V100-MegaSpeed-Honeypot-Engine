@@ -1,0 +1,79 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "experts",
+  "qwen_moe.cu",
+  "route.cu",
+  "skinny.cu",
+  "qwen.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "scale-of-the-gate",
+   "file": "../../experts/qwen_moe.cu",
+   "what": "the last matrix has the scale of gate and up",
+   "where": "card",
+   "old": "scale_down = at<float>(a.g2)[t] * Undone;",
+   "new": "scale_down = at<float>(a.g13)[t] * Undone;"
+  },
+  {
+   "name": "shared-gain",
+   "file": "../../experts/qwen_moe.cu",
+   "what": "the shared expert's gain is the rest to one",
+   "where": "card",
+   "old": "in.gain[row] = 1.f / (1.f + expf(-sum));",
+   "new": "in.gain[row] = 1.f / (1.f + expf(sum));"
+  },
+  {
+   "name": "next-scale",
+   "file": "../../experts/qwen_moe.cu",
+   "what": "sixteen weights of the last matrix have the scale of the next sixteen",
+   "where": "card",
+   "old": "of[i].codes, of[i].scale);",
+   "new": "of[i].codes, of[i ^ 1].scale);"
+  },
+  {
+   "name": "first-eight-twice",
+   "file": "../../experts/qwen_moe.cu",
+   "what": "the second eight rows take the first eight's middle",
+   "where": "card",
+   "old": "return in[2 * i + second][e * Rows + line]; }",
+   "new": "return in[2 * i + second][line + e * 0]; }"
+  },
+  {
+   "name": "second-turn",
+   "file": "../../experts/qwen_moe.cu",
+   "what": "every second turn has the weights of the one before",
+   "where": "card",
+   "old": "take(two + 1, second);",
+   "new": "take(two + 1, first);"
+  },
+  {
+   "name": "up-without-its-scale",
+   "file": "../../experts/qwen_moe.cu",
+   "what": "gate and up lose the expert's scale",
+   "where": "card",
+   "old": "return sum * scale;",
+   "new": "return sum * (1.f + 0.f * scale);"
+  },
+  {
+   "name": "shares-in-the-row",
+   "file": "../../experts/qwen_moe.cu",
+   "what": "a row's experts count alike",
+   "where": "card",
+   "old": "in.share[row][lane] = expf(in.best[row][lane] - in.best[row][0]);",
+   "new": "in.share[row][lane] = 1.f;"
+  }
+ ]
+}

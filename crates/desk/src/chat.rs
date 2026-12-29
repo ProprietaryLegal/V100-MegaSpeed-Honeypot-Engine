@@ -52,6 +52,7 @@ pub struct Chat {
     // On readmission the prompt includes the previous answer. Keep the
     // cursor and the original distinction between prompt and output.
     pub history: Option<Box<History>>,
+    pub luck: crate::copies::Luck,
 }
 
 /// What the store can give a chat that waits: rows up to `at`. `memory`: what else the slot held when they were saved.

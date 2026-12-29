@@ -17,6 +17,16 @@ pub const D: i32 = 3072;
 pub const ROW_BYTES: u64 = 1280;
 const LAYER_PAGE: u64 = ROW_BYTES * PAGE as u64;
 
+/// The most rows of a round. On four cards one launch goes through all layers with that many. A round with more goes in single launches and takes three times as long.
+pub(crate) fn round_rows(cards: usize, chats: u32) -> u32 {
+    let all = 8 * chats;
+    if cards == 4 { all.min(doors::NANO_ROWS as u32) } else { all }
+}
+
+/// Of a hundred rounds so many had the first guess right, the first two, all three: prose, law, code and reasoning with the best words, and the same at temperature 1.
+/// MEASURED on four V100s, 2026-12-29: two chats each behind 1,000 words, 500 words of answer, every round with three guesses.
+const FARED: [[u8; 3]; 8] = [[59, 27, 14], [55, 28, 14], [62, 33, 18], [79, 53, 27], [48, 24, 10], [48, 21, 11], [55, 30, 16], [74, 45, 27]];
+
 #[derive(Clone)]
 pub(crate) enum ReadWeights {
     Striped,
@@ -118,19 +128,18 @@ impl Family for Nano {
     fn fit(&self, room: u64, wishes: &Wishes) -> Result<Fit<Share>, String> {
         let chats = wishes.chats.unwrap_or(1);
         let read = wishes.pass.unwrap_or(Rows(4096)).0;
-        let depth = wishes.drafts.unwrap_or(Rows(0)).0;
-        if wishes.windows.is_some() || depth > self.sizes.depth {
-            return Err("Nano uses no sliding window and proposes up to three words".into());
-        }
         if !(1..=24).contains(&chats) {
             return Err("expected 1–24 Nano chats".into());
         }
         // Reserve private speculative positions so draft writes never touch a shared page.
-        let limit = if depth == 0 {
-            self.sizes.longest
-        } else {
-            (self.sizes.longest / u32::from(chats) / PAGE - 1) * PAGE
-        };
+        let private = (self.sizes.longest / u32::from(chats) / PAGE - 1) * PAGE;
+        // Without a word about drafts the drafter guesses, unless it has no room for texts as long as they are asked for.
+        let own = if wishes.longest.is_some_and(|n| n.0 > private) { 0 } else { self.sizes.depth };
+        let depth = wishes.drafts.map_or(own, |n| n.0);
+        if wishes.windows.is_some() || depth > self.sizes.depth {
+            return Err("Nano uses no sliding window and proposes up to three words".into());
+        }
+        let limit = if depth == 0 { self.sizes.longest } else { private };
         let requested = wishes.longest.unwrap_or(Pos(limit)).0;
         if requested > limit {
             return Err(format!(
@@ -141,7 +150,12 @@ impl Family for Nano {
             return Err("Nano takes 1–24 chats, 1–4096 prompt rows and at most 1048576 positions".into());
         }
         let columns = requested.div_ceil(PAGE);
-        let layout = |rank, pages| Share::new(self, rank, chats, read, columns, pages, depth);
+        let cards = self.ranks.len();
+        let limits = vec![Rows(depth); chats.into()];
+        // How many words the drafter offers is settled at the start, for each number of chats: every word is a further run for all of them.
+        let write = Pass::new(round_rows(cards, chats.into()), 30_000);
+        let write = if depth == 0 { write } else { write.drafting_in_levels(cards, &limits, &FARED) };
+        let layout = |rank, pages| Share::new(self, rank, chats, read, columns, pages, (depth > 0).then_some((depth, &write)));
         let one_page = layout(self.ranks[0], 1);
         let page_bytes = one_page.cache.len() as u64 * LAYER_PAGE;
         let fixed = one_page.plan.here - page_bytes;
@@ -154,14 +168,14 @@ impl Family for Nano {
             ));
         }
         let parts = self.ranks.iter().map(|rank| layout(*rank, pages)).collect();
-        // Qwen4's scheduling estimates until the board is measured.
+        // Qwen4's scheduling estimates for a read. A start measures the writes.
         let batching = Batching {
             company: vec![],
             common: pages,
             window: Window::None,
-            drafts: vec![Rows(depth); chats.into()],
+            drafts: limits,
             read: vec![Pass::new(read, 30_000)],
-            write: vec![Pass::new(8 * u32::from(chats), 30_000)],
+            write: vec![write],
             mixed: false,
             max_wait: Time(200_000),
         };
@@ -210,6 +224,8 @@ impl IndexCache {
 }
 
 pub(crate) struct Draft {
+    /// How many words it offers when so many chats write.
+    pub pass: Pass,
     pub head: Proposal,
     pub pitch: i32,
     pub history: Spot,
@@ -286,7 +302,7 @@ impl Share {
         Spot { on, ..self.mailbox }
     }
 
-    fn new(model: &Nano, rank: Rank, chats: u8, read: u32, columns: u32, pages: u32, depth: u32) -> Self {
+    fn new(model: &Nano, rank: Rank, chats: u8, read: u32, columns: u32, pages: u32, drafter: Option<(u32, &Pass)>) -> Self {
         let mut lay = Lay::default();
         let weights = lay.take(model.bytes);
         let cards = rank.count() as u64;
@@ -365,7 +381,7 @@ impl Share {
         let letter = letter + drawing.inputs().iter().map(|s| s.bytes).sum::<u64>() + count * 5 * 16;
         let stride = row.max(local).max(drawing.scores.bytes) as i32;
         let mut fixed = Vec::new();
-        let mut draft = (depth != 0).then(|| {
+        let mut draft = drafter.map(|(_, pass)| {
             let per_chat = u64::from(columns + 1);
             let pitch = per_chat * u64::from(PAGE);
             let table = lay.take(count * per_chat * 4);
@@ -376,6 +392,7 @@ impl Share {
             let history = lay.take(count * 10 * D as u64 * 2);
             kept.extend([ranges, cache.spot(), history]);
             Draft {
+                pass: pass.clone(),
                 head: if cards == 4 { Proposal::Planned(Reduced::new(&mut lay)) } else { Proposal::Full },
                 pitch: pitch as i32,
                 history,
@@ -394,7 +411,7 @@ impl Share {
         });
         let best = lay.take(count * 8 * 4);
         if let Some(m) = &mut draft {
-            m.predictions = (0..depth).map(|_| lay.take(count * 4)).collect();
+            m.predictions = (0..drafter.expect("a drafter").0).map(|_| lay.take(count * 4)).collect();
         }
         let logs = lay.take(Drawing::log_bytes(count));
         let mailbox = lay.take(256 + 2 * (cards - 1) * stride as u64);
@@ -484,5 +501,17 @@ impl Share {
             }
         }
         part
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 32 rows go through all layers in one launch on four cards; two cards have no such launch.
+    #[test]
+    fn no_round_has_more_rows_than_the_launch() {
+        assert_eq!([1, 3, 4, 24].map(|chats| round_rows(4, chats)), [8, 24, 32, 32]);
+        assert_eq!(round_rows(2, 24), 192);
     }
 }

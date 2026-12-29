@@ -2,6 +2,7 @@
 // PLI Labs, gdp_prompt.cuh in Nemo 3891324fc1. Adapted to Nano's key-major
 // banks, row-major history, packed projections and separate prompt snapshot.
 #pragma once
+#include "banks.cuh"
 #include "nano_read_wy.cuh"
 
 namespace honeypot::nano_gdp {
@@ -11,18 +12,19 @@ namespace honeypot::nano_gdp {
 __global__ __launch_bounds__(128, 4) void convolve(state_nano_read_t d) {
   constexpr int stride = 4632;
   const int c = blockIdx.x * 128 + threadIdx.x;
-  const int slot = ints(d.spans)[2], end = d.rows, base = blockIdx.y * 16;
+  const int slot = ints(d.banked)[2], end = d.rows, base = blockIdx.y * 16;
   if (slot < 0) return;
   const half* x = h(d.projected);
   const half* w = h(d.taps);
-  half* history = h(d.tail) + slot * 10 * 3 * 4224;
+  const nano::Banks banks(ints(d.banked)[3]);
+  half* const history = h(d.tail) + slot * nano::Banks::Each * 3 * 4224;
   half* y = h(d.conv);
   if (base == 0) {
 #pragma unroll
     for (int j = 0; j < 3; ++j) {
       const half raw = x[(end - 3 + j) * stride + c];
-      history[(3 + j) * 4224 + c] = raw;
-      if (ints(d.spans)[3]) history[(27 + j) * 4224 + c] = raw;
+      history[(banks.behind(0, end) * 3 + j) * 4224 + c] = raw;
+      if (banks.keeps) history[(nano::Banks::Prompt * 3 + j) * 4224 + c] = raw;
     }
   }
   float taps[4];
@@ -33,7 +35,7 @@ __global__ __launch_bounds__(128, 4) void convolve(state_nano_read_t d) {
   for (int j = 0; j < 3; ++j)
     v[j] = __half2float(
         blockIdx.y ? x[(base - 3 + j) * stride + c]
-                   : history[j * 4224 + c]);
+                   : history[(banks.from * 3 + j) * 4224 + c]);
 #pragma unroll
   for (int j = 0; j < 16; ++j)
     v[j + 3] =
@@ -72,7 +74,7 @@ struct GdpPromptRows {
 // Only 48 blocks. Leave space for both prefetched tiles without spilling.
 template<bool Pairs>
 __device__ __forceinline__ void span(state_nano_read_t d, GdpRecurrentSmem& sm) {
-  const int slot = ints(d.spans)[2];
+  const int slot = ints(d.banked)[2];
   if (slot < 0) return;
   const Work storage(d);
   const half *w = storage.w, *u = storage.u, *k = storage.k;
@@ -87,7 +89,9 @@ __device__ __forceinline__ void span(state_nano_read_t d, GdpRecurrentSmem& sm) 
             col = l & 2;
   const int kb = warp * 32 + quad * 8, sk = kb + col;
   constexpr int stride = 6 * 128 * 64;
-  float* st = f(d.state) + slot * 10 * stride + (h * 128 + sk) * 64 + v;
+  const nano::Banks banks(ints(d.banked)[3]);
+  float* const all = f(d.state) + slot * nano::Banks::Each * stride + (h * 128 + sk) * 64 + v;
+  const float* const st = all + banks.from * stride;
   GdpMma8x8 s;
   s.v0 = st[a];
   s.v1 = st[a + 1 * 64];
@@ -277,7 +281,7 @@ __device__ __forceinline__ void span(state_nano_read_t d, GdpRecurrentSmem& sm) 
           (sm.s_o_inter[r][j] + sm.s_o_intra[r][j]) * kInvSqrt128;
   }
   auto save = [&](int bank) {
-    float* dst = st + bank * stride;
+    float* dst = all + bank * stride;
     dst[a] = s.v0;
     dst[a + 64] = s.v1;
     dst[b] = s.v2;
@@ -287,15 +291,15 @@ __device__ __forceinline__ void span(state_nano_read_t d, GdpRecurrentSmem& sm) 
     dst[b + 4 * 64] = s.v6;
     dst[b + 5 * 64] = s.v7;
   };
-  save(1);
-  if (ints(d.spans)[3]) save(9);
+  save(banks.behind(0, d.rows));
+  if (banks.keeps) save(nano::Banks::Prompt);
 }
 
 __global__ void finish(state_nano_read_t d) {
   const int row = blockIdx.x, head = blockIdx.y, pair = threadIdx.x;
   const int j = head * 32 + pair, at = row * 192 + j;
   auto* y = static_cast<half2*>(d.output);
-  if (ints(d.spans)[2] < 0) {
+  if (ints(d.banked)[2] < 0) {
     y[at] = __float2half2_rn(0.f);
     return;
   }

@@ -84,7 +84,7 @@ impl Draft {
         let library = Library::own(&file(folder, "draft")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x23290976321e4ea0)?;
+            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x63bc69437c2bc568)?;
             Ok(Self {
                 why: library.entry("draft_why")?,
                 ready: library.entry("draft_open")?,
@@ -2856,8 +2856,8 @@ pub struct Prior {
     pub chats: i32,
     /// 16..=1048576
     pub pitch: i32,
-    /// read: i32 [groups][4], at a multiple of 4
-    pub spans: Spot,
+    /// read: i32 [groups][4], at a multiple of 4. as for the mixers: first row, length, slot, bank to begin in * 16 + save prompt
+    pub banked: Spot,
     /// read: i32 [rows][2], at a multiple of 4
     pub where_at: Spot,
     /// read: half [rows][3072], at a multiple of 16
@@ -2876,7 +2876,7 @@ pub(crate) struct RawPrior {
     groups: i32,
     chats: i32,
     pitch: i32,
-    spans: u64,
+    banked: u64,
     where_at: u64,
     target: u64,
     history: u64,
@@ -2888,8 +2888,8 @@ const _: () = assert!(size_of::<RawPrior>() == 64 && std::mem::offset_of!(RawPri
 impl Prior {
     pub const NAME: &'static str = "draft_prior";
 
-    /// So many bytes `spans` has; none if the numbers make no size.
-    pub fn spans_bytes(groups: i32) -> Option<u64> {
+    /// So many bytes `banked` has; none if the numbers make no size.
+    pub fn banked_bytes(groups: i32) -> Option<u64> {
         bytes(32, &[whole(groups), whole(4)])
     }
 
@@ -2924,7 +2924,7 @@ impl Prior {
         range("groups", &[self.groups], 1..=24)?;
         range("chats", &[self.chats], 1..=24)?;
         range("pitch", &[self.pitch], 16..=1048576)?;
-        self.spans.takes("spans", Self::spans_bytes(self.groups), 4)?;
+        self.banked.takes("banked", Self::banked_bytes(self.groups), 4)?;
         self.where_at.takes("where_at", Self::where_at_bytes(self.rows), 4)?;
         self.target.takes("target", Self::target_bytes(self.rows), 16)?;
         self.history.takes("history", Self::history_bytes(self.chats), 16)?;
@@ -2936,7 +2936,7 @@ impl Prior {
     /// What it reads and what it writes, as much as it really touches.
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
         vec![
-            (Use::In, "spans", self.spans.first(Self::spans_bytes(self.groups))),
+            (Use::In, "banked", self.banked.first(Self::banked_bytes(self.groups))),
             (Use::In, "where_at", self.where_at.first(Self::where_at_bytes(self.rows))),
             (Use::In, "target", self.target.first(Self::target_bytes(self.rows))),
             (Use::InOut, "history", self.history.first(Self::history_bytes(self.chats))),
@@ -2953,7 +2953,7 @@ impl Prior {
             groups: self.groups,
             chats: self.chats,
             pitch: self.pitch,
-            spans: ground.address(self.spans)?,
+            banked: ground.address(self.banked)?,
             where_at: ground.address(self.where_at)?,
             target: ground.address(self.target)?,
             history: ground.address(self.history)?,
@@ -8370,7 +8370,7 @@ impl Chain {
     }
 }
 
-/// Positions, unscaled turns and cleared ring table or TAIL6 counters
+/// Positions, unscaled turns and cleared ring table or the counters of spark_context
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SparkStamp {
     /// 1..=4092

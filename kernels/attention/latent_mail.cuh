@@ -14,7 +14,7 @@ __device__ __forceinline__ int owned(int n, int card) {
   return n / Top * Stripe + min(max(n % Top - card * Stripe, 0), Stripe);
 }
 
-// SEND6 sends every place that fits. Only a larger share can be cut
+// The six-row sender sends every place that fits. Only a larger share can be cut
 // to its best 512 and the rest of their bin, up to the mailbox limit.
 __device__ __forceinline__ bool valid_count(unsigned count, int n, int card) {
   const int share = owned(n, card);

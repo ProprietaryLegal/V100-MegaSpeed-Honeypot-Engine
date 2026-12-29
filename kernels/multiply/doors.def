@@ -90,6 +90,45 @@ door tall_silu "Gate and up in one multiply: silu(gate) * up, the rows of a prom
   input      in  half [rows][width]
   output     out half [rows][columns]
 
+door lt_plain "A prompt matrix expanded once, with one final half rounding"
+  rows       i32 1..=4096
+  width      i32 128..=19968
+  columns    i32 32..=6656
+  scale      f32
+  codes      in u4 [columns][width]
+  scales     in u8 [columns][width / 16]
+  input      in half [rows][width]
+  expanded   work half [columns][width] @256
+  output     out half [rows][columns]
+
+door lt_split "A prompt attention product, scaled from FP32 into four outputs"
+  rows       i32 1..=4096
+  width      i32 128..=6656
+  columns    i32 32..=4096
+  kv_columns i32 32..=256
+  scale      f32 x4
+  codes      in u4 [2 * columns + 2 * kv_columns][width]
+  scales     in u8 [2 * columns + 2 * kv_columns][width / 16]
+  input      in half [rows][width]
+  expanded   work half [2 * columns + 2 * kv_columns][width] @256
+  sums       work f32 [rows][2 * columns + 2 * kv_columns] @256
+  q          out half [rows][columns]
+  gate       out half [rows][columns]
+  k          out half [rows][kv_columns]
+  v          out half [rows][kv_columns]
+
+door lt_silu "Gate and up in three paired slabs, kept in FP32 through SiLU"
+  rows       i32 1..=4096
+  width      i32 128..=6656
+  columns    i32 96..=19968   # a multiple of 96
+  scale      f32 x2
+  codes      in u4 [2 * columns][width]
+  scales     in u8 [2 * columns][width / 16]
+  input      in half [rows][width]
+  expanded   work half [2 * columns / 3][width] @256
+  sums       work f32 [rows][2 * columns / 3] @256
+  output     out half [rows][columns]
+
 # Same projection as tall_plain, with the sum order of draft_features. Eight pieces in order, alternate fours summed separately per piece.
 door tall_taps "Five Muse target taps through the drafter's fc matrix"
   rows       i32 1..=8192

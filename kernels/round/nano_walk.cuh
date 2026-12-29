@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-// The program of a walk through Nano's layers, for NANO_ROWS rows at most: nano_walk.cu has it for eight, nano_walk_many.cu for thirty-two.
+// The program of a walk through Nano's layers, for NANO_ROWS rows at most: nano_walk.cu has it for eight, nano_walk_many.cu for thirty-two. With NANO_DRAFT the one through the drafter's layer:
+// nano_draft.cu and nano_draft_many.cu.
 #pragma once
+#define WALK_ROOM 47104  // two blocks on a processor may have 48 KB each in all
 #include "fresh.cuh"
 #include "nano_dense.cuh"
 #if NANO_ROWS > 8
 #include "nano_dense_many.cuh"
+#endif
+#if NANO_DRAFT
+#include "nano_draft.cuh"
 #endif
 #include "nano_exchange.cuh"
 #include "nano_experts.cuh"
@@ -104,26 +109,39 @@ __device__ __forceinline__ void choose_step(Here& here) {
 __device__ __forceinline__ void run(Here& here, Op op) {
   const Step& s = here.step();
   if (op == Op::Dense || op == Op::Asks) {
-    if (op == Op::Asks && !any_searched(s.as<Dense>().texts, s.rows)) return;
+    if (Drafts && op == Op::Asks) here.wait_until(s.wants);  // for where the rows are: the level before has written that
+    if (op == Op::Asks && !here.texts(s.as<Dense>().texts).any) here.wait();
 #if NANO_ROWS == 8
-    dense_step(here);
+    else dense_step(here);
 #else
-    dense_many_step(here);
+    else dense_many_step(here);
 #endif
-    if (static_cast<Op>(here.step().kind) == Op::Dense) here.block_tells();
+    here.block_tells();
     return;
   }
   if (op == Op::Experts) return experts_step(here);
-  if (op == Op::Take) return s.as<Take>().mail.cards == 4 ? take_step<4>(here) : take_step<2>(here);
-  if (op == Op::Norm) return s.as<Norm>().mail.cards == 4 ? norm_step<4>(here) : norm_step<2>(here);
+  if (op == Op::Norm) return Drafts || s.as<Norm>().mail.cards == 4 ? norm_step<4>(here) : norm_step<2>(here);
   if (op == Op::Combine) return combine_step(here);
   if (op == Op::Turns) return turns_step(here);
-  if (op == Op::Recur) return recur_step(here);
   if (op == Op::Choose) return choose_step(here);
   if (op == Op::Columns) return columns_step(here);
+  if (op == Op::Inquire) return inquire_step(here);
   if (op == Op::Keys) return keys_step(here);
-  if (op == Op::Score) return score_step(here);
-  if (op == Op::Value) return value_step(here);
+  if (op == Op::Look) return look_step(here);
+  if (op == Op::Gather) return gather_step(here);
+#if NANO_DRAFT
+  if (op == Op::Prior) return prior_step(here);
+  if (op == Op::Start) return start_step(here);
+  if (op == Op::Words) return words_step(here);
+  if (op == Op::Join) return join_step<4>(here);
+  if (op == Op::Settle) return settle_step<4>(here);
+  if (op == Op::Again) return again_step(here);
+  if (op == Op::TakeOne) return take_one_step<4>(here);
+  if (op == Op::Guess) return guess_step(here);
+  if (op == Op::Best) return best_step(here);
+#else
+  if (op == Op::Take) return s.as<Take>().mail.cards == 4 ? take_step<4>(here) : take_step<2>(here);
+  if (op == Op::Recur) return recur_step(here);
   here.wait();
   const int b = here.block(), w = BlockWarps * b + threadIdx.x / 32;
   switch (op) {
@@ -136,12 +154,12 @@ __device__ __forceinline__ void run(Here& here, Op op) {
     default: break;
   }
   here.block_tells();
+#endif
 }
 
 __global__ __launch_bounds__(walk::BlockThreads, 2) void kernel(walk::Walk work) {
-  __shared__ walk::Hall hall;
-  Here here(work, hall, Here::main() ? 0 : __ldcg(&work.steps->spare));
-  if (!threadIdx.x) hall.met = 0;
+  __shared__ Hall hall;
+  Here here(work, hall, Here::main() ? 0 : -__ldcg(&work.steps->spare));
 #pragma unroll 1
   while (here.on()) {
     const Op op = static_cast<Op>(here.step().kind);
@@ -151,7 +169,7 @@ __global__ __launch_bounds__(walk::BlockThreads, 2) void kernel(walk::Walk work)
   __syncthreads();
   uint32_t* through = work.counts + 2 * walk::Apart;
   if (!threadIdx.x && atomicAdd(through, 1u) == walk::Blocks - 1) {
-    work.counts[0] = work.counts[walk::Apart] = work.counts[Meetings] = 0;
+    work.counts[0] = work.counts[walk::Apart] = work.counts[Meetings] = work.counts[Third * walk::Apart] = 0;
     *through = 0;
   }
 }
@@ -160,4 +178,6 @@ const Kernels brought(kernel);
 
 int32_t walk_few(const walk::Walk& work, void* queue);
 int32_t walk_many(const walk::Walk& work, void* queue);
+int32_t draft_few(const walk::Walk& work, void* queue);
+int32_t draft_many(const walk::Walk& work, void* queue);
 }  // namespace honeypot::nano

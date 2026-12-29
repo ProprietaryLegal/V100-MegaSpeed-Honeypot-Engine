@@ -155,7 +155,10 @@ pub(super) fn head(steps: &mut Vec<Step>, m: &Memory, batch: &Batch) {
         let (input, count) = inputs(steps, m, &greedy);
         // Both FP32 greedy and the peer comparison take at most eight rows.
         let winners = if greedy.len() == 1 { m.reply(greedy[0].shape.slot) } else { w.seen };
-        for at in (0..count).step_by(8) {
+        if let (Some(sift), Some(mesh)) = (m.sift, &m.mesh) {
+            steps.extend(sift.steps(m, mesh, columns, input, count, winners));
+        }
+        for at in (0..count).step_by(8).filter(|_| m.sift.is_none()) {
             let rows = (count - at).min(8);
             let input = input.from(at as u64 * 4096);
             let drawn = winners.part(at as u64 * 4, rows as u64 * 4);
@@ -255,11 +258,9 @@ pub(super) fn finish(steps: &mut Vec<Step>, m: &Memory, batch: &Batch) {
     }
     // Larger prompts are joined by the caller. A four-card follow-up
     // can share its mixer and index from 512 rows onward.
-    if m.rank.count() == 4
-        && (512..1024).contains(&batch.rows())
-        && matches!(batch.0[0].end, End::Prompt { .. })
-        && matches!(m.last.read, super::Read::Rows(_))
+    if let (Some(mesh), 512..1024, End::Prompt { .. }, super::Read::Rows(_)) = (&m.mesh, batch.rows(), batch.0[0].end, &m.last.read)
+        && m.rank.count() == 4
     {
-        *steps = super::long::join(std::mem::take(steps));
+        *steps = super::long::join(std::mem::take(steps), mesh.shares);
     }
 }

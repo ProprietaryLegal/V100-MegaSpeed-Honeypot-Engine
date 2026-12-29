@@ -109,13 +109,14 @@ fn four_rank_budget_and_bad_rank_order() {
     heads.swap(1, 2);
     assert!(Qwen4::read(&heads).is_err());
     let room = 16144 << 20;
-    // The full TP4 pack leaves 6,724,588,288 bytes for one-KV-head pages.
+    // The full TP4 pack leaves 6,741,294,592 bytes for one-KV-head pages: of a chat's thirty state layers (536,576 bytes each on a card)
+    // one output and not eight, and the head a second time in codes of six bits, 95,974,656 bytes with their steps and letters.
     // A page holds 16 tokens and costs 178,048 bytes at pass 256.
     let one = Wishes { pass: Some(Rows(256)), ..Default::default() };
     let maximum = family.fit(room, &one).unwrap();
-    assert_eq!(maximum.settings.longest, Pos(37_768 * 16));
-    assert_eq!(maximum.batching.common, 37_768);
-    assert!(family.fit(room, &Wishes { longest: Some(Pos(37_768 * 16 + 1)), ..one }).is_err());
+    assert_eq!(maximum.settings.longest, Pos(37_862 * 16));
+    assert_eq!(maximum.batching.common, 37_862);
+    assert!(family.fit(room, &Wishes { longest: Some(Pos(37_862 * 16 + 1)), ..one }).is_err());
     let fit = family.fit(room, &Wishes { chats: Some(4), pass: Some(Rows(256)), longest: Some(Pos(65536)), ..Default::default() }).unwrap();
     assert_eq!(fit.parts.len(), 4);
     for part in fit.parts {
@@ -127,34 +128,31 @@ fn four_rank_budget_and_bad_rank_order() {
         let mut stripes = 0;
         let mut heads = 0;
         let mut whole = (0, 0, 0);
-        let mut full_precision = 0;
         for step in steps {
             match step {
                 Step::Run(model::Launch::ExpertsSkinny(d)) => {
                     assert_eq!(d.width, 128);
                     stripes += 1;
                 }
-                Step::Run(model::Launch::HeadGreedyHalf(d)) => {
-                    assert_eq!(d.first % 62080, 0);
-                    full_precision += 1;
+                Step::Run(model::Launch::HeadQwenSift(d)) => {
+                    assert_eq!((d.rows, d.columns), (8, (248077 - d.rank * 62080).min(62080)));
+                    heads += 1;
                 }
                 Step::Run(model::Launch::ExpertsQwenSend(d)) => {
                     assert_eq!((d.cards, d.rows), (4, 8));
                     sends += 1;
                 }
-                Step::Run(model::Launch::LinksQwenBest(d)) => {
-                    assert_eq!((d.cards, d.width), (4, (248077 - d.first).min(62080)));
-                    heads += 1;
+                Step::Run(model::Launch::HeadGreedyHalf(_) | model::Launch::LinksQwenBest(_)) => {
+                    panic!("one launch finds the words of all cards")
                 }
                 Step::Run(model::Launch::StateQwenDelta(_)) => whole.0 += 1,
-                Step::Run(model::Launch::StateQwenMixer(_)) => whole.1 += 1,
+                Step::Run(model::Launch::AttentionQwenHeads(_)) => whole.1 += 1,
                 Step::Run(model::Launch::ExpertsQwenMoe(_)) => whole.2 += 1,
                 _ => {}
             }
         }
-        assert_eq!(full_precision, 1, "split greedy must retain FP32");
         assert_eq!((sends, stripes, heads), (1, 1, 1), "only the first layer's experts go into the n-gram update");
-        assert_eq!(whole, (30, 10, 39), "the state layers, the attentions' last matrices, the experts");
+        assert_eq!(whole, (30, 10, 39), "a launch for each state layer, each attention layer and each layer's experts");
     }
 }
 

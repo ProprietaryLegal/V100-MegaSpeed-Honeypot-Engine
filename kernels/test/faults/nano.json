@@ -66,26 +66,26 @@
   {
    "name": "first-decay",
    "file": "../../round/nano_state.cuh",
-   "what": "every row's matrix fades as the first one's",
+   "what": "all rows of a chat have the gates and the decay of the first one",
    "where": "card",
-   "old": "const float decay = room.decay[j];",
-   "new": "const float decay = room.decay[0];"
+   "old": "*reinterpret_cast<const float4*>(room.gates[j])",
+   "new": "*reinterpret_cast<const float4*>(room.gates[0])"
   },
   {
    "name": "state-one-row-late",
    "file": "../../round/nano_state.cuh",
-   "what": "a row's matrix lies where the row before left its own",
+   "what": "what a row leaves of the matrix lies one bank too far",
    "where": "card",
-   "old": "state + size_t(all ? j + 1 : 1) * stride",
-   "new": "state + size_t(all ? j : 1) * stride"
+   "old": "put_four(state + size_t(banks.behind(j, span.y)) * stride",
+   "new": "put_four(state + size_t((banks.behind(j, span.y) + 1) % Banks::Round) * stride"
   },
   {
    "name": "not-kept",
    "file": "../../round/nano_state.cuh",
    "what": "a chat whose rows all stay does not keep its matrix",
    "where": "card",
-   "old": "if (last && span.w) *reinterpret_cast<float4*>",
-   "new": "if (last && span.w > 1) *reinterpret_cast<float4*>"
+   "old": "if (last && banks.keeps) put_four(",
+   "new": "if (false) put_four("
   },
   {
    "name": "first-scale",
@@ -132,8 +132,8 @@
    "file": "../../round/nano_look.cuh",
    "what": "a head has the scores of another",
    "where": "card",
-   "old": "(row * Heads + head) * MostKeys + tile * KeyTile",
-   "new": "(row * Heads + (head ^ 1)) * MostKeys + tile * KeyTile"
+   "old": "exists ? room.scores[warp][lane] : -CUDART_INF_F",
+   "new": "exists ? room.scores[warp ^ 1][lane] : -CUDART_INF_F"
   },
   {
    "name": "newest-forgotten",
@@ -144,28 +144,60 @@
    "new": "count = slot < 0 ? 0 : min(MostKeys, max(at.y, 1));"
   },
   {
-   "name": "three-warps",
+   "name": "three-quarters",
    "file": "../../round/nano_look.cuh",
    "what": "the weights of a quarter of the keys are not counted",
    "where": "card",
-   "old": "for (int w = 0; w < 4; ++w) all += room.total[head][w];",
-   "new": "for (int w = 0; w < 3; ++w) all += room.total[head][w];"
+   "old": "total = warp_sum(weight);",
+   "new": "total = warp_sum(lane < 24 ? weight : 0.f);"
   },
   {
    "name": "weights-turned",
    "file": "../../round/nano_seek.cuh",
    "what": "two heads of the search have each other's weight",
    "where": "card",
-   "old": "score = fmaf(w.y, fmaxf(mine[1], 0.f), score);\n            score = fmaf(w.z,",
-   "new": "score = fmaf(w.z, fmaxf(mine[1], 0.f), score);\n            score = fmaf(w.y,"
+   "old": "const float part = __fmaf_rn(weight[1], fmaxf(b, 0.f), __fmul_rn(weight[0], fmaxf(a, 0.f)));",
+   "new": "const float part = __fmaf_rn(weight[0], fmaxf(b, 0.f), __fmul_rn(weight[1], fmaxf(a, 0.f)));"
   },
   {
    "name": "newest-not-found",
    "file": "../../round/nano_seek.cuh",
    "what": "a search does not see the newest row of a text",
    "where": "card",
-   "old": "first + k < room.of[row].count ?",
-   "new": "first + k < room.of[row].count - 1 ?"
+   "old": "min(size, kept.where[of.row + mine].y + 1 - start) : 0;",
+   "new": "min(size, kept.where[of.row + mine].y - start) : 0;"
+  },
+  {
+   "name": "best-of-each",
+   "file": "../../round/nano_look.cuh",
+   "what": "leaves are added up as if each had the same best score",
+   "where": "card",
+   "old": "mine = best == most ? 1.f : expf(best - most), other",
+   "new": "mine = 1.f, other"
+  },
+  {
+   "name": "later-rows-found",
+   "file": "../../round/nano_seek.cuh",
+   "what": "a row finds those behind it in its chat as well",
+   "where": "card",
+   "old": "min(size, kept.where[of.row + mine].y + 1 - start) : 0;",
+   "new": "min(size, of.most - start) : 0;"
+  },
+  {
+   "name": "first-of-the-class",
+   "file": "../../round/nano_seek.cuh",
+   "what": "of the scores in the class of the last good one the best is taken for it",
+   "where": "card",
+   "old": "uint32_t want = room.bar[row].want, last = 0;",
+   "new": "uint32_t want = 1, last = 0;"
+  },
+  {
+   "name": "questions-not-waited-for",
+   "file": "../../round/nano_lists.cuh",
+   "what": "a search does not wait for what its rows ask",
+   "where": "card",
+   "old": ".spare = longer ? beside_ : 0;",
+   "new": ".spare = 0;"
   },
   {
    "name": "no-new-round",
@@ -177,7 +209,7 @@
   },
   {
    "name": "only-the-first-choice",
-   "file": "../../round/nano_list.cu",
+   "file": "../../round/nano_lists.cuh",
    "what": "the norm of the experts' sum takes the first exchange's words for all layers",
    "where": "card",
    "old": "static_cast<half*>(up.mid), used_[Side]++, 0}",
@@ -196,32 +228,40 @@
    "file": "../../round/nano_dense_many.cuh",
    "what": "for more than eight rows the parts of a quarter of the width are added from the last to the first",
    "where": "card",
-   "old": "for (int p = 0; p < 4; ++p) all = plus(all, part(p));",
-   "new": "for (int p = 3; p >= 0; --p) all = plus(all, part(p));"
+   "old": "total = plus(plus(plus(plus(total, part(0)), part(1)), part(2)), part(3));",
+   "new": "total = plus(plus(plus(plus(total, part(3)), part(2)), part(1)), part(0));"
   },
   {
    "name": "many-no-branches",
    "file": "../../round/nano_dense_many.cuh",
    "what": "for more than eight rows the router's phases are added one by one",
    "where": "card",
-   "old": "if (phase & 1) total = plus(total, both), both = {};",
-   "new": "total = plus(total, both), both = {};"
+   "old": "if (now.phase & 1) total = plus(total, both);\n            room.both[t] = now.phase & 1 ? float2{} : both;",
+   "new": "total = plus(total, both);\n            room.both[t] = {};"
   },
   {
    "name": "many-first-columns",
    "file": "../../round/nano_dense_many.cuh",
    "what": "all warps of a strip bring its first columns",
    "where": "card",
-   "old": "(strip * 8 - second * door().first + eight * Brings) * width()",
-   "new": "(strip * 8 - second * door().first) * width()"
+   "old": "size_t(strip * 8 - second * door().first + eight * Brings) * door().width",
+   "new": "size_t(strip * 8 - second * door().first) * door().width"
   },
   {
    "name": "many-next-window",
    "file": "../../round/nano_dense_many.cuh",
-   "what": "the next window's inputs are laid down where this one's are still in use",
+   "what": "for more than eight rows the codes of the next window are asked for where those behind it are wanted",
    "where": "card",
-   "old": "turn ? side ^ 1 : 0);",
-   "new": "turn ? side : 0);"
+   "old": "ask_inputs(next), ask_codes(codes[way], behind(next));",
+   "new": "ask_inputs(next), ask_codes(codes[way], next);"
+  },
+  {
+   "name": "many-first-strip-twice",
+   "file": "../../round/nano_dense_many.cuh",
+   "what": "for more than eight rows a warp multiplies its second strip with the codes of its first",
+   "where": "card",
+   "old": "room.weights[own + k * Beside][seat.line][from + i];",
+   "new": "room.weights[own][seat.line][from + i];"
   },
   {
    "name": "ninth-row-forgotten",
@@ -244,8 +284,48 @@
    "file": "../../round/nano_state.cuh",
    "what": "the ninth row of a chat is filtered with what the chat's last round has left",
    "where": "card",
-   "old": "two(begin ? raw + (k - 3) * heads * 772 + c : tail + k * width + c)",
-   "new": "two(tail + k * width + c)"
+   "old": "begin ? raw - 3 * apart + c : tail + size_t(banks.from) * 3 * width + c;",
+   "new": "tail + size_t(banks.from) * 3 * width + c;"
+  },
+  {
+   "name": "one-bank-early",
+   "file": "../../round/nano_state.cuh",
+   "what": "a chat goes on with the matrix of the bank before the one that its span names",
+   "where": "card",
+   "old": "state + size_t(banks.from) * stride + i / 4 * 64",
+   "new": "state + size_t((banks.from + Banks::Round - 1) % Banks::Round) * stride + i / 4 * 64"
+  },
+  {
+   "name": "filters-bank-early",
+   "file": "../../round/nano_state.cuh",
+   "what": "the filters go on with the rows of the bank before the one that the span names",
+   "where": "card",
+   "old": ": tail + size_t(banks.from) * 3 * width + c;",
+   "new": ": tail + size_t((banks.from + Banks::Round - 1) % Banks::Round) * 3 * width + c;"
+  },
+  {
+   "name": "one-block-of-a-head",
+   "file": "../../round/nano_look.cuh",
+   "what": "of the two blocks that add up a head only the first half of the branches counts",
+   "where": "card",
+   "old": "halves == 1 ? first : first.with(joined(4));",
+   "new": "first;"
+  },
+  {
+   "name": "kept-for-every-search",
+   "file": "../../round/nano_seek.cuh",
+   "what": "a block with several searches keeps the pages of the first for all of them",
+   "where": "card",
+   "old": "kept.dealt = !from && of.next == Rows && size",
+   "new": "kept.dealt = !from && size"
+  },
+  {
+   "name": "good-before-forgotten",
+   "file": "../../round/nano_seek.cuh",
+   "what": "a block does not count the good scores that stand before its part in the class of the last one",
+   "where": "card",
+   "old": "return before[k] && above[k] < last; })",
+   "new": "return false; })"
   }
  ]
 }

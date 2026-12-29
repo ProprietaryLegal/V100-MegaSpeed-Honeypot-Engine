@@ -116,6 +116,8 @@ pub trait Part: Send + 'static {
     fn begin(&self) -> Vec<Step> {
         Vec::new()
     }
+    /// Whether a round takes as long whatever the weights hold, so that rounds can be timed while they are still on their way to the card. Not where rows choose experts.
+    fn timed_without_weights(&self) -> bool { false }
     /// Every layer indexed by the desk's page numbers, in stable order.
     fn page_pools(&self) -> Option<PagePools> { None }
     /// The family may verify more copied words than it proposes itself.
@@ -131,8 +133,10 @@ pub trait Part: Send + 'static {
     fn draw_steps(&self, _shape: &Self::Shape) -> Vec<Step> { unreachable!("no drawing for this family") }
     /// Whether a round of this shape, if it is none of `recorded`, is worth a recording once it has come a few times.
     fn comes_again(&self, _shape: &Self::Shape) -> bool { false }
-    /// Of the others so many that every kernel has run once before anybody waits for it, each at its largest.
+    /// Of the others so many that every kernel is in one of them, each at its largest.
     fn others(&self) -> Vec<Self::Shape>;
+    /// This one of the others with only so many rows, if it is a pass over a prompt and has more: the first run of a kernel needs no long one.
+    fn shorter(&self, _shape: &Self::Shape, _rows: u32) -> Option<Self::Shape> { None }
     fn steps(&self, shape: &Self::Shape) -> Vec<Step>;
     /// A letter that lets a round of this shape run through and change nothing that counts: for the first run of every kernel.
     fn blank(&self, shape: &Self::Shape, letter: &mut Letter);

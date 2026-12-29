@@ -3,7 +3,7 @@
 
 Replay the doors and the joined program from the same captured inputs.
 Both families of heads, the branches of the expert and the vocabulary
-exchange run in their actual order. The full 40 layers run in trial.py.
+exchange run in their actual order.
 """
 from __future__ import annotations
 

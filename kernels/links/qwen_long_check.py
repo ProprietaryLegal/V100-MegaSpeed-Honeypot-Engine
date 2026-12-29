@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""qwen_long_check.py LIB QWEN_TEST_ROOT CARDS [--original | --spoil].
+"""qwen_long_check.py LIB QWEN_TEST_ROOT 2 [--original | --spoil]: a long prompt on two cards. Four cards: qwen_stripes_check.py.
 
 Replay real projection and shared expert inputs. Check the ordered sum
 against FP64 and each finished row against the full, replicated mixer.
@@ -52,16 +52,15 @@ class Rank(Peer):
                                       peer0=other[0], peer1=other[1] if self.count == 4 else None,
                                       peer2=other[2] if self.count == 4 else None)
 
-    def plan(self, peers: list[Rank], n: int, expert: bool, split: bool, joined: bool = False) -> None:
+    def plan(self, peers: list[Rank], n: int, expert: bool, split: bool) -> None:
         self.select()
         b = self.buffers
-        prefix = "qwen_long_" if n >= 1024 else "qwen_turn_"
         if expert:
-            kind, name = (self.links, prefix + "send") if split else (self.experts, "qwen_send")
+            kind, name = (self.links, "qwen_long_send") if split else (self.experts, "qwen_send")
             self.post = kind.door(name, rows=n, **self.fields, middle=b["middle"], down=self.down,
                                   routed=b["routed"], gain=b["gain"])
         else:
-            self.post = self.links.door(prefix + "out" if split else "qwen_out", rows=n, **self.fields,
+            self.post = self.links.door("qwen_long_out" if split else "qwen_out", rows=n, **self.fields,
                                         input=b["input"], matrix=self.matrix)
         width = (n + self.count - 1) // self.count if split else n
         first = self.rank * width if split else 0
@@ -72,12 +71,7 @@ class Rank(Peer):
         # Exercise the final read with no gain logits and an uneven stripe.
         if n == 1027:
             params["block"] = None
-        if joined:
-            assert split
-            params.pop("rows")
-            self.take = self.links.door("qwen_long_mix", **self.fields, rows=n, owned=rows, **params)
-            self.broadcast(peers, prefix + "gather", n)
-        elif split:
+        if split:
             result = b["scratch"].at + rows * 8448 * 4
             reduce = self.links.door("qwen_long_reduce", **self.fields, rows=n, owned=rows, result=result)
             blend = self.state.door("add_mix", **params, result=result)
@@ -85,7 +79,7 @@ class Rank(Peer):
                 reduce()
                 blend()
             self.take = take
-            self.broadcast(peers, prefix + "gather", n)
+            self.broadcast(peers, "qwen_long_gather", n)
         else:
             self.take = self.state.door("qwen_mix", **self.fields, **params)
 
@@ -120,7 +114,7 @@ def launch(peers: list[Rank], split: bool, late: bool = False) -> float:
 
 
 def replay(peers: list[Rank], data: dict[str, np.ndarray], n: int, expert: bool, split: bool,
-           late: bool = False, timing: bool = False, joined: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+           late: bool = False, timing: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     for p in peers:
         p.select()
         work = {k: x[np.arange(n) % len(x)] for k, x in data.items()}
@@ -135,15 +129,14 @@ def replay(peers: list[Rank], data: dict[str, np.ndarray], n: int, expert: bool,
         times: dict[bool, list[float]] = {False: [], True: []}
         for mode in plans:
             for p in peers:
-                p.plan(peers, n, expert, n >= 1024 or mode, mode)
+                p.plan(peers, n, expert, mode)
                 for k in ("wide", "gains"):
                     p.buffers[k].put(data[k][np.arange(n) % len(data[k])])
-            times[mode].append(launch(peers, n >= 1024 or mode))
-        print(f"{n} {'expert' if expert else 'attention'} ms, after warmup",
-              "split" if n >= 1024 else "full", times[False][1:], "joined", times[True][1:], flush=True)
+            times[mode].append(launch(peers, mode))
+        print(f"{n} {'expert' if expert else 'attention'} ms, after warmup, full", times[False][1:], "split", times[True][1:], flush=True)
     else:
         for p in peers:
-            p.plan(peers, n, expert, split, joined)
+            p.plan(peers, n, expert, split)
         launch(peers, split, late)
     results = [p.result() for p in peers]
     for wide, hidden, gains in results[1:]:
@@ -166,7 +159,7 @@ def check(lib: Path, root: Path, count: int, original: bool, spoil: bool, timing
         p.setup(lib, down, 4096)
     for p in peers:
         p.connect(peers)
-    for n in (512, 513, 900, 1023, 1024, 1025, 2048, 4096, 1027, 1024):
+    for n in (1024, 1025, 2048, 4096, 1027, 1024):
         for expert in (False, True):
             ref = replay(peers, data, n, expert, False)
             want = expected if expert else product
@@ -178,11 +171,9 @@ def check(lib: Path, root: Path, count: int, original: bool, spoil: bool, timing
                     {"wide": target.astype(np.float32).ravel()}, len(target))
             if original:
                 continue
-            for joined in ((False, True) if n >= 1024 else (True,)):
-                got = replay(peers, data, n, expert, True, late=n == 1025, joined=joined,
-                             timing=joined and timing and n in (900, 1024, 2048, 4096))
-                for a, b in zip(got, ref, strict=True):
-                    np.testing.assert_array_equal(a.view(np.uint8), b.view(np.uint8))
+            got = replay(peers, data, n, expert, True, late=n == 1025, timing=timing and n in (1024, 2048, 4096))
+            for a, b in zip(got, ref, strict=True):
+                np.testing.assert_array_equal(a.view(np.uint8), b.view(np.uint8))
         print(f"{count} cards, {n} rows, both projections checked", flush=True)
     if original:
         return
@@ -216,7 +207,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lib", type=Path)
     parser.add_argument("root", type=Path)
-    parser.add_argument("count", type=int, choices=(2, 4))
+    parser.add_argument("count", type=int, choices=(2,))
     parser.add_argument("--original", action="store_true")
     parser.add_argument("--spoil", action="store_true")
     parser.add_argument("--timing", action="store_true")

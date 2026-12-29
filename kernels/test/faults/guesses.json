@@ -1,0 +1,115 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "round"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "first-quarter",
+   "file": "../../round/nano_draft_list.cu",
+   "what": "every card joins the columns of the first one",
+   "where": "card",
+   "old": "h(in.join->matrix) + size_t(mail_.rank) * Part * 2 * D",
+   "new": "h(in.join->matrix)"
+  },
+  {
+   "name": "guess-before-the-round",
+   "file": "../../round/nano_lists.cuh",
+   "what": "a guess leaves its keys before the round's rows leave theirs: one behind a wrong word lies in the same place",
+   "where": "card",
+   "old": "    if (rows > asking) aside(push(Main, Op::Keys, rows - asking, rows - asking, Keys{behind(keys, asking, rows - asking), nullptr, nullptr}));\n    aside(push(Main, Op::Keys, asking, asking, Keys{behind(keys, 0, asking), longer ? static_cast<float*>(all.scores) : nullptr, longer ? all.where_at : nullptr}));\n",
+   "new": "    aside(push(Main, Op::Keys, asking, asking, Keys{behind(keys, 0, asking), longer ? static_cast<float*>(all.scores) : nullptr, longer ? all.where_at : nullptr}));\n    if (rows > asking) aside(push(Main, Op::Keys, rows - asking, rows - asking, Keys{behind(keys, asking, rows - asking), nullptr, nullptr}));\n"
+  },
+  {
+   "name": "last-row",
+   "file": "../../round/nano_draft.cuh",
+   "what": "a chat goes on behind its last row, whether the words before it were right or not",
+   "where": "card",
+   "old": "lane + 1 < range.y && lane < 31 && best == next)",
+   "new": "lane + 1 < range.y && lane < 31)"
+  },
+  {
+   "name": "not-kept",
+   "file": "../../round/nano_draft.cuh",
+   "what": "a chat whose rows all stay does not keep what the layers left of the last one",
+   "where": "card",
+   "old": "if (k + 1 == span.y && banks.keeps) reinterpret_cast<uint4*>",
+   "new": "if (false) reinterpret_cast<uint4*>"
+  },
+  {
+   "name": "same-place",
+   "file": "../../round/nano_draft.cuh",
+   "what": "the next guess of a chat leaves its keys where the one before did",
+   "where": "card",
+   "old": "door().places[g] = where.x * door().pitch + where.y + 1;",
+   "new": "door().places[g] = where.x * door().pitch + where.y;"
+  },
+  {
+   "name": "one-chain",
+   "file": "../../round/nano_draft.cuh",
+   "what": "the words that the side chain looks at win nothing",
+   "where": "card",
+   "old": "if (t < Parts) {",
+   "new": "if (t < Parts && !(t & 1)) {"
+  },
+  {
+   "name": "first-eight",
+   "file": "../../round/nano_draft.cuh",
+   "what": "for more than eight chats the codes meet the first eight again",
+   "where": "card",
+   "old": "static_cast<const half*>(door().projected) + (e * 8 + seat.line) * 768",
+   "new": "static_cast<const half*>(door().projected) + seat.line * 768"
+  },
+  {
+   "name": "codes-upside-down",
+   "file": "../../round/nano_draft.cuh",
+   "what": "a row takes the two words of another row that look best",
+   "where": "card",
+   "old": "(r >> 2) * 16 + (r >> 1 & 1) * 8 + (r & 1)",
+   "new": "(r >> 2) * 16 + (r >> 1 & 1) * 8 + (~r & 1)"
+  },
+  {
+   "name": "first-scale",
+   "file": "../../round/nano_seek.cuh",
+   "what": "both halves of an index key have the scale of the first",
+   "where": "card",
+   "old": "__ldcg(reinterpret_cast<const float*>(index + 64) + (lane >> 4))",
+   "new": "__ldcg(reinterpret_cast<const float*>(index + 64))"
+  },
+  {
+   "name": "codes-of-a-half",
+   "file": "../../round/nano_look.cuh",
+   "what": "the second half of an index key has no scale of its own",
+   "where": "card",
+   "old": "if (t % 32 == 0) reinterpret_cast<float*>(codes + 128)[t / 32] = scale;",
+   "new": "if (t == 0) reinterpret_cast<float*>(codes + 128)[0] = scale;"
+  },
+  {
+   "name": "one-bank-early",
+   "file": "../../round/nano_draft.cuh",
+   "what": "a chat goes on with the row of the bank before the one that its span names",
+   "where": "card",
+   "old": "eight(k ? target - D : bank(banks.from), i)",
+   "new": "eight(k ? target - D : bank((banks.from + Banks::Round - 1) % Banks::Round), i)"
+  },
+  {
+   "name": "rows-of-the-first-level",
+   "file": "../../round/nano_list.cuh",
+   "what": "the drafter's later levels take the places of the first one's rows",
+   "where": "card",
+   "old": "if (Drafts || kept.where_at != where_at) {",
+   "new": "if (kept.where_at != where_at) {"
+  }
+ ]
+}

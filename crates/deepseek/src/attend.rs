@@ -593,7 +593,7 @@ pub fn plane_read(
     calls
 }
 
-// KEYS6 carries Wkv (and Wgate for pairs), the two norms, then Wk.
+// The compressor's matrix carries Wkv (and Wgate for pairs), the two norms, then Wk.
 const KEY_EXTRA: u64 = (512 + 128 + 128 * 512) * 4;
 pub const KEYS: u64 = 2 * KV * 2 + KEY_EXTRA;
 pub fn compress(d: attention::Compress, status: Spot) -> Vec<doors::Launch> {

@@ -258,14 +258,14 @@ door prior "Shift post-norm target hidden by one within each user span"
   groups i32 1..=24
   chats i32 1..=24
   pitch i32 16..=1048576
-  spans in i32 [groups][4]
+  banked in i32 [groups][4]   # as for the mixers: first row, length, slot, bank to begin in * 16 + save prompt
   where_at in i32 [rows][2]
   target in half [rows][3072]
   history inout half [chats][10][3072]
   previous out half [rows][3072]
   places out i32 [rows]
-# Use the same banks as GDP. Before row r take the previous target hidden
-# or bank 0 for the first. Write the new boundaries and the prompt copy.
+# Use the same banks as GDP. Before row r take the previous target hidden,
+# or for the first the bank the span begins in. Write the new boundaries and the prompt copy.
 # The word at p paired with hidden p-1 populates MTP position p-1 at
 # slot*pitch+p-1. Emit -2 at p=0 and warmup. Negative slot never touches history.
 
@@ -337,7 +337,7 @@ door spark_verify_four "ACCEPT_TEMP, four ranks, longest matching prefix with on
   tokens out u64 [rows]      # all bits set after kept
   kept out i32 [1]
 
-# DRAFT5. One call per layer. Dense8 E4M3 [N/32][K/16][lane][16].
+# One call per layer. Dense8 E4M3 [N/32][K/16][lane][16].
 # Lane l holds output (l&3)+4*(l>>4)+8*((l>>2)&3). Each four input
 # columns come in order 0,2,1,3. UE8M0 scales [N/32][K/32].
 # The cache holds confirmed context. Guesses see one another, never
@@ -383,7 +383,7 @@ door spark_attend "Five draft rows, all latent projections, attention and both o
   pre maybe out f32 [late][4] @16
   mix maybe out f32 [late][20] @16
 
-# TAIL6. M[layer] = Wkv[layer] diag(main_norm) main_proj, multiply
+# M[layer] = Wkv[layer] diag(main_norm) main_proj, multiply
 # in FP32 then round once to half. Three input taps of 5120. For each
 # tap pack [512][5120] as [16 tiles][640 groups][32 lanes][8 adjacent]
 # with the same lane-to-column permutation as spark_attend. Full M
@@ -589,7 +589,7 @@ door spark_last_four "Draw the residual or bonus and consume recorded places, TP
   tokens out u64 [rows]
   kept out i32 [1]
 
-# DRAFT5 only. Dense8 as in spark_attend. Feed both into the last five
+# For the five guesses only. Dense8 as in spark_attend. Feed both into the last five
 # rows of the 20-row gate/up buffer. Routed rows occupy 0..14. The
 # selected probabilities exclude the router bias and sum to 1.5 per row.
 door spark_open "Route five guesses and project shared gate and up together"
@@ -814,7 +814,7 @@ door chain "Take one highest-scoring successor at each position, with the select
 
 # DSpark's clock is an absolute input position. A round publishes only
 # following[1]-meta[1] rows to the context. Table pages wrap every 256.
-door spark_stamp "Positions, unscaled turns and cleared ring table or TAIL6 counters"
+door spark_stamp "Positions, unscaled turns and cleared ring table or the counters of spark_context"
   rows i32 1..=4092
   meta in i32 [8]
   following maybe in i32 [8]

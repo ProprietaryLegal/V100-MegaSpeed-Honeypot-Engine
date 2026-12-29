@@ -77,6 +77,8 @@ struct Board {
     answers: HashMap<u64, mpsc::Sender<News>>,
     next_answer: u64,
     events: VecDeque<String>,
+    /// The watching thread looks again then at the latest. None: it waits until it is woken.
+    looks: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -157,6 +159,7 @@ impl Watch {
             answers: HashMap::new(),
             next_answer: 0,
             events: VecDeque::with_capacity(1000),
+            looks: None,
         };
         Self(Arc::new(Shared { board: Mutex::new(board), change: Condvar::new(), house }))
     }
@@ -205,11 +208,10 @@ impl Watch {
             if let Some(cause) = b.expired(now) {
                 self.freeze(&mut b, cause);
             } else {
-                let before = b.next();
                 match change(&mut b, now) {
                     Ok(value) => {
-                        // a new clock that rings before the old one, or the first there is
-                        if b.next().is_some_and(|next| before.is_none_or(|before| next < before)) {
+                        // a new clock that rings before anybody would look
+                        if b.next().is_some_and(|next| b.looks.is_none_or(|looks| next < looks)) {
                             self.0.change.notify_one();
                         }
                         return Ok(value);
@@ -231,8 +233,10 @@ impl Watch {
             if let Some(cause) = b.expired(now) {
                 self.freeze(&mut b, cause);
             } else {
-                b = match b.next() {
-                    Some(next) => self.0.change.wait_timeout(b, next.saturating_duration_since(Instant::now())).unwrap().0,
+                // An order has half of `fresh`. This thread looks twice in that time, so the desk need not wake it for each new clock.
+                b.looks = b.next().map(|next| next.min(now + b.fresh / 4));
+                b = match b.looks {
+                    Some(looks) => self.0.change.wait_timeout(b, looks.saturating_duration_since(Instant::now())).unwrap().0,
                     None => self.0.change.wait(b).unwrap(),
                 };
             }

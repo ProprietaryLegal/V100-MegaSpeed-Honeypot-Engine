@@ -15,7 +15,7 @@ mod relay_pair;
 use model::Family;
 use options::{Command, Options};
 use pack::{Head, Pack};
-use start::Started;
+use start::Load;
 use std::net::TcpListener;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -58,7 +58,7 @@ fn main() -> ExitCode {
 fn run(options: &Options) -> Result<(), String> {
     if options.command != Command::Check && !options.on_paper() {
         // starts the program once more with what the driver must find before its first call
-        card::prepare(card::Layout::Usual).map_err(|fault| fault.to_string())?;
+        card::prepare_for(card::Layout::Usual, &options.cards).map_err(|fault| fault.to_string())?;
     }
     if let Some(cards) = options.plan {
         println!("DeepSeek header check only. No rank files, payload validation or checksums.");
@@ -92,7 +92,7 @@ fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
                     if options.command == Command::Serve {
                         return serve(options, head, start);
                     }
-                    let started = start()?;
+                    let started = start()?()?;
                     let result = words::run(&*started.engine, options.together, deepseek_request);
                     started.end();
                     result
@@ -151,7 +151,7 @@ fn with<F: Family>(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
         },
         Command::Time => time::run(&family, &packs, options),
         Command::Words => {
-            let started = begin(family, packs, options)?;
+            let started = begin(family, packs, options)?()?;
             let told = words::run(&*started.engine, options.together, |_| Ok(()));
             started.end();
             told
@@ -173,17 +173,26 @@ fn deepseek_request(q: &talk::Question) -> Result<(), String> {
     Ok(())
 }
 
-fn serve(options: &Options, head: Head, start: impl FnOnce() -> Result<Started, String>) -> Result<(), String> {
-    // Check the vocabulary, form and socket before loading weights.
+/// What makes words of a conversation.
+fn form(options: &Options, head: &Head) -> Result<Arc<dyn text::Form>, String> {
     let tokenizer = text::Tokenizer::load(options.pack.join(&head.tokenizer)).map_err(|why| format!("{}: {why}", head.tokenizer))?;
-    let form: Arc<dyn text::Form> = match head.family.as_str() {
+    Ok(match head.family.as_str() {
         qwen4::FAMILY => Arc::new(qwen4::Chat::new(tokenizer)?),
         _ => Arc::new(text::form(&head.family, tokenizer).map_err(|why| why.to_string())?),
-    };
+    })
+}
+
+fn serve<'a>(options: &Options, head: Head, start: impl FnOnce() -> Result<Load<'a>, String>) -> Result<(), String> {
     web::shutdown::install().map_err(|e| e.to_string())?;
     watch::before_the_end(web::shutdown::finish);
     let listener = TcpListener::bind((options.host.as_str(), options.port)).map_err(|why| format!("{}:{}: {why}", options.host, options.port))?;
-    let started = start()?;
+    // A vocabulary takes half a second. It is read while the cards open, and nothing is loaded for one that cannot be read.
+    let (load, form) = std::thread::scope(|scope| {
+        let form = scope.spawn(|| form(options, &head));
+        (start(), form.join().expect("no form panics"))
+    });
+    let form = form?;
+    let started = load?()?;
     let engine: Arc<dyn Engine> = started.engine.clone();
     signals::at_end(move |sender| {
         web::shutdown::begin();
@@ -202,8 +211,8 @@ fn serve(options: &Options, head: Head, start: impl FnOnce() -> Result<Started, 
     door.with_key(options.key.clone()).with_serving_tag(options.serving_tag.clone()).serve(listener).map_err(|why| why.to_string())
 }
 
-fn begin<F: Family>(family: F, packs: Vec<Pack>, options: &Options) -> Result<Started, String> {
-    if options.on_paper() { on_paper::start(family, packs, options) } else { start::start(family, packs, options) }
+fn begin<'a, F: Family + 'a>(family: F, packs: Vec<Pack>, options: &'a Options) -> Result<Load<'a>, String> {
+    if options.on_paper() { Ok(Box::new(|| on_paper::start(family, packs, options))) } else { start::start(family, packs, options) }
 }
 
 /// Everything that can be known without a card: does the pack fit, and is every round it would run in order?

@@ -10,6 +10,8 @@ From the repository root on Linux, use the Rust version in `rust-toolchain.toml`
 ./build.sh OUT clippy --workspace --all-targets -- -D warnings
 ```
 
+`python3 -B scripts/test_scripts.py` tries `muse.sh` and `deepseek.sh` with stand-ins for the builds, the download and the server.
+
 The [full scheduler walk](../crates/desk/RULES.md) is slow and runs only on request. To exercise all 39 cases, run `./build.sh OUT test -p desk --lib the_whole_walk -- --ignored`.
 
 ## With Muse packs

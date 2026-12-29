@@ -21,7 +21,7 @@ clients --HTTP--> web door --Question (words)--> desk --Order--> cards (one thre
                   one thread a connection        one thread      a model's runner, its kernels            watch: a clock on every wait
 ```
 
-One process. No Python, no PyTorch, no outside crates. The driver and our kernel libraries are opened at run time.
+One process. No Python, no PyTorch, no outside crates. The driver, our kernel libraries and NVIDIA's cuBLASLt are opened at run time.
 
 | Crate | Does | Knows nothing of |
 |---|---|---|
@@ -45,6 +45,8 @@ One process. No Python, no PyTorch, no outside crates. The driver and our kernel
 | `muse`, `nano`, `qwen4`, `deepseek` | a family: memory plan, the launches of a round | HTTP, text |
 | `watch` | health, deadlines, the end after a fault | what the work is |
 | `honeypot` | the program: `serve`, `words`, `check`, `time` (`crates/pack` brings the packer) | - |
+
+Muse uses NVIDIA cuBLASLt from CUDA 12.8 for selected prompt products on one card. The loader needs `libcublasLt.so.12` in `$CUDA/lib64` or beside the kernel libraries.
 
 `kernels/<kind>/` holds card programs (CUDA C++) and their `doors.def`; `kernels/build.sh` makes one library a kind. A kernel cut to one model's sizes stands with its kind and says its limits in `doors.def`. `tools/` holds the reference checks and benchmarks.
 
@@ -86,7 +88,7 @@ What a card does for an order is worked out without the card and can be looked a
 
 1. **The desk** sends `Order`: whose rows, from which place, which pages of the two pools are new, what is copied first, how words are drawn. It goes to the runner as an `Errand` with its number and its time limit.
 2. **`Part::letter`** turns it into a letter (bytes for the card) and a **shape**. A shape is everything the list of steps depends on; two orders of one shape have the same steps. `Part::steps(shape)` is that list, launches of doors and copies, and `audit` says whether anything in it is read that nobody has written.
-3. **The runner** sends the letter, runs the steps, gets the answer. Shapes named by `Part::recorded` are recorded at the start, with launches that follow each other joined to one program where `kernels/round` knows how (a walk). Those that `Part::comes_again` names (rounds of several chats) are recorded when they come the third time. Everything else is launched step by step. MEASURED on four V100s, 2026-12-29: recorded, a round of two to sixteen chats takes 1 to 7 % less than launched.
+3. **The runner** sends the letter, runs the steps, gets the answer. Shapes named by `Part::recorded` are recorded at the start, with launches that follow each other joined to one program where `kernels/round` knows how (a walk). Those that `Part::comes_again` names (rounds of several chats) are joined the first time they come, and the lists of their walks travel with the letter. They are recorded when they come the third time, or later the fewer steps they have: a recording takes the host a millisecond, now and then twenty, and saves five microseconds a step. Everything else is launched step by step. MEASURED on four V100s, 2026-12-29: recorded, a round of two to sixteen chats takes 1 to 7 % less than launched.
 4. **`Part::said`** makes words of the answer and checks which drafts were right.
 
 A card keeps nothing of a chat but rows in pages. Everything else comes with the letter, every time.
@@ -97,15 +99,15 @@ Muse as the example (`crates/muse/src/round.rs`). `Alone`: a group of 1 to 8 row
 
 ## Timing a team
 
-After every card is warm, Muse and Qwen4 run the same list of drawn writes on every rank. They use 1,000 words of pages per chat, less if the plan holds less. The runner records reusable shapes and goes through the list three times, so a slow moment spoils one lap of a few rounds and not all laps of one. The team takes the middle lap on rank zero and waits for every card. A late card stops startup. One card gets eight seconds, two get five and four get three.
+After every card is warm, Muse, Qwen4 and Nano run the same list of writes on every rank, each row with a word of its own: a model with experts asks for the same few for the same word, and such a round is far too cheap. They use 1,000 words of pages per chat, less if the plan holds less. The runner records reusable shapes and goes through the list twice, so a slow moment spoils one lap of a few rounds and not both laps of one. The next round is in line before one ends, and the card looks at its own clock between them, so what the host does is in no time. The team takes the shorter lap on rank zero and waits for every card. A late card stops startup. One card gets eight seconds, two get five and four get three. A model that carries a state gets half a second more for each further chat, since the rounds stand behind text that it has read.
 
-The [team's table](../crates/engine/src/times.rs) gives one time for each chat count and total row count. A dip is levelled. Interpolation stays inside each eight-row step. Muse [chooses the number of guesses](drafts.md) before the desk opens. Staged boards, Nano and DeepSeek keep their fixed plans. Each team prints its elapsed time, the cost of one row per chat for one chat and a full house, and the number of guesses for each number of chats.
+The [team's table](../crates/engine/src/times.rs) gives one time for each chat count and total row count. A dip is levelled. Interpolation stays inside each eight-row step. Muse and Nano [choose the number of guesses](drafts.md) before the desk opens. Staged boards and DeepSeek keep their fixed plans. Each team prints its elapsed time, the cost of one row per chat for one chat and a full house, and the number of guesses for each number of chats.
 
 ## Rules of the machine
 
 These rules prevent incorrect output and deadlocks observed during testing.
 
-1. Everything is taken at the start: memory, queues, recorded rounds, pinned memory. While it serves nothing is allocated, freed or registered. One thing is recorded: a round of several chats at its third time (`Graphs::learn`), right behind the launch of that very round. The driver may wait there until the card has done what is in its queue. That ends, because every card has by then put in line all that the others wait for; nothing in a queue may wait for something this host thread does later. These recordings live on what the family leaves free (`FREE`; 1.8 MiB for each, MEASURED): one is made only while 96 MiB stay free, at most 128 are kept, and one that nobody asked for in 2,048 orders gives way to a new one. Before that limit a server with sixteen changing chats ran out of card memory after four minutes.
+1. Everything is taken at the start: memory, queues, recorded rounds, pinned memory. While it serves nothing is allocated, freed or registered. One thing is recorded: a round of several chats that has come often enough (`Graphs::learn`), right behind the launch of that very round. The driver may wait there until the card has done what is in its queue. That ends, because every card has by then put in line all that the others wait for; nothing in a queue may wait for something this host thread does later. These recordings live on what the family leaves free (`FREE`; 1.8 MiB for each, MEASURED): one is made only while 96 MiB stay free, at most 128 are kept, and one that nobody asked for in 2,048 orders gives way to a new one. When the room for the lists of their walks is full, all of them give way. Before that limit a server with sixteen changing chats ran out of card memory after four minutes.
 2. Every kernel is brought to its card at the start. The first launch of a kernel lets the card run dry, which beside a queue that waits never ends.
 3. `CUDA_DEVICE_MAX_CONNECTIONS=32`, set by `card::prepare`. Two queues on one channel block each other.
 4. One split of the on-chip memory for all kernels.

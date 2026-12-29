@@ -1,0 +1,11 @@
+{
+  "build": ["bash", "{dir}/../test/one_kind.sh", "build", "{dir}", "{src}", "{out}", "round", "letter.cu"],
+  "code": ["bash", "{dir}/../test/one_kind.sh", "code", "{out}"],
+  "faults": [
+    {"name": "last", "file": "../../round/letter.cu", "where": "card", "what": "the last word of a piece stays behind", "old": "if (word < a.piece[low].words)", "new": "if (word + 1 < a.piece[low].words)"},
+    {"name": "more", "file": "../../round/letter.cu", "where": "card", "what": "one word behind a piece is written, too", "old": "if (word < a.piece[low].words)", "new": "if (word <= a.piece[low].words)"},
+    {"name": "next", "file": "../../round/letter.cu", "where": "card", "what": "the first block of a piece takes the piece before it", "old": "a.piece[middle].block <= blockIdx.x", "new": "a.piece[middle].block < blockIdx.x"},
+    {"name": "again", "file": "../../round/letter.cu", "where": "card", "what": "every block of a piece brings its first kilobyte", "old": "(blockIdx.x - a.piece[low].block) * Threads", "new": "0 * (blockIdx.x - a.piece[low].block) * Threads"},
+    {"name": "end", "file": "../../round/letter.cu", "where": "card", "what": "the last piece is never found", "old": "high = a.count - 1;", "new": "high = a.count - 2;"}
+  ]
+}

@@ -58,3 +58,17 @@ fn conversions_do_not_round_into_range() {
     assert_eq!(parse(b"-0.00e-999").unwrap().at("temperature").real().unwrap(), 0.0);
     assert_eq!(parse(b"1e999").unwrap().to_string(), "1e999");
 }
+
+/// Short ones and long ones, on both sides of where they are kept in another way.
+#[test]
+fn a_number_is_written_as_it_was_read() {
+    let digits = "1234567890".repeat(4);
+    for length in 1..=40 {
+        for text in [digits[..length].to_string(), format!("-{}", &digits[..length]), format!("{}.5e-7", &digits[..length])] {
+            assert_eq!(parse(text.as_bytes()).unwrap().to_string(), text);
+        }
+    }
+    assert_eq!(json::Value::from(u64::MAX).to_string(), "18446744073709551615");
+    assert_eq!(json::Value::from(i64::MIN).to_string(), "-9223372036854775808");
+    assert_eq!(json::Value::from(vec![0_u32, 7, 4_294_967_295]).to_string(), "[0,7,4294967295]");
+}

@@ -1,29 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-// The first half of a state layer for up to eight rows of one chat, on one of four cards: the projection, the convolution over a row and the
+// The first half of a state layer for the rows of up to eight chats, on one of four cards: the projection, the convolution over a row and the
 // three before it, the recurrence of this card's eight heads of values, and the layer's last matrix.
 //
-// Four kinds of parts, a block each. As in the mixer (qwen_mixer.cuh) no count stands between them: what a block wants says itself that it
-// is there.
-//   project  258: eight columns of the queries, keys, values and a head's two gates, with the convolution
-//   recur     64: sixteen columns of one head's values with all its keys, the rows one after the other
-//   close    128: eight columns of the last gate, a third of the weights: nobody needs them before the recurrence is through
-//   out       64: 32 columns of the last matrix, this card's share, for all cards
+// A layer reads 18 MB here, 20 us at the card's best, and only the last 4 MB of them wait for anything: for the recurrence, which has few
+// numbers to do and many answers to wait for. So the memory is kept at work from the first moment to the last, and never gets more than it
+// can do in its own answering time: what is asked beyond that only stands in everybody's way, and a small question behind 5 MB of weights
+// comes back after 6 us. Every side of a block knows from the start what it does; only behind that are parts given out by number.
+//   64 states     sixteen columns of one head's values with all its keys, a chat's rows one after the other, and what the last matrix takes
+//   96 carriers   4 x 8 columns each of the projection: queries, keys and values with the convolution, then the last gate. A carrier waits for
+//                 nobody and has the launch's rows with it. Two states first take the heads' own two gates
+//   out 64        32 columns of the last matrix, this card's share, for all cards
+// As in the mixer (qwen_mixer.cuh) no count stands between them: what a block wants says itself that it is there.
 //
-// The state has 128 x 128 FP32 a head. How many rows of a round stay is known when the next round begins. So a round leaves the state as it
-// was before its rows and writes down what each of them does to it, 24 KB a row and not 512; the next launch does that first for the rows
+// A tile of the tensor cores has eight rows, whoever they belong to, and a second one for eight more rows costs no weights. Only the
+// convolution and the recurrence go by chats. So several chats share a launch, and a row has the same bits as alone.
+//
+// A chat's state has 128 x 128 FP32 a head. How many rows of a round stay is known when the next round begins. So a round leaves the state as
+// it was before its rows and writes down what each of them does to it, 24 KB a row and not 512; the next launch does that first for the rows
 // that stayed, with the same numbers in the same order. So a state has the same bits whatever rounds its rows came in.
 #pragma once
-#include "qwen_mixer.cuh"
+#include "qwen_launch.cuh"
 
 namespace honeypot::qwen::delta {
 
 constexpr int Wide = 128, Heads = 32 / Cards, Keys = 16 / Cards * Wide, Values = Heads * Wide, Mixed = 2 * Keys + Values;
-constexpr int Past = 3;  // the rows before a row that its convolution takes
-constexpr int Projects = (Mixed + 2 * Heads) / 8, Recurs = Values / 16, Closes = Values / 8, Parts = Projects + Recurs + Closes + mixer::Outs;
-static_assert(Keys == 512 && Values == 1024 && Mixed == 2048 && Projects == 258 && mixer::Seen == Values);
+constexpr int Past = 3;                      // the rows before a row that its convolution takes
+constexpr int Kept = 4;                      // so many of a launch's states a block has at hand at once
+constexpr int States = Values / 16, Carriers = Crew - States;  // sides
+constexpr int Carried = (Mixed + Values) / 8, Projects = Carried + 2;      // eights of columns: what the carriers have, then the heads' gates
+static_assert(Keys == 512 && Values == 1024 && Mixed == 2048 && States == 64 && Carried == 4 * Carriers && mixer::Seen == Values);
 
-// What a round's rows do to the state, and the projected values that the convolution of the next rows takes: those of the three rows before
-// the round come first.
+// What the rows of a chat's round do to its state, and the projected values that the convolution of the next rows takes: those of the three
+// rows before the round come first.
 struct Tape {
   half window[Past + Rows][Mixed];
   float keys[Rows][Keys];
@@ -32,141 +40,157 @@ struct Tape {
 };
 static_assert(sizeof(Tape) == 94464);
 
-// The word that says how a round begins: how many rows of the last one stayed, in which of the two tapes they are, and whether the state
-// is there as it is and only its past has to be taken from `tail`.
+// The word that says how a chat's round begins: how many rows of the last one stayed, in which of the two tapes they are, and whether the
+// state is there as it is and only its past has to be taken from `tail`.
 struct Pending {
   int rows, tape;
   bool fresh;
-  __device__ __forceinline__ explicit Pending(const unsigned* word) {
-    const unsigned v = look(word);
-    rows = v & 15, tape = v >> 4 & 1, fresh = v >> 5 & 1;
-  }
+  __device__ __forceinline__ explicit Pending(unsigned word) : rows(word & 15), tape(word >> 4 & 1), fresh(word >> 5 & 1) {}
 };
 
 // Between this card's own blocks, in words that announce themselves. Two pages in turn: a launch clears the one of the launch before.
 struct Page {
-  float mixed[Rows][Mixed];     // queries, keys, values behind the convolution
-  float gates[2][Rows][Heads];  // how much of the new comes in; how much of the state stays
-  float found[Rows][Values];    // what the queries find in the state
-  half output[Rows][Values];    // what the last matrix takes
+  float mixed[Most][Mixed];         // queries, keys, values behind the convolution
+  float gates[2][Most][Heads];      // how much of the new comes in; how much of the state stays
+  float opened[Most][Values];       // the last gate
+  float squares[Most][Heads][32];   // of what the queries find in the state: of four columns each
+  half output[Most][Values];        // what the last matrix takes
 };
 struct Work {
   unsigned page, next, through, spare[61];
   Page pages[2];
-  __device__ __forceinline__ Page& own(unsigned turn) { return pages[turn & 1]; }
-  __device__ __forceinline__ Page& old(unsigned turn) { return pages[~turn & 1]; }
 };
-static_assert(sizeof(Work) == 230656);
+static_assert(sizeof(Work) == 493824);
 
-struct Product {
-  Piece sums[32];
-  union {
-    unsigned raw[Past + Rows][4];
-    struct {
-      float4 near[Rows][2];
-      half done[Rows][8];
-    } close;
-    uint4 seen[Rows][Values / 8];
-  };
+// `Eights`: of rows, one or two.
+template <int Eights>
+struct Carrying {
+  Product<Eights> rows;
+  unsigned raw[Sides][Past * Chats + Rows * Eights][4];  // the chats' windows for eight columns, one behind the other, see Line
 };
+template <int Eights>
 struct Steps {
-  float4 state[Wide][4];  // sixteen values of every key
-  float4 keys[Rows][Wide / 4], queries[Rows][Wide / 4];
-  float4 values[Rows][4];  // or what the last round's rows add
-  float2 gates[Rows];
+  static constexpr int Columns = 16 * Sides;
+  float4 state[Kept][Wide][Columns / 4];  // of every key
+  float4 keys[Rows * Eights][Wide / 4], queries[Rows * Eights][Wide / 4];
+  float4 values[Rows * Eights][Columns / 4];  // or what the last round's rows add
+  float2 gates[Rows * Eights];
+  float4 found[Rows * Eights][Columns / 4];
+  half done[Rows * Eights][Columns];
+  unsigned was[Chats];
 };
-union Hall {
-  Product product;
-  Steps steps;
-};
-
 struct Round {
   int rank, rows;
+  Groups chats;
   void* state;
-  const half *hidden, *matrix, *conv, *decay, *bias, *norm;
-  float* before;
-  const half* tail;
-  Tape* tapes;
-  const unsigned* pending;
-  const half* last;
+  const half *hidden, *matrix, *conv, *decay, *bias, *norm, *last;
   Work* work;
+  // Of all slots, one behind the other.
+  float* states;
+  const half* tails;
+  char* tapes;  // two each, `stride` bytes from one slot's to the next one's
+  size_t stride;
+  const unsigned* pendings;
+
+  __device__ __forceinline__ float* state_of(int chat) const { return states + size_t(chats.slot(chat)) * Heads * Wide * Wide; }
+  __device__ __forceinline__ const half* tail_of(int chat) const { return tails + size_t(chats.slot(chat)) * Past * Mixed; }
+  __device__ __forceinline__ Tape* tapes_of(int chat) const { return reinterpret_cast<Tape*>(tapes + chats.slot(chat) * stride); }
+  __device__ __forceinline__ unsigned pending_of(int chat) const { return look(pendings + 4 * chats.slot(chat)); }
 };
 
-// Where a column of this card's stands in the whole matrix: queries and keys 512 together, values and the last gate 1,024, a head's gates 8.
+// The pages that are this launch's and the last one's.
+struct Now {
+  Page &own, &old;
+  __device__ __forceinline__ explicit Now(const Round& a, unsigned turn) : own(a.work->pages[turn & 1]), old(a.work->pages[~turn & 1]) {}
+};
+
+// Where a column of this card's stands in the whole matrix: queries and keys 512 together, values and the last gate 1,024, the heads' gates 8.
 __device__ __forceinline__ int source(int rank, int c) {
   if (c < 2 * Keys) return (c / Keys * Cards + rank) * Keys + c % Keys;
   if (c < Mixed + Values) return (c / Values * Cards + rank) * Values + c % Values;
   return 3 * Cards * Values + ((c - Mixed - Values) / Heads * Cards + rank) * Heads + c % Heads;
 }
 
-__device__ __forceinline__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
-__device__ __forceinline__ float4 floats(uint4 v) { return make_float4(__uint_as_float(v.x), __uint_as_float(v.y), __uint_as_float(v.z), __uint_as_float(v.w)); }
-__device__ __forceinline__ float4 times(float4 v, float by) { return make_float4(v.x * by, v.y * by, v.z * by, v.w * by); }
 __device__ __forceinline__ float squares(float4 v) { return warp_sum(v.x * v.x + v.y * v.y + (v.z * v.z + v.w * v.w)); }
 
-// Eight columns from `column` on: a warp has an eighth of the places. Then a warp has a row, and eight lanes a pair of columns.
-// `meanwhile`: what the caller has to ask for, but not before the weights.
-template <class Meanwhile>
-__device__ __forceinline__ float2 multiply(const Round& a, Product& hall, int column, const Meanwhile& meanwhile) {
-  constexpr int Own = Hidden / 8, Steps = Own / 32;
-  const int t = self(), lane = t & 31, warp = t >> 5;
-  const Seat seat(lane);
-  const uint4* w = mixer::as<uint4>(a.matrix + size_t(source(a.rank, column) + seat.line) * Hidden + warp * Own) + seat.group;
-  const uint4* x = mixer::as<uint4>(a.hidden + min(seat.line, a.rows - 1) * Hidden + warp * Own) + seat.group;
-  uint4 weights[Steps], in[Steps];
+// A line of the chats' windows: each chat has the three rows before its round's, then those. A row's own line is `of(row)`.
+struct Line {
+  int chat = 0, place;  // in the chat's window
+  bool there;
+  __device__ __forceinline__ Line(const Groups& g, int line) : there(line < Past * g.count + g.first(g.count)) {
 #pragma unroll
-  for (int i = 0; i < Steps; ++i) weights[i] = __ldcs(w + 4 * i);
-#pragma unroll
-  for (int i = 0; i < Steps; ++i) in[i] = x[4 * i];
-  meanwhile();
-  Tile sum;
-  sum.clear();
-#pragma unroll
-  for (int i = 0; i < Steps; ++i) eight(sum, in[i], weights[i]);
-  put_group(hall.sums, warp * 4 + seat.group, sum);
-  __syncthreads();
-  float2 v = all_of<4>(hall.sums, lane % 8 * 4, warp, lane / 8);
-#pragma unroll
-  for (int far = 1; far < 8; far *= 2) v.x += __shfl_xor_sync(~0u, v.x, far), v.y += __shfl_xor_sync(~0u, v.y, far);
-  return v;
-}
+    for (int c = 1; c < Chats; ++c) chat += c < g.count && line >= Past * c + g.first(c);
+    place = line - Past * chat - g.first(chat);
+  }
+  __device__ __forceinline__ static int of(const Groups& g, int row) { return Past * (g.chat(row) + 1) + row; }
+};
 
-__device__ __forceinline__ void project(const Round& a, Product& hall, int part) {
-  const int t = self(), lane = t & 31, row = t >> 5, column = part * 8;
-  if (column >= Mixed) {  // a head's two gates
-    const int head = lane / 8 * 2 + lane % 2, stays = part - Mixed / 8;
-    unsigned turn;
-    const float2 v = multiply(a, hall, column + Values, [&] { turn = look(&a.work->page); });
-    Page &page = a.work->own(turn), &old = a.work->old(turn);
-    if (t < 2 * Rows) reinterpret_cast<uint4*>(old.gates[stays])[t] = {};
-    if (row >= a.rows || lane % 8 > 1) return;
-    const float x = lane % 2 ? v.y : v.x, from = x + __half2float(a.bias[head]);
-    const float gate = stays ? expf(-expf(__half2float(a.decay[head])) * (fmaxf(from, 0.f) + log1pf(expf(-fabsf(from))))) : sigmoid(x);
-    tell(&page.gates[stays][row][head], shown(gate));
-    return;
-  }
-  unsigned turn, before = 0;
-  int tape;
+// The projection, from `part` on every `stride`th part of it, and what comes of its columns at once: the convolution, and the gates.
+template <int Eights, class Ask>
+__device__ __forceinline__ void carry(const Round& a, Carrying<Eights>& hall, const Now& now, int part, int stride, int end, const Ask& ask) {
+  const int t = in_side(), lane = t & 31, warp = t >> 5;
+  auto& raw = hall.raw[side()];
+  // A thread has a line of the windows: from the tape of the last round, or from the tail, into the tape of this one.
+  const Line line(a.chats, t);
+  const uint4* from = nullptr;
+  uint4* to = nullptr;
   uint2 taps{};  // the convolution's four numbers for a column
-  const float2 v = multiply(a, hall, column, [&] {
-    turn = look(&a.work->page);
-    if (lane < 8) taps = mixer::as<uint2>(a.conv)[source(a.rank, column) + lane];
-    const Pending was(a.pending);
-    if (row < Past && lane < 4) before = mixer::as<unsigned>((was.fresh ? a.tail + row * Mixed : a.tapes[was.tape].window[was.rows + row]) + column)[lane];
-    tape = 1 - was.tape;
-  });
-  Page &page = a.work->own(turn), &old = a.work->old(turn);
-  if (row < Past && lane < 4) hall.raw[row][lane] = before;
-  if (row < a.rows && lane % 8 == 0) hall.raw[Past + row][lane / 8] = as_bits(__floats2half2_rn(v.x, v.y));
-  __syncthreads();
-  if (row < a.rows && lane < 8) {
-    const auto raw = [&](int back) { return __half2float(reinterpret_cast<const half*>(hall.raw[row + Past - back])[lane]); };
-    const float2 far = as_floats(taps.x), near = as_floats(taps.y);
-    const float c = fmaf(raw(0), near.y, fmaf(raw(1), near.x, fmaf(raw(2), far.y, raw(3) * far.x)));
-    tell(&page.mixed[row][column + lane], shown(c * sigmoid(c)));
-  }
-  if (t < Past + a.rows) *reinterpret_cast<uint4*>(a.tapes[tape].window[t] + column) = *reinterpret_cast<const uint4*>(hall.raw[t]);
-  if (t < 2 * Rows) *reinterpret_cast<uint4*>(old.mixed[t / 2] + column + t % 2 * 4) = {};
+  uint4 before{};
+  const auto begin = [&] {
+    if (!line.there) return;
+    const Pending was(a.pending_of(line.chat));
+    Tape* const tapes = a.tapes_of(line.chat);
+    from = as<uint4>(was.fresh ? a.tail_of(line.chat) + line.place * Mixed : tapes[was.tape].window[0] + (was.rows + line.place) * Mixed);
+    to = reinterpret_cast<uint4*>(tapes[1 - was.tape].window[line.place]);
+  };
+  const auto early = [&](int part, bool more) {
+    if (!more) ask();
+    if (part * 8 >= Mixed) return;
+    if (lane < 8 * Eights) taps = as<uint2>(a.conv)[source(a.rank, part * 8) + lane % 8];
+    if (line.there && line.place < Past) before = from[part];
+  };
+  const auto late = [&](int part, const float2(&v)[Eights]) {
+    const int column = part * 8;
+    if (column < Mixed) {
+      if (line.there && line.place < Past) *reinterpret_cast<uint4*>(raw[t]) = before;
+#pragma unroll
+      for (int e = 0; e < Eights; ++e)
+        if (e * Rows + warp < a.rows && lane % 8 == 0) raw[Line::of(a.chats, e * Rows + warp)][lane / 8] = as_bits(__floats2half2_rn(v[e].x, v[e].y));
+      __syncthreads();
+      const int row = lane / 8 * Rows + warp;
+      if (lane < 8 * Eights && row < a.rows) {
+        const half* const here = reinterpret_cast<const half*>(raw[Line::of(a.chats, row)]) + lane % 8;
+        const auto back = [&](int rows) { return __half2float(here[-8 * rows]); };
+        const float2 far = as_floats(taps.x), near = as_floats(taps.y);
+        const float c = fmaf(back(0), near.y, fmaf(back(1), near.x, fmaf(back(2), far.y, back(3) * far.x)));
+        tell(&now.own.mixed[row][column + lane % 8], shown(c * sigmoid(c)));
+      }
+      if (line.there) to[part] = *reinterpret_cast<const uint4*>(raw[t]);
+      if (t < 2 * Most) *reinterpret_cast<uint4*>(now.old.mixed[t / 2] + column + t % 2 * 4) = {};
+      return;
+    }
+    const int pair = lane / 8 * 2 + lane % 2, stays = part - Carried;
+    if (column < Mixed + Values) {
+      if (t < 2 * Most) *reinterpret_cast<uint4*>(now.old.opened[t / 2] + column - Mixed + t % 2 * 4) = {};
+    } else if (t < 2 * Most) {
+      reinterpret_cast<uint4*>(now.old.gates[stays])[t] = {};
+    }
+#pragma unroll
+    for (int e = 0; e < Eights; ++e) {
+      const int row = e * Rows + warp;
+      if (row >= a.rows || lane % 8 >= 2) continue;
+      const float x = lane % 2 ? v[e].y : v[e].x;
+      if (column < Mixed + Values) {
+        tell(&now.own.opened[row][column - Mixed + pair], shown(sigmoid(x)));
+      } else {
+        const float from = x + __half2float(a.bias[pair]);
+        const float gate = stays ? expf(-expf(__half2float(a.decay[pair])) * (fmaxf(from, 0.f) + log1pf(expf(-fabsf(from))))) : sigmoid(x);
+        tell(&now.own.gates[stays][row][pair], shown(gate));
+      }
+    }
+  };
+  project(a.hidden, a.rows, hall.rows, part, [&](int part) { return a.matrix + size_t(source(a.rank, part * 8)) * Hidden; },
+          [&](int part) { return part + stride < end ? part + stride : End; }, begin, early, late, [](int) {});
 }
 
 // What a row does to eight keys of one column of a state.
@@ -176,139 +200,182 @@ __device__ __forceinline__ void take_in(float (&s)[8], float4 k, float4 l, float
   for (int j = 0; j < 8; ++j) s[j] = fmaf(rise, by[j], stays * s[j]);
 }
 
-// Sixteen lanes have one column of values, eight keys each.
+// Sixteen threads have one column of a block's values, eight keys each.
 struct Place {
   int column, eights;
-  __device__ __forceinline__ explicit Place(int t) : column((t >> 5) * 2 + (t >> 4 & 1)), eights(t & 15) {}
+  __device__ __forceinline__ Place() : column(self() >> 4), eights(self() & 15) {}
   __device__ __forceinline__ float& of(float4* line) const { return reinterpret_cast<float*>(line)[column]; }
 };
 
-// Sixteen columns of one head's values with all its keys, as they were before the last round; then what the rows do to them that stayed.
-__device__ __forceinline__ void bring_in(float (&s)[8], Steps& in, float* before, const Tape& done, int stayed, int part) {
-  const int t = self(), lane = t & 31, row = t >> 5, head = part / 8, first = part % 8 * 16;
-  const Place place(t);
-  float4* const state = reinterpret_cast<float4*>(before + (head * Wide + t % Wide) * Wide + first) + t / Wide * 2;
-  float4* const here = in.state[t % Wide] + t / Wide * 2;
-  {
-    const float4 low = state[0], high = state[1];
-    here[0] = low, here[1] = high;
+// A block's columns of one head of the values: `part` counts them.
+template <int Columns>
+struct Part {
+  int value, head, first, key;  // `first`: in its head; two heads of values share one of keys
+  __device__ __forceinline__ explicit Part(int part) : value(part * Columns), head(value / Wide), first(value % Wide), key(head / 2 * Wide) {}
+  // A thread's eight values of a state: in the card's memory, and in the hall.
+  __device__ __forceinline__ float4* of(float* state) const { return reinterpret_cast<float4*>(state + (head * Wide + self() % Wide) * Wide + first) + self() / Wide * 2; }
+  __device__ __forceinline__ static float4* of(float4 (*state)[Columns / 4]) { return state[self() % Wide] + self() / Wide * 2; }
+};
+
+// What the last round's rows do to a block's columns, on its way: a warp has a row.
+struct Stayed {
+  float4 keys, rises;
+  float stays;
+  template <int Columns>
+  __device__ __forceinline__ Stayed(const Tape& done, int rows, const Part<Columns>& own) {
+    const int lane = self() & 31, row = self() >> 5;
+    if (row >= rows) return;
+    keys = as<float4>(done.keys[row] + own.key)[lane];
+    if (lane < Columns / 4) rises = as<float4>(done.rises[row] + own.value)[lane];
+    if (!lane) stays = done.stays[row][own.head];
   }
-  if (row < stayed) {
-    in.keys[row][lane] = mixer::as<float4>(done.keys[row] + head / 2 * Wide)[lane];
-    if (lane < 4) in.values[row][lane] = mixer::as<float4>(done.rises[row] + head * Wide + first)[lane];
-    if (!lane) in.gates[row].x = done.stays[row][head];
+};
+
+// Brings the rows that stayed into a chat's state, which the hall has as it was before them.
+template <class Steps>
+__device__ __forceinline__ void bring_in(Steps& in, float4 (*state)[Steps::Columns / 4], const Stayed& what, int rows) {
+  const int lane = self() & 31, row = self() >> 5;
+  if (row < rows) {
+    in.keys[row][lane] = what.keys;
+    if (lane < Steps::Columns / 4) in.values[row][lane] = what.rises;
+    if (!lane) in.gates[row].x = what.stays;
   }
   __syncthreads();
+  const Place place;
+  const int two = 2 * place.eights;
+  float s[8];
 #pragma unroll
-  for (int j = 0; j < 8; ++j) s[j] = place.of(in.state[8 * place.eights + j]);
-  if (!stayed) return;
+  for (int j = 0; j < 8; ++j) s[j] = place.of(state[4 * two + j]);
 #pragma unroll 1
-  for (int r = 0; r < stayed; ++r) take_in(s, in.keys[r][2 * place.eights], in.keys[r][2 * place.eights + 1], place.of(in.values[r]), in.gates[r].x);
+  for (int r = 0; r < rows; ++r) take_in(s, in.keys[r][two], in.keys[r][two + 1], place.of(in.values[r]), in.gates[r].x);
 #pragma unroll
-  for (int j = 0; j < 8; ++j) place.of(in.state[8 * place.eights + j]) = s[j];
+  for (int j = 0; j < 8; ++j) place.of(state[4 * two + j]) = s[j];
   __syncthreads();
-  state[0] = here[0], state[1] = here[1];
 }
 
-__device__ __forceinline__ void recur(const Round& a, Steps& in, int part) {
-  const int t = self(), lane = t & 31, row = t >> 5;
-  const int head = part / 8, value = part * 16, key = head / 2 * Wide;  // two heads of values share one of keys
-  const Pending was(a.pending);
-  const unsigned turn = look(&a.work->page);
-  Page &page = a.work->own(turn), &old = a.work->old(turn);
-  Tape& tape = a.tapes[1 - was.tape];
-  if (t < Rows * 4) *reinterpret_cast<uint4*>(old.found[t / 4] + value + t % 4 * 4) = {};
-  float s[8];
-  bring_in(s, in, a.before, a.tapes[was.tape], was.rows, part);
+// A block that has a part of the states: brings in what stayed of the chats' last rounds, waits for this launch's queries, keys and values,
+// takes each chat's rows one after the other, and gives what the last matrix takes of its columns.
+template <int Eights>
+__device__ __forceinline__ void bear(const Round& a, Steps<Eights>& in, const Now& now, int part) {
+  constexpr int Columns = 16 * Sides;
+  const int t = self(), lane = t & 31, row = t >> 5, count = a.chats.count;
+  const Part<Columns> own(part);
+  if (t < 2 * Sides * Most) *reinterpret_cast<uint4*>(now.old.output[t / (2 * Sides)] + own.value + t % (2 * Sides) * 8) = {};
+  else if (t < 3 * Sides * Most) *reinterpret_cast<uint4*>(now.old.squares[t / Sides - 2 * Most][own.head] + own.first / 4 + t % Sides * 4) = {};
+  const float norm = lane < Columns ? __half2float(a.norm[own.first + lane]) : 0.f;
+  // Four chats at a time, those that come first last: with their states the rows go on.
+  if (t < count) in.was[t] = a.pending_of(t);
+#pragma unroll 1
+  for (int begin = (count - 1) / Kept * Kept; begin >= 0; begin -= Kept) {
+    const int end = min(begin + Kept, count);
+    {
+      float4 low[Kept], high[Kept];
+#pragma unroll
+      for (int i = 0; i < Kept; ++i)
+        if (begin + i < end) low[i] = own.of(a.state_of(begin + i))[0], high[i] = own.of(a.state_of(begin + i))[1];
+#pragma unroll
+      for (int i = 0; i < Kept; ++i)
+        if (begin + i < end) own.of(in.state[i])[0] = low[i], own.of(in.state[i])[1] = high[i];
+    }
+    __syncthreads();
+    const auto stayed = [&](int chat) {
+      const Pending was(in.was[chat]);
+      return Stayed(a.tapes_of(chat)[was.tape], was.fresh ? 0 : was.rows, own);
+    };
+    Stayed next = stayed(begin);
+#pragma unroll 1
+    for (int chat = begin; chat < end; ++chat) {
+      const Stayed what = next;
+      if (chat + 1 < end) next = stayed(chat + 1);
+      const Pending was(in.was[chat]);
+      if (was.fresh || !was.rows) continue;
+      float4(*state)[Columns / 4] = in.state[chat - begin];
+      bring_in(in, state, what, was.rows);
+      own.of(a.state_of(chat))[0] = own.of(state)[0], own.of(a.state_of(chat))[1] = own.of(state)[1];
+    }
+  }
+  const auto tape_of = [&](int chat) -> Tape& { return a.tapes_of(chat)[1 - Pending(in.was[chat]).tape]; };
+  first_sign(now.own.mixed[part % a.rows] + 2 * Keys + own.value);
   if (row < a.rows) {
     uint4 q, k;
     unsigned v = 1, comes = 1, stays = 1;
+    // The values come last: only these are asked for again and again while the memory is busy.
     await([&] {
-      q = look4(page.mixed[row] + key + 4 * lane), k = look4(page.mixed[row] + Keys + key + 4 * lane);
-      if (lane < 16) v = look(page.mixed[row] + 2 * Keys + value + lane);
-      if (!lane) comes = look(page.gates[0][row] + head), stays = look(page.gates[1][row] + head);
-      return there(q) && there(k) && there(v) && there(comes) && there(stays);
+      if (lane < Columns) v = look(now.own.mixed[row] + 2 * Keys + own.value + lane);
+      return there(v);
+    }, a.state);
+    await([&] {
+      q = look4(now.own.mixed[row] + own.key + 4 * lane), k = look4(now.own.mixed[row] + Keys + own.key + 4 * lane);
+      if (!lane) comes = look(now.own.gates[0][row] + own.head), stays = look(now.own.gates[1][row] + own.head);
+      return there(q) && there(k) && there(comes) && there(stays);
     }, a.state);
     float4 queries = floats(q), keys = floats(k);
     queries = times(queries, rsqrtf(squares(queries) + 1e-6f)), keys = times(keys, rsqrtf(squares(keys) + 1e-6f));
     in.queries[row][lane] = queries, in.keys[row][lane] = keys;
-    if (lane < 16) reinterpret_cast<float*>(in.values[row])[lane] = __uint_as_float(v);
+    if (lane < Columns) reinterpret_cast<float*>(in.values[row])[lane] = __uint_as_float(v);
     if (!lane) in.gates[row] = make_float2(__uint_as_float(stays), __uint_as_float(comes));
-    if (part % 16 == 0) reinterpret_cast<float4*>(tape.keys[row] + key)[lane] = keys;
-    if (part % 8 == 0 && !lane) tape.stays[row][head] = __uint_as_float(stays);
+    const int chat = a.chats.chat(row);
+    Tape& tape = tape_of(chat);
+    if (own.value % (2 * Wide) == 0) reinterpret_cast<float4*>(tape.keys[row - a.chats.first(chat)] + own.key)[lane] = keys;
+    if (own.first == 0 && !lane) tape.stays[row - a.chats.first(chat)][own.head] = __uint_as_float(stays);
   }
   __syncthreads();
-  const auto over_keys = [&](float4 x, float4 y) {
-    float sum = fmaf(s[3], x.w, fmaf(s[2], x.z, fmaf(s[1], x.y, s[0] * x.x))) + fmaf(s[7], y.w, fmaf(s[6], y.z, fmaf(s[5], y.y, s[4] * y.x)));
-#pragma unroll
-    for (int far = 1; far < 16; far *= 2) sum += __shfl_xor_sync(~0u, sum, far);
-    return sum;
-  };
-  const Place place(self());
+  const Place place;
   const int two = 2 * place.eights;
 #pragma unroll 1
-  for (int r = 0; r < a.rows; ++r) {
-    const float4 k = in.keys[r][two], l = in.keys[r][two + 1], q = in.queries[r][two], p = in.queries[r][two + 1];
-    const float2 gate = in.gates[r];
-    const float rise = (place.of(in.values[r]) - gate.x * over_keys(k, l)) * gate.y;
-    take_in(s, k, l, rise, gate.x);
-    const float found = over_keys(q, p) * rsqrtf(float(Wide));
-    if (place.eights) continue;
-    tell(&page.found[r][value + place.column], shown(found));
-    tape.rises[r][value + place.column] = rise;
-  }
-}
-
-__device__ __forceinline__ void close(const Round& a, Product& hall, int part) {
-  const int t = self(), lane = t & 31, row = t >> 5, head = part / 16, column = lane / 8 * 2 + lane % 2;
-  unsigned turn;
-  half norm;
-  const float2 z = multiply(a, hall, Mixed + part * 8, [&] { turn = look(&a.work->page), norm = a.norm[part % 16 * 8 + column]; });
-  Page &page = a.work->own(turn), &old = a.work->old(turn);
-  if (t < Rows) *reinterpret_cast<uint4*>(old.output[t] + part * 8) = {};
-  if (row >= a.rows) return;
-  uint4 got;
-  await([&] {
-    got = look4(page.found[row] + head * Wide + 4 * lane);
-    return there(got);
-  }, a.state);
-  const float4 found = floats(got);
-  const float size = rsqrtf(squares(found) / Wide + 1e-6f);
-  auto& in = hall.close;
-  if (lane / 2 == part % 16) in.near[row][lane % 2] = found;
-  __syncwarp();
-  if (lane % 8 < 2) in.done[row][column] = __float2half_rn(reinterpret_cast<const float*>(in.near[row])[column] * size * __half2float(norm) * sigmoid(lane % 2 ? z.y : z.x));
-  __syncwarp();
-  if (!lane) tell(page.output[row] + part * 8, shown(*reinterpret_cast<const uint4*>(in.done[row])));
-}
-
-__device__ __forceinline__ void out(const Round& a, const mixer::Round& next, Product& hall, int part) {
-  const int t = self(), lane = t & 31, row = t >> 5;
-  mixer::out(next, hall.sums, part, a.last, [&] {
-    const Page& page = a.work->own(look(&a.work->page));
-    if (row < a.rows) {
-      constexpr int Each = Values / 8 / 32;
-      uint4 got[Each];
-      await([&] {
-        bool all = true;
+  for (int chat = 0; chat < count; ++chat) {
+    float4(*state)[Columns / 4] = in.state[chat % Kept];
+    if (chat >= Kept) __syncthreads();
+    float s[8];
 #pragma unroll
-        for (int i = 0; i < Each; ++i) got[i] = look4(page.output[row] + (lane + 32 * i) * 8), all = all && there(got[i]);
-        return all;
-      }, a.state);
+    for (int j = 0; j < 8; ++j) s[j] = place.of(state[4 * two + j]);
+    float4 low, high;  // of the chat that comes into this one's place
+    if (chat + Kept < count) low = own.of(a.state_of(chat + Kept))[0], high = own.of(a.state_of(chat + Kept))[1];
+    const auto over_keys = [&](float4 x, float4 y) {
+      return fmaf(s[3], x.w, fmaf(s[2], x.z, fmaf(s[1], x.y, s[0] * x.x))) + fmaf(s[7], y.w, fmaf(s[6], y.z, fmaf(s[5], y.y, s[4] * y.x)));
+    };
+    const int first = a.chats.first(chat), end = a.chats.first(chat + 1);
+    Tape& tape = tape_of(chat);
+    float4 k = in.keys[first][two], l = in.keys[first][two + 1];
+    float sum = over_keys(k, l);
 #pragma unroll
-      for (int i = 0; i < Each; ++i) hall.seen[row][lane + 32 * i] = got[i];
+    for (int far = 1; far < 16; far *= 2) sum += __shfl_xor_sync(~0u, sum, far);
+#pragma unroll 1
+    for (int r = first; r < end; ++r) {
+      const int then = min(r + 1, Rows * Eights - 1);
+      const float4 m = in.keys[then][two], n = in.keys[then][two + 1], q = in.queries[r][two], p = in.queries[r][two + 1];
+      const float2 gate = in.gates[r];
+      const float rise = (place.of(in.values[r]) - gate.x * sum) * gate.y;
+      take_in(s, k, l, rise, gate.x);
+      // What this row's query finds, and in the same turn what the next row's key does.
+      float found = over_keys(q, p);
+      sum = over_keys(m, n);
+#pragma unroll
+      for (int far = 1; far < 16; far *= 2) sum += __shfl_xor_sync(~0u, sum, far), found += __shfl_xor_sync(~0u, found, far);
+      if (!place.eights) place.of(in.found[r]) = found * rsqrtf(float(Wide)), tape.rises[r - first][own.value + place.column] = rise;
+      k = m, l = n;
     }
-    __syncthreads();
-    return hall.seen[0];
-  }, [] {});
-}
-
-__device__ __forceinline__ void part(const Round& a, const mixer::Round& next, Hall& hall, int number) {
-  const int recurs = number - Projects, closes = recurs - Recurs, outs = closes - Closes;
-  if (recurs < 0) project(a, hall.product, number);
-  else if (closes < 0) recur(a, hall.steps, recurs);
-  else if (outs < 0) close(a, hall.product, closes);
-  else out(a, next, hall.product, outs);
+    if (chat + Kept < count) {
+      __syncthreads();
+      own.of(state)[0] = low, own.of(state)[1] = high;
+    }
+  }
+  __syncthreads();
+  if (row >= a.rows) return;
+  if (lane < Columns / 4) {
+    const float4 v = in.found[row][lane];
+    tell(&now.own.squares[row][own.head][own.first / 4 + lane], shown(v.x * v.x + v.y * v.y + (v.z * v.z + v.w * v.w)));
+  }
+  unsigned square, open = 1;
+  await([&] {
+    square = look(now.own.squares[row][own.head] + lane);
+    if (lane < Columns) open = look(now.own.opened[row] + own.value + lane);
+    return there(square) && there(open);
+  }, a.state);
+  const float size = rsqrtf(warp_sum(__uint_as_float(square)) / Wide + 1e-6f);
+  if (lane < Columns) in.done[row][lane] = __float2half_rn(reinterpret_cast<const float*>(in.found[row])[lane] * size * norm * __uint_as_float(open));
+  __syncwarp();
+  if (lane < Columns / 8) tell(now.own.output[row] + own.value + lane * 8, shown(reinterpret_cast<const uint4*>(in.done[row])[lane]));
 }
 
 }  // namespace honeypot::qwen::delta

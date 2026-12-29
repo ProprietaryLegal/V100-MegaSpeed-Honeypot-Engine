@@ -75,6 +75,32 @@ impl Scores {
     }
 }
 
+/// How the card's guesses fared in a chat's last rounds, for a family that does not say how sure a guess is. A round weighs a sixteenth less than the one after it,
+/// so a chat that goes from prose to code is known for it after a dozen rounds. One right guess and one wrong one stand before the first round, and a chat whose
+/// guesses are not checked drifts back to them: then it is worth a try again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Luck {
+    right: u32,
+    broken: u32,
+}
+
+impl Luck {
+    const ONE: u32 = 1 << 10;
+
+    /// So many guesses were checked in this round, and so many were right before the first wrong one.
+    pub(crate) fn round(&mut self, checked: usize, right: usize) {
+        assert!(right <= checked);
+        self.right = self.right - self.right / 16 + right as u32 * Self::ONE;
+        self.broken = self.broken - self.broken / 16 + u32::from(right < checked) * Self::ONE;
+    }
+
+    /// Of each of the next guesses the chance that it is right with all before it.
+    pub(crate) fn chances(self, count: usize) -> Vec<Chance> {
+        let each = (self.right + Self::ONE) as f32 / (self.right + self.broken + 2 * Self::ONE) as f32;
+        (1..=count as i32).map(|i| Chance::of(each.powi(i)).expect("a part of one")).collect()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(test, derive(Hash))]
 pub(crate) struct Pick {
@@ -305,10 +331,14 @@ impl Copies {
         });
     }
 
-    pub(crate) fn observe(&mut self, accepted: usize) {
+    /// Whether what this round checked was a copy, and no guess of the card's.
+    pub(crate) fn observe(&mut self, accepted: usize) -> bool {
         match self.checking.take() {
-            None => {}
-            Some(Checking::Card(n)) => self.card.record(n, accepted),
+            None => false,
+            Some(Checking::Card(n)) => {
+                self.card.record(n, accepted);
+                false
+            }
             Some(Checking::Copied(p)) => {
                 self.copied.record(p.width.min(ORDINARY), accepted.min(ORDINARY));
                 if p.width > ORDINARY && accepted >= ORDINARY {
@@ -319,6 +349,7 @@ impl Copies {
                 } else if p.leading {
                     self.resume = Some((p.at + accepted, p.from + accepted));
                 }
+                true
             }
         }
     }

@@ -6,6 +6,7 @@ mod http;
 mod input;
 mod key;
 pub use key::ApiKey;
+mod lines;
 mod more;
 mod output;
 mod pictures;
@@ -236,7 +237,9 @@ impl Door {
                 Ok(Work::Metrics) => wire.send(200, "text/plain; version=0.0.4; charset=utf-8", &self.metrics.render())?,
                 Ok(Work::Answer(turn, question)) => {
                     // The caller may have gone during tokenization or grammar compilation.
-                    wire.check_peer()?;
+                    if lines::hung_up(wire.socket())? {
+                        return Err(output::left());
+                    }
                     let answer = match turn.engine.ask(question) {
                         Ok(answer) => answer,
                         Err(why) => {

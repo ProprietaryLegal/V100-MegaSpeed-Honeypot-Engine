@@ -1,0 +1,196 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "state",
+  "qwen_long_delta.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "taps-swapped",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "the convolution's two nearest numbers change places",
+   "where": "card",
+   "old": "fmaf(float(v[r + 3]), float(taps[3]), fmaf(float(v[r + 2]), float(taps[2]),",
+   "new": "fmaf(float(v[r + 3]), float(taps[2]), fmaf(float(v[r + 2]), float(taps[3]),"
+  },
+  {
+   "name": "rows-before-forgotten",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "the three rows before the text are nought",
+   "where": "card",
+   "old": "v[r] = r < 3 ? raw<4>(a, row, column) :",
+   "new": "v[r] = r < 3 ? (row < 0 ? half{} : raw<4>(a, row, column)) :"
+  },
+  {
+   "name": "no-bias",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "the decay's gate goes without its bias",
+   "where": "card",
+   "old": "const float dt = float(b[8]) + float(h(a.bias)[head]);",
+   "new": "const float dt = float(b[8]);"
+  },
+  {
+   "name": "no-floor",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "a row that clears the state goes into the sum of the logarithms as it is",
+   "where": "card",
+   "old": "      if (decay < -30.f) decay = -30.f;\n",
+   "new": ""
+  },
+  {
+   "name": "key-epsilon",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "keys and queries are normed without the small number under the root",
+   "where": "card",
+   "old": "(m.norm[w + 2][l] + m.norm[w + 3][l]) + 1e-6f);",
+   "new": "(m.norm[w + 2][l] + m.norm[w + 3][l]));"
+  },
+  {
+   "name": "rest-for-all",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "every step fades to the end as if it had been the first row's",
+   "where": "card",
+   "old": "marks.rest[l] = expf(all - decay);",
+   "new": "marks.rest[l] = expf(all);"
+  },
+  {
+   "name": "first-heads-decay",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "both value heads of a pair fade as the first",
+   "where": "card",
+   "old": "expf(m.decay[which][now] - m.decay[which][then])",
+   "new": "expf(m.decay[0][now] - m.decay[0][then])"
+  },
+  {
+   "name": "own-row-not-read",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "a row does not read what it has written itself",
+   "where": "card",
+   "old": "then <= now ? fade : 0.f",
+   "new": "then < now ? fade : 0.f"
+  },
+  {
+   "name": "gate-of-the-earlier-row",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "A takes the gate of the row that wrote, not of the one that reads",
+   "where": "card",
+   "old": "m.tie[which][then][now] = m.gate[which][now] * fade;",
+   "new": "m.tie[which][then][now] = m.gate[which][then] * fade;"
+  },
+  {
+   "name": "last-tie-missing",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "row 31 is solved without what row 30 wrote",
+   "where": "card",
+   "old": "fmaf(-c.w, x[r], x[4 * g + 3]);",
+   "new": "fmaf(r == kRows - 2 ? 0.f : -c.w, x[r], x[4 * g + 3]);"
+  },
+  {
+   "name": "gate-not-in-T",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "T goes without the gates",
+   "where": "card",
+   "old": "m.solve[which][r][l] = x[r] * gate;",
+   "new": "m.solve[which][r][l] = x[r];"
+  },
+  {
+   "name": "cut-not-rounded",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "T and M are cut to halves, not rounded",
+   "where": "card",
+   "old": "mix[place<32>(row, l) * 8 + l % 8] = __float2half_rn(m.solve[which][row][l]);\n    mix[place<32>(kRows + row, l) * 8 + l % 8] = __float2half_rn(z);",
+   "new": "mix[place<32>(row, l) * 8 + l % 8] = __float2half_rz(m.solve[which][row][l]);\n    mix[place<32>(kRows + row, l) * 8 + l % 8] = __float2half_rz(z);"
+  },
+  {
+   "name": "a-quarter-missing",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "a tile gets two of the four quarters of its sum",
+   "where": "card",
+   "old": "  exchange(x[0][0], x[0][1], 4);\n",
+   "new": ""
+  },
+  {
+   "name": "bound-without-its-root",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "the longest column is taken for no longer than its largest number",
+   "where": "card",
+   "old": "honeypot::warp_max(highest[l % 4]) * 11.3138f;",
+   "new": "honeypot::warp_max(highest[l % 4]) * 1.f;"
+  },
+  {
+   "name": "keep-of-the-row-above",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "the lower rows of a tile fade as the upper ones",
+   "where": "card",
+   "old": "old.scale(keep[0] * unit, keep[1] * unit);",
+   "new": "old.scale(keep[0] * unit, keep[0] * unit);"
+  },
+  {
+   "name": "step-bound-without-state",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "the scale of the steps knows the values but not the state",
+   "where": "card",
+   "old": "const float far = length + 32.f * most + 1e-30f,",
+   "new": "const float far = 32.f * most + 1e-30f,"
+  },
+  {
+   "name": "rest-of-the-row-above",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "the lower steps of a tile fade to the end as the upper ones",
+   "where": "card",
+   "old": "fresh.scale(rest[0] * up, rest[1] * up);",
+   "new": "fresh.scale(rest[0] * up, rest[0] * up);"
+  },
+  {
+   "name": "old-state-not-read",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "every other value of a row is read without the state from before the 32 rows",
+   "where": "card",
+   "old": "fmaf(unit, v, o) * root);",
+   "new": "unit * v * root);"
+  },
+  {
+   "name": "old-state-stays-whole",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "the state does not fade over the 32 rows",
+   "where": "card",
+   "old": "const float stay = end, gain = most;",
+   "new": "const float stay = 1.f, gain = most;"
+  },
+  {
+   "name": "no-wait-for-the-steps",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "nobody waits until the steps are there",
+   "where": "card",
+   "old": "    __syncthreads();\n    Tile d[2][2];",
+   "new": "    Tile d[2][2];"
+  },
+  {
+   "name": "every-other-four-steps",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "half of the steps do not come into the state",
+   "where": "card",
+   "old": "      e.add(d[1][i]);\n",
+   "new": ""
+  },
+  {
+   "name": "output-epsilon",
+   "file": "../../state/qwen_tensor.cuh",
+   "what": "the output is normed without the small number under the root",
+   "where": "card",
+   "old": "rsqrtf(honeypot::warp_sum(sum) / 128 + 1e-6f);",
+   "new": "rsqrtf(honeypot::warp_sum(sum) / 128);"
+  }
+ ]
+}

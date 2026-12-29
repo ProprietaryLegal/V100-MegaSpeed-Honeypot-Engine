@@ -67,7 +67,7 @@ def table(length: int) -> np.ndarray:
 
 
 def check_attend() -> None:
-    assert "draft_spark_attend" in draft.forms, "missing DRAFT5 attention"
+    assert "draft_spark_attend" in draft.forms, "missing spark_attend attention"
     source = np.load(home / "spark.npz")["source"]
     for layer in range(3):
         data = np.load(home / f"layer{layer}.npz")
@@ -127,7 +127,7 @@ def check_attend() -> None:
 
 
 def check_context() -> None:
-    assert "draft_spark_context" in draft.forms, "missing TAIL6 context"
+    assert "draft_spark_context" in draft.forms, "missing spark_context context"
     data = np.load(home / "spark.npz")
     m = np.load(home / "merged.npy")
     order = np.arange(32).reshape(4,2,4).transpose(1,0,2).ravel()

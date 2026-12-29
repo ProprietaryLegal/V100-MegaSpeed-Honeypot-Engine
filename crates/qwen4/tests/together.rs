@@ -3,7 +3,7 @@
 
 use desk::{Pos, Rows};
 use layers::dice::Route;
-use model::{Family, Launch, Part, Step, Wishes};
+use model::{Family, Launch, Part, Spot, Step, Wishes};
 use pack::Pack;
 use qwen4::{Batch, End, Qwen4, Shape};
 use std::path::PathBuf;
@@ -19,6 +19,15 @@ fn writers(widths: &[(usize, usize)]) -> Batch {
             })
             .collect(),
     )
+}
+
+/// What a launch for several chats says of these.
+struct Company {
+    which: [i32; 8],
+    counts: [i32; 8],
+    rows: i32,
+    hidden: Spot,
+    wide: Spot,
 }
 
 #[test]
@@ -38,57 +47,64 @@ fn one_trunk_even_when_slots_change() {
             let steps = part.steps(&batch);
             part.plan().audit(&steps).unwrap();
             let rows = batch.rows() as i32;
-            let mut projections = 0;
             let mut sends = Vec::new();
-            let mut greedy = 0;
+            let mut greedy = Vec::new();
             let mut deltas = Vec::new();
-            let mut indexed = Vec::new();
+            let mut heads = Vec::new();
             for step in &steps {
                 match step {
                     Step::Run(Launch::StateExpand(d)) => assert_eq!(d.rows, rows),
-                    Step::Run(Launch::AttentionIndexedProject(d)) => {
-                        assert_eq!((d.cards, d.rows), (4, rows));
-                        projections += 1;
-                    }
-                    Step::Run(Launch::LinksQwenSum(_) | Launch::LinksTable(_) | Launch::StateDeltaPart(_) | Launch::StateDelta(_)) => {
-                        panic!("a written round has these within its launches")
-                    }
+                    Step::Run(
+                        Launch::LinksQwenSum(_)
+                        | Launch::LinksTable(_)
+                        | Launch::StateDeltaPart(_)
+                        | Launch::StateDelta(_)
+                        | Launch::StateQwenMixer(_)
+                        | Launch::AttentionIndexedProject(_)
+                        | Launch::AttentionIndexedPart(_)
+                        | Launch::AttentionIndexed(_)
+                        | Launch::HeadGreedyHalf(_)
+                        | Launch::LinksQwenBest(_),
+                    ) => panic!("a written round has these within its launches"),
                     Step::Run(Launch::ExpertsQwenMoe(d)) => sends.push((d.hidden, d.rows)),
                     Step::Run(Launch::StateQwenDelta(d)) => deltas.push(d),
-                    Step::Run(Launch::AttentionIndexedPart(d)) => indexed.push(d),
-                    Step::Run(Launch::HeadGreedyHalf(d)) => greedy += d.rows,
+                    Step::Run(Launch::AttentionQwenHeads(d)) => heads.push(d),
+                    Step::Run(Launch::HeadQwenSift(d)) => greedy.push(d),
                     _ => {}
                 }
             }
-            assert_eq!((projections, greedy), (10, rows));
-            // Every layer's experts but the first's take all rows, eight at a time, whosever they are.
-            for layer in sends.chunks_exact((rows as usize).div_ceil(8)) {
+            // The words of all rows, sixteen rows a launch, one launch's rows and words behind the other's.
+            assert_eq!(greedy.iter().map(|d| d.rows).sum::<i32>(), rows);
+            assert!(greedy.windows(2).all(|w| w[0].rows == 16 && w[0].input.end() == w[1].input.at && w[0].best.end() == w[1].best.at));
+            // Every layer's experts but the first's take all rows, sixteen at a time, whosever they are.
+            for layer in sends.chunks_exact((rows as usize).div_ceil(16)) {
                 assert_eq!(layer.iter().map(|(_, n)| n).sum::<i32>(), rows);
-                assert!(layer.windows(2).all(|w| w[0].1 == 8 && w[0].0.end() == w[1].0.at));
+                assert!(layer.windows(2).all(|w| w[0].1 == 16 && w[0].0.end() == w[1].0.at));
             }
-            assert_eq!(sends.len(), 39 * (rows as usize).div_ceil(8));
-            let chats = batch.0.len();
-            assert_eq!((deltas.len(), indexed.len()), (30 * chats, 10 * chats));
-            for group in deltas.chunks_exact(chats) {
-                let mut first = 0;
-                for (d, shape) in group.iter().zip(&batch.0) {
-                    assert_eq!(d.rows, shape.rows() as i32);
-                    assert_eq!(d.hidden.at, group[0].hidden.at + first * 2048 * 2);
-                    assert_eq!(d.wide.at, group[0].wide.at + first * 8192 * 4);
-                    first += shape.rows() as u64;
-                }
+            assert_eq!(sends.len(), 39 * (rows as usize).div_ceil(16));
+            // A state layer and one of heads take the chats in their order, each with its own slot, and as many a launch as have room in it.
+            let states = deltas.chunk_by(|a, b| a.before == b.before).map(|of| {
+                of.iter().map(|d| Company { which: d.which, counts: d.counts, rows: d.rows, hidden: d.hidden, wide: d.wide }).collect()
+            });
+            let states: Vec<Vec<_>> = states.collect();
+            let reads = heads.chunk_by(|a, b| a.keys == b.keys).map(|of| {
+                of.iter().map(|d| Company { which: d.which, counts: d.counts, rows: d.rows, hidden: d.hidden, wide: d.wide }).collect()
+            });
+            let reads: Vec<Vec<_>> = reads.collect();
+            assert_eq!((states.len(), reads.len()), (30, 10));
+            for launches in states.iter().chain(&reads) {
+                let whose = launches.iter().flat_map(|d| d.which.iter().zip(&d.counts).filter(|(_, n)| **n > 0));
+                assert!(whose.map(|(&slot, &n)| (slot as usize, n as usize)).eq(batch.0.iter().map(|s| (s.slot, s.rows()))));
+                assert!(launches.iter().all(|d| d.rows <= 16 && d.rows == d.counts.iter().sum::<i32>()));
+                assert!(launches.windows(2).all(|two| two[0].rows + two[1].counts[0] > 16));
+                assert!(launches.windows(2).all(|two| two[0].hidden.end() == two[1].hidden.at && two[0].wide.end() == two[1].wide.at));
             }
-            for group in indexed.chunks_exact(chats) {
-                let mut first = 0;
-                for (d, shape) in group.iter().zip(&batch.0) {
-                    assert_eq!(d.projected.at, group[0].projected.at + first * 3200 * 2);
-                    assert_eq!(d.output.at, group[0].output.at + first * 1024 * 2);
-                    first += shape.rows() as u64;
-                }
-            }
-            let i = batch.0.iter().position(|g| g.slot == 3).unwrap();
-            let state = (deltas[i].before, indexed[i].table, indexed[i].past);
-            assert_eq!(*kept.get_or_insert(state), state);
+            // What a launch gets of a slot does not hang on who is there: it is slot 0's place, from which each chat's follows by its slot.
+            let h = heads[0];
+            let places = (deltas[0].before, h.letters, (h.stride, h.first, h.places, h.angles, h.table), h.past, h.history);
+            assert!(heads.iter().all(|d| (d.letters, d.stride, d.table, d.slots) == (h.letters, h.stride, h.table, 8)));
+            assert_eq!(h.letters.bytes, 8 * h.stride as u64);
+            assert_eq!(*kept.get_or_insert(places), places);
         }
         let mut mixed = writers(&[(4, 2), (2, 8), (7, 3)]);
         mixed.0[0].route = Route::Full;

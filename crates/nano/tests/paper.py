@@ -56,14 +56,16 @@ class Rank:
             b("output",H,-1,n)[:]=b("input",H,-1,k).astype(F) @ b("matrix",H,n,k).astype(F).T
         elif op=="state_gdp":
             h=d["heads"]
-            for start,count,slot,save in b("spans",I,d["groups"],4):
+            for start,count,slot,word in b("banked",I,d["groups"],4):
                 assert 0<count<=8 and slot>=0
+                begin,save=word>>4,word&1
+                left=(begin+1+np.arange(count))%9
                 state=b("state",F,-1,10,h,128,64)[slot]
                 tail=b("tail",H,-1,10,3,h*704)[slot]
                 ix=slice(start,start+count)
-                y,s,t=gdp(b("projected",H,-1,772*h)[ix],b("taps",H,-1,4),b("decay"),b("bias"),b("norm"),(state[0],tail[0]))
-                state[1:count+1]=s[1:count+1]
-                tail[1:count+1]=t[1:count+1]
+                y,s,t=gdp(b("projected",H,-1,772*h)[ix],b("taps",H,-1,4),b("decay"),b("bias"),b("norm"),(state[begin],tail[begin]))
+                state[left]=s[1:count+1]
+                tail[left]=t[1:count+1]
                 if save:
                     state[9],tail[9]=s[9],t[9]
                 b("output",H,-1,h,64)[ix]=y
@@ -102,16 +104,17 @@ class Rank:
         elif op=="draft_prior":
             target=b("target",H,-1,3072)
             positions=b("where_at",I,-1,2)
-            for first,n,slot,save in b("spans",I,-1,4):
+            for first,n,slot,word in b("banked",I,-1,4):
+                begin,save=word>>4,word&1
                 history=b("history",H,-1,10,3072)[slot]
                 ix=slice(first,first+n)
-                b("previous",H,-1,3072)[ix]=np.vstack([history[:1],target[ix][:-1]])
+                b("previous",H,-1,3072)[ix]=np.vstack([history[begin:begin+1],target[ix][:-1]])
                 pos=positions[ix,1]
                 b("places",I)[ix]=np.where(pos>0,d["pitch"]*slot+pos-1,-2)
                 if n<=8:
-                    history[1:n+1]=target[ix]
+                    history[(begin+1+np.arange(n))%9]=target[ix]
                 else:
-                    history[1]=target[ix][-1]
+                    history[(begin+1)%9]=target[ix][-1]
                 if save:
                     history[9]=target[ix][-1]
         elif op=="draft_pair":

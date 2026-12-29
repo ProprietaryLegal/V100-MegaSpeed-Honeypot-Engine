@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""scripts/test_scripts.py: what muse.sh and deepseek.sh do before the server starts. It needs no card, compiler, network or package.
+Each test runs a script in an empty folder, where the builds, the download, the packer and the server are stand-ins that note their call."""
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NOTE = '#!/usr/bin/env bash\nset -e\nnote() { echo "$*" >> "$CALLS"; }\n'
+STAND_INS = {
+    "build.sh": 'note build; mkdir -p "$1/release"; cp bin/pack bin/honeypot "$1/release/"',
+    # The round is not the last to be linked: a build that breaks off leaves this library behind.
+    "kernels/build.sh": 'note kernels; mkdir -p "$1"; touch "$1/libhoneypot_round.so"; [[ ! -e kernels/broken ]]',
+    "bin/nvidia-smi": 'echo "00000000:1$2:00.0, Tesla V100-SXM2-32GB, 32768, 4"',
+    "bin/curl": 'while (($#)); do [[ $1 == -o ]] && out=$2; url=$1; shift; done; note "curl ${url##*/}"; cp "hub/${url##*/}" "$out"',
+    "bin/pack": 'note pack; mkdir "$3"; touch "$3/rank0.hpk"',
+    "bin/honeypot": 'note "$1"',
+    # DeepSeek wants a computer with 256 GB of memory; the leave to lock it is taken as given in start().
+    "bin/awk": 'if [[ $* == *meminfo ]]; then echo 256; else exec "$(type -ap awk | tail -n 1)" "$@"; fi',
+}
+
+
+class Scripts(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = Path(folder.name)
+        for name in ("scripts", "config", "crates/deepseek", "kernels", "hub", "bin"):
+            (self.top / name).mkdir(parents=True)
+        for script in HERE.glob("*.sh"):
+            shutil.copy(script, self.top / "scripts")
+        for name, text in STAND_INS.items():
+            self.write(name, NOTE + text + "\n").chmod(0o755)
+        for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/lib.rs", "kernels/round.cu"):
+            self.write(name, "1")
+        self.write("crates/deepseek/prepare.py", "import pathlib, sys\npathlib.Path(sys.argv[2]).mkdir()\n")
+        for sums, files in {"muse": ["config.json", "weights"], "muse-drafter": ["drafter"], "deepseek": ["shard"]}.items():
+            self.write(f"config/{sums}.sha256", "".join(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in files))
+            for name in files:
+                self.write(f"hub/{name}", name)
+
+    def write(self, name: str, text: str) -> Path:
+        (self.top / name).write_text(text)
+        return self.top / name
+
+    def start(self, script: str = "muse.sh", *cards: str) -> tuple[int, list[str], str]:
+        """The script's exit code, the calls it made and what it said."""
+        calls = self.write("calls", "")
+        env = {k: v for k, v in os.environ.items() if k not in ("HONEYPOT_HOME", "CARDS_EACH", "PICTURES", "OPTIONS")}
+        env |= {"CALLS": str(calls), "PATH": f"{self.top / 'bin'}:{env['PATH']}", "BASH_FUNC_ulimit%%": "() { :; }"}
+        run = subprocess.run([self.top / "scripts" / script, *cards], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return run.returncode, calls.read_text().splitlines(), run.stdout
+
+    def test_what_is_there_is_not_made_again(self) -> None:
+        self.assertEqual(self.start()[:2], (0, ["build", "kernels", "curl config.json", "curl weights", "curl drafter", "pack", "serve"]))
+        self.assertEqual(self.start()[:2], (0, ["serve"]))
+
+    def test_a_changed_source_is_built_again(self) -> None:
+        self.start()
+        self.write("crates/lib.rs", "2")
+        self.assertEqual(self.start()[:2], (0, ["build", "serve"]))
+        self.write("kernels/round.cu", "2")
+        self.assertEqual(self.start()[:2], (0, ["kernels", "serve"]))
+        self.assertEqual(self.start()[:2], (0, ["serve"]))
+
+    def test_kernels_that_broke_off_are_built_again(self) -> None:
+        self.write("kernels/broken", "")
+        code, calls, _ = self.start()
+        self.assertEqual((code != 0, calls), (True, ["build", "kernels"]))
+        (self.top / "kernels/broken").unlink()
+        self.assertEqual(self.start()[1][0], "kernels")
+
+    def test_a_wrong_file_is_named_and_fetched_again(self) -> None:
+        self.write("hub/weights", "a page that says: come back later")
+        code, calls, said = self.start()
+        self.assertEqual((code != 0, calls), (True, ["build", "kernels", "curl config.json", "curl weights"]))
+        self.assertIn("out/weights/muse/weights is not the published file", said)
+        self.write("hub/weights", "weights")
+        self.assertEqual(self.start()[:2], (0, ["curl weights", "curl drafter", "pack", "serve"]))
+
+    def test_too_little_room_is_said_before_the_download(self) -> None:
+        self.write("bin/df", '#!/bin/sh\necho Head\ncase $1 in --output=target) echo / ;; *) echo 39 ;; esac\n').chmod(0o755)
+        code, calls, said = self.start()
+        self.assertEqual((code != 0, calls), (True, ["build", "kernels"]))
+        self.assertIn("/ has 39 GB left and this wants 40 more", said)
+
+    def test_deepseek(self) -> None:
+        self.write("bin/df", '#!/bin/sh\necho Head\ncase $1 in --output=target) echo / ;; *) echo 1051 ;; esac\n').chmod(0o755)
+        cards = [str(n) for n in range(12)]
+        self.assertEqual(self.start("deepseek.sh", *cards)[:2], (0, ["build", "kernels", "curl shard", "pack", "serve"]))
+        self.assertEqual(self.start("deepseek.sh", *cards)[:2], (0, ["serve"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

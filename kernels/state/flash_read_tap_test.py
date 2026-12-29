@@ -4,7 +4,7 @@
 Test both halves of the ring, including the 124-row rewind. Capture
 residuals from three layers and multiply merged checkpoint matrices in
 ordinary row order on CPU. --against also requires every ring byte of the
-original six-row TAIL6 kernel and times equal windows on V100 with --times.
+original six-row spark_context kernel and times equal windows on V100 with --times.
 """
 from pathlib import Path
 import sys
@@ -92,7 +92,7 @@ def run(card, state, draft, original, sources, merged, norm, rows, start):
         old_last, old_both = windows(original, reference)
         old_both()
         card.wait()
-        same(f"{rows} TAIL6", keys, reference.get())
+        same(f"{rows} spark_context", keys, reference.get())
         assert not clear.get().any()
     if "--spoil" in sys.argv and rows > 128:
         keys[2, (start+rows-kept) % 256, :] = 0
@@ -114,11 +114,11 @@ def run(card, state, draft, original, sources, merged, norm, rows, start):
     if "--times" in sys.argv:
         assert rows > 128
         if original is not None:
-            pairs(card, "TAIL6 128 keys", old_last, last, 4)
-            pairs(card, "TAIL6 256 keys", old_both, both, 4)
-            pairs(card, "TAIL6 old 128 vs resumable 256", old_last, both, 4)
+            pairs(card, "spark_context 128 keys", old_last, last, 4)
+            pairs(card, "spark_context 256 keys", old_both, both, 4)
+            pairs(card, "spark_context old 128 vs resumable 256", old_last, both, 4)
         else:
-            pairs(card, "TAIL6 last 128 vs resumable 256", last, both, 4)
+            pairs(card, "spark_context last 128 vs resumable 256", last, both, 4)
     for buf in keep:
         buf.free()
 

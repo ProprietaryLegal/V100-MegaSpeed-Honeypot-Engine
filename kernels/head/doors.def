@@ -39,7 +39,7 @@ door sift "The greatest FP32 score of a card's words, that of shortlist to the l
   first i32 0..=196608
   ask in i32 [rows]
   input in half [count][3072]
-  codes in u8 [65536][2304]       # strips of eight words, crates/nano/src/codes.rs
+  codes in u8 [65536][2304]       # strips of eight words, crates/layers/src/codes.rs
   scales in f32 [65536][2]        # of a word's codes, and the length of what they get wrong
   matrix in half [65536][3072]
   bars work f32 [rows][80]
@@ -78,3 +78,18 @@ door scan "Scan signed QPN4, then score up to 64 candidates per row from FP16"
   partial work u32 [8][320][8]
   scores out f32 [rows][take]
   ids out i32 [rows][take]
+
+door qwen_sift "The next word of up to sixteen rows over four cards in one launch: the greatest FP32 score, that of greedy_half and links.qwen_best to the last bit. Six-bit codes say which words cannot win, the others are multiplied in full, and the cards tell each other what they have"
+  rank i32 0..=3
+  rows i32 1..=16
+  columns i32 80..=62080             # of this card's that are words; the last card has some that are none
+  state inout u8 [256]
+  post0 inout u8 [123136] @16
+  post1 inout u8 [123136] @16
+  post2 inout u8 [123136] @16
+  post3 inout u8 [123136] @16
+  input in half [rows][2048] @16
+  codes in u8 [62080][1536] @16      # of the card's words number 0, 80, 160 ... 62000, 1, 81 ...; strips of eight, crates/layers/src/codes.rs
+  scales in f32 [62080][2] @16       # in the same order: of a word's codes, and the length of what they get wrong
+  matrix in half [62080][2048] @16   # in the words' own order
+  best out i32 [rows]                # -1 if a score of the row is no number

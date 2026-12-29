@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Compare the loader with matched direct reads of the same file, then time
+//! Compare the loader with matched reads of the same file past the system's file cache, then time
 //! the CPU instruction on one real 4 MiB block resident in host memory.
 use pack::{BLOCK, Crc32c, PAGE, Pack, aligned};
 use std::fs::OpenOptions;
@@ -53,7 +53,7 @@ fn main() -> Result<()> {
             Ok(())
         })?;
         assert_eq!(seen, size);
-        report(now, seen, "ordered direct reads with CRC-32C");
+        report(now, seen, "the loader: in order, through the file cache, with CRC-32C");
         Ok(())
     };
     // Reverse the order in the second pair to expose drift on a shared drive.

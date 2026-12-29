@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Timing a team at startup. The list is fixed before any rank runs. A clock can stop the start,
 //! never change which round comes next on one of the cards.
-use desk::Batching;
+use desk::Drafter;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Instant;
@@ -28,6 +28,8 @@ pub struct Trials {
     pub shapes: Vec<Shape>,
     widest: Rows,
     limits: Vec<Rows>,
+    /// None: the rounds make always the same guesses, or none.
+    drafter: Option<Drafter>,
 }
 
 pub struct Prices {
@@ -35,38 +37,55 @@ pub struct Prices {
     pub guesses: Vec<Rows>,
 }
 
+/// Chats, words of each in a round without guesses, guesses of each behind one word.
+type Rounds = [(u8, &'static [u32], &'static [u32]); 7];
+
+const FULL: Rounds = [
+    (2, &[4, 5, 6, 8], &[1, 3, 4, 7]), (3, &[3, 6, 8], &[5, 7]), (4, &[2, 4, 8], &[7]), (6, &[2, 6], &[5, 6]),
+    (8, &[2, 3, 4, 5, 6, 7, 8], &[1, 2, 3, 5, 6, 7]), (12, &[2], &[]), (16, &[2], &[]),
+];
+/// Enough for eight chats and more with a drafter whose guesses are one block. With the tables below, which were measured by hand on one, two and four cards, it chooses
+/// as well as the full list, also when every lap is off by one in a hundred: 0.3 per cent fewer words a second than with a perfect table. It takes a third less time.
+const BLOCK: Rounds = [
+    (2, &[4], &[3]), (3, &[3, 6], &[]), (4, &[], &[]), (6, &[6], &[5, 6]), (8, &[2, 3, 4, 5, 6, 7, 8], &[1, 2, 3, 5, 6, 7]), (12, &[], &[]), (16, &[], &[]),
+];
+
 impl Trials {
-    pub fn new(widest: Rows, limits: &[Rows], drafting: bool) -> Self {
+    pub fn new(widest: Rows, limits: &[Rows], drafter: Option<Drafter>) -> Self {
         let slots = limits.len() as u8;
+        let drafting = drafter.is_some();
+        // No round has more rows of a chat: its word and as many guesses as it may get, or a whole chain of eight that a form can prove where one chat gets no guesses.
+        let longest = if limits[0].0 == 0 { 8 } else { 1 + limits.iter().map(|n| n.0).max().expect("a team has a chat") };
         let limits = if drafting { limits.to_vec() } else { vec![Rows(0); limits.len()] };
         let mut shapes = Vec::new();
         let mut add = |chats: u8, width: u32, guesses: Rows| {
             let shape = Shape { chats, width: Rows(width), guesses };
-            if chats <= slots && shape.rows() <= widest && !shapes.contains(&shape) {
+            if chats <= slots && width <= longest && shape.rows() <= widest && !shapes.contains(&shape) {
                 shapes.push(shape);
             }
         };
+        // A drafter that runs once more for each guess: all its guesses against none say what a run costs, for every number of chats.
+        let levels = matches!(drafter, Some(Drafter::Levels(_)));
         // Solo bodies are already recorded with their full proposals. Price their block
         // from the paired trials below. When there is only one slot, measure it directly.
-        for width in 1..=8 {
+        let block = slots >= 8 && matches!(drafter, Some(Drafter::Block));
+        for &width in if block { &[1, 8][..] } else { &[1, 2, 3, 4, 5, 6, 7, 8] } {
             add(1, width, limits[0]);
         }
-        if slots == 1 && drafting {
+        if drafting && (slots == 1 || levels) {
             add(1, 1, Rows(0));
         }
         // Run each pair together so cooling or heating between groups cannot mask the
         // drafter's cost. At eight chats measure both sides of the 16, 24 and 32 row choices.
-        let eight = slots >= 8 && limits[7] >= Rows(3);
-        for (chats, widths, guesses) in [
-            (2, &[4, 5, 6, 8][..], &[1, 3, 4, 7][..]), (3, &[3, 6, 8], &[5, 7]),
-            (4, &[2, 4, 8], &[7]), (6, &[2, 6], &[5, 6]),
-            (8, &[2, 3, 4, 5, 6, 7, 8], &[1, 2, 3, 5, 6, 7]), (12, &[2], &[]), (16, &[2], &[]),
-        ] {
+        let eight = !levels && slots >= 8 && limits[7] >= Rows(3);
+        for (chats, widths, guesses) in if block { BLOCK } else { FULL } {
             if chats > slots { break }
+            let most = limits[usize::from(chats) - 1];
+            let all = [most.0];
             add(chats, 1, Rows(0));
-            for &g in guesses {
+            for &g in if levels { &all[..] } else { guesses } {
                 if eight && chats <= 4 && g == 7 { continue }
-                add(chats, 1, limits[usize::from(chats) - 1].min(Rows(g)));
+                add(chats, 1, most.min(Rows(g)));
             }
             for &width in widths {
                 add(chats, width, Rows(0));
@@ -74,8 +93,9 @@ impl Trials {
         }
         if slots > 1 {
             add(slots, 1, Rows(0));
+            if levels { add(slots, 1, limits[usize::from(slots) - 1]) }
         }
-        Self { shapes, widest, limits }
+        Self { shapes, widest, limits, drafter }
     }
 
     pub fn prices(&self, times: &[Time]) -> Result<Prices, String> {
@@ -83,15 +103,20 @@ impl Trials {
             return Err("missing or zero time in the list of rounds".into());
         }
         let observed = || self.shapes.iter().copied().zip(times.iter().copied());
-        let mut blocks = BTreeMap::new();
+        // What the guesses cost: a block of so many words and guesses, or one level more for so many chats.
+        let levels = matches!(self.drafter, Some(Drafter::Levels(_)));
+        let mut parts = BTreeMap::new();
         for (trial, time) in observed().filter(|(s, _)| s.width == Rows(1) && s.guesses.0 > 0) {
-            if trial.chats == 1 && self.limits.len() > 1 { continue }
+            if trial.chats == 1 && self.limits.len() > 1 && !levels { continue }
             let (_, base) = observed().find(|(s, _)| *s == Shape { guesses: Rows(0), ..trial }).expect("paired trial");
-            blocks.insert(trial.blocks().0, Time(time.0.saturating_sub(base.0)));
+            let (at, runs) = if levels { (u32::from(trial.chats), u64::from(trial.guesses.0)) } else { (trial.blocks().0, 1) };
+            parts.insert(at, Time(time.0.saturating_sub(base.0) / runs));
         }
-        level(blocks.values_mut());
-        let draft = |chats: usize, guesses: Rows| {
-            if guesses.0 == 0 { Time(0) } else { between(&blocks, (1 + guesses.0) * chats as u32, true) }
+        level(parts.values_mut());
+        let draft = |chats: usize, guesses: Rows| match guesses.0 {
+            0 => Time(0),
+            n if levels => Time(u64::from(n) * between(&parts, chats as u32, false).0),
+            n => between(&parts, (1 + n) * chats as u32, true),
         };
         let target = observed().filter(|(s, _)| s.chats == 1 || s.guesses.0 == 0).map(|(s, time)| {
             let cost = time.0.saturating_sub(draft(s.chats.into(), s.guesses).0);
@@ -104,8 +129,12 @@ impl Trials {
         let mut guesses = Vec::new();
         for (index, (&most, line)) in self.limits.iter().zip(&mut times).enumerate() {
             let chats = index + 1;
-            let g = if most.0 == 0 { Rows(0) } else {
-                Batching::best_guesses(chats, most, |rows, g| Time(line[rows.0 as usize - 1].0 + draft(chats, g).0))
+            let g = match self.drafter {
+                Some(drafter) if most.0 > 0 => {
+                    let room = Rows(self.widest.0 - chats as u32);
+                    drafter.best_guesses(chats, most, room, |rows, g| Time(line[rows.0 as usize - 1].0 + draft(chats, g).0))
+                }
+                _ => Rows(0),
             };
             guesses.push(g);
             let extra = draft(chats, g);
@@ -180,32 +209,24 @@ fn level_chats(times: &mut [Vec<Time>]) {
     }
 }
 
-pub type Laps = [Time; 3];
+/// So often the whole list is gone through. Cards that are slow for a moment then spoil one lap of a few rounds and not all laps of one, and a slow moment only makes
+/// longer: the shorter lap counts. The drafter's price is a small difference of two times: one bad figure there makes it dear for good.
+pub const TURNS: usize = 2;
 
-/// Every round once, then the whole list again, and once more. Cards that are slow for a moment then spoil one lap of a few rounds, which the middle of three
-/// leaves out, and not all three laps of one round. The drafter's price is a small difference of two times: one bad figure there makes it dear for good.
-pub fn three_laps<E>(rounds: usize, mut time: impl FnMut(usize) -> Result<Time, E>) -> Result<Vec<Laps>, E> {
-    let mut laps = vec![[Time(0); 3]; rounds];
-    for lap in 0..3 {
-        for (round, laps) in laps.iter_mut().enumerate() {
-            laps[lap] = time(round)?;
-        }
-    }
-    Ok(laps)
-}
-
-fn middle(mut laps: Laps) -> Time {
-    laps.sort_unstable();
-    laps[1]
+/// The shorter lap of each round, from all turns through the list one after the other.
+pub fn shorter(laps: &[Time]) -> Vec<Time> {
+    let (first, again) = laps.split_at(laps.len() / TURNS);
+    assert_eq!(first.len(), again.len(), "every turn goes through the whole list");
+    first.iter().zip(again).map(|(a, b)| *a.min(b)).collect()
 }
 
 /// A missing rank is fatal even when the first card has sent its figures.
-pub fn collect(reports: &Receiver<(usize, Vec<Laps>)>, names: &[String], end: Instant) -> Result<Vec<Time>, String> {
+pub fn collect(reports: &Receiver<(usize, Vec<Time>)>, names: &[String], end: Instant) -> Result<Vec<Time>, String> {
     let mut waiting: BTreeMap<_, _> = names.iter().enumerate().collect();
     let mut first = Vec::new();
     let mut count = None;
     while !waiting.is_empty() {
-        let (rank, laps) = reports.recv_timeout(end.saturating_duration_since(Instant::now())).map_err(|why| {
+        let (rank, times) = reports.recv_timeout(end.saturating_duration_since(Instant::now())).map_err(|why| {
             let cards = waiting.values().map(|name| name.as_str()).collect::<Vec<_>>().join(", ");
             match why {
                 RecvTimeoutError::Timeout => format!("late timing rounds on card {cards}"),
@@ -215,11 +236,11 @@ pub fn collect(reports: &Receiver<(usize, Vec<Laps>)>, names: &[String], end: In
         if waiting.remove(&rank).is_none() {
             return Err(format!("unexpected timing report from rank {rank}"));
         }
-        if laps.is_empty() || count.replace(laps.len()).is_some_and(|n| n != laps.len()) {
+        if times.is_empty() || count.replace(times.len()).is_some_and(|n| n != times.len()) {
             return Err(format!("incomplete timing report from card {}", names[rank]));
         }
         if rank == 0 {
-            first = laps.into_iter().map(middle).collect();
+            first = times;
         }
     }
     Ok(first)
@@ -228,6 +249,7 @@ pub fn collect(reports: &Receiver<(usize, Vec<Laps>)>, names: &[String], end: In
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Drafter::Block;
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
@@ -237,7 +259,7 @@ mod tests {
     fn replay_the_hand_measurements() {
         fn check(cards: u32, old: [u32; 16], target: [u64; 64], extra: [u64; 16], blocks: [u64; 64]) {
             let limits: Vec<_> = (1..=16).map(|c| Rows((64 / c - 1).min(7))).collect();
-            let trials = Trials::new(Rows(64), &limits, true);
+            let trials = Trials::new(Rows(64), &limits, Some(Block));
             let measured: Vec<_> = trials.shapes.iter().map(|s| {
                 let block = if s.guesses.0 == 0 { 0 } else { blocks[s.blocks().0 as usize - 1] };
                 Time(target[s.rows().0 as usize - 1] + extra[usize::from(s.chats) - 1] + block)
@@ -246,7 +268,7 @@ mod tests {
             let mut misses = Vec::new();
             for (index, want) in old.into_iter().enumerate() {
                 let chats = index + 1;
-                let got = Batching::best_guesses(chats, Rows((64 / chats as u32 - 1).min(7)), |rows, guesses| {
+                let got = Block.best_guesses(chats, Rows((64 / chats as u32 - 1).min(7)), Rows(64 - chats as u32), |rows, guesses| {
                     let block = if guesses.0 == 0 { 0 } else { blocks[chats * (1 + guesses.0 as usize) - 1] };
                     Time(target[rows.0 as usize - 1] + extra[index] + block)
                 });
@@ -324,7 +346,7 @@ mod tests {
     #[test]
     fn time_the_end_of_each_tile_and_both_sides_of_the_expensive_jumps() {
         let limits: Vec<_> = (1..=16).map(|n| Rows((64 / n - 1).min(7))).collect();
-        let trials = Trials::new(Rows(64), &limits, true);
+        let trials = Trials::new(Rows(64), &limits, Some(Block));
         for c in [1, 2, 3, 4, 6, 8, 12, 16] {
             assert!(trials.shapes.iter().any(|p| p.chats == c));
         }
@@ -336,15 +358,50 @@ mod tests {
             assert!(trials.shapes.contains(&Shape { chats: 8, width: Rows(1), guesses: Rows(n) }));
             assert!(trials.shapes.contains(&Shape { chats: 8, width: Rows(1 + n), guesses: Rows(0) }));
         }
-        let short = Trials::new(Rows(64), &[Rows(2), Rows(2)], true);
+        let short = Trials::new(Rows(64), &[Rows(2), Rows(2)], Some(Block));
         assert!(short.shapes.iter().all(|p| p.chats <= 2 && p.guesses.0 <= 2));
+    }
+
+    /// Nano on four cards: at most three guesses a chat, and no round of more than 32 rows, with which its one launch ends.
+    #[test]
+    fn no_chat_has_more_rows_than_it_may_get_guesses_and_no_round_more_than_the_pass() {
+        let limits: Vec<_> = [3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 1, 1, 1, 1, 1, 1].map(Rows).to_vec();
+        let trials = Trials::new(Rows(32), &limits, None);
+        assert!(trials.shapes.iter().all(|s| s.width <= Rows(4) && s.rows() <= Rows(32) && s.guesses == Rows(0)), "{:?}", trials.shapes);
+        for (chats, width) in [(1, 1), (1, 4), (2, 4), (4, 4), (8, 4), (16, 1), (16, 2)] {
+            assert!(trials.shapes.contains(&Shape { chats, width: Rows(width), guesses: Rows(0) }), "{chats} chats of {width} rows");
+        }
+        // Without guesses a form can still prove a chain of eight words for a chat.
+        assert!(Trials::new(Rows(32), &[Rows(0); 16], None).shapes.contains(&Shape { chats: 1, width: Rows(8), guesses: Rows(0) }));
+    }
+
+    /// A drafter that runs once more for each guess, and a pass of 32 rows. Every row costs 0.4 ms and every chat 0.05, a run of the drafter 1 ms and 0.05 a chat; nobody
+    /// says how sure a guess is, and every text has half its first guesses right, a quarter two and an eighth three. Which number of guesses pays is worked out by hand.
+    #[test]
+    fn a_run_for_every_guess_is_priced_by_the_chats_and_not_by_the_guesses() {
+        static HALF: [[u8; 3]; 1] = [[50, 25, 12]];
+        let time = |rows: u64, chats: u64, runs: u64| 5000 + 400 * rows + 50 * chats + runs * (1000 + 50 * chats);
+        let trials = Trials::new(Rows(32), &[Rows(3); 16], Some(Drafter::Levels(&HALF)));
+        assert!(trials.shapes.iter().all(|s| s.width <= Rows(4) && (s.guesses == Rows(0) || s.guesses == Rows(3))), "{:?}", trials.shapes);
+        let laps: Vec<_> = trials.shapes.iter().map(|s| Time(time(s.rows().0.into(), s.chats.into(), s.guesses.0.into()))).collect();
+        let prices = trials.prices(&laps).unwrap();
+        // One chat: 1 word in 5.45 ms, 0.183 a millisecond. One guess: 1.5 in 6.9, 0.217. Two: 1.75 in 8.35, 0.210. Three: 1.87 in 9.8, 0.191.
+        assert_eq!(prices.guesses[0], Rows(1));
+        // Six chats: 6 in 7.7, 0.779. One guess each: 9 in 11.4, 0.789. Seven: 7 in 8.15, 0.859, against 10.5 in 12.3, 0.854.
+        assert_eq!(prices.guesses[5..7], [1, 0].map(Rows));
+        // Sixteen chats: 16 words in 12.2 ms, 1.31. One guess each, 32 rows: 24 in 20.4, 1.18. (Eight of them: 20 in 17.2, 1.16.)
+        assert_eq!(prices.guesses[15], Rows(0));
+        // The price of a round holds the runs that the drafter makes in it.
+        assert_eq!(prices.times[0][0], Time(time(1, 1, 1)));
+        // More chats never have the lower price: that of six with a guess each stands for sixteen without.
+        assert_eq!(prices.times[15][31], Time(time(32, 6, 1)));
     }
 
     #[test]
     fn a_drafter_slower_than_all_eight_words_stays_idle() {
         for slots in [1, 2, 4, 16] {
             let limits: Vec<_> = (1..=slots).map(|c| Rows((64 / c - 1).min(7))).collect();
-            let trials = Trials::new(Rows(64), &limits, true);
+            let trials = Trials::new(Rows(64), &limits, Some(Block));
             for (extra, expected) in [(0, limits.clone()), (801, vec![Rows(0); slots as usize])] {
                 let laps: Vec<_> = trials.shapes.iter().map(|s| Time(100 + if s.guesses.0 == 0 { 0 } else { extra })).collect();
                 let prices = trials.prices(&laps).unwrap();
@@ -358,20 +415,19 @@ mod tests {
     #[test]
     fn a_slow_moment_changes_no_price() {
         let limits: Vec<_> = (1..=16).map(|c| Rows((64 / c - 1).min(7))).collect();
-        let trials = Trials::new(Rows(64), &limits, true);
+        let trials = Trials::new(Rows(64), &limits, Some(Block));
         let calm = |s: Shape| {
             let drafter = if s.guesses.0 == 0 { 0 } else { 1200 + 70 * u64::from(s.blocks().0) };
             7400 + 240 * u64::from(s.rows().0) + 60 * u64::from(s.chats) + drafter
         };
         let start = |slow: std::ops::Range<u64>| {
             let mut clock = 0;
-            let laps = three_laps(trials.shapes.len(), |round| {
-                let time = calm(trials.shapes[round]) * if slow.contains(&clock) { 2 } else { 1 };
+            let laps: Vec<_> = (0..TURNS).flat_map(|_| &trials.shapes).map(|shape| {
+                let time = calm(*shape) * if slow.contains(&clock) { 2 } else { 1 };
                 clock += time;
-                Ok::<_, String>(Time(time))
-            }).unwrap();
-            let middles: Vec<_> = laps.into_iter().map(middle).collect();
-            (trials.prices(&middles).unwrap(), clock)
+                Time(time)
+            }).collect();
+            (trials.prices(&shorter(&laps)).unwrap(), clock)
         };
         let (want, whole) = start(0..0);
         for begin in (0..whole).step_by(5000) {
@@ -382,15 +438,24 @@ mod tests {
     }
 
     #[test]
-    fn take_the_middle_lap_on_rank_zero_but_wait_for_every_card() {
+    fn the_shorter_lap_of_each_round_counts() {
+        assert_eq!(shorter(&[11, 12, 9, 167].map(Time)), [9, 12].map(Time));
+    }
+
+    #[test]
+    fn take_the_times_of_rank_zero_but_wait_for_every_card() {
         let (sender, reports) = channel();
-        sender.send((1, vec![[Time(91), Time(92), Time(93)]])).unwrap();
-        sender.send((0, vec![[Time(11), Time(167), Time(9)]])).unwrap();
+        sender.send((1, vec![Time(92)])).unwrap();
+        sender.send((0, vec![Time(11)])).unwrap();
         let names = ["first".to_owned(), "second".to_owned()];
         let end = Instant::now() + Duration::from_secs(1);
         assert_eq!(collect(&reports, &names, end).unwrap(), [Time(11)]);
-        sender.send((0, vec![[Time(10); 3]])).unwrap();
+        sender.send((0, vec![Time(10)])).unwrap();
         let why = collect(&reports, &names, Instant::now() + Duration::from_millis(5)).unwrap_err();
         assert!(why.contains("second") && why.contains("late"), "{why}");
+        sender.send((0, vec![Time(10); 2])).unwrap();
+        sender.send((1, vec![Time(10)])).unwrap();
+        let why = collect(&reports, &names, Instant::now() + Duration::from_secs(1)).unwrap_err();
+        assert!(why.contains("incomplete") && why.contains("second"), "{why}");
     }
 }

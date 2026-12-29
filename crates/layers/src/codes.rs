@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Codes of a few bits for the words of the head, as `kernels/head/sift.cu` reads them. A word has one scale, the one of a dozen that gets the least wrong, and it is written down how long that
+//! Codes of a few bits for the words of the head, as `kernels/head/codes.cuh` reads them. A word has one scale, the one of a dozen that gets the least wrong, and it is written down how long that
 //! rest is: from it the card knows for certain which words cannot be the best.
 
 /// How many bits a code has.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Bits {
+pub enum Bits {
     Four,
     Six,
 }
@@ -30,7 +30,7 @@ impl Bits {
     }
 }
 
-pub(crate) struct Codes {
+pub struct Codes {
     pub codes: Vec<u8>,
     /// Two FP32 a word: the scale of its codes, and how far they can be from it.
     pub scales: Vec<u8>,
@@ -81,10 +81,10 @@ fn scale(word: &[f32], bits: Bits) -> (f32, f32) {
     (step, ((wrong.sqrt() + ROUNDING * length.sqrt()) as f32).next_up())
 }
 
-/// Eight words after another.
-fn strip(words: &[u8], width: usize, bits: Bits, codes: &mut [u8], scales: &mut [u8]) -> Result<(), String> {
+/// Eight words.
+fn strip<'a>(words: impl Iterator<Item = &'a [u8]>, width: usize, bits: Bits, codes: &mut [u8], scales: &mut [u8]) -> Result<(), String> {
     let mut word = vec![0f32; width];
-    for (at, (halves, scales)) in words.chunks_exact(width * 2).zip(scales.chunks_exact_mut(8)).enumerate() {
+    for (at, (halves, scales)) in words.zip(scales.chunks_exact_mut(8)).enumerate() {
         let halves = halves.as_chunks::<2>().0;
         if halves.iter().any(|half| half[1] & 0x7c == 0x7c) {
             return Err("a weight of the head is no number".into());
@@ -121,21 +121,31 @@ fn strip(words: &[u8], width: usize, bits: Bits, codes: &mut [u8], scales: &mut 
     Ok(())
 }
 
-/// The words of a matrix of halves, `[words][width]`, in codes. As many threads as the machine has, sixteen at most: a head of 400 MB takes them a fraction of a second.
-pub(crate) fn encode(matrix: &[u8], width: usize, bits: Bits) -> Result<Codes, String> {
+/// The words of a matrix of halves, `[words][width]`, in codes, one after another. As many threads as the machine has, sixteen at most: a head of 400 MB takes them a fraction of a second.
+pub fn encode(matrix: &[u8], width: usize, bits: Bits) -> Result<Codes, String> {
+    encode_in_order(matrix, width, bits, |place| place)
+}
+
+/// The same, with the word `word_at(place)` in each place.
+pub fn encode_in_order(matrix: &[u8], width: usize, bits: Bits, word_at: impl Fn(usize) -> usize + Sync) -> Result<Codes, String> {
     let words = matrix.len() / (width * 2);
     assert!(width.is_multiple_of(128) && words.is_multiple_of(8) && matrix.len() == words * width * 2);
     let mut made = Codes { codes: vec![0; bits.bytes(words, width)], scales: vec![0; words * 8] };
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(16));
     let share = (words / 8).div_ceil(threads);
     let each = bits.bytes(8, width);
+    let word_at = &word_at;
     std::thread::scope(|scope| {
-        let parts = matrix.chunks(share * 16 * width).zip(made.codes.chunks_mut(share * each).zip(made.scales.chunks_mut(share * 64)));
+        let parts = made.codes.chunks_mut(share * each).zip(made.scales.chunks_mut(share * 64)).enumerate();
         let running: Vec<_> = parts
-            .map(|(words, (codes, scales))| {
+            .map(|(part, (codes, scales))| {
                 scope.spawn(move || {
-                    let mut strips = words.chunks_exact(16 * width).zip(codes.chunks_exact_mut(each).zip(scales.chunks_exact_mut(64)));
-                    strips.try_for_each(|(words, (codes, scales))| strip(words, width, bits, codes, scales))
+                    let mut strips = codes.chunks_exact_mut(each).zip(scales.chunks_exact_mut(64)).enumerate();
+                    strips.try_for_each(|(i, (codes, scales))| {
+                        let first = (part * share + i) * 8;
+                        let words = (first..first + 8).map(|place| &matrix[word_at(place) * width * 2..][..width * 2]);
+                        strip(words, width, bits, codes, scales)
+                    })
                 })
             })
             .collect();
@@ -148,7 +158,7 @@ pub(crate) fn encode(matrix: &[u8], width: usize, bits: Bits) -> Result<Codes, S
 mod tests {
     use super::*;
 
-    /// The number that the card reads for an input of a word, by the picture at the top of `kernels/head/sift.cu`.
+    /// The number that the card reads for an input of a word, by the picture at the top of `kernels/head/codes.cuh`.
     fn read(codes: &[u8], width: usize, bits: Bits, word: usize, input: usize) -> i32 {
         let (quarter, inside) = (input / (width / 4), input % (width / 4));
         let (turn, i) = (inside / 32, inside % 32);
@@ -205,6 +215,17 @@ mod tests {
                 assert!(wrong.sqrt() + 3.9e-5 * length.sqrt() <= claimed, "word {word}");
                 assert!(claimed <= share * length.sqrt(), "word {word}: {claimed} of {}", length.sqrt());
             }
+        }
+    }
+
+    #[test]
+    fn a_word_has_the_same_codes_wherever_it_stands() {
+        let (width, matrix) = (2048, halves(24, 2048));
+        let (made, turned) = (encode(&matrix, width, Bits::Six).unwrap(), encode_in_order(&matrix, width, Bits::Six, |place| place * 7 % 24).unwrap());
+        for place in 0..24 {
+            let word = place * 7 % 24;
+            assert_eq!(turned.scales[place * 8..][..8], made.scales[word * 8..][..8]);
+            assert!((0..width).all(|input| read(&turned.codes, width, Bits::Six, place, input) == read(&made.codes, width, Bits::Six, word, input)));
         }
     }
 

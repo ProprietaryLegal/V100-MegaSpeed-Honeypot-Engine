@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Walks: launches that follow each other, done by one program whose blocks stay on the card (`kernels/round/list.h`). The library says which it can join.
 
+use crate::letter::Letter;
 use crate::made::{self, Launch, attention, draft, experts, head, links, multiply, norm, round, state};
 use crate::parts::*;
 use std::ffi::c_void;
@@ -11,7 +12,8 @@ pub struct Kernels {
     list: List,
     qwen_list: List,
     nano_list: List,
-    why: Why,
+    pub(crate) letter: Letter,
+    pub(crate) why: Why,
 }
 
 type List = unsafe extern "C" fn(*const One, i32, *mut c_void, i32) -> Taken;
@@ -25,8 +27,17 @@ const NANO: i32 = 512;
 pub const NANO_ROWS: i32 = 32;
 /// What it has of a row at `experts::Latent::mid`: the middle values of its ten experts, and behind those of all rows the sums of the experts in FP32.
 pub const NANO_MID: u64 = 10 * (1024 * 2 + 768 * 4);
-/// The same at `attention::SparseMqa::scores`: the scores of four heads. The single launches need less of both.
-pub const NANO_SCORES: u64 = 4 * 2048 * 4;
+/// The same at `attention::SparseMqa::scores`: eight branches of four heads, each 256 sums, its best score and the sum of its weights. Of fewer than eight rows a walk has as much as of eight.
+/// The single launches need less of both.
+pub const NANO_SCORES: u64 = 4 * 8 * (256 + 2) * 4;
+
+/// The drafter's walk has the rows of a round and those that guess, one a chat, beside each other: so many at most.
+const NANO_BOTH: u64 = NANO_ROWS as u64 + 24;
+
+/// Whether these rooms have space for all of them, with so many bytes each. Where a pass has fewer rows than that the drafter goes on launch by launch.
+fn for_both(rooms: &[(Spot, u64)]) -> bool {
+    rooms.iter().all(|(room, each)| room.bytes >= NANO_BOTH * each)
+}
 
 /// Whether a room holds what a walk has there. One that does not is a mistake in the plan: the walk would write behind it.
 fn roomy(name: &str, spot: Spot, rows: i32, each: u64) -> Done {
@@ -54,6 +65,13 @@ struct Taken {
 /// `ROUND_STEP_BYTES`, in words of the alignment that the card wants.
 type StepBytes = [u128; 12];
 
+/// What stands in a row of launches once those that follow each other are joined.
+pub enum Piece {
+    /// One as it was, by its place in the row.
+    Launch(usize),
+    Walk(Joined),
+}
+
 /// The first launches of a row that one walk does.
 pub struct Joined {
     pub launches: usize,
@@ -68,6 +86,7 @@ enum Program {
     Qwen,
     QwenCards { cards: i32 },
     Nano { rows: i32 },
+    NanoDraft { rows: i32 },
 }
 
 impl Joined {
@@ -78,6 +97,7 @@ impl Joined {
             Program::QwenCards { cards } => Launch::RoundQwenCards(round::QwenCards { steps, cards, list, counts }),
             Program::Qwen => Launch::RoundQwen(round::Qwen { steps, list, counts }),
             Program::Nano { rows } => Launch::RoundNano(round::Nano { steps, rows, list, counts }),
+            Program::NanoDraft { rows } => Launch::RoundNanoDraft(round::NanoDraft { steps, rows, list, counts }),
         }
     }
 }
@@ -130,6 +150,16 @@ enum Known {
     Squared(experts::RawSquared),
     IndexKeys(attention::RawIndexKeys),
     SparseMqa(attention::RawSparseMqa),
+    Prior(draft::RawPrior),
+    Table(links::RawTable),
+    Rms(norm::RawRms),
+    Pair(draft::RawPair),
+    DraftKeys(draft::RawNanoKeys),
+    Branch(draft::RawBranch),
+    DraftSearch(draft::RawNanoSearch),
+    Guess(head::RawGuess),
+    Tiles(links::RawTiles),
+    Winner(head::RawWinner),
     QwenDelta(links::RawQwenDelta),
     QwenIndexed(links::RawQwenIndexed),
     QwenPackedOut(links::RawQwenPackedOut),
@@ -169,7 +199,19 @@ impl Known {
             Launch::LinksNanoLatent(door) if door.rows <= NANO_ROWS => door.raw(ground).map(Known::NanoLatent),
             Launch::ExpertsSquared(door) if door.rows <= NANO_ROWS => door.raw(ground).map(Known::Squared),
             Launch::AttentionIndexKeys(door) if door.rows <= NANO_ROWS => door.raw(ground).map(Known::IndexKeys),
-            Launch::AttentionSparseMqa(door) if door.rows <= NANO_ROWS => roomy("scores", door.scores, door.rows, NANO_SCORES).and_then(|()| door.raw(ground)).map(Known::SparseMqa),
+            Launch::AttentionSparseMqa(door) if door.rows <= NANO_ROWS => roomy("scores", door.scores, door.rows.max(8), NANO_SCORES).and_then(|()| door.raw(ground)).map(Known::SparseMqa),
+            Launch::DraftPrior(door) if door.rows <= NANO_ROWS && for_both(&[(door.places, 4)]) => door.raw(ground).map(Known::Prior),
+            Launch::LinksTable(door) if door.rows <= NANO_ROWS && door.width == 3072 => door.raw(ground).map(Known::Table),
+            Launch::NormRms(door) if door.rows <= NANO_ROWS && door.width == 3072 && for_both(&[(door.input, 6144)]) => door.raw(ground).map(Known::Rms),
+            Launch::DraftPair(door) if door.rows <= NANO_ROWS && for_both(&[(door.joined, 2 * 6144)]) => door.raw(ground).map(Known::Pair),
+            Launch::DraftNanoKeys(door) if door.rows <= NANO_ROWS && for_both(&[(door.places, 4), (door.input, 6144), (door.kv, 1024), (door.raw, 264), (door.normalized, 6144)]) => {
+                door.raw(ground).map(Known::DraftKeys)
+            }
+            Launch::DraftBranch(door) if door.rows <= NANO_ROWS => door.raw(ground).map(Known::Branch),
+            Launch::DraftNanoSearch(door) if for_both(&[(door.q, 2048)]) => roomy("scores", door.scores, door.rows.max(8), NANO_SCORES).and_then(|()| door.raw(ground)).map(Known::DraftSearch),
+            Launch::HeadGuess(door) if door.rows <= NANO_ROWS => roomy("offers", door.offers, door.rows, 160 * 8).and_then(|()| door.raw(ground)).map(Known::Guess),
+            Launch::LinksTiles(door) if door.rows <= NANO_ROWS => door.raw(ground).map(Known::Tiles),
+            Launch::HeadWinner(door) if door.rows <= NANO_ROWS => door.raw(ground).map(Known::Winner),
             Launch::MultiplyHalfRows(door) => door.raw(ground).map(Known::HalfRows),
             Launch::StateMix(door) => door.raw(ground).map(Known::Mix),
             Launch::StateAddMix(door) => door.raw(ground).map(Known::AddMix),
@@ -252,6 +294,16 @@ impl Known {
             Known::Squared(raw) => (NANO + 8, std::ptr::from_ref(raw).cast()),
             Known::IndexKeys(raw) => (NANO + 9, std::ptr::from_ref(raw).cast()),
             Known::SparseMqa(raw) => (NANO + 10, std::ptr::from_ref(raw).cast()),
+            Known::Prior(raw) => (NANO + 11, std::ptr::from_ref(raw).cast()),
+            Known::Table(raw) => (NANO + 12, std::ptr::from_ref(raw).cast()),
+            Known::Rms(raw) => (NANO + 13, std::ptr::from_ref(raw).cast()),
+            Known::Pair(raw) => (NANO + 14, std::ptr::from_ref(raw).cast()),
+            Known::DraftKeys(raw) => (NANO + 15, std::ptr::from_ref(raw).cast()),
+            Known::Branch(raw) => (NANO + 16, std::ptr::from_ref(raw).cast()),
+            Known::DraftSearch(raw) => (NANO + 17, std::ptr::from_ref(raw).cast()),
+            Known::Guess(raw) => (NANO + 18, std::ptr::from_ref(raw).cast()),
+            Known::Tiles(raw) => (NANO + 19, std::ptr::from_ref(raw).cast()),
+            Known::Winner(raw) => (NANO + 20, std::ptr::from_ref(raw).cast()),
             Known::QwenDelta(raw) => (QWEN + 23, std::ptr::from_ref(raw).cast()),
             Known::QwenIndexed(raw) => (QWEN + 24, std::ptr::from_ref(raw).cast()),
             Known::QwenPackedOut(raw) => (QWEN + 25, std::ptr::from_ref(raw).cast()),
@@ -267,13 +319,30 @@ impl Known {
 impl Kernels {
     /// Opens the libraries in this folder; one that was built for other doors is refused.
     pub fn open(folder: &Path) -> Done<Self> {
-        let doors = made::Kernels::open(folder)?;
-        let library = Library::own(&file(folder, "round")?)?;
-        // SAFETY: the signatures of kernels/round/list.h; the library is the one whose fingerprint was looked at above.
-        let (list, qwen_list, nano_list, why) = unsafe {
-            (library.entry("round_list")?, library.entry("round_qwen_list")?, library.entry("round_nano_list")?, library.entry("round_why")?)
+        // Each kernel library is opened from a private copy. Its original neighbours
+        // aren't visible through $ORIGIN. Load a local toolkit library by name first.
+        const LT: &str = "libcublasLt.so.12";
+        let missing = || card::Fault::refused("The engine needs NVIDIA cuBLASLt from CUDA 12.8 in $CUDA/lib64 or beside the kernel libraries.");
+        let beside = folder.join(LT);
+        let selected = if beside.try_exists().map_err(|_| missing())? {
+            Some(beside)
+        } else {
+            std::env::var_os("CUDA").map(|cuda| Path::new(&cuda).join("lib64").join(LT))
         };
-        Ok(Self { doors, list, qwen_list, nano_list, why })
+        if let Some(path) = selected {
+            Library::open(path.to_str().ok_or_else(missing)?).map_err(|_| missing())?;
+        }
+        // Without an explicit path the loader uses the build's runpath.
+        let doors = made::Kernels::open(folder).map_err(|e| match &e.what {
+            card::What::Library { reason, .. } if reason.starts_with(LT) => missing(),
+            _ => e,
+        })?;
+        let library = Library::own(&file(folder, "round")?)?;
+        // SAFETY: the signatures of kernels/round/list.h and letter.h; the library is the one whose fingerprint was looked at above.
+        let (list, qwen_list, nano_list, letter, why) = unsafe {
+            (library.entry("round_list")?, library.entry("round_qwen_list")?, library.entry("round_nano_list")?, library.entry("round_letter")?, library.entry("round_why")?)
+        };
+        Ok(Self { doors, list, qwen_list, nano_list, letter, why })
     }
 
     /// Makes ready on this card what must be ready before anything waits. Once a card, at the start.
@@ -291,35 +360,65 @@ impl Kernels {
         (4 * launches * size_of::<StepBytes>()) as u64
     }
 
-    /// As many of these launches, from the first on, as one walk does; none if it cannot do the first. Needs no card: addresses go in, numbers come out.
-    pub fn join(&self, ground: &Ground, launches: &[Launch]) -> Done<Option<Joined>> {
-        let known = launches.iter().map_while(|launch| Known::of(launch, ground)).collect::<Done<Vec<_>>>()?;
-        if known.is_empty() {
-            return Ok(None);
-        }
+    /// The whole row of launches, with a walk wherever one can do at least `worth` of those that follow each other. Needs no card: addresses go in, numbers come out.
+    /// Each launch is made ready for the library once: a round has some five hundred, and one of several chats is often no walk anywhere.
+    pub fn joins(&self, ground: &Ground, launches: &[Launch], worth: usize) -> Done<Vec<Piece>> {
+        let known = launches.iter().map(|launch| Known::of(launch, ground).transpose()).collect::<Done<Vec<_>>>()?;
         let family = |one: &One| one.kind & !255;
-        let base = family(&known[0].one());
+        let mut steps: Vec<StepBytes> = vec![[0; 12]; 4 * launches.len()];
+        let (mut out, mut at) = (vec![], 0);
+        while at < launches.len() {
+            let mut ones: Vec<One> = known[at..].iter().map_while(Option::as_ref).map(Known::one).collect();
+            let Some(base) = ones.first().map(family) else {
+                out.push(Piece::Launch(at));
+                at += 1;
+                continue;
+            };
+            ones.truncate(ones.iter().take_while(|one| family(one) == base).count());
+            for one in &mut ones {
+                one.kind -= base;
+            }
+            let end = at + ones.len();
+            while at < end {
+                match self.prefix(base, &ones[ones.len() - (end - at)..], &mut steps)?.filter(|joined| joined.launches >= worth) {
+                    Some(joined) => {
+                        at += joined.launches;
+                        out.push(Piece::Walk(joined));
+                    }
+                    None => {
+                        out.push(Piece::Launch(at));
+                        at += 1;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// As many of these, from the first on, as one walk does; none if it cannot do the first. `steps`: room to write in, four a launch and all zero, and left so:
+    /// equal walks have equal lists, whatever was written there before.
+    fn prefix(&self, base: i32, ones: &[One], steps: &mut [StepBytes]) -> Done<Option<Joined>> {
         let build = match base {
             0 => self.list,
             QWEN => self.qwen_list,
             NANO => self.nano_list,
             _ => unreachable!(),
         };
-        let mut ones: Vec<One> = known.iter().map(Known::one).take_while(|one| family(one) == base).collect();
-        for one in &mut ones {
-            one.kind -= base;
-        }
-        let mut steps: Vec<StepBytes> = vec![[0; 12]; 4 * ones.len()];
-        // SAFETY: `ones` point into `known`, which stays; `steps` has the room that is named.
+        // SAFETY: `ones` point into what the caller keeps; `steps` has the room that is named.
         let taken = unsafe { build(ones.as_ptr(), ones.len() as i32, steps.as_mut_ptr().cast(), steps.len() as i32) };
+        // The launch that ends a walk may have left steps of its own behind the last that counts.
+        let written = steps.len().min(taken.steps.max(0) as usize + 4);
         if taken.launches == 0 {
+            steps[..written].fill([0; 12]);
             return Ok(None);
         }
         if !(1..=ones.len() as i32).contains(&taken.launches) || !(1..=steps.len() as i32).contains(&taken.steps) {
             return answer("round_list", taken.launches, self.why).map(|()| None);
         }
         let list = steps[..taken.steps as usize].iter().flatten().flat_map(|word| word.to_ne_bytes()).collect();
+        steps[..written].fill([0; 12]);
         let program = match (base, taken.cards) {
+            (NANO, _) if taken.several == 1 => Program::NanoDraft { rows: taken.rows },
             (0, cards) => Program::Muse { heads: taken.heads, cards, several: taken.several, rows: taken.rows },
             (QWEN, 1) => Program::Qwen,
             (QWEN, cards @ (2 | 4)) => Program::QwenCards { cards },

@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """qwen_moe.py LIBS CAPTURE PACKS [OLDLIBS]: a Qwen4 round's experts and the mixer behind them in one launch, on real weights and a real round's rows.
-qwen_moe.py - CAPTURE PACKS --times LAYERS NAME=LIBS...: how long, on a V100.
+qwen_moe.py - CAPTURE PACKS --times LAYERS NAME=LIBS[:ROWS]...: how long, on a V100; eight rows if none are named.
 
-LIBS holds libhoneypot_experts.so, CAPTURE the Transformers states of layer 1 (crates/qwen4/tests/capture.py), PACKS the four cards' packs.
+LIBS holds libhoneypot_experts.so, CAPTURE the Transformers states of layer 1 (crates/qwen4/tests/capture.py; its last sixteen rows are taken),
+PACKS the four cards' packs.
 One card plays the four ranks one after the other, each with its own pack; the others' words are there before it starts, in the last lap as
 the other ranks really said them (links/tests/qwen_letters.py). What the experts come to is held against FP64 worked out here from the packs'
-codes; the three programs before it are held against the same numbers, and the new error may not be larger. A row has the same bits with one
-row and with eight, whatever its neighbours choose; all four cards get the same; nothing else is written.
+codes; the three programs before it, which take eight rows, are held against the same numbers, and the new error of these rows may not be
+larger; that of the second eight has a bound of its own. A row has the same bits with one row and with sixteen, whatever its neighbours
+choose; all four cards get the same; nothing else is written.
 --times: over so many layers with experts of their own, recorded as the engine records a round, by turns with other libraries of these
 programs, or, for a name that begins with "old", with the three programs before it, which end where the mixer begins. The card is told its own
 words as those of the three others: so nobody is late, and what is missing is the way from card to card."""
@@ -23,7 +25,7 @@ import numpy as np
 KERNELS = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KERNELS / p) for p in ("test", "links/tests")]
 from card import Card, Kind, Room  # noqa: E402
-from qwen_letters import CARDS, FLOAT, HALF, HIDDEN, LETTER, POST, ROWS, STREAMS, WORK, Rank, Said, alike, errors, mixed, same, told  # noqa: E402
+from qwen_letters import CARDS, FLOAT, HALF, HIDDEN, LETTER, MOST as LINES, POST, ROWS, STREAMS, WORK, Rank, Said, alike, errors, mixed, rounded, same, told  # noqa: E402
 
 EXPERTS, WIDTH, MOST, WORD = 256, 128, 512, np.int32
 COLUMN = np.array([lane % 4 + 4 * (lane // 8) + 16 * (lane // 4 % 2) for lane in range(32)])  # docs/formats.md: where a logical row lies
@@ -125,11 +127,11 @@ class Moe(Rank):
 
     def __init__(self, card: Card, experts: Kind, rank: int, x: np.ndarray, wide: np.ndarray, gains: np.ndarray, w: dict[str, Room], mix: dict[str, Room]) -> None:
         super().__init__(card, rank, wide, gains, "mixed")
-        self.hidden = Room(card, x)
+        self.hidden = Room(card, np.concatenate([x, np.full((LINES - len(x), HIDDEN), 5, HALF)]))
         room = lambda *shape, kind=FLOAT: Room(card, np.full(shape, 77, kind))  # noqa: E731
         self.kind, self.w, self.mix = experts, w, {f"mix_{k}": v for k, v in mix.items()}
-        self.counts = Room(card, np.zeros(224, np.uint32))
-        self.between = {"scores": room(8, 3, 32, 4), "jobs": room(65, 12), "middle": room(65, 16, 8, 8, kind=HALF)}
+        self.counts = Room(card, np.zeros(352, np.uint32))
+        self.between = {"scores": room(16, 3, 32, 4), "jobs": room(129, 16), "middle": room(129, 16, 16, 8, kind=HALF)}
 
     def door(self, rows: int, posts: dict[str, object], w: dict[str, Room] | None = None) -> Callable[[], None]:
         return self.kind.door("qwen_moe", rank=self.rank, rows=rows, state=self.state, hidden=self.hidden, work=self.counts, mix_work=self.work, **posts, **self.has, **self.between,
@@ -175,8 +177,8 @@ class Three:
 
 def right(card: Card, experts: Kind, old: Kind, x: np.ndarray, wide: np.ndarray, gains: np.ndarray, packs: list[Pack], ids: np.ndarray, parts: list[np.ndarray]) -> None:
     each = [weights(card, p, 1) for p in packs]
-    # First the programs before it.
-    three, before = Three(card, x, True), np.zeros((ROWS, HIDDEN), FLOAT)
+    # First the programs before it, which take eight rows.
+    three, before = Three(card, x[:ROWS], True), np.zeros((ROWS, HIDDEN), FLOAT)
     for rank, w in enumerate(each):
         for go in three.doors(old, rank, ROWS, w):
             go()
@@ -187,25 +189,29 @@ def right(card: Card, experts: Kind, old: Kind, x: np.ndarray, wide: np.ndarray,
     ranks = [Moe(card, experts, r, x, wide, gains, w, rooms) for r, w in enumerate(each)]
     others = {**told(want), "sums": exact.astype(HALF)}
     for lap in range(4):  # the sums are known behind the first lap, the narrow side behind the second, the rows behind the third
-        said = [r.run(ROWS, lap % 3, others) for r in ranks]
+        said = [r.run(len(x), lap % 3, others) for r in ranks]
         others = {k: np.stack([s[k] for s in said]) for k in others}
     alike(said)
     for r in ranks:
-        for rows in range(ROWS, 0, -1):
+        for rows in range(len(x), 0, -1):
             few = r.run(rows, rows % 3, others)
             for k, v in few.items():
-                assert same(v, said[r.rank][k][:rows]), f"rank {r.rank}, {rows} rows: other bits in {k} than with eight"
-            jobs, chosen = r.between["jobs"].get().view(WORD), np.unique(ids[:rows])
-            assert jobs[64, 9] == len(chosen) and (jobs[: len(chosen), 8] == chosen).all(), "the choice"
-        print(f"rank {r.rank}: rows 8 to 1 with the same bits, {len(np.unique(ids))} experts, share's error {errors(said[r.rank]['sums'], exact[r.rank])[0]:.3e}", flush=True)
+                assert same(v, said[r.rank][k][:rows]), f"rank {r.rank}, {rows} rows: other bits in {k} than with {len(x)}"
+            chosen, lines = np.unique(ids[:rows]), ROWS if rows <= ROWS else LINES
+            counts = r.between["jobs"].get().ravel()[: len(chosen) * lines].reshape(-1, lines)[:, :rows] != 0
+            assert (counts == (ids[:rows] == chosen[:, None, None]).any(2)).all(), "the choice"
+        print(f"rank {r.rank}: rows {len(x)} to 1 with the same bits, {len(np.unique(ids))} experts, share's error {errors(said[r.rank]['sums'], exact[r.rank])[0]:.3e}", flush=True)
     for held in (*each, rooms):
         for v in held.values():
             v.get()
     total = exact.sum(0)
-    ours, today = errors(others["sums"].astype(np.float64).sum(0), total), errors(before.astype(HALF), total)
-    print("what the mixers add: error {:.3e} of the whole, largest {:.3e}; today's {:.3e}, {:.3e}".format(*ours, *today))
-    print("the next hidden rows: error {:.3e} of the whole, largest {:.3e}".format(*errors(said[0]["all"], want["hidden"])))
-    assert ours[0] <= today[0] * 1.02, "a larger error than today's"
+    got = others["sums"].astype(np.float64).sum(0)
+    ours, today, rows = errors(got[:ROWS], total[:ROWS]), errors(before.astype(HALF), total[:ROWS]), errors(said[0]["all"], want["hidden"])
+    print("what the mixers add: error {:.3e} of the whole, largest {:.3e}; the programs before: {:.3e}, {:.3e}".format(*ours, *today))
+    assert ours[0] <= today[0] * 1.02, "a larger error than the programs before"
+    then = errors(got[ROWS:], total[ROWS:])
+    print("the second eight rows: error {:.3e} of the whole, largest {:.3e}; the next hidden rows {:.3e}, {:.3e}".format(*then, *rows))
+    assert then[0] <= rounded(total[ROWS:]) and rows[0] <= rounded(want["hidden"]), "the second eight rows or the next hidden ones are too far off"
 
 
 class Making(C.Structure):
@@ -222,7 +228,7 @@ def record(card: Card, line: list[Callable[[], None]]) -> Callable[[], None]:
     return lambda: card("cuGraphLaunch", exe, card.queue)
 
 
-def times(card: Card, x: np.ndarray, wide: np.ndarray, gains: np.ndarray, pack: Pack, layers: int, specs: list[str], rows: int = 8) -> None:
+def times(card: Card, x: np.ndarray, wide: np.ndarray, gains: np.ndarray, pack: Pack, layers: int, specs: list[str]) -> None:
     import time
 
     each = [weights(card, pack, i, 1) for i in range(1, layers + 1)]
@@ -232,7 +238,8 @@ def times(card: Card, x: np.ndarray, wide: np.ndarray, gains: np.ndarray, pack: 
     posts = {f"post{k}": post.at + (k - pack.rank) * LETTER.itemsize for k in range(CARDS)}
     for spec in specs:
         name, folder = spec.split("=")
-        kind, line = Kind(card, Path(folder), "experts"), []
+        folder, _, many = folder.partition(":")
+        rows, kind, line = int(many or ROWS), Kind(card, Path(folder), "experts"), []
         for w, m in zip(each, rooms):
             if name.startswith("old"):
                 line += three.doors(kind, pack.rank, rows, w)
@@ -241,12 +248,12 @@ def times(card: Card, x: np.ndarray, wide: np.ndarray, gains: np.ndarray, pack: 
             keep.append(one)
             # Every layer gets the same rows, so that all choose as many experts.
             line.append(one.door(rows, posts, {**w, **{f"mix_{k}": v for k, v in m.items()}}))
-        labels.append(name), rounds.append((record(card, line), keep[-1] if keep else None))
+        labels.append(f"{name} {rows} rows"), rounds.append((record(card, line), keep[-1] if keep else None))
     for turn in range(17):
         row = []
         for go, one in rounds:
             if one:
-                one.has["wide"].put(wide), one.has["gains"].put(gains)
+                one.afresh()
             card.wait()
             time.sleep(0.008)  # as in a round of the engine the card rests between two launches of this part
             row.append(card.microseconds(go, 1) / layers)
@@ -260,9 +267,9 @@ def times(card: Card, x: np.ndarray, wide: np.ndarray, gains: np.ndarray, pack: 
 
 if __name__ == "__main__":
     capture, folder = Path(sys.argv[2]), Path(sys.argv[3])
-    x = np.fromfile(capture / "experts_route.hidden.in", HALF).reshape(ROWS, HIDDEN)
-    wide = np.fromfile(capture / "state_inject.wide.in", FLOAT).reshape(ROWS, STREAMS, HIDDEN)
-    gains = np.fromfile(capture / "state_inject.gains.in", FLOAT).reshape(ROWS, STREAMS)
+    x = np.fromfile(capture / "experts_route.hidden.in", HALF).reshape(-1, HIDDEN)[-LINES:]
+    wide = np.fromfile(capture / "state_inject.wide.in", FLOAT).reshape(-1, STREAMS, HIDDEN)[-LINES:]
+    gains = np.fromfile(capture / "state_inject.gains.in", FLOAT).reshape(-1, STREAMS)[-LINES:]
     if sys.argv[4:5] == ["--times"]:
         times(Card(0), x, wide, gains, Pack(folder / "rank0.hpk"), int(sys.argv[5]), sys.argv[6:])
     else:

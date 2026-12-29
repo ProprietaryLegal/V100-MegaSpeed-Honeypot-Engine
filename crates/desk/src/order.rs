@@ -156,7 +156,8 @@ pub struct Drafts {
     pub words: Vec<Word>,
     /// Empty for a chain. Otherwise one parent per draft, counting the root as row zero.
     pub parents: Vec<u8>,
-    /// Of each draft the chance that it is taken with all its ancestors, the surest first. Empty: the family does not say, and every draft is checked.
+    /// Of each draft the chance that it is taken with all its ancestors, the surest first. Empty: the family does not say. Then the desk goes by what became of the
+    /// chat's last guesses, or checks every one where rounds have no measured price.
     pub chances: Vec<Chance>,
 }
 

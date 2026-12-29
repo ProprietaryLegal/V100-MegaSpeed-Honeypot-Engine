@@ -2,8 +2,9 @@
 """qwen_mixer_test.py LIBS CAPTURE PACKS [OLDLIBS]: the mixer of a Qwen4 round over four cards, on real weights, streams and expert sums.
 
 One card plays the four ranks one after the other (links/tests/qwen_letters.py): the others' words are first as FP64 has them, then as the
-other ranks really said them in the lap before; so the last lap is what four cards do. All is held against FP64, and the error may not be
-larger than that of the mixer before it, which reads all of both matrices and gets its sums as FP32. Also: a row has the same bits with one
+other ranks really said them in the lap before; so the last lap is what four cards do. All is held against FP64: the streams may be off by what the
+halves of the sums cost, the rows by little more than one rounding, and nothing by more than the mixer before it, if OLDLIBS has that: it reads
+all of both matrices and gets its sums as FP32. Also: a row has the same bits with one
 row and with eight; all four posts get the same words; every page works, and is left as the next turns need it."""
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import numpy as np
 KERNELS = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(KERNELS / p) for p in ("test", "links/tests", "experts/test")]
 from card import Card, Kind, Room  # noqa: E402
-from qwen_letters import CARDS, FLOAT, HALF, HIDDEN, ROWS, STREAMS, Rank, Said, alike, errors, mixed, quarters, same, sigmoid, told  # noqa: E402
+from qwen_letters import CARDS, FLOAT, HALF, HIDDEN, ROWS, STREAMS, Rank, Said, alike, errors, mixed, quarters, rounded, same, sigmoid, told  # noqa: E402
 from qwen_moe import Pack, expected, mixer  # noqa: E402
 
 
@@ -55,10 +56,12 @@ def right(card: Card, state: Kind, old: Kind | None, wide: np.ndarray, gains: np
     ours = {"wide": new["wide"], "hidden": new["all"], "gain": new["next"]}
     wants = {"wide": want["wide"], "hidden": want["hidden"], "gain": 2 * sigmoid(.25 * want["gain"])}
     before = today(card, old, wide, gains, parts, rooms) if old else ours
+    halves = wide.astype(np.float64) + gains.astype(np.float64)[..., None] * parts.astype(HALF).astype(np.float64).sum(0)[:, None]
+    most = {"wide": 1.02 * errors(halves, wants["wide"])[0], "hidden": rounded(wants["hidden"]), "gain": 2.0**-12}
     for k in ours:
         a, b = errors(ours[k], wants[k]), errors(before[k], wants[k])
         print(f"{k:7} error {a[0]:.3e} of the whole, largest {a[1]:.3e}" + (f"; today's {b[0]:.3e}, {b[1]:.3e}" if old else ""), flush=True)
-        assert a[0] <= b[0] * 1.02, f"{k}: a larger error than today's"
+        assert a[0] <= min(b[0] * 1.02, most[k]), f"{k}: an error of {a[0]:.3e}"
     for r in rooms.values():
         r.get()
 
@@ -71,9 +74,9 @@ def behind(card: Card, state: Kind, wide: np.ndarray, gains: np.ndarray, seen: n
     ranks = [Mixer(card, state, r, wide, gains, rooms, {"seen": Room(card, np.ascontiguousarray(a)), "matrix": whole}) for r, a in enumerate(quarters(seen))]
     said = laps(ranks, {**told(want), "sums": parts.astype(HALF)})
     sums = np.stack([s["sums"] for s in said]).astype(np.float64).sum(0)
-    print("behind a matrix: four ranks alike, rows 8 to 1 with the same bits; error of the sums {:.3e}, rounded only once at the end it would be {:.3e}".format(
-        errors(sums, parts.sum(0))[0], errors(parts.sum(0).astype(HALF), parts.sum(0))[0]))
-    print("behind a matrix: hidden error {:.3e} of the whole, largest {:.3e}".format(*errors(said[0]["all"], want["hidden"])), flush=True)
+    off, rows = errors(sums, parts.sum(0))[0], errors(said[0]["all"], want["hidden"])
+    print(f"behind a matrix: four ranks alike, rows 8 to 1 with the same bits; error of the sums {off:.3e}, of the hidden rows {rows[0]:.3e}, largest {rows[1]:.3e}", flush=True)
+    assert off <= rounded(parts.sum(0)) and rows[0] <= rounded(want["hidden"]), "behind a matrix: too far off"
     whole.get()
 
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A delta, convolution or index tail has one committed input, eight
 //! candidate outputs and a saved prompt. All follow the same boundary.
+//! With tapes the state layers have one output, that of a pass that reads.
 use crate::Sizes;
 use model::{Lay, Letter, Spot, Step};
 use pack::Crc32c;
@@ -13,8 +14,6 @@ pub struct Track {
     pub before: Spot,
     pub after: Spot,
     saved: Spot,
-    /// From one slot to the next.
-    stride: u64,
     /// What the rows of a written round do to it stands in a tape.
     taped: bool,
 }
@@ -24,15 +23,15 @@ impl Track {
         Self::layers(lay, tracks, chats, bytes, 1, false)[0]
     }
 
-    /// Of several layers: in each slot all inputs come first, one behind the other, then all outputs, then all that is saved.
+    /// Of several layers: all inputs come first, then all outputs, then all that is saved; in each, a layer has all slots one behind the other,
+    /// so that one launch finds the chats it wants. The track is that of slot 0.
     pub fn layers(lay: &mut Lay, tracks: &mut Vec<Self>, chats: u8, bytes: u64, layers: u64, taped: bool) -> Vec<Self> {
-        let stride = 10 * layers * bytes;
-        let all = lay.take(u64::from(chats) * stride);
+        let (each, behind) = (u64::from(chats) * bytes, if taped { 1 } else { 8 });
+        let all = lay.take((2 + behind) * layers * each);
         let track = |i: u64| Self {
-            before: all.part(i * bytes, bytes),
-            after: all.part((layers + 8 * i) * bytes, 8 * bytes),
-            saved: all.part((9 * layers + i) * bytes, bytes),
-            stride,
+            before: all.part(i * each, bytes),
+            after: all.part((layers + behind * i) * each, behind * bytes),
+            saved: all.part(((1 + behind) * layers + i) * each, bytes),
             taped,
         };
         let layers: Vec<_> = (0..layers).map(track).collect();
@@ -41,12 +40,12 @@ impl Track {
     }
 
     pub fn at(self, slot: usize) -> Self {
-        let shift = |spot: Spot| Spot { at: spot.at + slot as u64 * self.stride, ..spot };
+        let shift = |spot: Spot| Spot { at: spot.at + slot as u64 * spot.bytes, ..spot };
         Self { before: shift(self.before), after: shift(self.after), saved: shift(self.saved), ..self }
     }
 
     fn row(self, row: usize) -> Spot {
-        self.after.part(row as u64 * self.before.bytes, self.before.bytes)
+        self.after.part(if self.taped { 0 } else { row as u64 * self.before.bytes }, self.before.bytes)
     }
 
     pub fn save(self, rows: usize) -> Step {

@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn only_a_chain_behind_the_target_draw_can_enter_the_next_round() {
-        // First four IDs from trial.py's Transformers answer. The header
+        // First four IDs of the Transformers answer. The header
         // and parent convention come from the draft proposal contract.
         let mut reply = vec![0; OFFSET as usize];
         reply.extend([3_i32, 3833, 1957, 11, 1510, 0, 1, 2].into_iter().flat_map(i32::to_le_bytes));

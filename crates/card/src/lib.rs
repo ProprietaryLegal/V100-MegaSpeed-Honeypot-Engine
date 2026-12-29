@@ -45,13 +45,15 @@ mod nodes;
 pub mod peers;
 mod program;
 mod queue;
+pub mod seen;
 pub mod stands;
+mod threads;
 
 pub use driver::Library;
 pub use fault::{At, Done, Fault, What};
 pub use memory::{HostBlock, Pages, Place, STEP, Sort, Space};
 pub use program::{Function, Program, Shape};
-pub use queue::{Event, Fill, Lane, Mark, Orders, Queue, Round, Stamp, Value};
+pub use queue::{Event, Fill, Lane, Mark, Orders, Pair, Queue, Round, Stamp, Value, sets, short};
 
 use driver::{Context, Driver, Stream};
 use std::cell::RefCell;
@@ -78,8 +80,13 @@ pub enum Layout {
 }
 
 /// What must stand before the first instruction: the number of channels, the layout, and that the system leaves the program's memory where it is. Starts the program
-/// once more with all of it and does not return, unless it stands already. To be called first in `main`.
+/// once more with all of it and does not return, unless it stands already. Then every thread is to be quick when it wakes. To be called first in `main`.
 pub fn prepare(layout: Layout) -> Done {
+    prepare_for(layout, &[])
+}
+
+/// The same for a program that needs these cards alone: the driver shows it no other. Whoever has set what it may see is asked no further.
+pub fn prepare_for(layout: Layout, cards: &[String]) -> Done {
     unsafe extern "C" {
         fn personality(persona: c_ulong) -> c_int;
     }
@@ -90,10 +97,14 @@ pub fn prepare(layout: Layout) -> Done {
     let wanted = if layout == Layout::OutOfTheWay { now | BOTTOM_UP } else { now };
     let channels = CHANNELS.to_string();
     let left_alone = nodes::leave_memory_alone();
-    if now == wanted && std::env::var(CHANNELS_ASKED).as_deref() == Ok(&channels) {
+    let only = if std::env::var_os(seen::SEEN).is_none() { seen::only(cards) } else { None };
+    if now == wanted && std::env::var(CHANNELS_ASKED).as_deref() == Ok(&channels) && only.is_none() {
         // In a container this may be forbidden. All works, only slower.
         if let Err(why) = left_alone {
             eprintln!("honeypot: the system may move this program's memory about while it works, which costs time in every round: {why}");
+        }
+        if let Err(why) = threads::be_quick() {
+            eprintln!("honeypot: the system may let this program's threads wake late and run slowly at first, which costs time in every round: {why}");
         }
         return Ok(());
     }
@@ -101,7 +112,7 @@ pub fn prepare(layout: Layout) -> Done {
     unsafe { personality(wanted) };
     let mut arguments = std::env::args_os();
     let name = arguments.next().unwrap_or_default();
-    let reason = std::process::Command::new("/proc/self/exe").arg0(name).args(arguments).env(CHANNELS_ASKED, channels).exec();
+    let reason = std::process::Command::new("/proc/self/exe").arg0(name).args(arguments).env(CHANNELS_ASKED, channels).envs(only.map(|cards| (seen::SEEN, cards))).exec();
     Err(Fault::refused(format!("the program cannot start itself once more: {reason}")))
 }
 

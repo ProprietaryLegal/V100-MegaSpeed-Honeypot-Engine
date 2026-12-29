@@ -3,12 +3,14 @@
 use desk::{Batching, Drafts, Pass, Said, Settings, Window};
 use runner::Errand;
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use talk::{Draw, End, Engine, Facts, Health, News, Question};
 use units::{CardNo, Pos, Rows, Time, Word};
 use watch::{Phase, Watch};
 
 const WAIT: Duration = Duration::from_secs(2);
+/// A desk that sleeps while the cards work finds a fault so soon at the latest: 50 ms, and what a busy machine adds.
+const SOON: Duration = Duration::from_millis(500);
 const CARD: CardNo = CardNo(0);
 
 enum Case {
@@ -58,6 +60,9 @@ fn exercise(case: Case, watch: Watch) {
         Case::Stale | Case::Late => {
             let waiting = ask(500);
             drop(engine);
+            // the card works, the desk has nothing to do and goes to sleep: the fault finds it in the middle of that
+            std::thread::sleep(Duration::from_millis(5));
+            let fault = Instant::now();
             match case {
                 Case::Stale => assert!(next.done(CARD, opening.number()).is_err()),
                 Case::Late => {
@@ -70,6 +75,8 @@ fn exercise(case: Case, watch: Watch) {
             let why = watch.phase().unwrap_err();
             assert!(why.contains(if matches!(case, Case::Late) { "readback late" } else { "returned round 2, expected 3" }), "{why}");
             assert_eq!(waiting.news.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
+            assert!(matches!(card.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected)));
+            assert!(fault.elapsed() < SOON, "the desk ended {:?} after the fault", fault.elapsed());
         }
     }
     assert_eq!(first.news.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));

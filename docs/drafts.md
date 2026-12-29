@@ -11,11 +11,13 @@ All three shapes save context, even without a draw. Taps [rows,5,6656] take 260 
 
 ## Which guesses a round checks
 
-The team [times writes](../crates/engine/src/times.rs) after warm-up. A pair of rounds with the same target and different proposals gives the cost of a draft block. Each chat needs a row for its waiting word too. The blocks together must fit in 64 rows.
+The team [times writes](../crates/engine/src/times.rs) after warm-up. A pair of rounds with the same target and different proposals gives the cost of a draft block. Each chat needs a row for its waiting word too. The blocks together must fit in 64 rows. For eight chats and more a few of these rounds are enough, 29 for sixteen chats: with the times that were measured by hand on one, two and four cards they choose as well as the 48 of the full list, and the start is a third of that time shorter.
 
 For each chat count the team tries every legal proposal length, including zero. It [replays](../crates/desk/src/surest.rs) a sample of the predicted chances from 7,708 offers of the drafter. The desk picks guesses by predicted chance. The observed fraction taken scores those picks. The proposal length with the most words per second wins.
 
-While serving, each guess carries its chance of being taken together with all its ancestors. The desk sorts the guesses of all chats together, surest first. For sampling, copies, chains and groups it checks the prefix with the most expected words per second, using `Batching::round_time` for that many chats and total rows. One chat can get seven checks while its neighbour gets none.
+A drafter that runs once more for each guess and gives no chances (Nano's) is timed in pairs too: all its guesses against none, at each number of chats, say what a run costs. What it brings comes from measured kinds of text, for each how many rounds in a hundred had the first guess right, the first two, all three.
+
+While serving, each guess carries its chance of being taken together with all its ancestors. The desk sorts the guesses of all chats together, surest first. For sampling, copies, chains and groups it checks the prefix with the most expected words per second, using `Batching::round_time` for that many chats and total rows. One chat can get seven checks while its neighbour gets none. Where the drafter does not say how sure it is, the chance comes from the chat's last rounds: right guesses and rounds that broke off, each round a sixteenth lighter than the one after it.
 
 **A solo greedy tree needs a stable order.** A side branch can change the order of the attention sum and tip a close draw. The clock still sets how many guesses the drafter makes. For this one case the desk scores the offered prefixes with fixed weights. Each Muse split has five weights, fitted to the choices at `b428228` on the same 7,708 offers. Each winning prefix bounds the weight of every shorter prefix it beat. The first two guesses keep full weight. The fit uses no words or witness answers.
 

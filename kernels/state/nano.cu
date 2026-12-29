@@ -5,6 +5,7 @@ namespace {
 using namespace honeypot::rows;
 using honeypot::warp_sum;
 using namespace honeypot::nano::state;
+using honeypot::nano::Banks;
 
 __global__ void triple(state_triple_t a) {
   const int i = blockIdx.x * 256 + threadIdx.x;
@@ -26,7 +27,7 @@ __global__ void write_three(state_write_three_t a) {
 
 __global__ void convolve(state_gdp_t a) {
   const int c = blockIdx.x * 256 + threadIdx.x;
-  const int* span = ints(a.spans) + 4 * blockIdx.y;
+  const int* span = ints(a.banked) + 4 * blockIdx.y;
   if (c < 704 * a.heads && span[2] >= 0) channel(a, span, c, nullptr);
 }
 
@@ -40,7 +41,7 @@ __global__ void finish(state_gdp_t a) {
 // Each warp updates adjacent columns in the external [128][64] matrix.
 // The 32 warps also supply all four normalizers of up to eight rows.
 __global__ void __launch_bounds__(1024) single(state_gdp_t a) {
-  const int* span = ints(a.spans) + 4 * blockIdx.y;
+  const int* span = ints(a.banked) + 4 * blockIdx.y;
   const int head = blockIdx.x, H = a.heads, t = threadIdx.x, w = t / 32;
   if (span[2] < 0) {
     if (t < span[1] * 64) {
@@ -76,10 +77,11 @@ __global__ void __launch_bounds__(1024) single(state_gdp_t a) {
   const int stride = H * 128 * 32;
   // Keep the external state row-major. Rotate column pairs through a
   // padded tile so every global load and store touches consecutive words.
-  float2* base = static_cast<float2*>(a.state) + span[2] * 10 * stride + head * 128 * 32;
+  const Banks banks(span[3]);
+  const auto bank = [&](int i) { return static_cast<float2*>(a.state) + (span[2] * Banks::Each + i) * stride + head * 128 * 32; };
   __shared__ float2 tile[128][33];
 #pragma unroll
-  for (int k = 0; k < 4; ++k) tile[k * 32 + w][lane()] = base[k * 1024 + t];
+  for (int k = 0; k < 4; ++k) tile[k * 32 + w][lane()] = bank(banks.from)[k * 1024 + t];
   __syncthreads();
   float2 s[4];
 #pragma unroll
@@ -129,8 +131,8 @@ __global__ void __launch_bounds__(1024) single(state_gdp_t a) {
 #pragma unroll
     for (int k = 0; k < 4; ++k) {
       float2 next = tile[k * 32 + w][lane()];
-      base[(j + 1) * stride + k * 1024 + t] = next;
-      if (j + 1 == span[1] && span[3]) base[9 * stride + k * 1024 + t] = next;
+      bank(banks.behind(j, span[1]))[k * 1024 + t] = next;
+      if (j + 1 == span[1] && banks.keeps) bank(Banks::Prompt)[k * 1024 + t] = next;
     }
   }
   __syncthreads();

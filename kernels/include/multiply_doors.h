@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from multiply_doors(): the engine refuses one that was built for other doors. */
-#define MULTIPLY_DOORS 0x3f649184b896406full
+#define MULTIPLY_DOORS 0x3a1551ef4abe8ea7ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -125,6 +125,60 @@ typedef struct multiply_tall_silu_t {
 DOORS_CHECK(sizeof(multiply_tall_silu_t) == 56, "layout");
 DOORS_CHECK(offsetof(multiply_tall_silu_t, output) == 48, "layout");
 int32_t multiply_tall_silu(const multiply_tall_silu_t* d, void* queue);
+
+/* A prompt matrix expanded once, with one final half rounding */
+typedef struct multiply_lt_plain_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t width; /* 128..=19968 */
+  int32_t columns; /* 32..=6656 */
+  float scale;
+  const void* codes; /* read: u4 [columns][width], at a multiple of 16 */
+  const void* scales; /* read: u8 [columns][width / 16], at a multiple of 16 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  void* expanded; /* work space: half [columns][width], at a multiple of 256 */
+  void* output; /* written: half [rows][columns], at a multiple of 16 */
+} multiply_lt_plain_t;
+DOORS_CHECK(sizeof(multiply_lt_plain_t) == 56, "layout");
+DOORS_CHECK(offsetof(multiply_lt_plain_t, output) == 48, "layout");
+int32_t multiply_lt_plain(const multiply_lt_plain_t* d, void* queue);
+
+/* A prompt attention product, scaled from FP32 into four outputs */
+typedef struct multiply_lt_split_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t width; /* 128..=6656 */
+  int32_t columns; /* 32..=4096 */
+  int32_t kv_columns; /* 32..=256 */
+  float scale[4];
+  const void* codes; /* read: u4 [(2 * columns) + (2 * kv_columns)][width], at a multiple of 16 */
+  const void* scales; /* read: u8 [(2 * columns) + (2 * kv_columns)][width / 16], at a multiple of 16 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  void* expanded; /* work space: half [(2 * columns) + (2 * kv_columns)][width], at a multiple of 256 */
+  void* sums; /* work space: f32 [rows][(2 * columns) + (2 * kv_columns)], at a multiple of 256 */
+  void* q; /* written: half [rows][columns], at a multiple of 16 */
+  void* gate; /* written: half [rows][columns], at a multiple of 16 */
+  void* k; /* written: half [rows][kv_columns], at a multiple of 16 */
+  void* v; /* written: half [rows][kv_columns], at a multiple of 16 */
+} multiply_lt_split_t;
+DOORS_CHECK(sizeof(multiply_lt_split_t) == 104, "layout");
+DOORS_CHECK(offsetof(multiply_lt_split_t, v) == 96, "layout");
+int32_t multiply_lt_split(const multiply_lt_split_t* d, void* queue);
+
+/* Gate and up in three paired slabs, kept in FP32 through SiLU */
+typedef struct multiply_lt_silu_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t width; /* 128..=6656 */
+  int32_t columns; /* 96..=19968. a multiple of 96 */
+  float scale[2];
+  const void* codes; /* read: u4 [2 * columns][width], at a multiple of 16 */
+  const void* scales; /* read: u8 [2 * columns][width / 16], at a multiple of 16 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  void* expanded; /* work space: half [(2 * columns) / 3][width], at a multiple of 256 */
+  void* sums; /* work space: f32 [rows][(2 * columns) / 3], at a multiple of 256 */
+  void* output; /* written: half [rows][columns], at a multiple of 16 */
+} multiply_lt_silu_t;
+DOORS_CHECK(sizeof(multiply_lt_silu_t) == 72, "layout");
+DOORS_CHECK(offsetof(multiply_lt_silu_t, output) == 64, "layout");
+int32_t multiply_lt_silu(const multiply_lt_silu_t* d, void* queue);
 
 /* Five Muse target taps through the drafter's fc matrix */
 typedef struct multiply_tall_taps_t {

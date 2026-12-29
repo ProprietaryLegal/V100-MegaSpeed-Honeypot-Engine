@@ -115,6 +115,7 @@ impl Part for Share {
             return Err("Qwen4 host table already bound".into());
         }
         crate::draft::bind(&mut self.memory, folder)?;
+        crate::sift::bind(&mut self.memory, folder)?;
         self.lexicon = Some(self.table.get_or_init(|| Lexicon::open(folder, &self.sizes).map(Arc::new)).clone()?);
         Ok(())
     }
@@ -174,6 +175,10 @@ impl Part for Share {
                 )
             }))
             .collect()
+    }
+    fn shorter(&self, batch: &Batch, rows: u32) -> Option<Batch> {
+        let [shape] = batch.0[..] else { return None };
+        (matches!(shape.end, End::Prompt { .. }) && (9..shape.rows()).contains(&(rows as usize))).then(|| Batch(vec![Shape::new(rows as usize, shape.end)]))
     }
     fn steps(&self, shape: &Batch) -> Vec<Step> {
         steps(&self.memory, shape, self.sizes.scale)
@@ -275,7 +280,7 @@ impl Share {
         }
         let (pending, own) = source.pending();
         letter.numbers(s.pending.part(0, 4), [pending]);
-        let tape = (m.tapes.is_some() && row.end == End::Verify).then_some(own);
+        let tape = (m.taped && row.end == End::Verify).then_some(own);
         join(row.slot, slot, row.pages, m, letter);
         if let Some(draft) = &m.draft {
             let saved = match row.start {

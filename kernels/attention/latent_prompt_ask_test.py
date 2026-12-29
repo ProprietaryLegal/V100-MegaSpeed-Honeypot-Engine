@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check every long question and its 1/64 weight against the installed ASK6.
+"""Check every long question and its 1/64 weight against the installed latent_ask.
 
 latent_prompt_ask_test.py LIBS ASK6_SO DATA [--times] [--spoil]
 The timing baseline is the six-row program tiled in one grid.
@@ -58,8 +58,8 @@ def main():
             if "--times" in sys.argv and rank == 0:
                 assert "V100" in card.name
                 step = attn.door("latent_ask", query=out, weights=gains, **args)
-                laps(card, f"tiled ASK6 vs prompt {rows}", step, run, 4)
-        print(rank, "ASK6 bytes equal from 7 to 4092")
+                laps(card, f"tiled latent_ask vs prompt {rows}", step, run, 4)
+        print(rank, "latent_ask bytes equal from 7 to 4092")
         for b in blocks:
             b.free()
 

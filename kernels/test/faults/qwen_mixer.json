@@ -1,0 +1,60 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "state",
+  "qwen_mixer.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "one-card-twice",
+   "file": "../../links/qwen_mixer.cuh",
+   "what": "the third card's sums stand for the fourth's too",
+   "where": "card",
+   "old": "return make_float2((p.x + q.x) + (r.x + s.x), (p.y + q.y) + (r.y + s.y));",
+   "new": "return make_float2((p.x + q.x) + (r.x + r.x), (p.y + q.y) + (r.y + r.y));"
+  },
+  {
+   "name": "power-kept",
+   "file": "../../links/qwen_mixer.cuh",
+   "what": "one line of two keeps the power of two that brought its columns near 1",
+   "where": "card",
+   "old": "shown(y.y * back[e])",
+   "new": "shown(y.y)"
+  },
+  {
+   "name": "other-channel",
+   "file": "../../links/qwen_mixer.cuh",
+   "what": "a channel is weighed with its neighbour's gate",
+   "where": "card",
+   "old": "expf(-(channel % 2 ? pair.y : pair.x))",
+   "new": "expf(-(channel % 2 ? pair.x : pair.y))"
+  },
+  {
+   "name": "other-stream-size",
+   "file": "../../links/qwen_mixer.cuh",
+   "what": "a stream is brought to size with the next one's",
+   "where": "card",
+   "old": "y = fmaf(in.size[s], of(2 * s) + of(2 * s + 1), y);",
+   "new": "y = fmaf(in.size[s ^ 1], of(2 * s) + of(2 * s + 1), y);"
+  },
+  {
+   "name": "left-behind",
+   "file": "../../links/qwen_mixer.cuh",
+   "what": "one eight of the sums stays in the letter",
+   "where": "card",
+   "old": "if (a.incoming) *reinterpret_cast<uint4*>(page.from[t / 64]",
+   "new": "if (a.incoming && (number || t)) *reinterpret_cast<uint4*>(page.from[t / 64]"
+  }
+ ]
+}

@@ -23,10 +23,31 @@ pub struct Pass {
 enum Price {
     Fixed,
     Measure,
-    /// The card's own limits while it tries different block sizes. No rank can change another's trial.
-    Draft { ranks: Box<[Arc<[AtomicU32]>]>, greedy: Option<[u32; 5]> },
+    /// The card's own limits while it tries different numbers of guesses. No rank can change another's trial.
+    Draft { drafter: Drafter, ranks: Box<[Arc<[AtomicU32]>]>, greedy: Option<[u32; 5]> },
     /// One line a chat count, one entry a total row count. The bound above is the largest entry.
     Measured { times: Box<[Vec<Time>]>, greedy: Option<[u32; 5]> },
+}
+
+/// How a family's drafter works: what one more guess costs, and how its guesses fare.
+#[derive(Clone, Copy, Debug)]
+pub enum Drafter {
+    /// All guesses of all chats come from one run, whose time hangs on the chats' words and guesses together. It says how sure each guess is.
+    Block,
+    /// Each guess is a further run for all chats. It does not say how sure a guess is. For each kind of text: of a hundred rounds so many had the first guess right,
+    /// the first two, the first three.
+    Levels(&'static [[u8; 3]]),
+}
+
+impl Drafter {
+    /// How many guesses bring the most words for the time, if `time` says what a round takes for so many rows and guesses. `room`: rows for guesses in one round,
+    /// all chats together.
+    pub fn best_guesses(self, chats: usize, most: Rows, room: Rows, time: impl Fn(Rows, Rows) -> Time) -> Rows {
+        match self {
+            Self::Block => surest::guesses(&surest::muse(), chats, most, room, time),
+            Self::Levels(kinds) => surest::guesses(&kinds.iter().map(|fared| vec![surest::known(*fared)]).collect::<Vec<_>>(), chats, most, room, time),
+        }
+    }
 }
 
 impl Pass {
@@ -41,16 +62,28 @@ impl Pass {
 
     pub fn drafting(mut self, ranks: usize, limits: &[Rows], greedy: Option<[u32; 5]>) -> Self {
         let ranks = (0..ranks).map(|_| limits.iter().map(|n| AtomicU32::new(n.0)).collect()).collect();
-        self.price = Price::Draft { ranks, greedy };
+        self.price = Price::Draft { drafter: Drafter::Block, ranks, greedy };
         self
+    }
+
+    /// As `drafting`, for a drafter that runs once more for each guess.
+    pub fn drafting_in_levels(self, ranks: usize, limits: &[Rows], fared: &'static [[u8; 3]]) -> Self {
+        let mut pass = self.drafting(ranks, limits, None);
+        let Price::Draft { drafter, .. } = &mut pass.price else { unreachable!("just made") };
+        *drafter = Drafter::Levels(fared);
+        pass
     }
 
     pub fn needs_time(&self) -> bool {
         matches!(self.price, Price::Measure | Price::Draft { .. })
     }
 
-    pub fn has_drafter(&self) -> bool {
-        matches!(self.price, Price::Draft { .. })
+    /// None: the family offers no guesses, or always the same number.
+    pub fn drafter(&self) -> Option<Drafter> {
+        match &self.price {
+            Price::Draft { drafter, .. } => Some(*drafter),
+            _ => None,
+        }
     }
 
     pub fn guesses(&self, rank: CardNo, chats: usize) -> Rows {
@@ -100,11 +133,6 @@ pub struct Batching {
 impl Batching {
     pub fn relay(&self) -> Option<&relay::Port> {
         self.read.last()?.relay.as_ref()
-    }
-
-    /// Replay the recorded chances with a price for every number of rows and every possible draft limit.
-    pub fn best_guesses(chats: usize, most: Rows, time: impl Fn(Rows, Rows) -> Time) -> Rows {
-        surest::guesses(chats, most, time)
     }
 
     /// One pool per pass. Every supported vocabulary fits even if every word changes.
@@ -169,6 +197,11 @@ impl Batching {
         Ok(self)
     }
 
+    /// Whether every round has its measured price. Then the desk checks the guesses that pay, wherever they come from.
+    pub(crate) fn knows_times(&self) -> bool {
+        matches!(self.write[0].price, Price::Measured { .. })
+    }
+
     /// What a round of so many chats takes with so many rows.
     pub fn round_time(&self, chats: usize, rows: Rows) -> Time {
         if let Price::Measured { times, .. } = &self.write[0].price {
@@ -185,7 +218,7 @@ impl Batching {
         {
             return vec![surest::greedy(tree, weights)];
         }
-        surest::choose(offers, |rows| self.round_time(offers.len(), rows))
+        surest::choose(offers, self.max_write().0 as usize - offers.len(), |rows| self.round_time(offers.len(), rows))
     }
 
     /// In the worst case the oldest writer is last in a full set of batches.
@@ -238,9 +271,12 @@ struct Writer {
 impl<M: Model> Desk<M> {
     /// The row limit applies to the group. Each individual writer is
     /// further limited by the family's draft count at this group size.
+    /// Where the rounds have prices the surest guesses of all chats share the rows, else every chat gets the same.
     pub(crate) fn writer_width(&self, chats: u8) -> Rows {
-        let cap = self.model.batching().unwrap().max_write().0;
-        Rows(1 + self.model.drafts(chats).0.min(cap / u32::from(chats) - 1))
+        let plan = self.model.batching().unwrap();
+        let spare = plan.max_write().0 - u32::from(chats);
+        let own = if plan.knows_times() { spare } else { spare / u32::from(chats) };
+        Rows(1 + self.model.drafts(chats).0.min(own))
     }
 
     /// A form can prove a chain even when no draft model is present.

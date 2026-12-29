@@ -1,0 +1,91 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "state"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "one-bank-early",
+   "file": "../../state/banks.cuh",
+   "what": "a span begins one bank too early",
+   "where": "card",
+   "old": "from(word >> 4)",
+   "new": "from(((word >> 4) + 8) % 9)"
+  },
+  {
+   "name": "left-too-early",
+   "file": "../../state/banks.cuh",
+   "what": "a row leaves what it makes one bank too early, the first one where the span began",
+   "where": "card",
+   "old": "? j + 1 : 1)",
+   "new": "? j : 1)"
+  },
+  {
+   "name": "long-span-in-place",
+   "file": "../../state/banks.cuh",
+   "what": "a span of more than eight rows leaves what it makes where it began",
+   "where": "card",
+   "old": "j + 1 : 1)) % Round",
+   "new": "j + 1 : 0)) % Round"
+  },
+  {
+   "name": "prompt-in-the-round",
+   "file": "../../state/banks.cuh",
+   "what": "the end of a prompt is kept in a bank of the rounds",
+   "where": "card",
+   "old": "Prompt = 9",
+   "new": "Prompt = 8"
+  },
+  {
+   "name": "pass-from-first",
+   "file": "../../state/nano_read_gdp.cuh",
+   "what": "the matrices of a pass begin with the first bank",
+   "where": "card",
+   "old": "all + banks.from * stride",
+   "new": "all"
+  },
+  {
+   "name": "pass-filters-from-first",
+   "file": "../../state/nano_read_gdp.cuh",
+   "what": "the filters of a pass begin with the first bank",
+   "where": "card",
+   "old": "history[(banks.from * 3 + j) * 4224 + c]",
+   "new": "history[j * 4224 + c]"
+  },
+  {
+   "name": "matrix-from-first",
+   "file": "../../state/nano.cu",
+   "what": "the matrices of a short span begin with the first bank",
+   "where": "card",
+   "old": "bank(banks.from)[k * 1024 + t]",
+   "new": "bank(0)[k * 1024 + t]"
+  },
+  {
+   "name": "filters-from-first",
+   "file": "../../state/nano_rows.cuh",
+   "what": "the filters of a span begin with the first bank",
+   "where": "card",
+   "old": "const half* base = bank(banks.from);",
+   "new": "const half* base = bank(0);"
+  },
+  {
+   "name": "long-matrix-from-first",
+   "file": "../../state/nano_rows.cuh",
+   "what": "the matrices of a long span begin with the first bank",
+   "where": "card",
+   "old": "const float* base = bank(banks.from);",
+   "new": "const float* base = bank(0);"
+  }
+ ]
+}

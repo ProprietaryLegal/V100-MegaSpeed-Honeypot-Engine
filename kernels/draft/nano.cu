@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "../state/banks.cuh"
 #include "../state/rows.cuh"
 #include "../include/draft_doors.h"
 
@@ -22,7 +23,7 @@ using namespace honeypot::rows;
 // Each thread owns its column of the hidden tape. For a continuation
 // refresh the former last position with the word that really followed it.
 __global__ void prior(draft_prior_t a) {
-  const int* span = ints(a.spans) + 4 * blockIdx.y;
+  const int* span = ints(a.banked) + 4 * blockIdx.y;
   int j = blockIdx.x * 256 + threadIdx.x, slot = span[2];
   for (int k = 0; k < span[1]; ++k) {
     int r = span[0] + k, i = r * 3072 + j;
@@ -32,11 +33,11 @@ __global__ void prior(draft_prior_t a) {
       h(a.previous)[i] = 0.f;
       continue;
     }
-    half* base = h(a.history) + slot * 10 * 3072 + j;
-    h(a.previous)[i] = k ? h(a.target)[i - 3072] : base[0];
-    bool last = k + 1 == span[1];
-    if (span[1] <= 8 || last) base[(span[1] <= 8 ? k + 1 : 1) * 3072] = h(a.target)[i];
-    if (last && span[3]) base[9 * 3072] = h(a.target)[i];
+    const honeypot::nano::Banks banks(span[3]);
+    const auto bank = [&](int b) { return h(a.history) + (slot * banks.Each + b) * 3072 + j; };
+    h(a.previous)[i] = k ? h(a.target)[i - 3072] : *bank(banks.from);
+    if (banks.leaves(k, span[1])) *bank(banks.behind(k, span[1])) = h(a.target)[i];
+    if (k + 1 == span[1] && banks.keeps) *bank(banks.Prompt) = h(a.target)[i];
   }
 }
 

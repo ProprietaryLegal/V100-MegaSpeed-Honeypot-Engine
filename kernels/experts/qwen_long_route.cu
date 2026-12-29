@@ -44,39 +44,70 @@ __global__ void lengths(Screen a) {
 
 struct Choice { Screen screen; experts_route_t result; };
 
-__global__ void choose(Choice job) {
+// The eighth highest of 256 finite numbers in a block's memory. One warp.
+__device__ __forceinline__ float eighth(const float* all) {
+  float own[8], highest = 0;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) own[i] = all[lane() + 32 * i];
+#pragma unroll 1
+  for (int j = 0; j < 8; ++j) {
+    float best = own[0];
+#pragma unroll
+    for (int i = 1; i < 8; ++i) best = fmaxf(best, own[i]);
+    highest = warp_max(best);
+    // One of those that are equal goes.
+    bool mine = lane() == __ffs(__ballot_sync(~0u, best == highest)) - 1;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const bool it = mine && own[i] == highest;
+      if (it) own[i] = -CUDART_INF_F;
+      mine &= !it;
+    }
+  }
+  return highest;
+}
+
+// A block a row. The approximate scores say who can be among the eight at all, nine or ten as a rule; those are added up once
+// more in the order of the program for few rows, and these sums choose and weigh.
+__global__ __launch_bounds__(256) void choose(Choice job) {
   const Screen& a = job.screen;
+  __shared__ uint4 row[256];
+  __shared__ float scores[256], squares[8], norms[8], cut;
   __shared__ unsigned mask[8];
   __shared__ int id[256];
-  __shared__ float scores[256], largest[8], max_norm[8];
   const int r = blockIdx.x, t = threadIdx.x, w = t / 32;
-  const half* in = a.inputs + r * 2048;
+  const uint4 numbers = reinterpret_cast<const uint4*>(a.inputs + r * 2048)[t];
   const float value = a.scores[r * 256 + t];
-  const float hi = warp_max(value);
+  row[t] = numbers;
+  scores[t] = value;
+  float square = 0;
+  for (unsigned two : {numbers.x, numbers.y, numbers.z, numbers.w}) {
+    const float2 v = honeypot::as_floats(two);
+    square = fmaf(v.x, v.x, fmaf(v.y, v.y, square));
+  }
+  square = warp_sum(square);
   const float norm = warp_max(a.norms[t]);
   if (!lane()) {
-    largest[w] = hi;
-    max_norm[w] = norm;
+    squares[w] = square;
+    norms[w] = norm;
   }
-  float ss = 0;
-#pragma unroll 8
-  for (int i = lane(); i < 2048; i += 32) {
-    float x = float(in[i]);
-    ss = fmaf(x, x, ss);
-  }
-  ss = warp_sum(ss);
   const int bad = __syncthreads_or(!isfinite(value));
-  float cut = largest[0], bound = max_norm[0];
-#pragma unroll
-  for (int i = 1; i < 8; ++i) {
-    cut = fminf(cut, largest[i]);
-    bound = fmaxf(bound, max_norm[i]);
+  if (!w) {
+    const float it = eighth(scores);
+    if (!lane()) cut = it;
   }
-  // Each of eight disjoint sets has a member at least as high as cut.
-  // Allow 6 rounding units per four-wide MMA, 64 FMAs plus the FP32
-  // tree, norm and cut rounding. Both sides fit 2*(6*512+96) < 8192
-  // units of 2^-23. Cauchy bounds the sum of absolute products.
-  const float limit = cut - bound * sqrtf(ss) * 0x1p-10f;
+  float ss = 0, bound = 0;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    ss += squares[i];
+    bound = fmaxf(bound, norms[i]);
+  }
+  __syncthreads();
+  // Eight experts have an approximate score of `cut` or more, so whoever is among the eight has at least `cut` less what both
+  // sums are off. MEASURED on a V100 with real rows: the tensor cores' sums are off by 2^-19.9 of |row| |expert| in the middle and
+  // by 2^-18.8 at most. The room here is seven times that. Two experts nearer to each other than this are as good as equal: the
+  // half numbers of the row itself are off by 2^-11.
+  const float limit = cut - bound * sqrtf(ss) * 0x1p-16f;
   const bool keep = bad || value >= limit;
   const unsigned bits = __ballot_sync(~0u, keep);
   if (!lane()) mask[w] = bits;
@@ -91,6 +122,7 @@ __global__ void choose(Choice job) {
   }
   if (keep) id[prior + __popc(bits & ((1u << lane()) - 1))] = t;
   __syncthreads();
+  const half* const in = reinterpret_cast<const half*>(row);
   for (int i = w; i < count; i += 8) {
     int expert = id[i];
     const half* weight = a.weights + expert * 2048;

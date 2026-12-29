@@ -9,12 +9,13 @@ use scores::Scores;
 use crate::Metrics;
 use crate::http::Wire;
 use crate::input::{Delivery, Format, Turn};
+use crate::lines::Line;
 use json::{Value, object};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use talk::{End, Engine, Health, News, Word};
 use text::{Choice, Piece};
 
@@ -22,39 +23,33 @@ fn fault(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+pub(super) fn left() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "client left")
+}
+
 struct Peer<'a> {
     engine: &'a dyn Engine,
-    next_check: Instant,
+    news: Receiver<News>,
+    line: Line,
 }
 
 impl Peer<'_> {
+    /// In silence it looks so often whether the program is to stop. A client that hangs up and an engine that fails end the news at once.
     const INTERVAL: Duration = Duration::from_millis(100);
 
-    fn check(&mut self, wire: &mut Wire) -> io::Result<()> {
-        if crate::shutdown::ending() { return Err(fault("server stopping")) }
-        if Instant::now() >= self.next_check {
-            if let Health::Fault(why) = self.engine.health() {
-                return Err(io::Error::other(why));
-            }
-            wire.keep_alive()?;
-            self.next_check = Instant::now() + Self::INTERVAL;
-        }
-        Ok(())
-    }
-
-    fn next(&mut self, wire: &mut Wire, news: &Receiver<News>) -> io::Result<News> {
+    fn next(&self, wire: &mut Wire) -> io::Result<News> {
         loop {
-            self.check(wire)?;
-            // The desk reports no intermediate prompt rounds. During silence
-            // bound the wait without taking the watch lock on every wakeup.
-            match news.recv_timeout(Duration::from_millis(2)) {
-                Ok(n) => {
-                    wire.check_peer()?;
-                    return Ok(n);
-                }
-                Err(RecvTimeoutError::Timeout) => wire.check_peer()?,
-                Err(RecvTimeoutError::Disconnected) => return Err(fault("engine disconnected before End")),
-            }
+            if crate::shutdown::ending() { return Err(fault("server stopping")) }
+            // What the last news brought.
+            wire.flush()?;
+            let ended = match self.news.recv_timeout(Self::INTERVAL) {
+                Ok(news) => return Ok(news),
+                Err(RecvTimeoutError::Timeout) => false,
+                Err(RecvTimeoutError::Disconnected) => true,
+            };
+            if self.line.is_gone() { return Err(left()) }
+            if let Health::Fault(why) = self.engine.health() { return Err(io::Error::other(why)) }
+            if ended { return Err(fault("engine disconnected before End")) }
         }
     }
 }
@@ -308,12 +303,13 @@ impl Reply {
 
 pub(super) fn send(wire: &mut Wire, turn: Turn, answer: talk::Answer, metrics: &Metrics) -> io::Result<()> {
     let Turn { engine, mut reader, id, model, created, format, delivery, prompt, prompt_ids, ignored_ends, plain_text, most, choice, parallel, scores } = turn;
-    let mut peer = Peer { engine: engine.as_ref(), next_check: Instant::now() };
+    let talk::Answer { news, listening } = answer;
+    let peer = Peer { engine: engine.as_ref(), news, line: Line::new(wire.socket(), listening)? };
     // Admission succeeded. The engine may read for minutes before it can report cache usage.
     if matches!(delivery, Delivery::Events { .. }) {
         wire.stream()?;
     }
-    let News::Read { known } = peer.next(wire, &answer.news)? else { return Err(fault("first news was not Read")) };
+    let News::Read { known } = peer.next(wire)? else { return Err(fault("first news was not Read")) };
     if known.0 > prompt {
         return Err(fault("engine reported more cached tokens than input tokens"));
     }
@@ -334,7 +330,7 @@ pub(super) fn send(wire: &mut Wire, turn: Turn, answer: talk::Answer, metrics: &
     let mut reply = Reply { head, dest, active: Active::Idle, index: 0, calls: 0, choice, policy };
     reply.start(wire)?;
     let reason = 'news: loop {
-        match peer.next(wire, &answer.news)? {
+        match peer.next(wire)? {
             News::Read { .. } => return Err(fault("duplicate Read")),
             item @ (News::Words(_) | News::Scored(_)) => {
                 let (words, mut logs) = match (item, reply.head.scores.is_some()) {
@@ -347,7 +343,6 @@ pub(super) fn send(wire: &mut Wire, turn: Turn, answer: talk::Answer, metrics: &
                 }
                 // A stop may occur inside a batch. Do not charge for later words.
                 for word in words {
-                    peer.check(wire)?;
                     if reply.head.written == most.0 {
                         return Err(fault("engine exceeded the answer limit"));
                     }
@@ -394,6 +389,6 @@ pub(super) fn send(wire: &mut Wire, turn: Turn, answer: talk::Answer, metrics: &
             }
         }
     };
-    drop(answer);
+    drop(peer);
     reply.finish(wire, reason)
 }

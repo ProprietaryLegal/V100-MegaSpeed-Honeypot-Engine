@@ -14,14 +14,15 @@ from doors import Card, Gate, Kind, Room, compare
 
 
 class Peer:
-    def __init__(self, number: int, count: int, lib: Path, image: Path, path: Path) -> None:
-        self.card = Card(number)
+    def __init__(self, rank: int, count: int, lib: Path, image: Path, path: Path, card: int | None = None) -> None:
+        """`card`: the card that plays this rank, the one with its number if none is named."""
+        self.card = Card(rank if card is None else card)
         self.context = C.c_void_p()
         self.card("cuCtxGetCurrent", C.byref(self.context))
         self.gate = Gate(self.card)
         self.links, self.state = Kind(self.card, lib, "links"), Kind(self.card, lib, "state")
         self.box = Room(self.card, np.zeros(256, np.uint8))
-        self.rank, self.count = number, count
+        self.rank, self.count = rank, count
         self.most = 8 * 64
         self.mail = Room(self.card, np.zeros(self.most * (768 + count * 4096), np.uint8))
         meta = json.loads((path / "state_mix.json").read_text())
@@ -36,7 +37,7 @@ class Peer:
         self.fields = dict(rank=self.rank, cards=self.count, most=self.most, columns=1024, state=self.box)
         for i in range(4):
             self.fields[f"mail{i}"] = peers[i].mail if i < self.count else None
-            if i < self.count and i != self.rank:
+            if i < self.count and peers[i].context.value != self.context.value:
                 self.card("cuCtxEnablePeerAccess", peers[i].context, 0)
 
     def prepare(self, x: np.ndarray, wide: np.ndarray, gains: np.ndarray) -> None:

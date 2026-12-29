@@ -207,7 +207,7 @@ impl<P: Part> StoredRunner<'_, '_, P> {
                 }
                 p.tick = Some(lane.queue.tick()?);
             }
-            if let Some(told) = self.runner.end()? {
+            if let Some(told) = self.runner.look(&mut tell)? {
                 if let Some((kind, since)) = started.pop_front().expect("one clock entry per pass or probe") {
                     samples[kind].0 += 1;
                     samples[kind].1 += since.elapsed();
@@ -217,41 +217,34 @@ impl<P: Part> StoredRunner<'_, '_, P> {
                 }
                 last = Instant::now();
             }
-            if self.runner.line.len() < AHEAD {
-                let idle = self.runner.line.is_empty() && self.lanes.iter().all(|l| l.pending.is_none());
-                let next = if idle && last.elapsed() > AWAKE {
-                    errands.recv().map_err(|_| TryRecvError::Disconnected)
-                } else {
-                    errands.try_recv()
-                };
-                match next {
-                    Ok(errand) => {
-                        let mut clock = None;
-                        if let PageErrand::Pass(order, _) = &errand && let Order::Write { rounds, .. } = &**order {
-                            if rounds.len() == 1 && rounds[0].rows == Rows(1) {
-                                let kind = usize::from(self.lanes[0].pending.is_some()) + 2 * usize::from(self.lanes[1].pending.is_some());
-                                clock = Some((kind, Instant::now()));
-                            }
-                            wide += u64::from(rounds.iter().any(|r| r.rows.0 > 8));
-                            for (n, lane) in writes.iter_mut().zip(&self.lanes) { *n += u64::from(lane.pending.is_some()); }
+            let copies = self.lanes.iter().any(|l| l.pending.is_some());
+            match self.runner.next(errands, last, !copies) {
+                Ok(errand) => {
+                    let mut clock = None;
+                    if let PageErrand::Pass(order, _) = &errand && let Order::Write { rounds, .. } = &**order {
+                        if rounds.len() == 1 && rounds[0].rows == Rows(1) {
+                            let kind = usize::from(self.lanes[0].pending.is_some()) + 2 * usize::from(self.lanes[1].pending.is_some());
+                            clock = Some((kind, Instant::now()));
                         }
-                        if matches!(errand, PageErrand::Pass(..) | PageErrand::Probe(_)) {
-                            started.push_back(clock);
-                        }
-                        self.start(errand)?;
-                        last = Instant::now();
+                        wide += u64::from(rounds.iter().any(|r| r.rows.0 > 8));
+                        for (n, lane) in writes.iter_mut().zip(&self.lanes) { *n += u64::from(lane.pending.is_some()); }
                     }
-                    Err(TryRecvError::Disconnected) if idle => {
-                        eprintln!("rank {}: {} saves, {} loads, {} writes during saves, {} during loads, {wide} wide writes", me.0, transfers[0], transfers[1], writes[0], writes[1]);
-                        for (label, (n, total)) in ["alone", "saving", "loading", "both"].into_iter().zip(samples) {
-                            if n != 0 {
-                                eprintln!("rank {}: {n} one-row writes {label}, mean {} us", me.0, total.as_micros() / u128::from(n));
-                            }
-                        }
-                        return self.checkpoint();
+                    if matches!(errand, PageErrand::Pass(..) | PageErrand::Probe(_)) {
+                        started.push_back(clock);
                     }
-                    Err(_) => (),
+                    self.start(errand)?;
+                    last = Instant::now();
                 }
+                Err(TryRecvError::Disconnected) if !copies && self.runner.line.is_empty() => {
+                    eprintln!("rank {}: {} saves, {} loads, {} writes during saves, {} during loads, {wide} wide writes", me.0, transfers[0], transfers[1], writes[0], writes[1]);
+                    for (label, (n, total)) in ["alone", "saving", "loading", "both"].into_iter().zip(samples) {
+                        if n != 0 {
+                            eprintln!("rank {}: {n} one-row writes {label}, mean {} us", me.0, total.as_micros() / u128::from(n));
+                        }
+                    }
+                    return self.checkpoint();
+                }
+                Err(_) => (),
             }
             self.runner.card.go_on()?;
             std::hint::spin_loop();

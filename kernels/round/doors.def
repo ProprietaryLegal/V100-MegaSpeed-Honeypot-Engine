@@ -27,3 +27,9 @@ door nano "Nano writes for one through thirty-two rows, joined by round_nano_lis
   rows       i32 8..=32       # which program: as round_nano_list says it, 8 or 32
   list       in  u8 [steps][192] @16
   counts     inout u32 [256] @16
+
+door nano_draft "The drafter's launches of a Nano round: the keys of its rows and up to three guesses for each chat, joined by round_nano_list"
+  steps      i32 1..=16384
+  rows       i32 8..=32       # which program, as for nano
+  list       in  u8 [steps][192] @16
+  counts     inout u32 [256] @16

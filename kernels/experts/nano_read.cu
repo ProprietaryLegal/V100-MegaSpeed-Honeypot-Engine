@@ -130,7 +130,7 @@ int32_t experts_nano_read_beside(const experts_nano_read_beside_t* d, void* queu
   if (d->rows != 4096 && d->rows != 1024)
     return honeypot::refuse(name, "requires a 4096 or 1024 row GDP span");
   const int tiles = d->rows / 16;
-  const state_nano_read_t g{d->rows, d->slots, d->spans, d->projected, d->taps, d->decay, d->bias,
+  const state_nano_read_t g{d->rows, d->slots, d->banked, d->projected, d->taps, d->decay, d->bias,
                             d->norm, d->tail, d->state, d->mixed, d->conv, d->gated, d->wy};
   const experts_nano_read_t e{d->rows, d->x, d->ids, d->gains, d->w1, d->s1, d->w2, d->s2, d->mid, d->output};
   if (int rc = launch(name, gdp::convolve, dim3(33, tiles), 128, g, queue)) return rc;

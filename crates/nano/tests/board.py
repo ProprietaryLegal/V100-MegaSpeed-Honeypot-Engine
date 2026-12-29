@@ -63,7 +63,7 @@ class Questions:
     def make(self, name: str, size: int, task: str, prior: Chat | None = None) -> Chat:
         s = self.server
         start = int.from_bytes(hashlib.sha256(name.encode()).digest()[:4], "little") % (len(self.source) // 2)
-        prefix = f"# {name}\n" + self.source[start:start + size * 5]
+        prefix = f"# {name}\n" + self.source[start:start + size * 8]  # a word seldom has more letters
         end = "\n\n---\n\n" + task
         history = prior or []
 

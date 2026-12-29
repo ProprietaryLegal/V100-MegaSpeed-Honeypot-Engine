@@ -45,7 +45,7 @@ impl Experts {
         let library = Library::own(&file(folder, "experts")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("experts", library.entry::<unsafe extern "C" fn() -> u64>("experts_doors")?(), 0x3769616ba9ef0bca)?;
+            fits("experts", library.entry::<unsafe extern "C" fn() -> u64>("experts_doors")?(), 0xd35db334b45964ea)?;
             Ok(Self {
                 why: library.entry("experts_why")?,
                 ready: library.entry("experts_open")?,
@@ -1554,8 +1554,8 @@ pub struct NanoReadBeside {
     pub rows: i32,
     /// 1..=24
     pub slots: i32,
-    /// read: i32 [1][4], at a multiple of 4. 0, rows, slot or -1 for warmup, save prompt
-    pub spans: Spot,
+    /// read: i32 [1][4], at a multiple of 4. 0, rows, slot or -1 for warmup, bank to begin in * 16 + save prompt
+    pub banked: Spot,
     /// read: half [rows][4632], at a multiple of 16
     pub projected: Spot,
     /// read: half [4224][4], at a multiple of 16
@@ -1602,7 +1602,7 @@ pub struct NanoReadBeside {
 pub(crate) struct RawNanoReadBeside {
     rows: i32,
     slots: i32,
-    spans: u64,
+    banked: u64,
     projected: u64,
     taps: u64,
     decay: u64,
@@ -1629,8 +1629,8 @@ const _: () = assert!(size_of::<RawNanoReadBeside>() == 176 && std::mem::offset_
 impl NanoReadBeside {
     pub const NAME: &'static str = "experts_nano_read_beside";
 
-    /// So many bytes `spans` has; none if the numbers make no size.
-    pub fn spans_bytes() -> Option<u64> {
+    /// So many bytes `banked` has; none if the numbers make no size.
+    pub fn banked_bytes() -> Option<u64> {
         bytes(32, &[whole(1), whole(4)])
     }
 
@@ -1738,7 +1738,7 @@ impl NanoReadBeside {
     pub fn check(&self) -> Result<(), String> {
         range("rows", &[self.rows], 1024..=4096)?;
         range("slots", &[self.slots], 1..=24)?;
-        self.spans.takes("spans", Self::spans_bytes(), 4)?;
+        self.banked.takes("banked", Self::banked_bytes(), 4)?;
         self.projected.takes("projected", Self::projected_bytes(self.rows), 16)?;
         self.taps.takes("taps", Self::taps_bytes(), 16)?;
         self.decay.takes("decay", Self::decay_bytes(), 16)?;
@@ -1765,7 +1765,7 @@ impl NanoReadBeside {
     /// What it reads and what it writes, as much as it really touches.
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
         vec![
-            (Use::In, "spans", self.spans.first(Self::spans_bytes())),
+            (Use::In, "banked", self.banked.first(Self::banked_bytes())),
             (Use::In, "projected", self.projected.first(Self::projected_bytes(self.rows))),
             (Use::In, "taps", self.taps.first(Self::taps_bytes())),
             (Use::In, "decay", self.decay.first(Self::decay_bytes())),
@@ -1795,7 +1795,7 @@ impl NanoReadBeside {
         Ok(RawNanoReadBeside {
             rows: self.rows,
             slots: self.slots,
-            spans: ground.address(self.spans)?,
+            banked: ground.address(self.banked)?,
             projected: ground.address(self.projected)?,
             taps: ground.address(self.taps)?,
             decay: ground.address(self.decay)?,
@@ -2895,7 +2895,7 @@ impl FlashRead {
     }
 }
 
-/// DOWN_Q5, restore the third matrix in output-major order
+/// Restore the third matrix in output-major order
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlashThird {
     /// read: u32 [160][18][32][4], at a multiple of 16
@@ -3627,17 +3627,17 @@ impl QwenSend {
 pub struct QwenMoe {
     /// 0..=3
     pub rank: i32,
-    /// 1..=8
+    /// 1..=16
     pub rows: i32,
     /// read and written: u8 [256], at a multiple of 16
     pub state: Spot,
-    /// read and written: u8 [507136], at a multiple of 16. links/qwen_letters.cuh
+    /// read and written: u8 [1010944], at a multiple of 16. links/qwen_letters.cuh
     pub post0: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post1: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post2: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post3: Spot,
     /// read and written: half [rows][2048], at a multiple of 16. taken by the experts, then given by the mixer
     pub hidden: Spot,
@@ -3663,13 +3663,13 @@ pub struct QwenMoe {
     pub s2: Spot,
     /// read: f32 [256], at a multiple of 4
     pub g2: Spot,
-    /// written: f32 [8][3][32][4], at a multiple of 16. of a row for eight experts each: the four best, the other four, who they are
+    /// written: f32 [16][3][32][4], at a multiple of 16. of a row for eight experts each: the four best, the other four, who they are
     pub scores: Spot,
-    /// written: f32 [65][12], at a multiple of 16. the chosen experts, ascending, then the shared one's gains: qwen_moe.cu, Job
+    /// written: f32 [129][16], at a multiple of 16. what each chosen expert, ascending, counts for the rows, then the shared one's gains
     pub jobs: Spot,
-    /// written: half [65][16][8][8], at a multiple of 16. what gate and up let through, in the jobs' order: eight places of all rows lie together
+    /// written: half [129][16][16][8], at a multiple of 16. what gate and up let through, in the jobs' order: eight places of all rows lie together
     pub middle: Spot,
-    /// read and written: u32 [224], at a multiple of 16. zero before and after
+    /// read and written: u32 [352], at a multiple of 16. zero before and after
     pub work: Spot,
     /// read and written: f32 [rows][4][2048], at a multiple of 16. from here on the mixer behind the experts, as state's qwen_mixer has it
     pub wide: Spot,
@@ -3685,7 +3685,7 @@ pub struct QwenMoe {
     pub mix_up: Spot,
     /// read: half [4][8192], at a multiple of 16; may be missing
     pub mix_block: Option<Spot>,
-    /// read and written: f32 [36960], at a multiple of 16
+    /// read and written: f32 [73920], at a multiple of 16
     pub mix_work: Spot,
 }
 
@@ -3735,22 +3735,22 @@ impl QwenMoe {
 
     /// So many bytes `post0` has; none if the numbers make no size.
     pub fn post0_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `post1` has; none if the numbers make no size.
     pub fn post1_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `post2` has; none if the numbers make no size.
     pub fn post2_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `post3` has; none if the numbers make no size.
     pub fn post3_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `hidden` has; none if the numbers make no size.
@@ -3815,22 +3815,22 @@ impl QwenMoe {
 
     /// So many bytes `scores` has; none if the numbers make no size.
     pub fn scores_bytes() -> Option<u64> {
-        bytes(32, &[whole(8), whole(3), whole(32), whole(4)])
+        bytes(32, &[whole(16), whole(3), whole(32), whole(4)])
     }
 
     /// So many bytes `jobs` has; none if the numbers make no size.
     pub fn jobs_bytes() -> Option<u64> {
-        bytes(32, &[whole(65), whole(12)])
+        bytes(32, &[whole(129), whole(16)])
     }
 
     /// So many bytes `middle` has; none if the numbers make no size.
     pub fn middle_bytes() -> Option<u64> {
-        bytes(16, &[whole(65), whole(16), whole(8), whole(8)])
+        bytes(16, &[whole(129), whole(16), whole(16), whole(8)])
     }
 
     /// So many bytes `work` has; none if the numbers make no size.
     pub fn work_bytes() -> Option<u64> {
-        bytes(32, &[whole(224)])
+        bytes(32, &[whole(352)])
     }
 
     /// So many bytes `wide` has; none if the numbers make no size.
@@ -3870,13 +3870,13 @@ impl QwenMoe {
 
     /// So many bytes `mix_work` has; none if the numbers make no size.
     pub fn mix_work_bytes() -> Option<u64> {
-        bytes(32, &[whole(36960)])
+        bytes(32, &[whole(73920)])
     }
 
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rank", &[self.rank], 0..=3)?;
-        range("rows", &[self.rows], 1..=8)?;
+        range("rows", &[self.rows], 1..=16)?;
         self.state.takes("state", Self::state_bytes(), 16)?;
         self.post0.takes("post0", Self::post0_bytes(), 16)?;
         self.post1.takes("post1", Self::post1_bytes(), 16)?;
@@ -4457,7 +4457,7 @@ impl QwenLongRoute {
     }
 }
 
-/// Four-card QPN2 prompt experts with vector partial products
+/// The eight routed experts of every row of a long prompt on one of four cards: what each of them adds to the row, as halves
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QwenRows {
     /// 512..=4096
@@ -4486,10 +4486,8 @@ pub struct QwenRows {
     pub g2: Spot,
     /// work space: half [rows][8][128], at a multiple of 16. SiLU(gate*x) * (up*x), no clamp
     pub middle: Spot,
-    /// work space: f32 [rows][8][2048], at a multiple of 16
-    pub partial: Spot,
-    /// written: f32 [rows][2048], at a multiple of 16
-    pub routed: Spot,
+    /// written: half [rows][8][2048], at a multiple of 16. links qwen_share_experts adds them
+    pub parts: Spot,
 }
 
 #[repr(C)]
@@ -4507,10 +4505,9 @@ pub(crate) struct RawQwenRows {
     s2: u64,
     g2: u64,
     middle: u64,
-    partial: u64,
-    routed: u64,
+    parts: u64,
 }
-const _: () = assert!(size_of::<RawQwenRows>() == 120 && std::mem::offset_of!(RawQwenRows, routed) == 112);
+const _: () = assert!(size_of::<RawQwenRows>() == 112 && std::mem::offset_of!(RawQwenRows, parts) == 104);
 
 impl QwenRows {
     pub const NAME: &'static str = "experts_qwen_rows";
@@ -4575,14 +4572,9 @@ impl QwenRows {
         bytes(16, &[whole(rows), whole(8), whole(128)])
     }
 
-    /// So many bytes `partial` has; none if the numbers make no size.
-    pub fn partial_bytes(rows: i32) -> Option<u64> {
-        bytes(32, &[whole(rows), whole(8), whole(2048)])
-    }
-
-    /// So many bytes `routed` has; none if the numbers make no size.
-    pub fn routed_bytes(rows: i32) -> Option<u64> {
-        bytes(32, &[whole(rows), whole(2048)])
+    /// So many bytes `parts` has; none if the numbers make no size.
+    pub fn parts_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(8), whole(2048)])
     }
 
     /// Whether numbers and places are what the door takes.
@@ -4600,8 +4592,7 @@ impl QwenRows {
         self.s2.takes("s2", Self::s2_bytes(), 16)?;
         self.g2.takes("g2", Self::g2_bytes(), 4)?;
         self.middle.takes("middle", Self::middle_bytes(self.rows), 16)?;
-        self.partial.takes("partial", Self::partial_bytes(self.rows), 16)?;
-        self.routed.takes("routed", Self::routed_bytes(self.rows), 16)?;
+        self.parts.takes("parts", Self::parts_bytes(self.rows), 16)?;
         Ok(())
     }
 
@@ -4620,8 +4611,7 @@ impl QwenRows {
             (Use::In, "s2", self.s2.first(Self::s2_bytes())),
             (Use::In, "g2", self.g2.first(Self::g2_bytes())),
             (Use::Work, "middle", self.middle.first(Self::middle_bytes(self.rows))),
-            (Use::Work, "partial", self.partial.first(Self::partial_bytes(self.rows))),
-            (Use::Out, "routed", self.routed.first(Self::routed_bytes(self.rows))),
+            (Use::Out, "parts", self.parts.first(Self::parts_bytes(self.rows))),
         ]
     }
 
@@ -4642,8 +4632,7 @@ impl QwenRows {
             s2: ground.address(self.s2)?,
             g2: ground.address(self.g2)?,
             middle: ground.address(self.middle)?,
-            partial: ground.address(self.partial)?,
-            routed: ground.address(self.routed)?,
+            parts: ground.address(self.parts)?,
         })
     }
 

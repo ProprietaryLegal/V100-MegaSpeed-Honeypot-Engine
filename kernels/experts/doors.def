@@ -146,7 +146,7 @@ door latent "MXFP4 feed-forward at width 768 with sharded expert interiors"
 door nano_read_beside "One GDP span and its independent prompt experts"
   rows i32 1024..=4096
   slots i32 1..=24
-  spans in i32 [1][4]  # 0, rows, slot or -1 for warmup, save prompt
+  banked in i32 [1][4]  # 0, rows, slot or -1 for warmup, bank to begin in * 16 + save prompt
   projected in half [rows][4632]
   taps in half [4224][4]
   decay in half [6]
@@ -321,7 +321,7 @@ door flash_read "DeepSeek read, 32 or 40 rows per tile, unweighted routes"
   mid out half [rows * 6][576] @16
   output out half [rows * 6][5120] @8
 
-door flash_third "DOWN_Q5, restore the third matrix in output-major order"
+door flash_third "Restore the third matrix in output-major order"
   low in u32 [160][18][32][4] @16
   scale in f32 [160][18][32][2] @8
   top in u32 [160][18][32]
@@ -388,12 +388,12 @@ door qwen_send "Add the local shared expert to routed outputs and post to the ne
 
 door qwen_moe "A round's experts on one of four cards in one launch: router, choice, plan, the chosen experts and the shared one; then the next mixer"
   rank i32 0..=3
-  rows i32 1..=8
+  rows i32 1..=16
   state inout u8 [256]
-  post0 inout u8 [507136]              # links/qwen_letters.cuh
-  post1 inout u8 [507136]
-  post2 inout u8 [507136]
-  post3 inout u8 [507136]
+  post0 inout u8 [1010944]              # links/qwen_letters.cuh
+  post1 inout u8 [1010944]
+  post2 inout u8 [1010944]
+  post3 inout u8 [1010944]
   hidden inout half [rows][2048] @16   # taken by the experts, then given by the mixer
   router in half [256][2048] @16
   gate in half [128][2048] @16         # this card's quarter of the shared expert
@@ -406,10 +406,10 @@ door qwen_moe "A round's experts on one of four cards in one launch: router, cho
   w2 in u4 [256][2048][128] @8
   s2 in u8 [256][2048][8]
   g2 in f32 [256]
-  scores out f32 [8][3][32][4] @16     # of a row for eight experts each: the four best, the other four, who they are
-  jobs out f32 [65][12] @16            # the chosen experts, ascending, then the shared one's gains: qwen_moe.cu, Job
-  middle out half [65][16][8][8] @16   # what gate and up let through, in the jobs' order: eight places of all rows lie together
-  work inout u32 [224] @16             # zero before and after
+  scores out f32 [16][3][32][4] @16    # of a row for eight experts each: the four best, the other four, who they are
+  jobs out f32 [129][16] @16           # what each chosen expert, ascending, counts for the rows, then the shared one's gains
+  middle out half [129][16][16][8] @16 # what gate and up let through, in the jobs' order: eight places of all rows lie together
+  work inout u32 [352] @16             # zero before and after
   wide inout f32 [rows][4][2048] @16   # from here on the mixer behind the experts, as state's qwen_mixer has it
   gains inout f32 [rows][4]
   mixed maybe out half [rows][2048] @16  # if named, the mixer gives its rows here
@@ -417,7 +417,7 @@ door qwen_moe "A round's experts on one of four cards in one launch: router, cho
   mix_down in half [256][8192] @16
   mix_up in half [8192][256] @16
   mix_block maybe in half [4][8192] @16
-  mix_work inout f32 [36960] @16
+  mix_work inout f32 [73920] @16
 
 
 # GATE_ROWS assigns ceil(rows / 4) adjacent rows to each rank. The last
@@ -464,9 +464,9 @@ door qwen_long_route "Choose experts by row stripe, share winners, then group sl
   peer1 maybe out f32 [rows][16] @16
   peer2 maybe out f32 [rows][16] @16
 
-door qwen_rows "Four-card QPN2 prompt experts with vector partial products"
+door qwen_rows "The eight routed experts of every row of a long prompt on one of four cards: what each of them adds to the row, as halves"
   rows i32 512..=4096
-  hidden in half [rows][2048]
+  hidden in half [rows][2048] @16
   weights in f32 [rows][8]
   perm in i32 [rows*8]
   ids in i32 [rows*8]
@@ -477,6 +477,5 @@ door qwen_rows "Four-card QPN2 prompt experts with vector partial products"
   w2 in u4 [256][2048][128]
   s2 in u8 [256][2048][8]
   g2 in f32 [256]
-  middle work half [rows][8][128]    # SiLU(gate*x) * (up*x), no clamp
-  partial work f32 [rows][8][2048] @16
-  routed out f32 [rows][2048] @16
+  middle work half [rows][8][128] @16   # SiLU(gate*x) * (up*x), no clamp
+  parts out half [rows][8][2048] @16    # links qwen_share_experts adds them

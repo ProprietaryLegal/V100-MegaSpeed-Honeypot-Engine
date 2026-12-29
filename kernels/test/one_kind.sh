@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# For make_broken.py. one_kind.sh build DIR FILE OUT [KIND]: the library of the kind in DIR, or of KIND, with FILE in the
-# place of its namesake, in DIR or in common/. one_kind.sh code OUT: its kernels as text, without what only names the file.
+# For make_broken.py. one_kind.sh build DIR FILE OUT [KIND [PROGRAM ...]]: the library of the kind in DIR, or of KIND, with FILE in the
+# place of its namesake, in DIR or in common/; with these programs alone, if some are named. one_kind.sh code OUT: its kernels as text,
+# without what only names the file.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 if [[ -f $root/house.sh ]]; then source "$root/house.sh"; fi
@@ -14,6 +15,10 @@ kind=$(cd "$2" && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 cp -r "$kind/.."/*/ "$work"  # a kind may take headers from another
-cp "$3" "$(find "$work/${kind##*/}" "$work/common" -name "${3##*/}")"
-nvcc -std=c++20 -O3 -gencode arch=compute_70,code=compute_70 -Wno-deprecated-gpu-targets -Xcompiler=-fPIC,-fno-gnu-unique \
-  -shared -o "$4" "$work/${5:-${kind##*/}}"/*.cu
+cp "$3" "$(find "$work/${kind##*/}" "$work/common" -maxdepth 1 -name "${3##*/}")"
+of=$work/${5:-${kind##*/}} programs=()
+if (($# > 5)); then for program in library.cu "${@:6}"; do programs+=("$of/$program"); done; else programs=("$of"/*.cu); fi
+libraries=()
+if [[ ${of##*/} == multiply ]]; then libraries=(-L"${CUDA:-/usr/local/cuda-12.8}/lib64" -lcublasLt -Xlinker=-rpath,"${CUDA:-/usr/local/cuda-12.8}/lib64"); fi
+nvcc -std=c++20 -O3 -I"$work/libc" -gencode arch=compute_70,code=compute_70 -Wno-deprecated-gpu-targets -Xcompiler=-fPIC,-fno-gnu-unique \
+  -shared -o "$4" "${programs[@]}" "${libraries[@]}"

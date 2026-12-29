@@ -87,6 +87,7 @@ impl model::Part for Share {
     fn page_pools(&self) -> Option<model::PagePools> { self.inner.page_pools() }
     fn answer_bytes(&self, shape: &Shape) -> u64 { self.inner.answer_bytes(shape) }
     fn others(&self) -> Vec<Shape> { self.inner.others() }
+    fn shorter(&self, shape: &Shape, rows: u32) -> Option<Shape> { self.inner.shorter(shape, rows) }
     fn steps(&self, shape: &Shape) -> Vec<model::Step> { self.inner.steps(shape) }
     fn draw_steps(&self, shape: &Shape) -> Vec<model::Step> { self.inner.draw_steps(shape) }
     fn blank(&self, shape: &Shape, letter: &mut model::Letter) { self.inner.blank(shape, letter) }
@@ -315,7 +316,7 @@ mod tests {
         let first = muse.fit(32 << 30, &wishes).unwrap();
         let other = muse.fit(32 << 30, &wishes).unwrap();
         let steps = |fit: &Fit<Share>| fit.parts[0].others().into_iter().find(|s| s.drafts().chats() == 4).unwrap().drafts().steps();
-        assert!(first.batching.write.last().unwrap().has_drafter());
+        assert!(first.batching.write.last().unwrap().drafter().is_some());
         assert_eq!(steps(&first), 5);
         first.batching.write.last().unwrap().set_guesses(CardNo(0), 4, Rows(2));
         assert_eq!(steps(&first), 2);

@@ -14,6 +14,9 @@ pub struct Multiply {
     tall_plain: unsafe extern "C" fn(*const RawTallPlain, Handle) -> i32,
     tall_split: unsafe extern "C" fn(*const RawTallSplit, Handle) -> i32,
     tall_silu: unsafe extern "C" fn(*const RawTallSilu, Handle) -> i32,
+    lt_plain: unsafe extern "C" fn(*const RawLtPlain, Handle) -> i32,
+    lt_split: unsafe extern "C" fn(*const RawLtSplit, Handle) -> i32,
+    lt_silu: unsafe extern "C" fn(*const RawLtSilu, Handle) -> i32,
     tall_taps: unsafe extern "C" fn(*const RawTallTaps, Handle) -> i32,
     nano_panel: unsafe extern "C" fn(*const RawNanoPanel, Handle) -> i32,
     half_rows: unsafe extern "C" fn(*const RawHalfRows, Handle) -> i32,
@@ -25,7 +28,7 @@ impl Multiply {
         let library = Library::own(&file(folder, "multiply")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("multiply", library.entry::<unsafe extern "C" fn() -> u64>("multiply_doors")?(), 0x3f649184b896406f)?;
+            fits("multiply", library.entry::<unsafe extern "C" fn() -> u64>("multiply_doors")?(), 0x3a1551ef4abe8ea7)?;
             Ok(Self {
                 why: library.entry("multiply_why")?,
                 ready: library.entry("multiply_open")?,
@@ -35,6 +38,9 @@ impl Multiply {
                 tall_plain: library.entry("multiply_tall_plain")?,
                 tall_split: library.entry("multiply_tall_split")?,
                 tall_silu: library.entry("multiply_tall_silu")?,
+                lt_plain: library.entry("multiply_lt_plain")?,
+                lt_split: library.entry("multiply_lt_split")?,
+                lt_silu: library.entry("multiply_lt_silu")?,
                 tall_taps: library.entry("multiply_tall_taps")?,
                 nano_panel: library.entry("multiply_nano_panel")?,
                 half_rows: library.entry("multiply_half_rows")?,
@@ -810,6 +816,399 @@ impl TallSilu {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.tall_silu)(&raw, queue) }, of.why)
+    }
+}
+
+/// A prompt matrix expanded once, with one final half rounding
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LtPlain {
+    /// 1..=4096
+    pub rows: i32,
+    /// 128..=19968
+    pub width: i32,
+    /// 32..=6656
+    pub columns: i32,
+    pub scale: f32,
+    /// read: u4 [columns][width], at a multiple of 16
+    pub codes: Spot,
+    /// read: u8 [columns][width / 16], at a multiple of 16
+    pub scales: Spot,
+    /// read: half [rows][width], at a multiple of 16
+    pub input: Spot,
+    /// work space: half [columns][width], at a multiple of 256
+    pub expanded: Spot,
+    /// written: half [rows][columns], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawLtPlain {
+    rows: i32,
+    width: i32,
+    columns: i32,
+    scale: f32,
+    codes: u64,
+    scales: u64,
+    input: u64,
+    expanded: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawLtPlain>() == 56 && std::mem::offset_of!(RawLtPlain, output) == 48);
+
+impl LtPlain {
+    pub const NAME: &'static str = "multiply_lt_plain";
+
+    /// So many bytes `codes` has; none if the numbers make no size.
+    pub fn codes_bytes(columns: i32, width: i32) -> Option<u64> {
+        bytes(4, &[whole(columns), whole(width)])
+    }
+
+    /// So many bytes `scales` has; none if the numbers make no size.
+    pub fn scales_bytes(columns: i32, width: i32) -> Option<u64> {
+        bytes(8, &[whole(columns), over(whole(width), whole(16))])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32, width: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(width)])
+    }
+
+    /// So many bytes `expanded` has; none if the numbers make no size.
+    pub fn expanded_bytes(columns: i32, width: i32) -> Option<u64> {
+        bytes(16, &[whole(columns), whole(width)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32, columns: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(columns)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=4096)?;
+        range("width", &[self.width], 128..=19968)?;
+        range("columns", &[self.columns], 32..=6656)?;
+        self.codes.takes("codes", Self::codes_bytes(self.columns, self.width), 16)?;
+        self.scales.takes("scales", Self::scales_bytes(self.columns, self.width), 16)?;
+        self.input.takes("input", Self::input_bytes(self.rows, self.width), 16)?;
+        self.expanded.takes("expanded", Self::expanded_bytes(self.columns, self.width), 256)?;
+        self.output.takes("output", Self::output_bytes(self.rows, self.columns), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "codes", self.codes.first(Self::codes_bytes(self.columns, self.width))),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes(self.columns, self.width))),
+            (Use::In, "input", self.input.first(Self::input_bytes(self.rows, self.width))),
+            (Use::Work, "expanded", self.expanded.first(Self::expanded_bytes(self.columns, self.width))),
+            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows, self.columns))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawLtPlain> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawLtPlain {
+            rows: self.rows,
+            width: self.width,
+            columns: self.columns,
+            scale: self.scale,
+            codes: ground.address(self.codes)?,
+            scales: ground.address(self.scales)?,
+            input: ground.address(self.input)?,
+            expanded: ground.address(self.expanded)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Multiply, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.lt_plain)(&raw, queue) }, of.why)
+    }
+}
+
+/// A prompt attention product, scaled from FP32 into four outputs
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LtSplit {
+    /// 1..=4096
+    pub rows: i32,
+    /// 128..=6656
+    pub width: i32,
+    /// 32..=4096
+    pub columns: i32,
+    /// 32..=256
+    pub kv_columns: i32,
+    pub scale: [f32; 4],
+    /// read: u4 [(2 * columns) + (2 * kv_columns)][width], at a multiple of 16
+    pub codes: Spot,
+    /// read: u8 [(2 * columns) + (2 * kv_columns)][width / 16], at a multiple of 16
+    pub scales: Spot,
+    /// read: half [rows][width], at a multiple of 16
+    pub input: Spot,
+    /// work space: half [(2 * columns) + (2 * kv_columns)][width], at a multiple of 256
+    pub expanded: Spot,
+    /// work space: f32 [rows][(2 * columns) + (2 * kv_columns)], at a multiple of 256
+    pub sums: Spot,
+    /// written: half [rows][columns], at a multiple of 16
+    pub q: Spot,
+    /// written: half [rows][columns], at a multiple of 16
+    pub gate: Spot,
+    /// written: half [rows][kv_columns], at a multiple of 16
+    pub k: Spot,
+    /// written: half [rows][kv_columns], at a multiple of 16
+    pub v: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawLtSplit {
+    rows: i32,
+    width: i32,
+    columns: i32,
+    kv_columns: i32,
+    scale: [f32; 4],
+    codes: u64,
+    scales: u64,
+    input: u64,
+    expanded: u64,
+    sums: u64,
+    q: u64,
+    gate: u64,
+    k: u64,
+    v: u64,
+}
+const _: () = assert!(size_of::<RawLtSplit>() == 104 && std::mem::offset_of!(RawLtSplit, v) == 96);
+
+impl LtSplit {
+    pub const NAME: &'static str = "multiply_lt_split";
+
+    /// So many bytes `codes` has; none if the numbers make no size.
+    pub fn codes_bytes(columns: i32, kv_columns: i32, width: i32) -> Option<u64> {
+        bytes(4, &[plus(times(whole(2), whole(columns)), times(whole(2), whole(kv_columns))), whole(width)])
+    }
+
+    /// So many bytes `scales` has; none if the numbers make no size.
+    pub fn scales_bytes(columns: i32, kv_columns: i32, width: i32) -> Option<u64> {
+        bytes(8, &[plus(times(whole(2), whole(columns)), times(whole(2), whole(kv_columns))), over(whole(width), whole(16))])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32, width: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(width)])
+    }
+
+    /// So many bytes `expanded` has; none if the numbers make no size.
+    pub fn expanded_bytes(columns: i32, kv_columns: i32, width: i32) -> Option<u64> {
+        bytes(16, &[plus(times(whole(2), whole(columns)), times(whole(2), whole(kv_columns))), whole(width)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(rows: i32, columns: i32, kv_columns: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), plus(times(whole(2), whole(columns)), times(whole(2), whole(kv_columns)))])
+    }
+
+    /// So many bytes `q` has; none if the numbers make no size.
+    pub fn q_bytes(rows: i32, columns: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(columns)])
+    }
+
+    /// So many bytes `gate` has; none if the numbers make no size.
+    pub fn gate_bytes(rows: i32, columns: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(columns)])
+    }
+
+    /// So many bytes `k` has; none if the numbers make no size.
+    pub fn k_bytes(rows: i32, kv_columns: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(kv_columns)])
+    }
+
+    /// So many bytes `v` has; none if the numbers make no size.
+    pub fn v_bytes(rows: i32, kv_columns: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(kv_columns)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=4096)?;
+        range("width", &[self.width], 128..=6656)?;
+        range("columns", &[self.columns], 32..=4096)?;
+        range("kv_columns", &[self.kv_columns], 32..=256)?;
+        self.codes.takes("codes", Self::codes_bytes(self.columns, self.kv_columns, self.width), 16)?;
+        self.scales.takes("scales", Self::scales_bytes(self.columns, self.kv_columns, self.width), 16)?;
+        self.input.takes("input", Self::input_bytes(self.rows, self.width), 16)?;
+        self.expanded.takes("expanded", Self::expanded_bytes(self.columns, self.kv_columns, self.width), 256)?;
+        self.sums.takes("sums", Self::sums_bytes(self.rows, self.columns, self.kv_columns), 256)?;
+        self.q.takes("q", Self::q_bytes(self.rows, self.columns), 16)?;
+        self.gate.takes("gate", Self::gate_bytes(self.rows, self.columns), 16)?;
+        self.k.takes("k", Self::k_bytes(self.rows, self.kv_columns), 16)?;
+        self.v.takes("v", Self::v_bytes(self.rows, self.kv_columns), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "codes", self.codes.first(Self::codes_bytes(self.columns, self.kv_columns, self.width))),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes(self.columns, self.kv_columns, self.width))),
+            (Use::In, "input", self.input.first(Self::input_bytes(self.rows, self.width))),
+            (Use::Work, "expanded", self.expanded.first(Self::expanded_bytes(self.columns, self.kv_columns, self.width))),
+            (Use::Work, "sums", self.sums.first(Self::sums_bytes(self.rows, self.columns, self.kv_columns))),
+            (Use::Out, "q", self.q.first(Self::q_bytes(self.rows, self.columns))),
+            (Use::Out, "gate", self.gate.first(Self::gate_bytes(self.rows, self.columns))),
+            (Use::Out, "k", self.k.first(Self::k_bytes(self.rows, self.kv_columns))),
+            (Use::Out, "v", self.v.first(Self::v_bytes(self.rows, self.kv_columns))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawLtSplit> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawLtSplit {
+            rows: self.rows,
+            width: self.width,
+            columns: self.columns,
+            kv_columns: self.kv_columns,
+            scale: self.scale,
+            codes: ground.address(self.codes)?,
+            scales: ground.address(self.scales)?,
+            input: ground.address(self.input)?,
+            expanded: ground.address(self.expanded)?,
+            sums: ground.address(self.sums)?,
+            q: ground.address(self.q)?,
+            gate: ground.address(self.gate)?,
+            k: ground.address(self.k)?,
+            v: ground.address(self.v)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Multiply, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.lt_split)(&raw, queue) }, of.why)
+    }
+}
+
+/// Gate and up in three paired slabs, kept in FP32 through SiLU
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LtSilu {
+    /// 1..=4096
+    pub rows: i32,
+    /// 128..=6656
+    pub width: i32,
+    /// 96..=19968. a multiple of 96
+    pub columns: i32,
+    pub scale: [f32; 2],
+    /// read: u4 [2 * columns][width], at a multiple of 16
+    pub codes: Spot,
+    /// read: u8 [2 * columns][width / 16], at a multiple of 16
+    pub scales: Spot,
+    /// read: half [rows][width], at a multiple of 16
+    pub input: Spot,
+    /// work space: half [(2 * columns) / 3][width], at a multiple of 256
+    pub expanded: Spot,
+    /// work space: f32 [rows][(2 * columns) / 3], at a multiple of 256
+    pub sums: Spot,
+    /// written: half [rows][columns], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawLtSilu {
+    rows: i32,
+    width: i32,
+    columns: i32,
+    scale: [f32; 2],
+    codes: u64,
+    scales: u64,
+    input: u64,
+    expanded: u64,
+    sums: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawLtSilu>() == 72 && std::mem::offset_of!(RawLtSilu, output) == 64);
+
+impl LtSilu {
+    pub const NAME: &'static str = "multiply_lt_silu";
+
+    /// So many bytes `codes` has; none if the numbers make no size.
+    pub fn codes_bytes(columns: i32, width: i32) -> Option<u64> {
+        bytes(4, &[times(whole(2), whole(columns)), whole(width)])
+    }
+
+    /// So many bytes `scales` has; none if the numbers make no size.
+    pub fn scales_bytes(columns: i32, width: i32) -> Option<u64> {
+        bytes(8, &[times(whole(2), whole(columns)), over(whole(width), whole(16))])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32, width: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(width)])
+    }
+
+    /// So many bytes `expanded` has; none if the numbers make no size.
+    pub fn expanded_bytes(columns: i32, width: i32) -> Option<u64> {
+        bytes(16, &[over(times(whole(2), whole(columns)), whole(3)), whole(width)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(rows: i32, columns: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), over(times(whole(2), whole(columns)), whole(3))])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32, columns: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(columns)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=4096)?;
+        range("width", &[self.width], 128..=6656)?;
+        range("columns", &[self.columns], 96..=19968)?;
+        self.codes.takes("codes", Self::codes_bytes(self.columns, self.width), 16)?;
+        self.scales.takes("scales", Self::scales_bytes(self.columns, self.width), 16)?;
+        self.input.takes("input", Self::input_bytes(self.rows, self.width), 16)?;
+        self.expanded.takes("expanded", Self::expanded_bytes(self.columns, self.width), 256)?;
+        self.sums.takes("sums", Self::sums_bytes(self.rows, self.columns), 256)?;
+        self.output.takes("output", Self::output_bytes(self.rows, self.columns), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "codes", self.codes.first(Self::codes_bytes(self.columns, self.width))),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes(self.columns, self.width))),
+            (Use::In, "input", self.input.first(Self::input_bytes(self.rows, self.width))),
+            (Use::Work, "expanded", self.expanded.first(Self::expanded_bytes(self.columns, self.width))),
+            (Use::Work, "sums", self.sums.first(Self::sums_bytes(self.rows, self.columns))),
+            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows, self.columns))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawLtSilu> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawLtSilu {
+            rows: self.rows,
+            width: self.width,
+            columns: self.columns,
+            scale: self.scale,
+            codes: ground.address(self.codes)?,
+            scales: ground.address(self.scales)?,
+            input: ground.address(self.input)?,
+            expanded: ground.address(self.expanded)?,
+            sums: ground.address(self.sums)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Multiply, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.lt_silu)(&raw, queue) }, of.why)
     }
 }
 

@@ -35,14 +35,23 @@ impl Choice {
 
     /// Only adjacent hidden rows and target positions can use one
     /// projection. Edits, masks and score requests keep their chat's indices.
+    /// Plain neighbours are cut at every eighth row, wherever a chat ends:
+    /// rounds of one length then are one shape, however their rows are dealt
+    /// out over the chats, and find their recording again.
     pub fn append(self, choices: &mut Vec<Self>) {
+        if !self.plain() {
+            return choices.push(self);
+        }
+        let mut rest = Self { group: 0, offset: 0, ..self };
         if let Some(last) = choices.last_mut()
-            && last.beside(self)
-            && last.rows + self.rows <= GROUP as i32
+            && last.beside(rest)
         {
-            last.rows += self.rows;
-        } else {
-            choices.push(self);
+            let more = rest.rows.min(GROUP as i32 - last.rows);
+            last.rows += more;
+            rest = Self { first: rest.first + more, target: rest.target + more, rows: rest.rows - more, ..rest };
+        }
+        if rest.rows > 0 {
+            choices.push(rest);
         }
     }
 
@@ -91,7 +100,7 @@ impl Drawing {
         Self {
             dice: lay.take(dice::bytes(rows)),
             // Each group's changes start at the next multiple of 16 bytes.
-            changes: lay.take(20 * Batching::CHANGES as u64 + 16 * chats),
+            changes: lay.take(20 * (Batching::CHANGES as u64 + Batch::EMPTY as u64 * chats) + 16 * chats),
             which: lay.take(rows * 4),
             allowed: lay.take(rows * (words / 8)),
             requests: lay.take(rows * 12),
@@ -147,11 +156,13 @@ impl Drawing {
             }
         }
         let start = *offset;
-        if !changes.is_empty() {
+        // A chat with a penalty brings another change with nearly every word.
+        let places = Batch::places(changes.len());
+        if places > 0 {
             batch
-                .changes(letter, self.changes.from(start), &changes)
+                .changes_in(letter, self.changes.from(start), &changes, places)
                 .expect("ordered changes");
-            *offset += (changes.len() as u64 * 20).next_multiple_of(16);
+            *offset += (places as u64 * 20).next_multiple_of(16);
         }
         if !masks.is_empty() {
             batch
@@ -173,7 +184,7 @@ impl Drawing {
             target,
             rows,
             group,
-            changes: changes.len(),
+            changes: places,
             offset: start,
             masks: masks.len(),
             logs: top.is_some(),
@@ -214,4 +225,42 @@ pub(crate) fn read_logs(answer: &[u8], words: &[Word], top: u8) -> Result<Vec<Lo
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pieces of a round in which each chat has so many rows. `biased`: one that has a bias for one word.
+    fn dealt(rows: &[i32], biased: Option<usize>) -> Vec<Choice> {
+        let (mut choices, mut first) = (vec![], 0);
+        for (group, &rows) in rows.iter().enumerate() {
+            let changes = usize::from(biased == Some(group));
+            Choice { first, target: first, rows, group, changes, offset: 0, masks: 0, logs: false, preserve: false }.append(&mut choices);
+            first += rows;
+        }
+        choices
+    }
+
+    fn places(choices: &[Choice]) -> Vec<(i32, i32)> {
+        choices.iter().map(|c| (c.first, c.rows)).collect()
+    }
+
+    /// Three rounds of sixteen chats at temperature 1 as a server at work had them: a chat that repeats an earlier passage gets more rows, others fewer.
+    #[test]
+    fn rounds_of_one_length_are_one_shape_however_the_rows_are_dealt_out() {
+        let even = dealt(&[2; 16], None);
+        assert_eq!(places(&even), [(0, 8), (8, 8), (16, 8), (24, 8)]);
+        for rows in [[1, 2, 2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1], [4, 4, 1, 1, 1, 1, 1, 1, 2, 4, 2, 2, 2, 2, 2, 2], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 4, 4, 4, 4, 4]] {
+            assert_eq!(rows.iter().sum::<i32>(), 32);
+            assert_eq!(dealt(&rows, None), even);
+        }
+    }
+
+    #[test]
+    fn a_chat_with_a_bias_keeps_its_own_place() {
+        let choices = dealt(&[2, 3, 2, 4, 4], Some(2));
+        assert_eq!(places(&choices), [(0, 5), (5, 2), (7, 8)]);
+        assert_eq!((choices[1].group, choices[1].changes), (2, 1));
+    }
 }

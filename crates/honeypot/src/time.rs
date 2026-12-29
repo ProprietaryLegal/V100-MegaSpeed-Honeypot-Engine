@@ -8,7 +8,7 @@ use crate::options::Options;
 use card::{Done, Fault, Machine, peers};
 use desk::{Batching, Chunk, Depth, Draw, Order, PageNo, Pages, Prompt, Round, Start, Tables, Window};
 use doors::Kernels;
-use engine::times::{self, Laps, Prices, Trials};
+use engine::times::{self, Prices, Trials};
 use model::{Family, Fit, Part};
 use pack::Pack;
 use runner::Bare;
@@ -99,7 +99,7 @@ pub struct Run {
     plan: Arc<Plan>,
     rank: usize,
     pub end: Instant,
-    report: Sender<(usize, Vec<Laps>)>,
+    report: Sender<(usize, Vec<Time>)>,
     decision: Receiver<Result<Arc<[Rows]>, String>>,
     finished: Sender<Instant>,
 }
@@ -108,7 +108,7 @@ impl Plan {
     pub fn new(batching: &Batching, longest: Pos, carries: bool) -> Result<Self, String> {
         let pass = batching.write.last().expect("a family writes").clone();
         let slots = batching.drafts.len() as u8;
-        let mut trials = Trials::new(pass.rows, &batching.drafts, pass.has_drafter());
+        let mut trials = Trials::new(pass.rows, &batching.drafts, pass.drafter());
         // Honour short contexts and small page pools. Each writer gets its own pages.
         let room = |pages: u32| (pages / u32::from(slots)).saturating_mul(PAGE);
         let mut length = longest.0.min(1000 + TOGETHER);
@@ -128,7 +128,8 @@ impl Plan {
     pub fn measure(self, names: &[String], send: Vec<Sender<Run>>) -> Result<Vec<Vec<Time>>, String> {
         let plan = Arc::new(self);
         let began = Instant::now();
-        let end = began + Duration::from_secs(match names.len() { 1 => 8, 2 => 5, _ => 3 });
+        // A model that carries a state first reads what lies before the rounds, a pass a chat: half a second is more than any takes for a thousand words.
+        let end = began + Duration::from_secs(match names.len() { 1 => 8, 2 => 5, _ => 3 }) + Duration::from_millis(500) * (plan.first.len() as u32 - 1);
         let (report, reports) = channel();
         let mut decisions = Vec::new();
         let mut recordings = Vec::new();
@@ -141,7 +142,7 @@ impl Plan {
             recordings.push(recorded);
         }
         drop(report);
-        let prices = times::collect(&reports, names, end).and_then(|medians| plan.trials.prices(&medians));
+        let prices = times::collect(&reports, names, end).and_then(|times| plan.trials.prices(&times));
         // A waiting rank must report the slow card's name too, whichever thread reaches the watch first.
         let decision = prices.as_ref().map(|p| Arc::from(p.guesses.as_slice())).map_err(Clone::clone);
         for (rank, pick) in decisions.into_iter().enumerate() {
@@ -162,39 +163,44 @@ impl Plan {
         eprintln!(
             "honeypot: timed {} rounds in {:.3} s behind {} words, one row each, one chat {:.2} ms{house}{}",
             plan.trials.shapes.len(), began.elapsed().as_secs_f64(), plan.before.0, times[0][0].0 as f64 / 1000.,
-            if plan.pass.has_drafter() { format!(", guesses for one chat and more {}", guesses.iter().map(|g| g.0.to_string()).collect::<Vec<_>>().join(" ")) } else { String::new() }
+            if plan.pass.drafter().is_some() { format!(", guesses for one chat and more {}", guesses.iter().map(|g| g.0.to_string()).collect::<Vec<_>>().join(" ")) } else { String::new() }
         );
         Ok(times)
     }
 }
 
 impl Run {
-    pub fn finished(self) -> Done {
-        self.finished.send(Instant::now()).map_err(|_| Fault::refused("team ended before recording finished"))
-    }
-
-    pub fn play(&self, mut time: impl FnMut(&Order) -> Done<Time>) -> Done {
-        for order in &self.plan.first {
-            time(order)?;
-        }
+    /// The orders of the whole list, one after the other: those that lay the chats, then each round that is timed, in every turn.
+    pub fn play(&self, put: &mut dyn FnMut(&Order) -> Done) -> Done {
+        self.plan.first.iter().try_for_each(&mut *put)?;
         let pass = &self.plan.pass;
-        let me = CardNo(self.rank as u8);
-        let laps = times::three_laps(self.plan.writes.len(), |round| {
-            let shape = self.plan.trials.shapes[round];
-            if pass.has_drafter() {
-                pass.set_guesses(me, shape.chats.into(), shape.guesses);
-            }
-            time(&self.plan.writes[round])
-        })?;
-        self.report.send((self.rank, laps)).map_err(|_| Fault::refused("nobody took the round times"))?;
-        let guesses = self.decision.recv().map_err(|_| Fault::refused("team ended before choosing draft limits"))?
-            .map_err(Fault::refused)?;
-        if pass.has_drafter() {
-            for (i, &n) in guesses.iter().enumerate() {
-                pass.set_guesses(me, i + 1, n);
+        for _ in 0..times::TURNS {
+            for (shape, order) in self.plan.trials.shapes.iter().zip(&self.plan.writes) {
+                if pass.drafter().is_some() {
+                    pass.set_guesses(CardNo(self.rank as u8), shape.chats.into(), shape.guesses);
+                }
+                put(order)?;
             }
         }
         Ok(())
+    }
+
+    /// Says how long this card took for each round, in the sequence they were put in line, and takes over how many words are worth guessing.
+    pub fn choose(&self, laps: &[Time]) -> Done {
+        self.report.send((self.rank, times::shorter(laps))).map_err(|_| Fault::refused("nobody took the round times"))?;
+        let guesses = self.decision.recv().map_err(|_| Fault::refused("team ended before choosing draft limits"))?
+            .map_err(Fault::refused)?;
+        let pass = &self.plan.pass;
+        if pass.drafter().is_some() {
+            for (i, &n) in guesses.iter().enumerate() {
+                pass.set_guesses(CardNo(self.rank as u8), i + 1, n);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finished(self) -> Done {
+        self.finished.send(Instant::now()).map_err(|_| Fault::refused("team ended before recording finished"))
     }
 }
 
@@ -419,8 +425,14 @@ fn chat(slot: SlotNo) -> ChatNo {
     ChatNo(1 + u64::from(slot.0))
 }
 
+/// The word that stands there in the chat of this slot: another one in every row and every chat, as in real texts. A model with experts asks for those that each word
+/// needs. Rows all alike ask for the same few, and a round of many rows then looks far cheaper than it is.
+fn word(slot: SlotNo, at: u32) -> Word {
+    Word(1000 + (u32::from(slot.0) * 4_729 + at % 50_000 * 7_919) % 50_000)
+}
+
 fn read(slot: SlotNo, before: Pos, rows: u32, begins: Option<Tables>) -> Chunk {
-    let words: Arc<[Word]> = vec![Word(5); (before.0 + rows) as usize].into();
+    let words: Arc<[Word]> = (0..before.0 + rows).map(|at| word(slot, at)).collect();
     let start = begins.is_some().then_some(if before.0 == 0 { Start::Empty } else { Start::Pages { at: before } });
     let prompt = Prompt {
         pictures: Default::default(),
@@ -444,7 +456,7 @@ fn read(slot: SlotNo, before: Pos, rows: u32, begins: Option<Tables>) -> Chunk {
 fn write(before: Pos, chats: u32, width: u32, draw: Draw) -> Order {
     let round = |slot: u32| Round {
         scores: vec![],
-        words: vec![Word(5); width as usize],
+        words: (0..width).map(|row| word(SlotNo(slot as u8), before.0 + row)).collect(),
         parents: vec![],
         no: RoundNo(1),
         chat: chat(SlotNo(slot as u8)),
@@ -504,7 +516,7 @@ mod tests {
                         // Hold this report until the team decides what to do with a missing rank.
                         assert_eq!(run.decision.recv().unwrap().unwrap_err(), "late timing rounds on card west");
                     } else {
-                        assert!(run.play(|_| Ok(Time(100))).is_err());
+                        assert!(run.choose(&vec![Time(100); times::TURNS * run.plan.writes.len()]).is_err());
                     }
                 });
                 send
@@ -528,7 +540,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 let run = take.recv().unwrap();
-                run.play(|_| Ok(Time(100))).unwrap();
+                run.choose(&vec![Time(100); times::TURNS * run.plan.writes.len()]).unwrap();
                 // Leave before recording the chosen shapes.
             });
             let error = plan.measure(&["paper".into()], vec![send]).unwrap_err();
@@ -553,20 +565,20 @@ mod tests {
         let priced = std::thread::scope(|scope| {
             let task = scope.spawn(move || {
                 let run: Run = take.recv().unwrap();
-                let mut writes = 0;
-                run.play(|order| {
+                let mut laps = vec![];
+                run.play(&mut |order| {
                     let shape = paper.letter(|letter| part.letter(order, letter)).unwrap();
-                    let mut us = 0;
                     if let Order::Write { rounds, .. } = order {
                         assert!(rounds.iter().all(|r| r.from == Pos(1000) && r.draw != Draw::Greedy));
-                        us = 100 + 10 * rounds.len() as u64 + 2 * shape.rows() as u64;
-                        // The first time through the list every round is slow, the last time a little fast.
-                        us = [us + 901, us, us - 1][writes / run.plan.writes.len()];
-                        writes += 1;
+                        // Every other round is slow in the first turn through the list, and the others in the second.
+                        let (turn, round) = (laps.len() / run.plan.writes.len(), laps.len() % run.plan.writes.len());
+                        let slow = if (turn + round) % 2 == 0 { 901 } else { 0 };
+                        laps.push(Time(100 + 10 * rounds.len() as u64 + 2 * shape.rows() as u64 + slow));
                     }
-                    Ok(Time(us))
+                    Ok(())
                 }).unwrap();
-                assert_eq!(writes, 3 * run.plan.writes.len());
+                assert_eq!(laps.len(), 2 * run.plan.writes.len());
+                run.choose(&laps).unwrap();
                 run.finished().unwrap();
             });
             let priced = startup.finish(&["paper".into()], vec![send]).unwrap();
@@ -577,6 +589,17 @@ mod tests {
         assert_eq!(priced.round_time(4, Rows(8)), Time(156));
         let mut desk = desk::Desk::new(priced, fit.settings);
         assert_eq!(desk.next(Time(0)), None);
+    }
+
+    #[test]
+    fn no_two_rows_of_a_timed_round_hold_the_same_word() {
+        let Order::Write { rounds, .. } = write(Pos(1000), 16, 8, Draw::Greedy) else { panic!("a round writes") };
+        let words: std::collections::BTreeSet<_> = rounds.iter().flat_map(|r| r.words.iter().map(|w| w.0)).collect();
+        assert_eq!(words.len(), 16 * 8);
+        // Behind a chat its last word follows what was read there, up to the longest text.
+        let Chunk::Read(prompt) = read(SlotNo(23), Pos(1_048_000), 576, None) else { panic!("a read") };
+        assert_eq!(prompt.words[1_048_100], word(SlotNo(23), 1_048_100));
+        assert!(prompt.words.iter().all(|w| (1000..51_000).contains(&w.0)));
     }
 
     #[test]

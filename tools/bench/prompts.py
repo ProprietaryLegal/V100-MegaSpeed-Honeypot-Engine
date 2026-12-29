@@ -19,11 +19,12 @@ class Text:
     so that no server has the beginning of it in its cache, not from an earlier call either. How long a piece is says the server itself: source
     code is of very uneven density, and an average would miss by half."""
 
-    def __init__(self, server: Server) -> None:
+    def __init__(self, server: Server, start: int | None = None) -> None:
+        """`start`: where in the library the first piece begins. Then the texts are the same for every server, and only a fresh one has none of them in its cache."""
         folder = Path(sysconfig.get_path("stdlib"))
         files = sorted(p for p in folder.rglob("*.py") if not {"site-packages", "dist-packages", "test"}.intersection(p.parts))
         self.all = "\n".join(p.read_text(errors="replace") for p in files)
-        self.server, self.next = server, 0
+        self.server, self.next, self.fixed = server, start or 0, start is not None
         self.targets: list[int] = []
 
     def piece(self, tokens: int, beside: str = "", answer: int = 0) -> str:
@@ -35,7 +36,7 @@ class Text:
             raise ValueError(f"a chat of this server holds {longest} tokens: no room for a text beside the question and the answer")
         self.targets.append(tokens)
         start = self.next
-        head = f"# {time.time_ns()}\n"
+        head = f"# {start if self.fixed else time.time_ns()}\n"
         fits = lambda characters: self.server.count(head + self.all[start:start + characters])[0] <= tokens
         low, high = 0, 3 * tokens
         while fits(high):

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from draft_doors(): the engine refuses one that was built for other doors. */
-#define DRAFT_DOORS 0x23290976321e4ea0ull
+#define DRAFT_DOORS 0x63bc69437c2bc568ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -402,7 +402,7 @@ typedef struct draft_prior_t {
   int32_t groups; /* 1..=24 */
   int32_t chats; /* 1..=24 */
   int32_t pitch; /* 16..=1048576 */
-  const void* spans; /* read: i32 [groups][4], at a multiple of 4 */
+  const void* banked; /* read: i32 [groups][4], at a multiple of 4. as for the mixers: first row, length, slot, bank to begin in * 16 + save prompt */
   const void* where_at; /* read: i32 [rows][2], at a multiple of 4 */
   const void* target; /* read: half [rows][3072], at a multiple of 16 */
   void* history; /* read and written: half [chats][10][3072], at a multiple of 16 */
@@ -1040,7 +1040,7 @@ DOORS_CHECK(sizeof(draft_chain_t) == 80, "layout");
 DOORS_CHECK(offsetof(draft_chain_t, answer) == 72, "layout");
 int32_t draft_chain(const draft_chain_t* d, void* queue);
 
-/* Positions, unscaled turns and cleared ring table or TAIL6 counters */
+/* Positions, unscaled turns and cleared ring table or the counters of spark_context */
 typedef struct draft_spark_stamp_t {
   int32_t rows; /* 1..=4092 */
   const void* meta; /* read: i32 [8], at a multiple of 4 */

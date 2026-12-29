@@ -44,7 +44,7 @@ fn play(card: &Card<'_>, kernels: &Kernels, rank: usize, port: peers::Port) -> D
     let report = card.host_block(16)?.place().part(0, 16).unwrap();
     q.fill(here, Fill::Bytes(0))?;
     q.finish(START)?;
-    ready.wait()?;
+    ready.wait(|| Ok(()))?;
     let mut exchanges = 0u64;
     let mut piece = 2007;
     for (start, length, whole) in [(153, 7990, 8143), (154, 29920, 30074), (154, 7 * 8192, 119846)] {

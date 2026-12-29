@@ -28,12 +28,13 @@ import numpy as np
 
 from card import Card, Kind, Room
 
-CARDS, RANK, WIDTH, MOST, HEADS = 4, 3, 3072, 64, 6  # MOST: rows of a mail
+CARDS, RANK, WIDTH, MOST, HEADS = 4, 3, 3072, 224, 6  # MOST: rows of a mail, as many as the drafter's walk has lines
 KEYS, SLOT, CHOICES, LATENT, EXPERTS = 2048, 640, 10, 768, 512  # keys that a head looks at, halves of a row in the cache
 # As crates/doors/src/walk.rs numbers them, from one on.
 DOORS = ("multiply_half_rows", "state_read_three", "state_gdp", "links_nano_wide", "experts_choose_ten", "experts_latent", "links_nano_latent", "experts_squared", "attention_index_keys",
-         "attention_sparse_mqa")
-MIDDLE, SCORES = 25600, 4 * KEYS  # halves of `mid` and numbers of `scores` that a walk has for a row, crates/doors/src/walk.rs
+         "attention_sparse_mqa", "draft_prior", "links_table", "norm_rms", "draft_pair", "draft_nano_keys", "draft_branch", "draft_nano_search", "head_guess", "links_tiles", "head_winner")
+WALKED, MIDDLE, SCORES = 32, 25600, 4 * KEYS + 64  # rows of a walk, and what it has for a row: halves of `mid`, numbers of `scores`, these for all rows that it may have; crates/doors/src/walk.rs
+THIRD = 6  # the number of the third count, kernels/round/nano_list.cuh
 Call = tuple[str, C.Structure]
 
 
@@ -129,6 +130,11 @@ class Weights:
         self.host, self.of = host, {name: Room(side.card, value) for name, value in host.items()}
 
 
+def bank_of(chat: int) -> int:
+    """The bank that a chat of a test begins in: another one for each of nine."""
+    return (7 * chat + 3) % 9
+
+
 class Layers:
     """The launches of a round as the engine makes them, and the rooms that they write."""
 
@@ -144,16 +150,21 @@ class Layers:
         self.pages = np.stack([random.permutation(pages) + chat * pages for chat in range(chats)]).astype(np.int32)
         self.start = dict(wide=halves(random, (n, 3, WIDTH)), tail=halves(random, (len(weights), chats, 10, 3, HEADS * 704)),
                           state=random.standard_normal((len(weights), chats, 10, HEADS, 128, 64), np.float32) * 0.1, cache=self.texts(random, len(looks), chats * pages, alike))
-        self.start["tail"][:, :, 1:] = 0
-        self.start["state"][:, :, 1:] = 0
+        # Each chat begins in another of its nine banks, and only there is anything.
+        begins = [bank_of(number + chat) for chat in range(chats)]
+        for name in ("tail", "state"):
+            for chat, bank in enumerate(begins):
+                began = self.start[name][:, chat, 0].copy()
+                self.start[name][:, chat] = 0
+                self.start[name][:, chat, bank] = began
         empty = lambda *shape, kind=np.float16: self.put(np.zeros(shape, kind))
         a = self.room = {name: self.put(value) for name, value in self.start.items()} | dict(
             input=empty(n, WIDTH), shortcut=empty(n, WIDTH), projected=empty(n, 6144), conv=empty(n, HEADS * 704), gated=empty(n, HEADS, 64, kind=np.float32), mixed=empty(n, 1024),
             latent=empty(n, LATENT), ids=empty(n, CHOICES, kind=np.int32), gains=empty(n, CHOICES, kind=np.float32), mid=empty(n, MIDDLE), totals=empty(n, LATENT), normed=empty(n, LATENT),
-            routed=empty(n, WIDTH), kv=empty(n, 512), raw=empty(n, 132), iq=empty(n, 512), picked=empty(n, KEYS, kind=np.int32), scores=empty(n, SCORES, kind=np.float32))
+            routed=empty(n, WIDTH), kv=empty(n, 512), raw=empty(n, 132), iq=empty(n, 512), picked=empty(n, KEYS, kind=np.int32), scores=empty(max(n, WALKED), SCORES, kind=np.float32))
         first = {int(chat): i for i, (chat, _) in reversed(list(enumerate(spots)))}
         # The first chat keeps the state behind its last row as well, the next one not, and so on.
-        spans = self.put(np.array([[row, int((spots[:, 0] == chat).sum()), chat, (number + chat + 1) % 2] for chat, row in sorted(first.items())], np.int32))
+        spans = self.put(np.array([[row, int((spots[:, 0] == chat).sum()), chat, 16 * begins[chat] + (number + chat + 1) % 2] for chat, row in sorted(first.items())], np.int32))
         table, where = self.put(self.pages), self.put(spots.astype(np.int32))
         places = self.put(np.array([self.lies(chat, number) if chat >= 0 else -2 for chat, number in spots], np.int32))
         rows: dict[str, Room | int | None] = dict(rows=n)
@@ -191,7 +202,7 @@ class Layers:
                                             raw=a["raw"], cache=cache, picked=a["picked"], scores=a["scores"], output=a["mixed"]))
             else:
                 dense("input", WIDTH, w["project"], HEADS * 772, "projected")
-                self.calls.append(side.form("state_gdp", **rows, heads=HEADS, slots=chats, groups=len(first), spans=spans, projected=a["projected"], taps=w["taps"], decay=w["decay"], bias=w["bias"],
+                self.calls.append(side.form("state_gdp", **rows, heads=HEADS, slots=chats, groups=len(first), banked=spans, projected=a["projected"], taps=w["taps"], decay=w["decay"], bias=w["bias"],
                                             norm=w["o_norm"], tail=a["tail"].at + i * self.start["tail"][0].nbytes, state=a["state"].at + i * self.start["state"][0].nbytes, output=a["mixed"],
                                             conv=a["conv"], gated=a["gated"]))
             fed = kind in "gad"
@@ -262,7 +273,9 @@ def differ(new: np.ndarray, known: np.ndarray) -> int:
 
 
 def distance(x: np.ndarray, exact: np.ndarray) -> tuple[float, float]:
-    """How far from the exact numbers in the mean and at most, a row's root mean square being one."""
+    """How far from the exact numbers in the mean and at most, a row's root mean square being one. No rows at all are as far as can be."""
+    if not x.size:
+        return float("inf"), float("inf")
     off = np.abs(x.astype(np.float64) - exact) / np.maximum(np.sqrt((exact**2).mean(-1, keepdims=True)), 1e-30)
     return float(off.mean()), float(off.max())
 
@@ -287,13 +300,16 @@ def try_list(said: Said, side: Side, weights: dict[str, Weights]) -> None:
         calls, library = layers.calls, side.walk.lib
         taken, steps, most = join(library, calls)
         numbers = steps[:, :32].copy().view(np.int32)
-        begins, good = int(numbers[0][7]), taken == len(calls) and most == (8 if len(layers.spots) <= 8 else 32)
-        # Each chain: no step waits for more shares than those before it have, and all blocks are there.
-        done = [0, 0]
+        begins, good = -int(numbers[0][7]), taken == len(calls) and most == (8 if len(layers.spots) <= 8 else 32)
+        # Each chain: no step waits for more shares than those before it have, and all blocks are there. Steps of the main chain that go beside others tell a third count: a later one waits for all of it.
+        done, awaited = {0: 0, 1: 0, THIRD: 0}, 0
         for chain, those in ((0, numbers[: begins - 1]), (1, numbers[begins:])):
-            for _, first, blocks, rows, *wants, tells, _ in those:
-                good &= 0 <= first and 1 <= blocks <= 80 - first and 0 <= rows <= most and tells == chain and wants[chain] <= done[chain]
-                done[chain] += int(blocks)
+            for _, first, blocks, rows, *wants, tells, third in those:
+                good &= 0 <= first and 1 <= blocks <= 80 - first and 0 <= rows <= most and wants[chain] <= done[chain]
+                good &= (tells == chain or (chain == 0 and tells == THIRD)) and third <= (0 if chain else done[THIRD])
+                done[int(tells)] += int(blocks)
+                awaited = max(awaited, 0 if chain else int(third))
+        good &= awaited == done[THIRD]
         said(good, f"list {form}: all {len(calls)} launches of five layers", f"{len(steps)} steps")
         for room in range(12):
             taken, steps, _ = join(library, calls, room)
@@ -337,6 +353,30 @@ def try_whole(said: Said, side: Side, weights: dict[str, Weights], quick: bool) 
             layers.free()
 
 
+def well_picked(layers: Layers, chat: int, count: int, places: np.ndarray, known: dict[str, np.ndarray], row: int) -> tuple[np.ndarray, str]:
+    """The numbers in the text of what a walk has picked, and what is wrong with them. The exact scores say it: nothing that was left out may be better than anything that was picked, but for the
+    rounding of FP32 sums, for the walk adds up in another order than the single launches."""
+    pages = layers.pages[chat]
+    number_of = np.full((int(pages.max()) + 1) * 16, -1, np.int64)
+    number_of[(pages[:, None] * 16 + np.arange(16)).reshape(-1)] = np.arange(len(pages) * 16)
+    if places.min() < 0 or places.max() >= len(number_of):
+        return places, "places that the text does not have"
+    numbers = number_of[places]
+    if (np.diff(numbers) <= 0).any() or numbers[0] < 0 or numbers[-1] >= count:
+        return numbers, "not in the order of the text"
+    query, weight = known["iq"][row].reshape(4, 128).astype(np.float64), known["raw"][row, 128:].astype(np.float64)
+    score, most, every = np.empty(count), 0.0, known["cache"].reshape(-1, SLOT)
+    for at in range(0, count, 65536):
+        text = np.arange(at, min(at + 65536, count))
+        key = every[pages[text // 16] * 16 + text % 16, 512:].astype(np.float64)
+        score[text] = weight @ np.maximum(query @ key.T, 0)
+        most = max(most, float((np.abs(weight) @ (np.abs(query) @ np.abs(key).T)).max()))
+    picked = np.zeros(count, bool)
+    picked[numbers] = True
+    over = score[~picked].max() - score[picked].min()
+    return numbers, f"a score that was left out is better by {over:.1e}" if over > most * 2.0**-22 else ""
+
+
 def try_look(said: Said, side: Side, weights: dict[str, Weights], quick: bool) -> None:
     mixed = (2047, 2048, 2049, 5000, 100, 8191, 4096, 2100)
     cases = [("4", (1000,), 128, False), ("2x4", (3000, 1000), 512, False), ("8x1", mixed, 512, False), ("4", (3000,), 512, True), ("3", (60001,), 4096, False), ("4x4", (3000, 1000), 512, False)]
@@ -356,24 +396,33 @@ def try_look(said: Said, side: Side, weights: dict[str, Weights], quick: bool) -
         known, new = (layers.run(go, 1, rooms, given) for go in (side.alone(layers.calls), layers.join()))
         long = spots[:, 1] >= KEYS
         short_raw = lambda found: np.concatenate([found["raw"][:, :128].reshape(-1), found["raw"][long, 128:].reshape(-1)])
-        off = dict(cache=differ(new["cache"], known["cache"]), kv=differ(new["kv"], known["kv"]), raw=differ(short_raw(new), short_raw(known)), normed=differ(new["conv"], known["conv"]),
+        off = dict(cache=differ(new["cache"], known["cache"]), kv=differ(new["kv"], known["kv"]), raw=differ(short_raw(new), short_raw(known)), normed=differ(*(found["conv"].reshape(-1)[: len(spots) * WIDTH].reshape(-1, WIDTH)[long] for found in (new, known))),
                    q=differ(new["projected"].reshape(-1)[: len(spots) * 1024], known["projected"].reshape(-1)[: len(spots) * 1024]), iq=differ(new["iq"][long], known["iq"][long]))
         # The single launches say which numbers of the text they found, the walk where in the cache those lie.
-        lie = [[layers.lies(chat, number) for number in found] for (chat, _), found in zip(spots[long], known["picked"][long])]
-        off["found"] = int((np.array(lie, np.int32).reshape(-1, KEYS) != new["picked"][long]).sum())
         error: dict[str, list[tuple[float, float]]] = dict(walk=[], alone=[])
+        wrong, others = [], 0
         for r, (chat, number) in enumerate(spots):
-            at = known["picked"][r] if long[r] else np.arange(number + 1)
-            kept = known["cache"].reshape(-1, SLOT)[layers.pages[chat][at // 16] * 16 + at % 16].astype(np.float64)
-            q = known["projected"].reshape(-1)[r * 1024 : (r + 1) * 1024].reshape(4, 256).astype(np.float64)
-            score = q @ kept[:, :256].T / 16
-            weight = np.exp(score - score.max(1, keepdims=True))
-            exact = weight @ kept[:, 256:512] / weight.sum(1, keepdims=True)
-            error["walk"].append(distance(new["mixed"].reshape(-1, 4, 256)[r], exact))
-            error["alone"].append(distance(known["mixed"].reshape(-1, 4, 256)[r], exact))
-        far = {way: (float(np.mean([mean for mean, _ in e])), max(most for _, most in e)) for way, e in error.items()}
-        said(not any(off.values()) and as_near(far["walk"], far["alone"]) and not layers.counts.get().any(), case,
-             ", ".join([f"{k}: {v} differ" for k, v in off.items() if v] + [f"{way} {mean:.2e} from FP64, at most {most:.2e}" for way, (mean, most) in far.items()]))
+            found = dict(alone=known["picked"][r], walk=known["picked"][r]) if long[r] else dict.fromkeys(("alone", "walk"), np.arange(number + 1))
+            if long[r]:
+                found["walk"], why = well_picked(layers, int(chat), int(number) + 1, new["picked"][r], known, r)
+                wrong += [f"row {r}: {why}"] if why else []
+                others += int((found["walk"] != found["alone"]).any())
+                if why:
+                    continue
+            for way, rooms_ in (("walk", new), ("alone", known)):
+                at = found[way]
+                kept = known["cache"].reshape(-1, SLOT)[layers.pages[chat][at // 16] * 16 + at % 16].astype(np.float64)
+                q = known["projected"].reshape(-1)[r * 1024 : (r + 1) * 1024].reshape(4, 256).astype(np.float64)
+                score = q @ kept[:, :256].T / 16
+                weight = np.exp(score - score.max(1, keepdims=True))
+                exact = weight @ kept[:, 256:512] / weight.sum(1, keepdims=True)
+                error[way].append(distance(rooms_["mixed"].reshape(-1, 4, 256)[r], exact))
+        # Where pages are alike most scores have their like, and the first in the text are taken: there nothing but the same will do.
+        wrong += [f"{others} rows picked otherwise"] if alike and others else []
+        far = {way: (float(np.mean([mean for mean, _ in e])), max(most for _, most in e)) for way, e in error.items() if e}  # none if every row is wrong
+        said(not any(off.values()) and not wrong and as_near(far["walk"], far["alone"]) and not layers.counts.get().any(), case,
+             ", ".join([f"{k}: {v} differ" for k, v in off.items() if v] + wrong + [f"{way} {mean:.2e} from FP64, at most {most:.2e}" for way, (mean, most) in far.items()])
+             + (f"; {others} of {long.sum()} rows picked otherwise" if long.any() else ""))
         layers.free()
 
 

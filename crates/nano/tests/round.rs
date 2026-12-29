@@ -6,7 +6,7 @@ use model::{Family, Letter, Part, Wishes};
 use nano::Nano;
 use pack::Pack;
 use std::path::PathBuf;
-use units::{ChatNo, ChunkNo, PageNo, PieceNo, Pos, RoundNo, Rows, SlotNo, Word};
+use units::{ChatNo, ChunkNo, PAGE, PageNo, PieceNo, Pos, RoundNo, Rows, SlotNo, Word};
 
 // Tekken v15, "The capital of France is Paris, a city on the Seine in northern France."
 const TEXT: [u32; 16] = [
@@ -78,6 +78,7 @@ fn real_four_ranks() -> Result<(), String> {
     refs.swap(0, 1);
     let model = Nano::read(&refs)?;
     verify_drafts(&model)?;
+    verify_banks(&model)?;
     verify_draws(&model)?;
     verify_plain_batch(&model)?;
     verify_mixed_head(&model)?;
@@ -129,15 +130,18 @@ fn real_four_ranks() -> Result<(), String> {
                     "attention_sparse_mqa" | "experts_latent" => 2,
                     "links_sum" => 3,
                     "attention_nano_read" | "state_nano_read" => 4,
-                    "attention_nano_read_tp" | "state_nano_read_latent" => 5,
-                    "attention_nano_read_raw" | "state_nano_read_wide" => 3,
+                    "attention_nano_read_tp" | "state_nano_read_latent" | "state_nano_read_up" => 5,
+                    "attention_nano_read_raw" | "state_nano_read_wide" | "state_nano_read_own" => 3,
+                    "state_nano_read_share" => 2,
                     "experts_nano_read_router" | "experts_nano_read_join" => 2,
                     "experts_nano_read" => 6,
+                    "experts_nano_read_beside" => 9,
                     _ => 1,
                 })
                 .sum();
-            // More than 64 rows go through the programs for prompts: a state in 4 launches in place of 3, a layer's experts in 6 in place of 2.
+            // More than 64 rows go through the programs for prompts: a state in 4 launches in place of 3, a layer's experts in 6 in place of 2, or both beside each other in 9.
             let calls = |name: &str| steps.iter().filter(|s| matches!(s, model::Step::Run(l) if l.name() == name)).count();
+            let both = calls("experts_nano_read_beside");
             let (long, states) = (calls("experts_nano_read"), calls("state_nano_read"));
             let rows = steps.iter().find_map(|s| match s {
                 model::Step::Run(doors::Launch::StateTriple(a)) => Some(a.rows),
@@ -146,11 +150,11 @@ fn real_four_ranks() -> Result<(), String> {
             let prompt = usize::from(rows > 64);
             let split = usize::from(rows >= 512);
             let tiles = usize::from(rows % 512 == 0);
-            assert_eq!(long, prompt * 28);
-            assert_eq!(launches, 32 * 5 + 8 * 8 + 4 * 3 + 28 * 8 + 28 + 1 + states + 4 * long
-                 + prompt * (8*2 + 28 + 72*2) + split * (8 + 8*2) + tiles * (28*2 + 28*4));
-            assert!([0, 28].contains(&long) && calls("experts_latent") == 28 - long);
-            assert!(states == 0 || (states, long) == (32, 28), "{states} states and {long} layers of experts by the programs for prompts");
+            assert_eq!(long + both, prompt * 28);
+            assert_eq!(launches, 32 * 5 + 8 * 8 + 4 * 3 + 28 * 8 + 28 + 1 + states + 4 * long + 4 * both
+                 + prompt * (8*2 + 28 + 72*2) + split * (8 + 8*2) + tiles * (28*2 + 28*4 + 40*2));
+            assert!([0, 28].contains(&(long + both)) && calls("experts_latent") == 28 - long - both);
+            assert!(states + both == 0 || (states + both, long + both) == (32, 28), "{states} states, {long} layers of experts and {both} of both by the programs for prompts");
             for step in &steps {
                 match step {
                     model::Step::Run(doors::Launch::StateGdp(a)) => assert!(a.rows <= 64 || a.groups > 1, "one chat's long prompt has a program of its own"),
@@ -159,18 +163,21 @@ fn real_four_ranks() -> Result<(), String> {
                 }
             }
             for (name, n) in [
-                ("state_gdp", 32 - states),
+                ("state_gdp", 32 - states - both),
                 ("attention_sparse_mqa", 8 - prompt * 8),
                 ("attention_nano_read", (prompt - split) * 8),
                 ("attention_nano_read_tp", split * 8),
                 ("attention_nano_read_raw", split * 8),
-                ("experts_choose_ten", 28 - long),
-                ("experts_nano_read_router", long),
+                ("experts_choose_ten", 28 - long - both),
+                ("experts_nano_read_router", long + both),
                 ("experts_nano_read_join", tiles * 28),
                 ("links_nano_wide", 72 - prompt * 72),
-                ("state_nano_read_wide", prompt * 72),
+                ("state_nano_read_wide", (prompt - tiles) * 72),
+                ("state_nano_read_own", tiles * 72),
+                ("state_nano_read_share", tiles * 40),
                 ("links_nano_latent", 28 - tiles * 28),
-                ("state_nano_read_latent", tiles * 28),
+                ("state_nano_read_latent", 0),
+                ("state_nano_read_up", tiles * 28),
                 ("links_sum", 0),
             ] {
                 assert_eq!(
@@ -190,7 +197,7 @@ fn real_four_ranks() -> Result<(), String> {
             let mut letter = Letter::new(&mut room);
             let shape = part.letter(&order, &mut letter);
             plan.audit(&part.steps(&shape))?;
-            assert_eq!(letter.copies().len(), 64 * usize::from(chats));
+            assert_eq!(letter.copies().len(), 0, "a round takes nothing back by copying");
             let mut answer = vec![0u8; plan.answer.bytes as usize - 16];
             // Each row predicts the following real token. Spoil the second prediction.
             for r in 0..n * usize::from(chats) {
@@ -211,14 +218,6 @@ fn real_four_ranks() -> Result<(), String> {
             answer[..4].fill(255);
             assert!(part.said(&order, &answer).is_err());
         }
-        // The two accepted rows are the anchor and first proposal. Preserve the prompt bank.
-        let Order::Write { mut rounds, piece } = write(1, 1) else {
-            unreachable!()
-        };
-        rounds[0].from = Pos(7);
-        let mut letter = Letter::new(&mut room);
-        part.letter(&Order::Write { piece, rounds }, &mut letter);
-        assert!(letter.copies().iter().all(|(to, from)| from.at - to.at == 2 * to.bytes));
         let Order::Read { mut chunks, piece } = read(1) else {
             unreachable!()
         };
@@ -339,7 +338,9 @@ fn verify_plain_batch(model: &Nano) -> Result<(), String> {
 }
 
 // Each chain needs its own four predictions. Only the middle chain
-// asks for FP32 winners. The drafter must still see all twelve words.
+// asks for FP32 winners, so its rows stand behind the eight that are drawn,
+// and these share one draw. The drafter must still see all twelve words,
+// and each chat gets its own back.
 fn verify_mixed_head(model: &Nano) -> Result<(), String> {
     let wishes = Wishes {
         chats: Some(3),
@@ -363,8 +364,10 @@ fn verify_mixed_head(model: &Nano) -> Result<(), String> {
         plan.audit(&steps)?;
         let mut winners = Vec::new();
         let mut asks = Vec::new();
+        let mut draws = Vec::new();
         let branch = steps.iter().find_map(|step| {
             match step {
+                model::Step::Run(model::Launch::DrawPick(d)) => draws.push(d.rows),
                 model::Step::Run(model::Launch::HeadShortlist(h)) => asks.push((h.rows, h.ask.at)),
                 model::Step::Run(model::Launch::HeadWinner(w)) => winners.push((w.rows, w.best.at)),
                 model::Step::Run(model::Launch::DraftBranch(b)) => return Some(b),
@@ -374,8 +377,16 @@ fn verify_mixed_head(model: &Nano) -> Result<(), String> {
         });
         let branch = branch.expect("missing draft branch");
         assert_eq!(branch.asks, 12);
-        assert_eq!(asks, [(4, branch.ask.at + 4 * 4)]);
-        assert_eq!(winners, [(4, plan.answer.at + 4 * 4)]);
+        assert_eq!(asks, [(4, branch.ask.at + 8 * 4)]);
+        assert_eq!(winners, [(4, plan.answer.at + 8 * 4)]);
+        assert_eq!(draws, [8]);
+        // The word of row r is the r-th of the text: the first chat has rows 0 to 3, the last 4 to 7, the one between them 8 to 11.
+        let mut answer = vec![0; plan.answer.bytes as usize - 16];
+        for (row, word) in TEXT[..12].iter().enumerate() {
+            answer[row * 4..row * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let first: Vec<_> = part.said(&order, &answer)?.iter().map(|said| said.words[0]).collect();
+        assert_eq!(first, [0, 8, 4].map(|row: usize| Word(TEXT[row])));
     }
     Ok(())
 }
@@ -443,6 +454,127 @@ fn verify_draws(model: &Nano) -> Result<(), String> {
     Ok(())
 }
 
+// Played with labels in place of states, as the doors of the mixers say it: a span begins with what lies in its bank, and leaves what its r-th row makes in the (r + 1)-th behind that, going round
+// through nine; of more than eight rows only the last. Whatever was right of a round, the next one has to begin with what came just before its first row. So has a chat that is taken up again, where its
+// last round was right or at its prompt's end, which alone is brought back by copying.
+fn verify_banks(model: &Nano) -> Result<(), String> {
+    const CHATS: usize = 3;
+    let wishes = Wishes {
+        chats: Some(CHATS as u8),
+        longest: Some(Pos(4096)),
+        ..Default::default()
+    };
+    let mut fit = model.fit(32 << 30, &wishes)?;
+    let part = &mut fit.parts[0];
+    let mut room = vec![0; part.plan().letter as usize];
+    let mut banks = [[None; 10]; CHATS];
+    let (mut at, mut pages, mut last) = ([Pos(0); CHATS], [0; CHATS], [0; CHATS]);
+    let (mut planes, mut again) = (vec![], [0; 3]);
+    let mut dice = 1u32;
+    let mut throw = |sides: u32| {
+        dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (dice >> 16) % sides
+    };
+    for turn in 0..200 {
+        // Now and then a chat reads more: a few rows or many. It goes on where the last round was right, and what it leaves is kept as the prompt's end.
+        let reads = turn == 0 || turn % 23 == 0;
+        let rows: Vec<_> = (0..CHATS).map(|_| if turn % 46 == 0 { 9 + throw(40) } else { 1 + throw(8) }).collect();
+        let common = |c: usize, pages: &mut [u32; CHATS], end: u32| {
+            let first = pages[c];
+            pages[c] = pages[c].max(end.div_ceil(PAGE));
+            Pages { first: Pos(first * PAGE), add: (first..pages[c]).map(|p| PageNo(p * CHATS as u32 + c as u32)).collect(), ..Default::default() }
+        };
+        let mut starts = [None; CHATS];
+        let order = if reads {
+            let Order::Read { mut chunks, piece } = read(CHATS as u8) else { unreachable!() };
+            for (c, chunk) in chunks.iter_mut().enumerate() {
+                let Chunk::Read(p) = chunk else { unreachable!() };
+                let how = throw(3) as usize;
+                starts[c] = match how {
+                    _ if turn == 0 => Some(Start::Empty),
+                    0 => None,
+                    1 => Some(Start::Slot { at: at[c], from_copy: false }),
+                    _ => Some(Start::Slot { at: banks[c][9].expect("a prompt's end"), from_copy: true }),
+                };
+                again[how] += u32::from(turn > 0);
+                if let Some(start) = starts[c] {
+                    (at[c], pages[c]) = (start.at(), 0);
+                }
+                let end = at[c].0 + rows[c];
+                p.words = TEXT.map(Word).iter().copied().cycle().take(end as usize).collect();
+                (p.from, p.rows, p.start) = (at[c], Rows(rows[c]), starts[c]);
+                p.pages.common = common(c, &mut pages, end);
+            }
+            Order::Read { piece, chunks }
+        } else {
+            let Order::Write { mut rounds, piece } = write(CHATS as u8, 1) else { unreachable!() };
+            for r in &mut rounds {
+                let c = usize::from(r.slot.0);
+                (r.from, r.rows, r.words) = (at[c], Rows(rows[c]), TEXT[..rows[c] as usize].iter().copied().map(Word).collect());
+                r.pages.common = common(c, &mut pages, at[c].0 + rows[c]);
+            }
+            Order::Write { piece, rounds }
+        };
+        let mut letter = Letter::new(&mut room);
+        let shape = part.letter(&order, &mut letter);
+        let seeds = letter.copies().to_vec();
+        let parts = letter.parts().to_vec();
+        let banked = part.steps(&shape).iter().find_map(|s| match s {
+            model::Step::Run(l) => match l {
+                doors::Launch::StateGdp(d) => Some(d.banked),
+                _ => None,
+            },
+            _ => None,
+        });
+        let banked = banked.expect("mixers");
+        if turn == 0 {
+            assert_eq!(seeds.len(), 65 * CHATS, "a new chat begins with noughts in its first bank");
+            planes = seeds[..65].iter().map(|&(to, _)| to).collect();
+        }
+        // Nothing is copied from one round to the next: only noughts and a prompt's end, into the first bank.
+        let mut copies = seeds.iter();
+        for (c, start) in starts.iter().enumerate() {
+            let whence = match start {
+                Some(Start::Empty) => None,
+                Some(Start::Slot { from_copy: true, .. }) => Some(9),
+                _ => continue,
+            };
+            for (plane, (to, from)) in planes.iter().zip(copies.by_ref()) {
+                let first = plane.at + 10 * c as u64 * plane.bytes;
+                assert_eq!((to.at, to.bytes, from.bytes), (first, plane.bytes, plane.bytes), "chat {c}, turn {turn}");
+                assert!(whence.is_none_or(|k| from.at == first + k * plane.bytes), "chat {c}, turn {turn}: the prompt's end");
+            }
+            banks[c][0] = whence.map_or(Some(Pos(0)), |k| banks[c][k as usize]);
+        }
+        assert_eq!(copies.next(), None, "turn {turn}: more copies than chats that begin");
+        let (spot, from) = parts.iter().find(|(spot, _)| spot.at <= banked.at && banked.end() <= spot.end()).expect("spans in the letter");
+        let text = &room[from + (banked.at - spot.at) as usize..][..banked.bytes as usize];
+        for span in text.as_chunks::<4>().0.iter().map(|n| i32::from_le_bytes(*n)).collect::<Vec<_>>().chunks(4) {
+            let [_, n, slot, word] = span else { unreachable!() };
+            let (c, n, begin) = (*slot as usize, *n as u32, (word >> 4) as usize);
+            assert_eq!(n, rows[c]);
+            assert_eq!(word & 1 == 1, reads, "only a prompt's end is kept");
+            assert!(begin < 9, "a span begins in one of the nine");
+            assert_eq!(banks[c][begin], Some(at[c]), "chat {c}, turn {turn}: what came just before its first row");
+            for r in 0..n {
+                let to = if n <= 8 { (begin + r as usize + 1) % 9 } else { (begin + 1) % 9 };
+                assert_ne!(to, begin, "a span never writes what it began with");
+                banks[c][to] = Some(Pos(at[c].0 + r + 1));
+            }
+            // All that was read counts; of a round at least one row, and now and then the whole round comes again.
+            last[c] = if reads { n } else if throw(9) == 0 { 0 } else { 1 + throw(n) };
+            if reads {
+                banks[c][9] = Some(Pos(at[c].0 + n));
+            }
+        }
+        for c in 0..CHATS {
+            at[c].0 += last[c];
+        }
+    }
+    assert!(again.iter().all(|&n| n > 0), "a chat that reads goes on in each way: {again:?}");
+    Ok(())
+}
+
 fn verify_drafts(model: &Nano) -> Result<(), String> {
     let mut wishes = Wishes {
         chats: Some(24),
@@ -464,7 +596,7 @@ fn verify_drafts(model: &Nano) -> Result<(), String> {
             let order = write(24, 8);
             let mut letter = Letter::new(&mut room);
             let shape = part.letter(&order, &mut letter);
-            assert_eq!(letter.copies().len(), 24 * 65);
+            assert_eq!(letter.copies().len(), 0);
             let steps = part.steps(&shape);
             plan.audit(&steps)?;
             let mut answer = vec![0; plan.answer.bytes as usize - 16];

@@ -33,7 +33,7 @@ impl Display for Value {
         match self {
             Value::Null => f.write_str("null"),
             Value::Bool(yes) => write!(f, "{yes}"),
-            Value::Number(number) => f.write_str(&number.0),
+            Value::Number(number) => f.write_str(number.as_written()),
             Value::Text(text) => write_text(f, text),
             Value::List(list) => {
                 f.write_char('[')?;
@@ -41,7 +41,7 @@ impl Display for Value {
                     if k > 0 {
                         f.write_char(',')?;
                     }
-                    write!(f, "{value}")?;
+                    value.fmt(f)?;
                 }
                 f.write_char(']')
             }
@@ -52,7 +52,8 @@ impl Display for Value {
                         f.write_char(',')?;
                     }
                     write_text(f, name)?;
-                    write!(f, ":{value}")?;
+                    f.write_char(':')?;
+                    value.fmt(f)?;
                 }
                 f.write_char('}')
             }

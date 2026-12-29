@@ -6,6 +6,7 @@ use doors::{experts, multiply, state};
 mod together;
 #[path = "long.rs"]
 mod long;
+pub(crate) use long::advance;
 use layers::dice::Route;
 use model::Step;
 
@@ -253,5 +254,5 @@ pub fn steps(m: &Memory, batch: &Batch, scale: f32) -> Vec<Step> {
         steps.push(inject);
     }
     together::finish(&mut steps, m, batch);
-    if split.is_some() && rows >= 1024 && matches!(m.last.read, Read::Rows(_)) { long::join(steps) } else { steps }
+    if let (Some(mesh), 1024.., Read::Rows(_)) = (split, rows, &m.last.read) { long::join(steps, mesh.shares) } else { steps }
 }

@@ -20,16 +20,23 @@ if [[ -n ${CUDA:-} ]]; then
   export PATH="$CUDA/bin:$PATH"
 fi
 command -v nvcc >/dev/null || { echo "CUDA 12.x required. Set CUDA or put nvcc on PATH." >&2; exit 1; }
+: "${CUDA:=$(dirname "$(dirname "$(realpath "$(command -v nvcc)")")")}"
 version=$(nvcc --version)
 if [[ ! $version =~ release[[:space:]]12\.[0-9]+ ]]; then
   echo "Building for Volta requires CUDA 12.x. Found: $version" >&2
   exit 1
 fi
+if [[ -z $only || $only == multiply ]]; then
+  if [[ -z ${CUDA:-} || ! $version =~ release[[:space:]]12\.8, || ! -r $CUDA/lib64/libcublasLt.so ]]; then
+    echo 'The multiply kernels need NVIDIA cuBLASLt in CUDA 12.8 ($CUDA/lib64).' >&2
+    exit 1
+  fi
+fi
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 
 # Every warning ends the build.
-flags=(-std=c++20 -O3 -gencode "arch=compute_70,code=$card" -Wno-deprecated-gpu-targets -Werror all-warnings
+flags=(-std=c++20 -O3 -Ilibc -gencode "arch=compute_70,code=$card" -Wno-deprecated-gpu-targets -Werror all-warnings
   -Xcompiler=-fPIC,-fno-gnu-unique,-Wall,-Wextra,-Werror ${MORE:-})
 # So does, on the V100, a kernel that keeps something in the card's memory for each of its threads: it could run in one
 # queue only, and none of ours needs it.
@@ -52,9 +59,11 @@ for def in */doors.def; do
   # A library without one of the entries that its doors.def promises is no library.
   entries=$(sed -nE 's/^door +([a-z0-9_]+).*/\1/p' "$def")
   needs=$(printf ",--require-defined=${kind}_%s" doors open why $entries)
+  extra=()
+  if [[ $kind == multiply ]]; then extra=(-L"$CUDA/lib64" -lcublasLt -Xlinker=-rpath,"$CUDA/lib64"); fi
   # The runtime is linked in; the driver comes with the machine.
   nvcc -shared -cudart=static -Wno-deprecated-gpu-targets -Xlinker=--version-script="$work/$kind.map",--no-undefined"$needs" \
-    -Xlinker=-soname="libhoneypot_$kind.so" "$work/$kind"-*.o -o "$work/libhoneypot_$kind.so" -lpthread -ldl -lrt
+    -Xlinker=-soname="libhoneypot_$kind.so" "$work/$kind"-*.o "${extra[@]}" -o "$work/libhoneypot_$kind.so" -lpthread -ldl -lrt
   mv "$work/libhoneypot_$kind.so" "$out/"
   ls -l "$out/libhoneypot_$kind.so"
 done

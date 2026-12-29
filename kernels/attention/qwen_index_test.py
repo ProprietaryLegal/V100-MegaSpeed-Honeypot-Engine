@@ -104,9 +104,10 @@ def check(lib: Path, root: Path, count: int, spoil: bool, spoil_choices: bool, t
     peers = [Index(i, count, lib, image, cap) for i in range(count)]
     for p in peers:
         p.connect(peers)
+    # On four cards 2049 is the first pass with space to realign all keys.
     for n, prior in ((4096, 0), (512, 0), (513, 30000), (900, 30000), (1023, 2049),
-                     (1024, 1000), (1025, 2052), (4095, 1000), (4096, 1000),
-                     (1024, 100000), (4096, 100000), (513, 65537)):
+                     (1024, 1000), (1025, 2052), (2048, 1000), (2049, 1000),
+                     (4095, 1000), (4096, 1000), (1024, 100000), (4096, 100000), (513, 65537)):
         for p in peers:
             p.prepare_index(lib, image, cap, n, prior)
             if prior == 65537:

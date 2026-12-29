@@ -12,8 +12,37 @@ struct FourQueries {
   };
 };
 
+// A score stripe with more than 512 rows has 512 bytes per slot
+// plus room for alignment. After selection, transpose live keys there.
+// Generation still sees the original page layout.
+__device__ __forceinline__ uint4* packed_keys(A a) {
+  return reinterpret_cast<uint4*>((uintptr_t(a.scores) + 15) & ~uintptr_t(15));
+}
+
+__global__ void arrange_keys(A a) {
+  const int first = *ints(a.first), end = first + a.rows;
+  const int l = threadIdx.x % 16;
+  for (int i = blockIdx.x * 16 + threadIdx.x / 16; i < end; i += gridDim.x * 16) {
+    if (i >= first && ints(a.places)[i - first] == -2) continue;
+    const int where = ints(a.table)[i / 16] * 16 + i % 16;
+    const half* src = h(a.keys) + where * 256 + l;
+#pragma unroll
+    for (int side = 0; side < 2; ++side) {
+      unsigned v[4];
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        const int c = side * 128 + j * 32;
+        v[j] = honeypot::as_bits(__halves2half2(src[c], src[c + 16]));
+      }
+      packed_keys(a)[i * 32 + side * 16 + l] = make_uint4(v[0], v[1], v[2], v[3]);
+    }
+  }
+}
+
+template <bool Packed>
 __global__ __launch_bounds__(256) void read_four(A a) {
   __shared__ FourQueries window;
+  __shared__ int logical[Packed ? 513 : 1];
   const int r = blockIdx.y, t = threadIdx.x, warp = t / 32;
   half* out = h(a.output) + r * 1024;
   if (ints(a.places)[r] == -2) {
@@ -28,6 +57,7 @@ __global__ __launch_bounds__(256) void read_four(A a) {
   for (int i = t; 4 * i < length; i += 256) {
     const int g = groups <= 512 ? i : i == 512 ? groups : ints(a.chosen)[512 * r + i];
     const int page = ints(a.table)[g / 4];
+    if constexpr (Packed) logical[i] = g * 128;
     window.offset[i] = (page * 16 + (g % 4) * 4) * 256;
   }
   const auto offset = [&](int i) { return window.offset[i / 4] + (i % 4) * 256; };
@@ -47,13 +77,31 @@ __global__ __launch_bounds__(256) void read_four(A a) {
   const unsigned group = lane() < 16 ? 0xffffu : 0xffff0000u;
 #pragma unroll 2
   for (int i = t / 16; i < length; i += 16) {
-    const half* key = h(a.keys) + offset(i) + l;
     float dots[4][2]{};
+    if constexpr (Packed) {
+      const uint4* keys = packed_keys(a) + logical[i / 4] + i % 4 * 32 + l;
 #pragma unroll
-    for (int k = 0; k < 16; ++k) {
-      const float x = float(key[k * 16]);
+      for (int side = 0; side < 2; ++side) {
+        const uint4 x = __ldg(keys + side * 16);
+        const float2 pairs[] = {honeypot::as_floats(x.x), honeypot::as_floats(x.y),
+                                honeypot::as_floats(x.z), honeypot::as_floats(x.w)};
 #pragma unroll
-      for (int j = 0; j < 4; ++j) dots[j][k % 2] = fmaf(q[j][k], x, dots[j][k % 2]);
+        for (int k = 0; k < 4; ++k) {
+#pragma unroll
+          for (int j = 0; j < 4; ++j) {
+            dots[j][0] = fmaf(q[j][side * 8 + 2 * k], pairs[k].x, dots[j][0]);
+            dots[j][1] = fmaf(q[j][side * 8 + 2 * k + 1], pairs[k].y, dots[j][1]);
+          }
+        }
+      }
+    } else {
+      const half* key = h(a.keys) + offset(i) + l;
+#pragma unroll
+      for (int k = 0; k < 16; ++k) {
+        const float x = float(key[k * 16]);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) dots[j][k % 2] = fmaf(q[j][k], x, dots[j][k % 2]);
+      }
     }
     float score[4];
 #pragma unroll

@@ -375,7 +375,7 @@ int32_t attention_latent_finish(const attention_latent_finish_t* d,void* q) {
   if(int e=honeypot::launch(__func__,native_groups,grid(2048,d->rows),N,*d,q)) return e;
   attention_attend_t a{};
   a.matrix=d->matrix; a.temp=d->temp; a.partial=d->partial;
-  a.draft=1; // QUICK6 / NEAR6 already published the window
+  a.draft=1; // latent_read or latent_near has published the window
   return honeypot::launch(__func__,result,grid(H,d->rows),N,a,q);
 }
 

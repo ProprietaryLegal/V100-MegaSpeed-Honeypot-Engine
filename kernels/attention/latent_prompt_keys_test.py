@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """latent_prompt_keys_test.py LIBS ORIGINAL_KEYS_SO DATA [--spoil] [--times].
 
-Compare a long append to consecutive calls of the installed KEYS6 on the
+Compare a long append to consecutive calls of the six-row compressors of keys on the
 same position angles, and repeat with a cut inside a pair. The old timing
 is an explicit replay of 682 six-row calls, not the installed prompt path.
 """

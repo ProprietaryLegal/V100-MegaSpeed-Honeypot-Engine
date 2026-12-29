@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// PLI Labs' twelve-card build e1bc3acc3a2a355b, v41ask6/chain.cuh. Shared by ASK6 and KEYS6.
+// PLI Labs' twelve-card build e1bc3acc3a2a355b, v41ask6/chain.cuh. Shared by latent_ask and the compressors of keys.
 // Chains of tensor-core steps in the order of cuBLASLt's FP16 multiplies: four places of K a step, in rising order.
 #pragma once
 #include <cuda_fp16.h>

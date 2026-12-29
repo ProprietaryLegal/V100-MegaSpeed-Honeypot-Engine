@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+#include "banks.cuh"
 #include "rows.cuh"
 #include "../include/state_doors.h"
 
@@ -33,7 +34,9 @@ __device__ __forceinline__ void read_row(state_read_three_t a, int r) {
 // One lane per channel. History stores projections, before the taps and SiLU.
 __device__ inline void channel(state_gdp_t a, const int* span, int c, half* scratch) {
   const int width = 704 * a.heads;
-  half* base = h(a.tail) + span[2] * 10 * 3 * width + c;
+  const Banks banks(span[3]);
+  const auto bank = [&](int i) { return h(a.tail) + (span[2] * Banks::Each + i) * 3 * width + c; };
+  const half* base = bank(banks.from);
   const half* w = h(a.taps) + 4 * c;
   half x = base[0], y = base[width], z = base[2 * width];
   for (int j = 0; j < span[1]; ++j) {
@@ -45,13 +48,9 @@ __device__ inline void channel(state_gdp_t a, const int* span, int c, half* scra
     if (scratch) scratch[j * 704] = value;
     x = y; y = z; z = v;
     const bool last = j + 1 == span[1];
-    if (span[1] <= 8 || last) {
-      half* dst = base + (span[1] <= 8 ? j + 1 : 1) * 3 * width;
-      dst[0] = x; dst[width] = y; dst[2 * width] = z;
-      if (last && span[3]) {
-        base[27 * width] = x; base[28 * width] = y; base[29 * width] = z;
-      }
-    }
+    const auto leave = [&](half* to) { to[0] = x, to[width] = y, to[2 * width] = z; };
+    if (Banks::leaves(j, span[1])) leave(bank(banks.behind(j, span[1])));
+    if (last && banks.keeps) leave(bank(Banks::Prompt));
   }
 }
 
@@ -60,10 +59,9 @@ __device__ inline float fade(state_gdp_t a, int head, const half* raw) {
   return expf(-expf(float(h(a.decay)[head])) * (fmaxf(t, 0.f) + log1pf(expf(-fabsf(t)))));
 }
 
-// One warp holds a column of the FP32 matrix. An accepted boundary can
-// be copied to bank zero on the next call without playing a token twice.
+// One warp holds a column of the FP32 matrix.
 __device__ __forceinline__ void correct_column(state_gdp_t a, int group, int col) {
-  const int* span = ints(a.spans) + 4 * group;
+  const int* span = ints(a.banked) + 4 * group;
   const int head = col / 64, H = a.heads;
   if (span[2] < 0) {
     for (int j = 0; j < span[1]; ++j)
@@ -71,7 +69,9 @@ __device__ __forceinline__ void correct_column(state_gdp_t a, int group, int col
     return;
   }
   const int stride = H * 128 * 64;
-  float* base = f(a.state) + span[2] * 10 * stride + (head * 128 + lane()) * 64 + col % 64;
+  const Banks banks(span[3]);
+  const auto bank = [&](int i) { return f(a.state) + (span[2] * Banks::Each + i) * stride + (head * 128 + lane()) * 64 + col % 64; };
+  const float* base = bank(banks.from);
   float s[4];
 #pragma unroll
   for (int k = 0; k < 4; ++k) s[k] = base[k * 32 * 64];
@@ -119,14 +119,12 @@ __device__ __forceinline__ void correct_column(state_gdp_t a, int group, int col
       }
     }
     bool last = j + 1 == span[1];
-    if (span[1] <= 8 || last) {
+    const auto leave = [&](float* to) {
 #pragma unroll
-      for (int k = 0; k < 4; ++k) {
-        int off = k * 32 * 64;
-        base[(span[1] <= 8 ? j + 1 : 1) * stride + off] = s[k];
-        if (last && span[3]) base[9 * stride + off] = s[k];
-      }
-    }
+      for (int k = 0; k < 4; ++k) to[k * 32 * 64] = s[k];
+    };
+    if (Banks::leaves(j, span[1])) leave(bank(banks.behind(j, span[1])));
+    if (last && banks.keeps) leave(bank(Banks::Prompt));
   }
 }
 

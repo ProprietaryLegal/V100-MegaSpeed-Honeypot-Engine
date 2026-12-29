@@ -449,7 +449,7 @@ fn shuttle_packets() -> Done {
                 let peers::Fabric { passes, host, peers, ready } = port.fabric(card, &q, here, 6 * BANK)?;
                 q.fill(here, Fill::Bytes(0))?;
                 q.finish(START)?;
-                ready.wait()?;
+                ready.wait(|| Ok(()))?;
                 if !matches!(i, 0 | 8) { return Ok(()); }
                 kernels.prepare(&q)?;
                 let ground = Ground { here, host: host.unwrap(), peers };
@@ -735,7 +735,7 @@ fn delayed_gather(len: usize, expected: [(u64, u8, u32); 3]) -> Done {
                 space.lay(base, &[&card.pages(bytes)?])?;
                 let here = space.place(base, bytes).unwrap();
                 let fabric = port.fabric(card, &q, here, 4096)?;
-                fabric.ready.wait()?;
+                fabric.ready.wait(|| Ok(()))?;
                 let packet = |n: u64| {
                     let (no, _, rows) = expected[n as usize];
                     let bank = no % 3 * BANK;

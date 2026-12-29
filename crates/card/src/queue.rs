@@ -3,7 +3,7 @@
 
 use crate::driver::{self, Driver, Graph, Making, NOT_READY, Node, Runnable, Stream, answers};
 use crate::fault::{At, Done, Fault, What};
-use crate::memory::{HostBlock, Place};
+use crate::memory::{HostBlock, Place, Sort};
 use crate::program::{Function, Shape};
 use crate::{Brand, CHANNELS, Card};
 use std::cell::{Cell, RefCell};
@@ -251,20 +251,42 @@ impl<'id> Queue<'id> {
         if bytes == 0 || bytes != to.bytes() || to.address().abs_diff(from.address()) < bytes {
             return Err(Fault::refused("peer copy needs disjoint equal nonempty packets"));
         }
-        let count = bytes.div_ceil(LIMIT) as usize;
-        let pointers = |p: Place<'id>| (0..count).map(|i| p.address() + i as u64 * LIMIT).collect::<Vec<_>>();
-        let (mut dst, mut src) = (pointers(to), pointers(from));
-        let mut sizes = vec![LIMIT as usize; count];
-        sizes[count - 1] = (bytes - (count - 1) as u64 * LIMIT) as usize;
-        // CU_MEMCPY_SRC_ACCESS_ORDER_STREAM. Both endpoints live forever.
+        let packets = (0..bytes.div_ceil(LIMIT)).map(|i| {
+            let part = |p: Place<'id>| p.part(i * LIMIT, LIMIT.min(bytes - i * LIMIT)).expect("a packet lies in its block");
+            (part(to), part(from))
+        });
+        self.batch(&packets.collect::<Vec<_>>())
+    }
+
+    /// The same as [`Orders::copy`] for each in turn, in as few calls of the driver as they need: each call costs the host 2 to 8 us, and a card that waits 3.5 to 5.
+    pub fn copies(&self, all: &[Pair<'id>]) -> Done {
+        if let Some((to, from)) = all.iter().find(|(to, from)| to.bytes() != from.bytes()) {
+            return Err(Fault::refused(format!("a copy of {} bytes into {}", from.bytes(), to.bytes())));
+        }
+        let all: Vec<_> = all.iter().copied().filter(|(to, _)| to.bytes() > 0).collect();
+        calls(&all).iter().try_for_each(|call| match call {
+            Call::Copies(these) => if let [(to, from)] = these[..] { self.copy(to, from) } else { self.batch(these) },
+            Call::Lines { first: (to, from), steps: [far_to, far_from], count } => {
+                let what = driver::Lines { from: driver::Side::new(from.address(), *far_from), to: driver::Side::new(to.address(), *far_to), width: to.bytes() as usize, lines: *count };
+                // SAFETY: every line is one of the copies that were given, and none of their places is ever given back.
+                unsafe { self.driver.copy_lines(&what, self.stream) }.at(|| format!("{count} lines of {} bytes", to.bytes()))
+            }
+        })
+    }
+
+    /// The card does them in any order. They are of equal lengths on both sides, and none writes where another reads or writes.
+    fn batch(&self, all: &[Pair<'id>]) -> Done {
+        let mut to: Vec<_> = all.iter().map(|(to, _)| to.address()).collect();
+        let mut from: Vec<_> = all.iter().map(|(_, from)| from.address()).collect();
+        let mut sizes: Vec<_> = all.iter().map(|(to, _)| to.bytes() as usize).collect();
+        // CU_MEMCPY_SRC_ACCESS_ORDER_STREAM. Both ends live forever.
         let mut attrs = driver::CopyAttributes { order: 1, src: [0; 2], dst: [0; 2], flags: 0 };
         let (mut first, mut failed) = (0, usize::MAX);
-        // SAFETY: full arrays, one attribute range starting at zero, all
-        // addresses within the two checked blocks. The driver copies the list.
+        // SAFETY: full arrays, one attribute range starting at zero, all addresses within checked places that are never given back. The driver copies the list.
         unsafe {
-            self.driver.batch(dst.as_mut_ptr(), src.as_mut_ptr(), sizes.as_mut_ptr(), count,
+            self.driver.batch(to.as_mut_ptr(), from.as_mut_ptr(), sizes.as_mut_ptr(), all.len(),
                 &mut attrs, &mut first, 1, &mut failed, self.stream)
-        }.at(|| format!("peer copy {failed} of {count}"))
+        }.at(|| format!("copy {failed} of {}", all.len()))
     }
 
     pub fn set(&self, event: &Event<'id>) -> Done {
@@ -332,6 +354,97 @@ impl<'id> Queue<'id> {
         fence(Ordering::Acquire);
         passed
     }
+}
+
+/// Where to, and from where.
+pub type Pair<'id> = (Place<'id>, Place<'id>);
+
+/// What the driver is told at once.
+#[derive(Clone, Debug)]
+enum Call<'id> {
+    Copies(Vec<Pair<'id>>),
+    /// So many equal copies, from one to the next equally far on both sides, such as a page of a chat in every layer. For the driver they are the lines of one copy.
+    Lines { first: Pair<'id>, steps: [u64; 2], count: usize },
+}
+
+/// These copies in sets, one to be done behind the other. Within a set the card can do what it likes first: none writes where another reads or writes.
+pub fn sets<'a, 'id>(mut all: &'a [Pair<'id>]) -> impl Iterator<Item = &'a [Pair<'id>]> {
+    std::iter::from_fn(move || {
+        let (now, later) = (!all.is_empty()).then(|| all.split_at(apart(all)))?;
+        all = later;
+        Some(now)
+    })
+}
+
+/// Whether a launch that reads and writes them brings these copies as soon as the card's copy engines would: all in words of four bytes, and not many. More to or
+/// from the host takes the card longer than the driver takes to say it, and the engines leave its programs alone meanwhile; for more of its own they are quick.
+pub fn short(set: &[Pair]) -> bool {
+    const HOST: u64 = 64 << 10;
+    const CARD: u64 = 1 << 20;
+    let words = |(to, from): &Pair| [to.address(), from.address(), to.bytes()].iter().all(|n| n.is_multiple_of(4));
+    let far = |(to, from): &Pair| [to.sort(), from.sort()].contains(&Sort::Host);
+    let bytes = |those: bool| set.iter().filter(|pair| far(pair) == those).map(|(to, _)| to.bytes()).sum::<u64>();
+    set.iter().all(words) && bytes(true) <= HOST && bytes(false) <= CARD
+}
+
+/// Calls that have the same outcome one after the other as the copies have, whatever the card does first within a call.
+fn calls<'id>(all: &[Pair<'id>]) -> Vec<Call<'id>> {
+    let mut calls = vec![];
+    for mut now in sets(all) {
+        let mut single = vec![];
+        while let [first, ..] = now {
+            let (steps, count) = lines(now);
+            if count > 1 { calls.push(Call::Lines { first: *first, steps, count }) } else { single.push(*first) }
+            now = &now[count..];
+        }
+        if !single.is_empty() {
+            calls.push(Call::Copies(single));
+        }
+    }
+    calls
+}
+
+/// So many copies from the first on are lines of one: how far apart, and how many. One alone is none.
+fn lines(all: &[Pair]) -> ([u64; 2], usize) {
+    /// The driver takes no lines that are further apart (CU_DEVICE_ATTRIBUTE_MAX_PITCH, every card).
+    const FURTHEST: u64 = i32::MAX as u64;
+    /// Two lines are not worth a call of their own.
+    const WORTH: usize = 3;
+    let step = |[one, next]: &[Pair; 2]| {
+        let steps = [next.0.address().checked_sub(one.0.address())?, next.1.address().checked_sub(one.1.address())?];
+        (next.0.bytes() == one.0.bytes() && steps.iter().all(|step| (one.0.bytes()..=FURTHEST).contains(step))).then_some(steps)
+    };
+    let mut pairs = all.array_windows();
+    let Some(first) = pairs.next().and_then(step) else { return ([0; 2], 1) };
+    let count = 2 + pairs.take_while(|pair| step(pair) == Some(first)).count();
+    if count < WORTH { ([0; 2], 1) } else { (first, count) }
+}
+
+/// So many copies from the first on have nothing to do with each other: none writes where another reads or writes. One at least.
+fn apart(all: &[Pair]) -> usize {
+    let ends = |(copy, (to, from)): (usize, &Pair)| [(to.address(), to.bytes(), true, copy), (from.address(), from.bytes(), false, copy)];
+    let mut places: Vec<_> = all.iter().enumerate().flat_map(ends).collect();
+    places.sort_unstable();
+    // of the first `count`, the later one of two that meet
+    let meet = |count: usize| {
+        let (mut written, mut any) = ((0, 0), (0, 0)); // what reaches furthest up to here, and whose it is
+        for &(at, bytes, writes, copy) in places.iter().filter(|place| place.3 < count) {
+            let (end, other) = if writes { any } else { written };
+            if at < end {
+                return Some(copy.max(other));
+            }
+            any = any.max((at + bytes, copy));
+            if writes {
+                written = written.max((at + bytes, copy));
+            }
+        }
+        None
+    };
+    let mut count = all.len();
+    while let Some(later) = meet(count) {
+        count = later;
+    }
+    count.max(1)
 }
 
 fn fits(at: Place, value: Value) -> Done {
@@ -467,5 +580,111 @@ impl<'id> Card<'id> {
             result?;
             ahead.map_err(|e| Fault::refused(format!("host blocked submitting to a parked queue: {e}")))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place<'id>(at: u64, bytes: u64) -> Place<'id> {
+        Place::new(at, bytes, Sort::Card)
+    }
+
+    /// Of each call how many copies it stands for, as a negative number for lines.
+    fn counts(all: &[Pair]) -> Vec<isize> {
+        calls(all).iter().map(|call| match call {
+            Call::Copies(these) => these.len() as isize,
+            Call::Lines { count, .. } => -(*count as isize),
+        }).collect()
+    }
+
+    #[test]
+    fn as_few_calls_as_the_copies_need() {
+        // a letter from the host, its parts behind each other there and anywhere on the card
+        let letter = [(0x1000, 64), (0x7000, 320), (0x3000, 96), (0xa000, 64)];
+        let letter: Vec<_> = letter.iter().scan(0xf000_0000, |at, &(to, bytes)| { *at += bytes; Some((place(to, bytes), place(*at - bytes, bytes))) }).collect();
+        assert_eq!(counts(&letter), [4]);
+        // a page of 4,096 bytes in 96 tables, 1 MiB apart
+        let page = |table: u64, page: u64| place(0x10_0000 * table + 4096 * page, 4096);
+        let fork = |to, from| (0..96).map(move |t| (page(t, to), page(t, from)));
+        assert_eq!(counts(&fork(5, 0).collect::<Vec<_>>()), [-96]);
+        assert_eq!(counts(&letter.iter().copied().chain(fork(5, 4)).collect::<Vec<_>>()), [-96, 4]);
+        // one page to two others; then the page made just now copied on
+        assert_eq!(counts(&fork(5, 0).chain(fork(7, 0)).collect::<Vec<_>>()), [-96, -96]);
+        assert_eq!(counts(&fork(5, 0).chain(fork(7, 5)).collect::<Vec<_>>()), [-96, -96]);
+        // a branch of a tree moves up: first its row 2, then its row 5 to where 2 was, in two tables that are not worth lines
+        let branch: Vec<_> = [(1, 2), (2, 5)].iter().flat_map(|&(to, from)| (0..2).map(move |t| (page(t, to), page(t, from)))).collect();
+        assert_eq!(counts(&branch), [2, 2]);
+        // tables too far apart for the driver, and one copy that meets itself
+        let far: Vec<_> = (0..4).map(|t| (place(t << 31, 64), place((t << 31) + 64, 64))).collect();
+        assert_eq!(counts(&far), [4]);
+        assert_eq!(counts(&[(place(0, 8), place(100, 8)), (place(204, 8), place(200, 8)), (place(300, 8), place(400, 8))]), [1, 1, 1]);
+        assert_eq!(counts(&[]), []);
+    }
+
+    #[test]
+    fn a_launch_brings_a_letter_and_no_load() {
+        let host = |at, bytes| Place::new(at, bytes, Sort::Host);
+        let letter = [(place(0x1000, 65_000), host(0x100, 65_000)), (place(0x20000, 536), host(0x20000, 536))];
+        assert!(short(&letter));
+        assert!(!short(&[letter[0], letter[1], (host(0x40000, 4), place(0x30000, 4))]), "65,540 bytes over the bus, one word more than it takes");
+        assert!(short(&[letter[0], letter[1], (place(0x40000, 1 << 20), place(0x200000, 1 << 20))]), "what stays on the card counts apart");
+        assert!(!short(&[(place(0x400000, 4 + (1 << 20)), place(0x200000, 4 + (1 << 20)))]));
+        for (to, from, bytes) in [(0x1000, 0x100, 6), (0x1002, 0x100, 8), (0x1000, 0x102, 8)] {
+            assert!(!short(&[(place(to, bytes), host(from, bytes))]), "{bytes} bytes from {from:#x} to {to:#x} are no words");
+        }
+    }
+
+    /// Whatever the card does first within a call: the memory is as after one copy behind the other.
+    #[test]
+    fn no_order_within_a_call_changes_what_comes_of_it() {
+        let mut state = 7u64;
+        let mut draw = |below: u64| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) % below
+        };
+        let part = |p: &Place| p.address() as usize..(p.address() + p.bytes()) as usize;
+        let (mut together, mut in_lines) = (0, 0);
+        for lap in 0..4000 {
+            let mut copies: Vec<Pair> = vec![];
+            while copies.len() < 9 {
+                let (bytes, to, from) = (1 + draw(6), draw(120), draw(120));
+                // every other time some equal ones that lie equally far apart
+                let count = if lap % 2 == 0 { 1 } else { 1 + draw(4) };
+                let steps = [draw(20), draw(20)];
+                for k in 0..count {
+                    let (to, from) = (to + k * steps[0], from + k * steps[1]);
+                    if to.max(from) + bytes <= 128 && to.abs_diff(from) >= bytes {
+                        copies.push((place(to, bytes), place(from, bytes)));
+                    }
+                }
+            }
+            let begin: Vec<u8> = (0..128).collect();
+            let mut right = begin.clone();
+            for (to, from) in &copies {
+                right.copy_within(part(from), to.address() as usize);
+            }
+            let (mut back, mut at_once) = (begin.clone(), begin);
+            for call in calls(&copies) {
+                let these = match call {
+                    Call::Copies(these) => these,
+                    Call::Lines { first: (to, from), steps, count } => {
+                        in_lines += count;
+                        (0..count as u64).map(|k| (place(to.address() + k * steps[0], to.bytes()), place(from.address() + k * steps[1], to.bytes()))).collect()
+                    }
+                };
+                together += these.len() - 1;
+                for (to, from) in these.iter().rev() {
+                    back.copy_within(part(from), to.address() as usize);
+                }
+                let before = at_once.clone();
+                for (to, from) in &these {
+                    at_once[part(to)].copy_from_slice(&before[part(from)]);
+                }
+            }
+            assert_eq!((&back, &at_once), (&right, &right), "{copies:?}");
+        }
+        assert!(together > 4000 && in_lines > 1000, "only {together} were spared a call of their own, {in_lines} as lines");
     }
 }

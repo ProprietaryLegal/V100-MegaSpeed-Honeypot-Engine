@@ -2,6 +2,8 @@
 
 Everything not named here is PLI Labs' own.
 
+NVIDIA owns cuBLASLt. The multiply library links to it in the CUDA 12.8 toolkit and ships no copy.
+
 | Files | From | Licence | What was changed |
 |---|---|---|---|
 | `crates/text/tests/data/muse.json`, `crates/text/tests/data/inkling2.json` | Meta Muse Glimmer 1.5 30B NVFP4 and Thinking Machines Inkling 2 Small checkpoint tokenizers | Apache-2.0 | shortened vocabularies and merges, reassigned special token IDs |

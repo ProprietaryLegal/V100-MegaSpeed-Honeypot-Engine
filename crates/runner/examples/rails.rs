@@ -512,6 +512,7 @@ fn run(folder: &Path, kit: &Path, cards: usize, stale: bool) -> Done {
                 ready.send(i).unwrap();
                 let mut replies = vec![];
                 runner.serve(&rx, |reply| match reply {
+                    Receipt::Soon => (),
                     Receipt::Answer(piece, said) => {
                         assert_eq!(i, 0);
                         replies.push((piece, Some(said.len())));

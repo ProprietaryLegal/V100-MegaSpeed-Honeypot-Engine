@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from round_doors(): the engine refuses one that was built for other doors. */
-#define ROUND_DOORS 0x8f248486b2c4f7cdull
+#define ROUND_DOORS 0x22113287212f10feull
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,6 +64,17 @@ typedef struct round_nano_t {
 DOORS_CHECK(sizeof(round_nano_t) == 24, "layout");
 DOORS_CHECK(offsetof(round_nano_t, counts) == 16, "layout");
 int32_t round_nano(const round_nano_t* d, void* queue);
+
+/* The drafter's launches of a Nano round: the keys of its rows and up to three guesses for each chat, joined by round_nano_list */
+typedef struct round_nano_draft_t {
+  int32_t steps; /* 1..=16384 */
+  int32_t rows; /* 8..=32. which program, as for nano */
+  const void* list; /* read: u8 [steps][192], at a multiple of 16 */
+  void* counts; /* read and written: u32 [256], at a multiple of 16 */
+} round_nano_draft_t;
+DOORS_CHECK(sizeof(round_nano_draft_t) == 24, "layout");
+DOORS_CHECK(offsetof(round_nano_draft_t, counts) == 16, "layout");
+int32_t round_nano_draft(const round_nano_draft_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

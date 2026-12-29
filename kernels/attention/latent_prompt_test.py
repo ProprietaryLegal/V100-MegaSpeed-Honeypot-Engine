@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """latent_prompt_test.py LIBS ORACLES OLD_PASS MADE DATA [--times].
 
-Compare a real layer's pack with UNPACK16, DOWN_Q5, the serving activation
+Compare a real layer's pack with latent_prompt8, the five-bit form, the serving activation
 and FFN_SUM. ORACLES holds unpack16.so, downq.so and v41pf23_layer.so built
 from the reference CUDA sources. OLD_PASS is the reference pass library.
 MADE has rank zero's planes and DATA comes from experts/test/*_inputs.py.

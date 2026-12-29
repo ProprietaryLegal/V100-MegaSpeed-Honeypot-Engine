@@ -3,8 +3,8 @@
 use crate::Limits;
 use crate::problem::{Problem, Result};
 use json::Value;
-use std::collections::VecDeque;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::fmt::Write as _;
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -36,11 +36,14 @@ pub(crate) struct Request {
 
 pub(crate) struct Wire {
     tag: super::ServingTag,
-    input: BufReader<Input>,
+    input: BufReader<TcpStream>,
     limits: Limits,
     pub messages: bool,
     pub close: bool,
     reply: Reply,
+    /// Events that have not gone out yet, and the text of the newest.
+    events: String,
+    payload: String,
 }
 
 enum Reply {
@@ -50,37 +53,8 @@ enum Reply {
     Writing,
 }
 
-struct Input {
-    socket: TcpStream,
-    ahead: VecDeque<u8>,
-}
-
-impl Read for Input {
-    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
-        if self.ahead.is_empty() { self.socket.read(dst) } else { self.ahead.read(dst) }
-    }
-}
-
-impl Input {
-    // FIN can be hidden behind a pipelined request. Save those bytes in order
-    // behind the bytes already in BufReader, up to one request's byte budget.
-    fn read_ahead(&mut self, budget: usize) -> io::Result<()> {
-        let mut block = [0; 8192];
-        loop {
-            match self.socket.read(&mut block) {
-                Ok(0) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "client left")),
-                Ok(n) => {
-                    if n > budget.saturating_sub(self.ahead.len()) {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, "HTTP pipeline exceeds the request byte limit"));
-                    }
-                    self.ahead.extend(&block[..n]);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
-                Err(e) => return Err(e),
-            }
-        }
-    }
-}
+/// So many bytes of events wait at most for the end of a batch of words.
+const MUCH: usize = 64 << 10;
 
 enum Body {
     Unspecified,
@@ -116,8 +90,7 @@ impl Wire {
     pub fn new(socket: TcpStream, limits: Limits, tag: super::ServingTag) -> io::Result<Self> {
         socket.set_nodelay(true)?;
         socket.set_write_timeout(Some(Duration::from_millis(750)))?;
-        let input = BufReader::new(Input { socket, ahead: VecDeque::new() });
-        Ok(Self { input, tag, limits, messages: false, close: false, reply: Reply::Waiting })
+        Ok(Self { input: BufReader::new(socket), tag, limits, messages: false, close: false, reply: Reply::Waiting, events: String::new(), payload: String::new() })
     }
 
     fn available(&mut self, deadline: Instant) -> Result<&[u8]> {
@@ -126,14 +99,14 @@ impl Wire {
             return Err(Problem::new(408, "the request took too long to arrive"));
         }
         if self.input.buffer().is_empty() {
-            self.input.get_ref().socket.set_read_timeout(Some(left))?;
+            self.input.get_ref().set_read_timeout(Some(left))?;
         }
         Ok(self.input.fill_buf()?)
     }
 
     /// Between two requests a client may go in whatever way it likes, and one that is silent for the time of a request is taken to have gone.
     fn asks_again(&mut self) -> Result<bool> {
-        self.input.get_ref().socket.set_read_timeout(Some(self.limits.request_time))?;
+        self.input.get_ref().set_read_timeout(Some(self.limits.request_time))?;
         match self.input.fill_buf() {
             Ok(bytes) => Ok(!bytes.is_empty()),
             Err(why) if matches!(why.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionReset) => Ok(false),
@@ -280,7 +253,7 @@ impl Wire {
             return Err(Problem::new(401, "a valid API key is required"));
         }
         if expect && !matches!(body, Body::Unspecified | Body::Bytes(0)) {
-            self.input.get_mut().socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+            self.input.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
         }
         let mut request = Request { method: method.into(), path: path.into(), body: Vec::new() };
         match body {
@@ -292,14 +265,9 @@ impl Wire {
     }
 }
 
-// Whole answers and silent prefills must also detect a departing client.
 impl Wire {
-    pub fn check_peer(&mut self) -> io::Result<()> {
-        let input = self.input.get_mut();
-        input.socket.set_nonblocking(true)?;
-        let result = input.read_ahead(self.limits.head_bytes.saturating_add(self.limits.body_bytes));
-        input.socket.set_nonblocking(false)?;
-        result
+    pub fn socket(&self) -> &TcpStream {
+        self.input.get_ref()
     }
 
     fn connection(&self) -> &'static str {
@@ -350,7 +318,7 @@ impl Wire {
         let head =
             format!("HTTP/1.1 {status} {reason}\r\n{}{extra}Content-Type: {mime}\r\nContent-Length: {}\r\nConnection: {}\r\n\r\n", self.tag.0, body.len(), self.connection());
         self.reply = Reply::Writing;
-        let out = &mut self.input.get_mut().socket;
+        let out = self.input.get_mut();
         out.write_all(head.as_bytes())?;
         out.write_all(body.as_bytes())
     }
@@ -363,40 +331,64 @@ impl Wire {
             self.tag.0, self.connection()
         );
         self.reply = Reply::Writing;
-        self.input.get_mut().socket.write_all(head.as_bytes())?;
+        self.input.get_mut().write_all(head.as_bytes())?;
         self.reply = Reply::Events { next_ping: Instant::now() + Self::PING };
         Ok(())
     }
 
-    // Silence on the wire matters even when the reader is receiving words.
-    pub fn keep_alive(&mut self) -> io::Result<()> {
-        if matches!(self.reply, Reply::Events { next_ping } if Instant::now() >= next_ping) {
+    /// The events since the last time go out in one piece, or a sign of life if there has been none for long. Silence on the wire matters even when the reader is receiving
+    /// words.
+    pub fn flush(&mut self) -> io::Result<()> {
+        let Reply::Events { next_ping } = self.reply else { return Ok(()) };
+        if self.events.is_empty() {
+            if Instant::now() < next_ping {
+                return Ok(());
+            }
             if self.messages {
-                self.event(Some("ping"), r#"{"type":"ping"}"#)?;
+                self.add(Some("ping"), r#"{"type":"ping"}"#);
             } else {
-                self.chunk(": ping\n\n")?;
+                self.payload.push_str(": ping\n\n");
+                self.chunk();
             }
         }
+        self.write()?;
+        self.reply = Reply::Events { next_ping: Instant::now() + Self::PING };
         Ok(())
     }
 
+    fn write(&mut self) -> io::Result<()> {
+        self.reply = Reply::Writing;
+        let written = self.input.get_mut().write_all(self.events.as_bytes());
+        self.events.clear();
+        written
+    }
+
+    /// Goes out with the next `flush`, or now if there is much of it.
     pub fn event(&mut self, name: Option<&str>, data: impl std::fmt::Display) -> io::Result<()> {
-        self.chunk(&event(name, data))
+        self.add(name, data);
+        if self.events.len() > MUCH { self.flush() } else { Ok(()) }
+    }
+
+    fn add(&mut self, name: Option<&str>, data: impl std::fmt::Display) {
+        if let Some(name) = name {
+            writeln!(self.payload, "event: {name}").expect("a string takes everything");
+        }
+        write!(self.payload, "data: {data}\n\n").expect("a string takes everything");
+        self.chunk();
+    }
+
+    /// The payload becomes one chunk of the stream.
+    fn chunk(&mut self) {
+        write!(self.events, "{:x}\r\n{}\r\n", self.payload.len(), self.payload).expect("a string takes everything");
+        self.payload.clear();
     }
 
     /// The last event of an answer and the end of its stream go out in one piece. Many clients hang up as soon as they have read that event, and then there is nothing left
     /// to be written to them.
     pub fn last(&mut self, name: Option<&str>, data: impl std::fmt::Display) -> io::Result<()> {
-        let end = chunk(&event(name, data)) + "0\r\n\r\n";
-        self.reply = Reply::Writing;
-        self.input.get_mut().socket.write_all(end.as_bytes())
-    }
-
-    fn chunk(&mut self, payload: &str) -> io::Result<()> {
-        self.reply = Reply::Writing;
-        self.input.get_mut().socket.write_all(chunk(payload).as_bytes())?;
-        self.reply = Reply::Events { next_ping: Instant::now() + Self::PING };
-        Ok(())
+        self.add(name, data);
+        self.events.push_str("0\r\n\r\n");
+        self.write()
     }
 
     /// Tells the client that nothing more comes, as far as it can still be told. The reason goes back, for the log: the client is told no more than that it was interrupted.
@@ -417,15 +409,7 @@ impl Wire {
 
     fn last_event(&mut self, problem: Problem) -> io::Result<()> {
         self.last(self.messages.then_some("error"), problem.body(self.messages))?;
-        self.input.get_mut().socket.shutdown(std::net::Shutdown::Write)
+        self.input.get_mut().shutdown(std::net::Shutdown::Write)
     }
 }
 
-fn event(name: Option<&str>, data: impl std::fmt::Display) -> String {
-    let name = name.map_or_else(String::new, |name| format!("event: {name}\n"));
-    format!("{name}data: {data}\n\n")
-}
-
-fn chunk(payload: &str) -> String {
-    format!("{:x}\r\n{payload}\r\n", payload.len())
-}

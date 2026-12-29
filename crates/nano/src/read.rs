@@ -46,7 +46,7 @@ impl Share {
                     state::NanoRead {
                         rows: a.rows,
                         slots: a.slots,
-                        spans: a.spans,
+                        banked: a.banked,
                         projected: a.projected,
                         taps: a.taps,
                         decay: a.decay,
@@ -363,7 +363,7 @@ impl Share {
                 out.push(experts::NanoReadBeside {
                     rows: g.rows,
                     slots: g.slots,
-                    spans: g.spans,
+                    banked: g.banked,
                     projected: g.projected,
                     taps: g.taps,
                     decay: g.decay,
@@ -593,6 +593,7 @@ mod tests {
                     rows,
                     groups: 1,
                     asks: 0,
+                    guesses: 0,
                     choices: vec![],
                 });
                 part.plan().audit(&steps)?;
@@ -644,8 +645,10 @@ mod tests {
             .map(|r| Pack::open(root.join(format!("rank{r}.hpk"))).unwrap())
             .collect();
         let nano = Nano::read(&packs.iter().map(Pack::head).collect::<Vec<_>>())?;
+        // The drafter has launches of the same names; those of the model alone are counted here.
         let wishes = Wishes {
             pass: Some(Rows(4096)),
+            drafts: Some(Rows(0)),
             ..Default::default()
         };
         for part in nano.fit(32 << 30, &wishes)?.parts {
@@ -654,6 +657,7 @@ mod tests {
                     rows,
                     groups: 1,
                     asks: 0,
+                    guesses: 0,
                     choices: vec![],
                 };
                 let steps = part.steps(&shape);

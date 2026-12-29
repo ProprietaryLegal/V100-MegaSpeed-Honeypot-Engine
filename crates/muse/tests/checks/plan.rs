@@ -71,6 +71,19 @@ fn a_million_places() {
     }
 }
 
+// O and down expand one matrix. Gate and up need one third of both matrices
+// and their FP32 results. Scores and attention can lend their idle storage.
+fn products(rows: u64) -> (u64, u64) {
+    let need: u64 = match rows {
+        0..1024 => 0,
+        1024..2048 => 4096 * 6656 * 2,
+        2048..4096 => 19968 * 6656 * 2,
+        _ => 2 * (19968 / 3) * (6656 * 2 + 4096 * 4),
+    };
+    let idle = 64 * (202240 * 2 + 85760 * 4) + rows * (3 * 4096 + 2 * 256) * 2;
+    (need, need.saturating_sub(idle))
+}
+
 // Add the arrays in bytes, with 256-byte alignment between allocations.
 fn workspace(rows: u64, lines: u64) -> u64 {
     let half = |width| rows * width * 2;
@@ -88,6 +101,7 @@ fn workspace(rows: u64, lines: u64) -> u64 {
         half(256),
         64 * 85760 * 4,
         half(4096),
+        products(rows).1,
         half(19968),
         64 * 6656 * 2,
         64 * 202240 * 2,
@@ -117,7 +131,7 @@ fn last_byte_and_disjoint_allocations() {
     let pack = head();
     let muse = Muse::read(&[&pack]).unwrap();
     for chats in [1, 64] {
-        for pass in [8, 4096] {
+        for pass in [8, 1023, 1024, 2047, 2048, 4095, 4096, 8192] {
             let need = Need { longest: Pos(1 << 20), chats, pass };
             let count = Pages { common: 128, window: 130 * chats as u32 + pass.div_ceil(16) };
             let total =
@@ -156,6 +170,23 @@ fn last_byte_and_disjoint_allocations() {
                 m.extra.which,
                 m.extra.allowed,
             ];
+            let (bytes, extra) = products(pass.into());
+            assert!(extra <= 19968 * 6656 * 2);
+            assert_eq!(w.lt.map(|s| (s.at, s.bytes)), (pass >= 1024).then_some((w.scores.at, bytes)));
+            if let Some(lt) = w.lt {
+                assert!(lt.at + 4096 * 6656 * 2 <= w.seen.at);
+                assert!(!lt.meets(w.mlp) && !lt.meets(w.hidden));
+                if extra > 0 {
+                    let tail = lt.from(w.seen.end() - lt.at);
+                    assert_eq!(tail.bytes, extra);
+                    blocks.push(tail);
+                }
+            }
+            assert_eq!(w.lt_split.is_some(), pass >= 4096);
+            if let Some(split) = w.lt_split {
+                assert_eq!(split.bytes, 8704 * (6656 * 2 + 4096 * 4));
+                assert!(split.at >= w.v.end() && split.end() <= w.mlp.end());
+            }
             for pool in [&m.common, &m.window] {
                 blocks.extend(pool.keys.iter().chain(&pool.values).copied());
             }

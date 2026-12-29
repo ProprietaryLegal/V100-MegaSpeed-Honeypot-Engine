@@ -116,7 +116,11 @@ fn the_card_is_divided_as_the_arithmetic_says() {
     // then the angles of each row; and for 64 rows the scores of all words, the best 64 of each of their 50 parts, the rows that ask, and the work space of attention;
     // and for 80 rows six sums of each of the 6,656 columns of O or down
     let extra = 20 * 1_048_576 + 64 * (25_256 + 4 + 12 + 168);
-    let places = extra + 2 * 4096 * (2 * 6656 + 3 * 4096 + 2 * 256 + 19_968) + 4 * 4096 * 128 + 64 * (2 * 202_240 + 8 * 50 * 64 + 2 * 6656 + 4 * 85_760) + 80 * 6 * 6656 * 4;
+    // One third each of gate and up, expanded weights and unrounded results.
+    let slab = 2 * (19_968 / 3) * (6656 * 2 + 4096 * 4);
+    let idle = 2 * 4096 * (3 * 4096 + 2 * 256) + 64 * (2 * 202_240 + 4 * 85_760);
+    assert_eq!(slab - idle, 242_614_272);
+    let places = slab - idle + extra + 2 * 4096 * (2 * 6656 + 3 * 4096 + 2 * 256 + 19_968) + 4 * 4096 * 128 + 64 * (2 * 202_240 + 8 * 50 * 64 + 2 * 6656 + 4 * 85_760) + 80 * 6 * 6656 * 4;
     assert!((places..places + (1 << 20)).contains(&rest), "{rest} bytes beside weights and pages, {places} by the arithmetic");
 
     // a V100 with 32 GB has 34,089,730,048 bytes; some 300 MB of them are the driver's
@@ -133,9 +137,9 @@ fn the_card_is_divided_as_the_arithmetic_says() {
     // 27.9 billion weights at half a byte and a 16th are 15.7 GB: a card with 16 GB has no room for chats beside them
     assert!((15_600_000_000..15_800_000_000).contains(&share.plan().weights.bytes));
     assert!(muse.pages(16 << 30, 16, need).unwrap_err().contains("are free on the card"));
-    // shorter passes leave more room for chats: 7/8 of the work space of a pass, and the pages of the window that a pass needs
+    // a 512-row pass needs no expanded matrix and saves seven eighths of the row storage and window pages
     let shorter = muse.pages(room, 16, Need { pass: 512, ..need }).unwrap();
-    let spared = 7 * (2 * 4096 * (2 * 6656 + 3 * 4096 + 2 * 256 + 19_968) + 4 * 4096 * 128) / 8 + (256 - 32) * window;
+    let spared = slab - idle + 7 * (2 * 4096 * (2 * 6656 + 3 * 4096 + 2 * 256 + 19_968) + 4 * 4096 * 128) / 8 + (256 - 32) * window;
     assert_eq!(shorter.window, 16 * 130 + 32);
     assert!((spared / common - 1..=spared / common + 1).contains(&u64::from(shorter.common - pages.common)));
 
@@ -279,7 +283,7 @@ fn in_a_pass_each_chat_looks_at_its_own_pages_and_only_one_row_goes_to_the_end()
     assert_eq!(looks[102], (memory.common_tables.lines[1].spot, first, 1, row(memory.work.q, 999, 1), row(memory.work.seen, 999, 1)));
     // many rows go through the multiplies for many, the last row through those for a few
     let names = names(&steps);
-    assert_eq!(names[..6], ["norm_first", "multiply_tall_split", "attention_keep_window", "attention_prompt_window", "attention_prompt_window", "multiply_tall_plain"]);
+    assert_eq!(names[..6], ["norm_first", "multiply_tall_split", "attention_keep_window", "attention_prompt_window", "attention_prompt_window", "multiply_lt_plain"]);
     assert_eq!(names[names.len() - 9..], ["multiply_tall_split", "attention_keep_all", "attention_prompt_all", "multiply_plain", "norm_sandwich", "multiply_silu", "multiply_plain", "norm_sandwich", "multiply_plain"].into_iter().chain(["head_capped"]).skip(1).collect::<Vec<_>>());
 }
 

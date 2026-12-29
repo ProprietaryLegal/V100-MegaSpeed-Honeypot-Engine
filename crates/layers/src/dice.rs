@@ -154,6 +154,24 @@ impl Batch {
 
     /// Each change owns one score. Check all entries before writing any bytes.
     pub fn changes(self, letter: &mut Letter, to: Spot, changes: &[Change]) -> Result<(), String> {
+        self.changes_in(letter, to, changes, changes.len())
+    }
+
+    /// `places` leaves at most so many empty.
+    pub const EMPTY: usize = 4096;
+
+    /// So many places a list that grows with a chat's words takes: always the same for many words. A round finds its recording again only
+    /// if every number in its launches is the same, and how many changes there are is one of them.
+    pub fn places(changes: usize) -> usize {
+        match changes {
+            0 => 0,
+            1..=Self::EMPTY => changes.next_power_of_two().max(16),
+            _ => changes.next_multiple_of(Self::EMPTY),
+        }
+    }
+
+    /// The changes in a list of so many places. The rest name a row that no batch has, and the door passes over them.
+    pub fn changes_in(self, letter: &mut Letter, to: Spot, changes: &[Change], places: usize) -> Result<(), String> {
         let mut last = None;
         for c in changes {
             let key = (c.row, c.word);
@@ -165,9 +183,14 @@ impl Batch {
         if changes.is_empty() {
             return Err("omit adjust when there are no changes".into());
         }
-        let into = letter.put(room(to, 20 * changes.len() as u64)?);
-        for (place, c) in into.as_chunks_mut::<20>().0.iter_mut().zip(changes) {
-            write(place, [c.row, c.word.0, c.bias.to_bits(), c.repetition.to_bits(), c.debit.to_bits()]);
+        if places < changes.len() {
+            return Err(format!("{} draw changes in {places} places", changes.len()));
+        }
+        let into = letter.put(room(to, 20 * places as u64)?);
+        let nothing = [u32::MAX, 0, 0, 1f32.to_bits(), 0];
+        let entries = changes.iter().map(|c| [c.row, c.word.0, c.bias.to_bits(), c.repetition.to_bits(), c.debit.to_bits()]);
+        for (place, entry) in into.as_chunks_mut::<20>().0.iter_mut().zip(entries.chain(std::iter::repeat(nothing))) {
+            write(place, entry);
         }
         Ok(())
     }
@@ -315,9 +338,25 @@ mod tests {
         let values: Vec<_> = model::numbers(&room).map(|n| n as u32).collect();
         assert_eq!(values, [0, 919, 0, 0x3fa0_0000, 0, 1, 919, 0x3f80_0000, 0x3fa0_0000, 0xbe80_0000,
                             2, 919, 0xbf80_0000, 0x3f80_0000, 0]);
+        // A fourth place names no row: the door looks at the row first and passes over it.
+        let mut room = [0; 80];
+        let mut letter = Letter::new(&mut room);
+        assert!(batch.changes_in(&mut letter, here(0, 80), &[prompt, repeated, bias], 2).is_err());
+        batch.changes_in(&mut letter, here(0, 80), &[prompt, repeated, bias], 4).unwrap();
+        let more: Vec<_> = model::numbers(&room).map(|n| n as u32).collect();
+        assert_eq!((&more[..15], &more[15..]), (&values[..], &[u32::MAX, 0, 0, 0x3f80_0000, 0][..]));
         assert!(Penalties::new(3., 1., 1.).is_err());
         assert!(Penalties::new(0., 0., 0.).is_err());
         assert!(penalties.change(0, Word(919), f32::NAN, false, 0).is_err());
+    }
+
+    /// An answer of 4,000 words with a penalty, a new word each time: nine lengths in all.
+    #[test]
+    fn a_growing_list_of_changes_keeps_its_length_for_many_words() {
+        assert_eq!([1, 16, 17, 300, 4096, 4097, 10_000].map(Batch::places), [16, 16, 32, 512, 4096, 8192, 12_288]);
+        let lengths = (1..=4096).map(Batch::places).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(lengths.into_iter().collect::<Vec<_>>(), [16, 32, 64, 128, 256, 512, 1024, 2048, 4096]);
+        assert!((1..20_000).all(|n| (n..=n + Batch::EMPTY).contains(&Batch::places(n))));
     }
 
     #[test]

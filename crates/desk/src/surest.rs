@@ -4,11 +4,13 @@ use crate::{Chance, Rows, Time};
 use std::cmp::Reverse;
 
 /// `offers`: the drafts of each chat, the surest first and none before its parent. `time`: what a round with so many rows takes. Returns how many each chat keeps,
-/// from the front. A round brings one word a chat and every draft that is taken, so its words are the chats and the sum of the chances.
-pub(crate) fn choose(offers: &[Vec<Chance>], time: impl Fn(Rows) -> Time) -> Vec<u32> {
+/// from the front. A round brings one word a chat and every draft that is taken, so its words are the chats and the sum of the chances. `room`: so many drafts
+/// at most, all chats together.
+pub(crate) fn choose(offers: &[Vec<Chance>], room: usize, time: impl Fn(Rows) -> Time) -> Vec<u32> {
     let mut all: Vec<(Chance, usize)> = offers.iter().enumerate().flat_map(|(chat, chances)| chances.iter().map(move |&chance| (chance, chat))).collect();
     // The sort is stable: where two chances are the same, a chat's own drafts stay in their order.
     all.sort_by_key(|&(chance, _)| Reverse(chance));
+    all.truncate(room);
     let time = |drafts: usize| time(Rows((offers.len() + drafts) as u32)).0;
     let mut words = offers.len() as u64 * Chance::SURE.parts();
     let mut best = (0, words, time(0));
@@ -42,25 +44,27 @@ pub(crate) fn greedy(offers: &[Chance], weights: &[u32; 5]) -> u32 {
 
 /// Compare total words divided by total time. The desk sees the predictions. Score what it keeps
 /// with the observed chances, so a drafter that tends to overstate its later guesses gets no credit for it.
-pub(crate) fn guesses(chats: usize, most: Rows, time: impl Fn(Rows, Rows) -> Time) -> Rows {
-    assert!((1..=STREAMS.len()).contains(&chats) && most.0 <= 7);
+/// `streams`: what each chat's offers are like. One more chat than there are begins again with the first.
+pub(crate) fn guesses(streams: &[Vec<Chances>], chats: usize, most: Rows, room: Rows, time: impl Fn(Rows, Rows) -> Time) -> Rows {
+    assert!(chats > 0 && most.0 <= 7);
     let mut best = (Rows(0), 0u128, 1u128);
     for g in (0..=most.0).map(Rows) {
         let (mut words, mut elapsed) = (0u128, 0u128);
         // Replay the very same groups for each candidate width, regardless of the order in which teams start.
         let mut seed = 5u32;
         for _ in 0..128 {
-            let group = STREAMS.map(|stream| {
+            let group: Vec<_> = (0..chats.next_multiple_of(streams.len())).map(|chat| {
+                let stream = &streams[chat % streams.len()];
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                &SAMPLE[stream][(seed >> 16) as usize % SAMPLE[stream].len()]
-            });
+                stream[(seed >> 16) as usize % stream.len()]
+            }).collect();
             let offers: Vec<_> = group[..chats].iter().map(|(predicted, _)| {
                 predicted[..g.0 as usize].iter().map(|&p| Chance::of(f32::from(p) / 100.).unwrap()).collect()
             }).collect();
-            let kept = choose(&offers, |rows| time(rows, g));
+            let kept = choose(&offers, room.0 as usize, |rows| time(rows, g));
             let rows = Rows(chats as u32 + kept.iter().sum::<u32>());
             elapsed += u128::from(time(rows, g).0);
-            for (n, (_, taken)) in kept.into_iter().zip(group) {
+            for (n, (_, taken)) in kept.into_iter().zip(&group) {
                 words += 100 + taken[..n as usize].iter().map(|&p| u128::from(p)).sum::<u128>();
             }
         }
@@ -71,12 +75,26 @@ pub(crate) fn guesses(chats: usize, most: Rows, time: impl Fn(Rows, Rows) -> Tim
     best.0
 }
 
+/// The offers of Muse's drafter.
+pub(crate) fn muse() -> [Vec<Chances>; 16] {
+    STREAMS.map(|stream| SAMPLE[stream].to_vec())
+}
+
+/// The offers of a drafter that does not say how sure it is, for a text of whose rounds so many in a hundred had the first guess right, the first two and the first
+/// three. The desk goes by the chat's record then: every right guess for it, every round that broke off against it.
+pub(crate) fn known(fared: [u8; 3]) -> Chances {
+    let right: f32 = fared.iter().map(|&n| f32::from(n)).sum();
+    let each = right / (right + 100. - f32::from(fared[2]));
+    let of = |values: [f32; 3]| std::array::from_fn(|i| values.get(i).map_or(0, |v| v.round() as u8));
+    (of([1, 2, 3].map(|i| 100. * each.powi(i))), of(fared.map(f32::from)))
+}
+
 // MEASURED with Muse Glimmer on V100s, 2026-12-28: the drafter's offers for 7,708 words in 48 chats, written alone and four at once at temperature 1.
 // Sixteen streams drawn by chance, including repeated draws of the same chat.
 const STREAMS: [usize; 16] = [0, 1, 2, 3, 4, 5, 6, 4, 7, 8, 9, 10, 11, 5, 12, 0];
 // Within each stream sort by sum of chances and split into nine equal parts. For each guess,
 // mean predicted chance and observed chance of being taken, both in percent.
-type Chances = ([u8; 7], [u8; 7]);
+pub(crate) type Chances = ([u8; 7], [u8; 7]);
 const SAMPLE: [[Chances; 9]; 13] = [
     [
         ([24, 12, 9, 7, 6, 5, 4], [27, 0, 0, 0, 0, 0, 0]),
@@ -231,7 +249,7 @@ mod tests {
     fn every_guess_count_including_zero_can_win() {
         // At the same cheap price every extra good guess helps. The first expensive one costs more than all eight words together.
         for want in 0..=7 {
-            let got = guesses(2, Rows(7), |_, g| Time(if g.0 <= want { 100 } else { 801 }));
+            let got = guesses(&muse(), 2, Rows(7), Rows(14), |_, g| Time(if g.0 <= want { 100 } else { 801 }));
             assert_eq!(got, Rows(want));
         }
     }
@@ -251,23 +269,32 @@ mod tests {
         // eight rows with .9 .8 .7 .6 .6 .5: 6.1 words in 10 ms, 0.61.
         let sure = chances(&[0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3]);
         let unsure = chances(&[0.6, 0.3, 0.3, 0.2, 0.15, 0.1, 0.1]);
-        assert_eq!(choose(&[sure.clone(), unsure.clone()], steps), [5, 1]);
-        assert_eq!(choose(&[unsure, sure], steps), [1, 5]);
+        assert_eq!(choose(&[sure.clone(), unsure.clone()], 64, steps), [5, 1]);
+        assert_eq!(choose(&[unsure, sure], 64, steps), [1, 5]);
     }
 
     #[test]
     fn a_longer_round_must_bring_more_words_than_it_costs() {
         // Eight rows: 2 + 6 × .95 = 7.7 words in 10 ms. Sixteen: 2 + 14 × .95 = 15.3 in 14 ms.
-        assert_eq!(choose(&[chances(&[0.95; 7]), chances(&[0.95; 7])], steps), [7, 7]);
+        assert_eq!(choose(&[chances(&[0.95; 7]), chances(&[0.95; 7])], 64, steps), [7, 7]);
         // Eight chats: 8 words in 10 ms, or 8 + 8 × .39 = 11.12 in 14 ms, 0.794 against 0.8. At .41 it is 0.806.
-        assert_eq!(choose(&vec![chances(&[0.39]); 8], steps), [0; 8]);
-        assert_eq!(choose(&vec![chances(&[0.41]); 8], steps), [1; 8]);
+        assert_eq!(choose(&vec![chances(&[0.39]); 8], 64, steps), [0; 8]);
+        assert_eq!(choose(&vec![chances(&[0.41]); 8], 64, steps), [1; 8]);
+    }
+
+    #[test]
+    fn no_more_drafts_than_the_pass_has_rows_for() {
+        // The surest three of all: .9, .8 and .7 of the first chat; with room for five also its .6 and the other's.
+        let (sure, unsure) = (chances(&[0.9, 0.8, 0.7, 0.6]), chances(&[0.6, 0.3]));
+        assert_eq!(choose(&[sure.clone(), unsure.clone()], 3, steps), [3, 0]);
+        assert_eq!(choose(&[sure.clone(), unsure.clone()], 5, steps), [4, 1]);
+        assert_eq!(choose(&[sure, unsure], 0, steps), [0, 0]);
     }
 
     #[test]
     fn no_draft_without_a_chance_and_none_before_its_parent() {
-        assert_eq!(choose(&[chances(&[0.0, 0.0]), chances(&[1.0, 0.0])], steps), [0, 1]);
-        assert_eq!(choose(&[vec![], chances(&[0.5, 0.5, 0.5])], steps), [0, 3]);
+        assert_eq!(choose(&[chances(&[0.0, 0.0]), chances(&[1.0, 0.0])], 64, steps), [0, 1]);
+        assert_eq!(choose(&[vec![], chances(&[0.5, 0.5, 0.5])], 64, steps), [0, 3]);
         assert_eq!((Chance::of(1.5), Chance::of(f32::NAN), Chance::of(-0.1)), (None, None, None));
     }
 }

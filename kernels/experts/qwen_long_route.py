@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check every expert ID, slot, weight and shared gate on captured Qwen4 rows."""
+"""Check every expert ID, slot, weight and shared gate on captured Qwen4 rows.
+
+--cards 0,0,0,0 plays all ranks on one card."""
 from __future__ import annotations
 
 import argparse
@@ -72,9 +74,10 @@ def launch(peers: list[Router], split: bool, late: bool) -> float:
     return max(times)
 
 
-def check(lib: Path, root: Path, count: int, original: bool, spoil: bool) -> None:
+def check(lib: Path, root: Path, count: int, original: bool, spoil: bool, cards: str | None) -> None:
     image, cap = root / "cut/rank0.hpk", root / "capture-129"
-    peers = [Router(i, count, lib, image, cap) for i in range(count)]
+    peers = [Router(i, count, lib, image, cap, int(card)) for i, card in enumerate(cards.split(",") if cards else range(count))]
+    assert len(peers) == count
     for p in peers:
         p.connect(peers)
     expect = {k: np.fromfile(cap / f"experts_route.{k}.out", np.int32) for k in ("ids", "offsets", "perm")}
@@ -133,4 +136,5 @@ if __name__ == "__main__":
     parser.add_argument("count", type=int, choices=(2, 4))
     parser.add_argument("--original", action="store_true")
     parser.add_argument("--spoil", action="store_true")
+    parser.add_argument("--cards", help="which card plays each rank, as in 0,0,0,0")
     check(**vars(parser.parse_args()))

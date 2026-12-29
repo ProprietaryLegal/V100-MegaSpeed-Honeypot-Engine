@@ -20,7 +20,7 @@ UPSTREAM BF16 becomes FP16 row-major, including both word matrices, routers, sha
 
 ## Serving
 
-* Set `--chats 1` through `--chats 8`. The desk can issue several writers together. Each keeps its own state, PLE history, pages and answer. Their steps use the same work buffers in turn. There is no fused multiply across chats.
+* Set `--chats 1` through `--chats 8`. The desk can issue several writers together. Each keeps its own state, PLE history, pages and answer. On four cards the rows of up to eight chats, sixteen at most, go through one launch, and a row has the same bits as alone. On one card the chats' steps use the same work buffers in turn.
 * `--drafts 0` through `--drafts 7` sets how many words a round may guess. Without it the number depends on cards and chats, as measured; a pack with a drafter guesses up to seven. Stop at the first mismatch, return the correction with its log probability and use the state after the accepted prefix on the next order. A long read retains just the last boundary. The desk takes the latest available boundary at or before the page hit. It can fork a live writer’s saved prompt into another slot, including its partial page and PLE history. A missing snapshot costs replay. There is no disk restore.
 * Temperature, top-p, top-k, seed, penalties, bias, masks and log probabilities use the shared draw path. The tokenizer has 248,077 IDs. Never sample head padding. The chat form selects Qwen’s XML tool grammar or a constrained final answer. With thinking on, final-answer constraints begin after the closing think tag.
 * Qwen chat accepts thinking settings, tool definitions, prior calls and results. Automatic calls stream as name, JSON arguments and end once the complete XML call validates. Malformed calls remain text.
@@ -30,7 +30,7 @@ UPSTREAM BF16 becomes FP16 row-major, including both word matrices, routers, sha
 
 ESTIMATE by counting CUDA launches for one greedy chain of 1–8 tokens. An ordinary layer uses two five-launch mixers, two projections, three recurrent or four attention launches, one router, three routed-expert launches and two shared-expert launches. That makes 21 or 22. The gain shares the gate launch. A winning slot is its own expert group. The next mixer injects the previous result during its first read. The PLE boundary still needs a separate injection.
 
-The total is 863 including expansion, four lexical launches, final read and head. Split inference adds 40 sums and one winner exchange.
+On one card the total is 863 including expansion, four lexical launches, final read and head. Two cards add 40 sums and one winner exchange. Four have one launch for each mixer and one for each layer's experts, with the sums in them, and one that finds the winner.
 
 Each rank computes attention and state in full. Routed projections split the 512 intermediate units across ranks. Each stripe reduces its eight contributions in pairs. The exchange adds FP32 stripes in rank order before the shared branch. Greedy selection compares FP32 scores and global word numbers. Draws gather the entire padded half score matrix and mask padding. All three use alternating mail banks with a generation alongside each 32-bit payload. This preserves even the low bit. After the routed sends and before polling, the same CUDA program issues L2 prefetches for the gate and up matrices of the shared expert. The status at the end of the answer exposes peer timeouts.
 
@@ -40,8 +40,8 @@ What the program's own plan gives on four cards without the drafter, in tokens o
 
 | Free on each card | Read at once | One chat | Four chats | Eight chats |
 |---|---:|---:|---:|---:|
-| 16,144 MiB | 256 | 604,288 | 551,424 | 480,944 |
-| 16,144 MiB | 4,096 | 361,520 | 322,208 | 269,808 |
+| 16,144 MiB | 256 | 605,792 | 583,312 | 553,328 |
+| 16,144 MiB | 4,096 | 361,504 | 344,800 | 322,512 |
 | 32,494 MiB | 4,096 | 1,048,576 | 1,048,576 | 1,048,576 |
 
-All chats draw from the same 65,536 pages of 16 tokens at most. The PLE table (20 GB) lies once in the computer's memory. One chat of 230,400 tokens at a pass of 4,096 plans 14,349,904,640 bytes of each of four cards, and 31,083,830,528 of a single one. The start also needs that much to be free. See [commands and test conditions](../crates/qwen4/README.md).
+All chats draw from the same 65,536 pages of 16 tokens at most. The PLE table (20 GB) lies once in the computer's memory. One chat of 230,400 tokens at a pass of 4,096 plans 14,359,366,400 bytes of each of four cards, and 31,083,830,528 of a single one. The start also needs that much to be free. See [commands and test conditions](../crates/qwen4/README.md).

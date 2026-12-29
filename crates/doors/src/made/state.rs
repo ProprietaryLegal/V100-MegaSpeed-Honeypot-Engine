@@ -62,7 +62,7 @@ impl State {
         let library = Library::own(&file(folder, "state")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("state", library.entry::<unsafe extern "C" fn() -> u64>("state_doors")?(), 0x979f92e9ae94e4fb)?;
+            fits("state", library.entry::<unsafe extern "C" fn() -> u64>("state_doors")?(), 0xb88342793d372ed2)?;
             Ok(Self {
                 why: library.entry("state_why")?,
                 ready: library.entry("state_open")?,
@@ -2264,8 +2264,8 @@ pub struct NanoRead {
     pub rows: i32,
     /// 1..=24
     pub slots: i32,
-    /// read: i32 [1][4], at a multiple of 4. 0, rows, slot or -1 for warmup, save prompt
-    pub spans: Spot,
+    /// read: i32 [1][4], at a multiple of 4. 0, rows, slot or -1 for warmup, bank to begin in * 16 + save prompt
+    pub banked: Spot,
     /// read: half [rows][4632], at a multiple of 16
     pub projected: Spot,
     /// read: half [4224][4], at a multiple of 16
@@ -2294,7 +2294,7 @@ pub struct NanoRead {
 pub(crate) struct RawNanoRead {
     rows: i32,
     slots: i32,
-    spans: u64,
+    banked: u64,
     projected: u64,
     taps: u64,
     decay: u64,
@@ -2312,8 +2312,8 @@ const _: () = assert!(size_of::<RawNanoRead>() == 104 && std::mem::offset_of!(Ra
 impl NanoRead {
     pub const NAME: &'static str = "state_nano_read";
 
-    /// So many bytes `spans` has; none if the numbers make no size.
-    pub fn spans_bytes() -> Option<u64> {
+    /// So many bytes `banked` has; none if the numbers make no size.
+    pub fn banked_bytes() -> Option<u64> {
         bytes(32, &[whole(1), whole(4)])
     }
 
@@ -2376,7 +2376,7 @@ impl NanoRead {
     pub fn check(&self) -> Result<(), String> {
         range("rows", &[self.rows], 65..=4096)?;
         range("slots", &[self.slots], 1..=24)?;
-        self.spans.takes("spans", Self::spans_bytes(), 4)?;
+        self.banked.takes("banked", Self::banked_bytes(), 4)?;
         self.projected.takes("projected", Self::projected_bytes(self.rows), 16)?;
         self.taps.takes("taps", Self::taps_bytes(), 16)?;
         self.decay.takes("decay", Self::decay_bytes(), 16)?;
@@ -2394,7 +2394,7 @@ impl NanoRead {
     /// What it reads and what it writes, as much as it really touches.
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
         vec![
-            (Use::In, "spans", self.spans.first(Self::spans_bytes())),
+            (Use::In, "banked", self.banked.first(Self::banked_bytes())),
             (Use::In, "projected", self.projected.first(Self::projected_bytes(self.rows))),
             (Use::In, "taps", self.taps.first(Self::taps_bytes())),
             (Use::In, "decay", self.decay.first(Self::decay_bytes())),
@@ -2415,7 +2415,7 @@ impl NanoRead {
         Ok(RawNanoRead {
             rows: self.rows,
             slots: self.slots,
-            spans: ground.address(self.spans)?,
+            banked: ground.address(self.banked)?,
             projected: ground.address(self.projected)?,
             taps: ground.address(self.taps)?,
             decay: ground.address(self.decay)?,
@@ -2448,8 +2448,8 @@ pub struct Gdp {
     pub slots: i32,
     /// 1..=24
     pub groups: i32,
-    /// read: i32 [groups][4], at a multiple of 4. first row, length, distinct slot, save prompt (0/1)
-    pub spans: Spot,
+    /// read: i32 [groups][4], at a multiple of 4. first row, length, distinct slot, bank to begin in * 16 + save prompt (0/1)
+    pub banked: Spot,
     /// read: half [rows][heads * 772], at a multiple of 16
     pub projected: Spot,
     /// read: half [heads * 704][4], at a multiple of 16
@@ -2478,7 +2478,7 @@ pub(crate) struct RawGdp {
     heads: i32,
     slots: i32,
     groups: i32,
-    spans: u64,
+    banked: u64,
     projected: u64,
     taps: u64,
     decay: u64,
@@ -2495,8 +2495,8 @@ const _: () = assert!(size_of::<RawGdp>() == 104 && std::mem::offset_of!(RawGdp,
 impl Gdp {
     pub const NAME: &'static str = "state_gdp";
 
-    /// So many bytes `spans` has; none if the numbers make no size.
-    pub fn spans_bytes(groups: i32) -> Option<u64> {
+    /// So many bytes `banked` has; none if the numbers make no size.
+    pub fn banked_bytes(groups: i32) -> Option<u64> {
         bytes(32, &[whole(groups), whole(4)])
     }
 
@@ -2556,7 +2556,7 @@ impl Gdp {
         range("heads", &[self.heads], 6..=12)?;
         range("slots", &[self.slots], 1..=24)?;
         range("groups", &[self.groups], 1..=24)?;
-        self.spans.takes("spans", Self::spans_bytes(self.groups), 4)?;
+        self.banked.takes("banked", Self::banked_bytes(self.groups), 4)?;
         self.projected.takes("projected", Self::projected_bytes(self.rows, self.heads), 16)?;
         self.taps.takes("taps", Self::taps_bytes(self.heads), 16)?;
         self.decay.takes("decay", Self::decay_bytes(self.heads), 16)?;
@@ -2573,7 +2573,7 @@ impl Gdp {
     /// What it reads and what it writes, as much as it really touches.
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
         vec![
-            (Use::In, "spans", self.spans.first(Self::spans_bytes(self.groups))),
+            (Use::In, "banked", self.banked.first(Self::banked_bytes(self.groups))),
             (Use::In, "projected", self.projected.first(Self::projected_bytes(self.rows, self.heads))),
             (Use::In, "taps", self.taps.first(Self::taps_bytes(self.heads))),
             (Use::In, "decay", self.decay.first(Self::decay_bytes(self.heads))),
@@ -2595,7 +2595,7 @@ impl Gdp {
             heads: self.heads,
             slots: self.slots,
             groups: self.groups,
-            spans: ground.address(self.spans)?,
+            banked: ground.address(self.banked)?,
             projected: ground.address(self.projected)?,
             taps: ground.address(self.taps)?,
             decay: ground.address(self.decay)?,
@@ -3667,12 +3667,12 @@ impl QwenMix {
     }
 }
 
-/// The four streams of up to eight rows, each of four cards a quarter of both matrices; before it, if named, a half layer's last matrix
+/// The four streams of up to sixteen rows, each of four cards a quarter of both matrices; before it, if named, a half layer's last matrix
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QwenMixer {
     /// 0..=3
     pub rank: i32,
-    /// 1..=8
+    /// 1..=16
     pub rows: i32,
     /// 0..=1
     pub incoming: i32,
@@ -3682,13 +3682,13 @@ pub struct QwenMixer {
     pub matrix: Option<Spot>,
     /// read and written: u8 [256], at a multiple of 16
     pub state: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post0: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post1: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post2: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post3: Spot,
     /// read and written: f32 [rows][4][2048], at a multiple of 16
     pub wide: Spot,
@@ -3704,7 +3704,7 @@ pub struct QwenMixer {
     pub hidden: Spot,
     /// read and written: f32 [rows][4], at a multiple of 4
     pub gains: Spot,
-    /// read and written: f32 [36960], at a multiple of 16
+    /// read and written: f32 [73920], at a multiple of 16
     pub work: Spot,
 }
 
@@ -3751,22 +3751,22 @@ impl QwenMixer {
 
     /// So many bytes `post0` has; none if the numbers make no size.
     pub fn post0_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `post1` has; none if the numbers make no size.
     pub fn post1_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `post2` has; none if the numbers make no size.
     pub fn post2_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `post3` has; none if the numbers make no size.
     pub fn post3_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `wide` has; none if the numbers make no size.
@@ -3806,13 +3806,13 @@ impl QwenMixer {
 
     /// So many bytes `work` has; none if the numbers make no size.
     pub fn work_bytes() -> Option<u64> {
-        bytes(32, &[whole(36960)])
+        bytes(32, &[whole(73920)])
     }
 
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rank", &[self.rank], 0..=3)?;
-        range("rows", &[self.rows], 1..=8)?;
+        range("rows", &[self.rows], 1..=16)?;
         range("incoming", &[self.incoming], 0..=1)?;
         self.seen.map_or(Ok(()), |spot| spot.takes("seen", Self::seen_bytes(self.rows), 16))?;
         self.matrix.map_or(Ok(()), |spot| spot.takes("matrix", Self::matrix_bytes(), 16))?;
@@ -3885,22 +3885,30 @@ impl QwenMixer {
     }
 }
 
-/// All of a state layer that comes before its experts, for up to eight rows of one chat on one of four cards, with the mixer behind it
+/// All of a state layer that comes before its experts, for up to sixteen rows of up to eight chats on one of four cards, with the mixer behind it
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QwenDelta {
     /// 0..=3
     pub rank: i32,
-    /// 1..=8
+    /// 1..=16. one chat's stand together
     pub rows: i32,
+    /// 1..=64. chats that the card has room for
+    pub slots: i32,
+    /// 0..=63. each chat's slot
+    pub which: [i32; 8],
+    /// 0..=8. each chat's rows; 0 behind the last one
+    pub counts: [i32; 8],
+    /// 188928..=67108864. bytes from a chat's tapes to those of the next slot, a multiple of 16
+    pub stride: i32,
     /// read and written: u8 [256], at a multiple of 16
     pub state: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post0: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post1: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post2: Spot,
-    /// read and written: u8 [507136], at a multiple of 16
+    /// read and written: u8 [1010944], at a multiple of 16
     pub post3: Spot,
     /// read and written: half [rows][2048], at a multiple of 16. taken by the projection, then given by the mixer
     pub hidden: Spot,
@@ -3914,13 +3922,13 @@ pub struct QwenDelta {
     pub bias: Spot,
     /// read: half [128], at a multiple of 16
     pub norm: Spot,
-    /// read: i32 [4], at a multiple of 4. one word: rows of the last round that stayed + 16 * the tape they are in + 32 if the past is in tail
+    /// read: i32 [slots][4], at a multiple of 4. one word: rows of the chat's last round that stayed + 16 * the tape they are in + 32 if the past is in tail
     pub pending: Spot,
-    /// read and written: f32 [8][128][128], at a multiple of 16. the state before the rows of the last round, then before these
+    /// read and written: f32 [slots][8][128][128], at a multiple of 16. the state before the rows of the last round, then before these
     pub before: Spot,
-    /// read: half [3][2048], at a multiple of 16
+    /// read: half [slots][3][2048], at a multiple of 16
     pub tail: Spot,
-    /// read and written: u8 [188928], at a multiple of 16. what the rows of two rounds do to the state
+    /// read and written: u8 [slots][stride], at a multiple of 16. what the rows of two rounds do to the state: the first 188,928 bytes of a slot's part
     pub tapes: Spot,
     /// read: half [2048][4096], at a multiple of 16
     pub last: Spot,
@@ -3938,9 +3946,9 @@ pub struct QwenDelta {
     pub mixed: Option<Spot>,
     /// read and written: f32 [rows][4], at a multiple of 4
     pub gains: Spot,
-    /// read and written: f32 [36960], at a multiple of 16
+    /// read and written: f32 [73920], at a multiple of 16
     pub mix_work: Spot,
-    /// read and written: u32 [57664], at a multiple of 16
+    /// read and written: u32 [123456], at a multiple of 16
     pub work: Spot,
 }
 
@@ -3948,6 +3956,10 @@ pub struct QwenDelta {
 pub(crate) struct RawQwenDelta {
     rank: i32,
     rows: i32,
+    slots: i32,
+    which: [i32; 8],
+    counts: [i32; 8],
+    stride: i32,
     state: u64,
     post0: u64,
     post1: u64,
@@ -3974,7 +3986,7 @@ pub(crate) struct RawQwenDelta {
     mix_work: u64,
     work: u64,
 }
-const _: () = assert!(size_of::<RawQwenDelta>() == 208 && std::mem::offset_of!(RawQwenDelta, work) == 200);
+const _: () = assert!(size_of::<RawQwenDelta>() == 280 && std::mem::offset_of!(RawQwenDelta, work) == 272);
 
 impl QwenDelta {
     pub const NAME: &'static str = "state_qwen_delta";
@@ -3986,22 +3998,22 @@ impl QwenDelta {
 
     /// So many bytes `post0` has; none if the numbers make no size.
     pub fn post0_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `post1` has; none if the numbers make no size.
     pub fn post1_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `post2` has; none if the numbers make no size.
     pub fn post2_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `post3` has; none if the numbers make no size.
     pub fn post3_bytes() -> Option<u64> {
-        bytes(8, &[whole(507136)])
+        bytes(8, &[whole(1010944)])
     }
 
     /// So many bytes `hidden` has; none if the numbers make no size.
@@ -4035,23 +4047,23 @@ impl QwenDelta {
     }
 
     /// So many bytes `pending` has; none if the numbers make no size.
-    pub fn pending_bytes() -> Option<u64> {
-        bytes(32, &[whole(4)])
+    pub fn pending_bytes(slots: i32) -> Option<u64> {
+        bytes(32, &[whole(slots), whole(4)])
     }
 
     /// So many bytes `before` has; none if the numbers make no size.
-    pub fn before_bytes() -> Option<u64> {
-        bytes(32, &[whole(8), whole(128), whole(128)])
+    pub fn before_bytes(slots: i32) -> Option<u64> {
+        bytes(32, &[whole(slots), whole(8), whole(128), whole(128)])
     }
 
     /// So many bytes `tail` has; none if the numbers make no size.
-    pub fn tail_bytes() -> Option<u64> {
-        bytes(16, &[whole(3), whole(2048)])
+    pub fn tail_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(3), whole(2048)])
     }
 
     /// So many bytes `tapes` has; none if the numbers make no size.
-    pub fn tapes_bytes() -> Option<u64> {
-        bytes(8, &[whole(188928)])
+    pub fn tapes_bytes(slots: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(stride)])
     }
 
     /// So many bytes `last` has; none if the numbers make no size.
@@ -4096,18 +4108,22 @@ impl QwenDelta {
 
     /// So many bytes `mix_work` has; none if the numbers make no size.
     pub fn mix_work_bytes() -> Option<u64> {
-        bytes(32, &[whole(36960)])
+        bytes(32, &[whole(73920)])
     }
 
     /// So many bytes `work` has; none if the numbers make no size.
     pub fn work_bytes() -> Option<u64> {
-        bytes(32, &[whole(57664)])
+        bytes(32, &[whole(123456)])
     }
 
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rank", &[self.rank], 0..=3)?;
-        range("rows", &[self.rows], 1..=8)?;
+        range("rows", &[self.rows], 1..=16)?;
+        range("slots", &[self.slots], 1..=64)?;
+        range("which", &self.which, 0..=63)?;
+        range("counts", &self.counts, 0..=8)?;
+        range("stride", &[self.stride], 188928..=67108864)?;
         self.state.takes("state", Self::state_bytes(), 16)?;
         self.post0.takes("post0", Self::post0_bytes(), 16)?;
         self.post1.takes("post1", Self::post1_bytes(), 16)?;
@@ -4119,10 +4135,10 @@ impl QwenDelta {
         self.decay.takes("decay", Self::decay_bytes(), 16)?;
         self.bias.takes("bias", Self::bias_bytes(), 16)?;
         self.norm.takes("norm", Self::norm_bytes(), 16)?;
-        self.pending.takes("pending", Self::pending_bytes(), 4)?;
-        self.before.takes("before", Self::before_bytes(), 16)?;
-        self.tail.takes("tail", Self::tail_bytes(), 16)?;
-        self.tapes.takes("tapes", Self::tapes_bytes(), 16)?;
+        self.pending.takes("pending", Self::pending_bytes(self.slots), 4)?;
+        self.before.takes("before", Self::before_bytes(self.slots), 16)?;
+        self.tail.takes("tail", Self::tail_bytes(self.slots), 16)?;
+        self.tapes.takes("tapes", Self::tapes_bytes(self.slots, self.stride), 16)?;
         self.last.takes("last", Self::last_bytes(), 16)?;
         self.wide.takes("wide", Self::wide_bytes(self.rows), 16)?;
         self.mix_norm.takes("mix_norm", Self::mix_norm_bytes(), 16)?;
@@ -4150,10 +4166,10 @@ impl QwenDelta {
             Some((Use::In, "decay", self.decay.first(Self::decay_bytes()))),
             Some((Use::In, "bias", self.bias.first(Self::bias_bytes()))),
             Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
-            Some((Use::In, "pending", self.pending.first(Self::pending_bytes()))),
-            Some((Use::InOut, "before", self.before.first(Self::before_bytes()))),
-            Some((Use::In, "tail", self.tail.first(Self::tail_bytes()))),
-            Some((Use::InOut, "tapes", self.tapes.first(Self::tapes_bytes()))),
+            Some((Use::In, "pending", self.pending.first(Self::pending_bytes(self.slots)))),
+            Some((Use::InOut, "before", self.before.first(Self::before_bytes(self.slots)))),
+            Some((Use::In, "tail", self.tail.first(Self::tail_bytes(self.slots)))),
+            Some((Use::InOut, "tapes", self.tapes.first(Self::tapes_bytes(self.slots, self.stride)))),
             Some((Use::In, "last", self.last.first(Self::last_bytes()))),
             Some((Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.rows)))),
             Some((Use::In, "mix_norm", self.mix_norm.first(Self::mix_norm_bytes()))),
@@ -4173,6 +4189,10 @@ impl QwenDelta {
         Ok(RawQwenDelta {
             rank: self.rank,
             rows: self.rows,
+            slots: self.slots,
+            which: self.which,
+            counts: self.counts,
+            stride: self.stride,
             state: ground.address(self.state)?,
             post0: ground.address(self.post0)?,
             post1: ground.address(self.post1)?,
@@ -4213,66 +4233,78 @@ impl QwenDelta {
 pub struct QwenSettle {
     /// 1..=48
     pub layers: i32,
-    /// read: i32 [4], at a multiple of 4. as in qwen_delta
+    /// 1..=64
+    pub slots: i32,
+    /// 0..=63
+    pub slot: i32,
+    /// 188928..=67108864. as in qwen_delta, so the next two
+    pub stride: i32,
+    /// read: i32 [slots][4], at a multiple of 4
     pub pending: Spot,
-    /// read: u8 [layers][188928], at a multiple of 16
+    /// read: u8 [layers][slots][stride], at a multiple of 16
     pub tapes: Spot,
-    /// read and written: f32 [layers][8][128][128], at a multiple of 16
+    /// read and written: f32 [layers][slots][8][128][128], at a multiple of 16
     pub before: Spot,
-    /// read and written: half [layers][3][2048], at a multiple of 16
+    /// read and written: half [layers][slots][3][2048], at a multiple of 16
     pub tail: Spot,
 }
 
 #[repr(C)]
 pub(crate) struct RawQwenSettle {
     layers: i32,
+    slots: i32,
+    slot: i32,
+    stride: i32,
     pending: u64,
     tapes: u64,
     before: u64,
     tail: u64,
 }
-const _: () = assert!(size_of::<RawQwenSettle>() == 40 && std::mem::offset_of!(RawQwenSettle, tail) == 32);
+const _: () = assert!(size_of::<RawQwenSettle>() == 48 && std::mem::offset_of!(RawQwenSettle, tail) == 40);
 
 impl QwenSettle {
     pub const NAME: &'static str = "state_qwen_settle";
 
     /// So many bytes `pending` has; none if the numbers make no size.
-    pub fn pending_bytes() -> Option<u64> {
-        bytes(32, &[whole(4)])
+    pub fn pending_bytes(slots: i32) -> Option<u64> {
+        bytes(32, &[whole(slots), whole(4)])
     }
 
     /// So many bytes `tapes` has; none if the numbers make no size.
-    pub fn tapes_bytes(layers: i32) -> Option<u64> {
-        bytes(8, &[whole(layers), whole(188928)])
+    pub fn tapes_bytes(layers: i32, slots: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[whole(layers), whole(slots), whole(stride)])
     }
 
     /// So many bytes `before` has; none if the numbers make no size.
-    pub fn before_bytes(layers: i32) -> Option<u64> {
-        bytes(32, &[whole(layers), whole(8), whole(128), whole(128)])
+    pub fn before_bytes(layers: i32, slots: i32) -> Option<u64> {
+        bytes(32, &[whole(layers), whole(slots), whole(8), whole(128), whole(128)])
     }
 
     /// So many bytes `tail` has; none if the numbers make no size.
-    pub fn tail_bytes(layers: i32) -> Option<u64> {
-        bytes(16, &[whole(layers), whole(3), whole(2048)])
+    pub fn tail_bytes(layers: i32, slots: i32) -> Option<u64> {
+        bytes(16, &[whole(layers), whole(slots), whole(3), whole(2048)])
     }
 
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("layers", &[self.layers], 1..=48)?;
-        self.pending.takes("pending", Self::pending_bytes(), 4)?;
-        self.tapes.takes("tapes", Self::tapes_bytes(self.layers), 16)?;
-        self.before.takes("before", Self::before_bytes(self.layers), 16)?;
-        self.tail.takes("tail", Self::tail_bytes(self.layers), 16)?;
+        range("slots", &[self.slots], 1..=64)?;
+        range("slot", &[self.slot], 0..=63)?;
+        range("stride", &[self.stride], 188928..=67108864)?;
+        self.pending.takes("pending", Self::pending_bytes(self.slots), 4)?;
+        self.tapes.takes("tapes", Self::tapes_bytes(self.layers, self.slots, self.stride), 16)?;
+        self.before.takes("before", Self::before_bytes(self.layers, self.slots), 16)?;
+        self.tail.takes("tail", Self::tail_bytes(self.layers, self.slots), 16)?;
         Ok(())
     }
 
     /// What it reads and what it writes, as much as it really touches.
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
         vec![
-            (Use::In, "pending", self.pending.first(Self::pending_bytes())),
-            (Use::In, "tapes", self.tapes.first(Self::tapes_bytes(self.layers))),
-            (Use::InOut, "before", self.before.first(Self::before_bytes(self.layers))),
-            (Use::InOut, "tail", self.tail.first(Self::tail_bytes(self.layers))),
+            (Use::In, "pending", self.pending.first(Self::pending_bytes(self.slots))),
+            (Use::In, "tapes", self.tapes.first(Self::tapes_bytes(self.layers, self.slots, self.stride))),
+            (Use::InOut, "before", self.before.first(Self::before_bytes(self.layers, self.slots))),
+            (Use::InOut, "tail", self.tail.first(Self::tail_bytes(self.layers, self.slots))),
         ]
     }
 
@@ -4281,6 +4313,9 @@ impl QwenSettle {
         self.check().map_err(|what| refused(Self::NAME, what))?;
         Ok(RawQwenSettle {
             layers: self.layers,
+            slots: self.slots,
+            slot: self.slot,
+            stride: self.stride,
             pending: ground.address(self.pending)?,
             tapes: ground.address(self.tapes)?,
             before: ground.address(self.before)?,
@@ -4700,7 +4735,7 @@ impl FlashReadGate {
     }
 }
 
-/// PF23 fold of 24 products and the squares in twenty pieces
+/// Fold of 24 products and the squares in twenty pieces
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlashReadFold {
     /// 1..=4092
@@ -6657,14 +6692,14 @@ impl QwenTurnLexical {
     }
 }
 
-/// Advance four-card prompts in FP32 blocks of 32 rows
+/// Advance the state of a prompt on four cards, 32 rows at a time, on the tensor cores
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QwenBlockDelta {
     /// 0..=3
     pub rank: i32,
     /// 4..=4
     pub cards: i32,
-    /// 1024..=4096
+    /// 256..=4096
     pub rows: i32,
     /// 1..=1
     pub keep: i32,
@@ -6774,7 +6809,7 @@ impl QwenBlockDelta {
     pub fn check(&self) -> Result<(), String> {
         range("rank", &[self.rank], 0..=3)?;
         range("cards", &[self.cards], 4..=4)?;
-        range("rows", &[self.rows], 1024..=4096)?;
+        range("rows", &[self.rows], 256..=4096)?;
         range("keep", &[self.keep], 1..=1)?;
         self.projected.takes("projected", Self::projected_bytes(self.rows, self.cards), 16)?;
         self.conv.takes("conv", Self::conv_bytes(), 16)?;
