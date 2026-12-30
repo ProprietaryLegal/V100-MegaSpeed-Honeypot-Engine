@@ -2,6 +2,7 @@
 //! Causal IncoAI DFlash 2. One confirmed ring and one prompt snapshot
 //! per slot. A fork always takes its parent's saved ring, never its tail.
 use crate::memory::Memory;
+use crate::mesh::Mesh;
 use crate::round::{Batch, End, Shape};
 use crate::weights::Weights;
 use doors::draft as d;
@@ -25,9 +26,9 @@ const STATUS: u64 = OFFSET + 96;
 pub const REPLY: u64 = STATUS + 16;
 
 type Planes = BTreeMap<String, Spot>;
-pub trait Block: Send {
-    fn run(&self, steps: &mut Vec<Step>, m: &Memory, draft: &Draft, batch: &Batch);
-}
+
+#[path = "draft_block.rs"]
+mod together;
 
 #[path = "draft_round.rs"]
 mod round;
@@ -35,7 +36,12 @@ use round::block;
 
 #[path = "draft_screen.rs"]
 mod screen;
-pub(crate) use screen::bind;
+
+/// What is made at the start out of the pack's planes.
+pub(crate) fn bind(m: &mut Memory, folder: &std::path::Path) -> Result<(), String> {
+    screen::bind(m, folder)?;
+    together::bind(m, folder)
+}
 
 #[cfg(all(test, feature = "registered-draft"))]
 #[path = "draft_test.rs"]
@@ -56,15 +62,38 @@ pub struct Sheet {
     path: Spot,
 }
 
+impl Sheet {
+    /// The same places, so many bytes further on.
+    fn behind(&self, by: u64) -> Self {
+        let on = |spot: Spot| Spot { at: spot.at + by, ..spot };
+        Self {
+            places: on(self.places),
+            angles: on(self.angles),
+            family: on(self.family),
+            request: on(self.request),
+            first: on(self.first),
+            root: on(self.root),
+            turns: on(self.turns),
+            ring: on(self.ring),
+            saved: on(self.saved),
+            anchor: on(self.anchor),
+            extra: on(self.extra),
+            path: on(self.path),
+        }
+    }
+}
+
 pub struct Draft {
     panels: Option<crate::panels::Doors>,
     taps: Spot,
     screen: Option<screen::Screen>,
+    /// All sheets, one as large as the other.
+    all: Spot,
     pub sheets: Vec<Sheet>,
     pub steps: i32,
     pub angles: layers::Angles,
     peers: bool,
-    program: Box<dyn Block>,
+    program: round::Work,
 }
 
 // A single prompt can drop its prefix while taking the taps. A shared
@@ -73,18 +102,22 @@ fn tap_rows(pass: u32, chats: u8) -> u32 {
     if chats == 1 { pass.min(WINDOW) } else { pass }
 }
 
-pub fn reserve(pass: u32, chats: u8, cards: usize) -> u64 {
-    // Taps, per-slot angle letters, two rings and a reserve for the
-    // block, peer boxes and alignment. Each extra writer needs two
-    // banks of three gate/up stripes and local rows for all five layers.
-    // The first group also holds one set of softmax sums per writer.
+pub fn reserve(head: &Head, pass: u32, chats: u8) -> u64 {
+    // Taps, per-slot angle letters and two rings.
     let rows = u64::from(pass.min(WINDOW));
-    u64::from(tap_rows(pass, chats)) * TAP_BYTES
+    let beside = u64::from(tap_rows(pass, chats)) * TAP_BYTES
         + u64::from(chats) * (2 * RING + rows * 516 + 16384)
-        + if cards == 4 { screen::Screen::bytes() } else { 0 }
-        + (8 << 20)
-        + u64::from(chats - 1) * (2 << 20)
-        + u64::from(chats.min(round::RINGS) - 1) * d::Causal::sums_bytes(8).unwrap()
+        + if head.rank.count() == 4 { screen::Screen::bytes() } else { 0 };
+    if Mesh::by_letters(head) {
+        // The five layers' launch. Then for each writer his candidates' rows in the peer boxes, and what the head's launches hand on.
+        beside + together::Together::bytes() + u64::from(chats) * (640 << 10)
+    } else {
+        // A reserve for the block, peer boxes and alignment. Each extra writer needs two
+        // banks of three gate/up stripes and local rows for all five layers.
+        // Without letters the first group also holds one set of softmax sums
+        // per writer.
+        beside + (8 << 20) + u64::from(chats - 1) * (2 << 20) + u64::from(chats.min(round::RINGS) - 1) * d::Causal::sums_bytes(8).unwrap()
+    }
 }
 
 impl Draft {
@@ -140,35 +173,33 @@ impl Draft {
                 join("self_attn", "kvq", &["k", "v", "q"])?;
             }
         }
-        let program = block(planes, lay, kept, head.rank, steps as i32, chats, &mut w.fixed)?;
+        let program = block(planes, lay, kept, head, steps as i32, chats, &mut w.fixed)?;
         let rows = pass.min(WINDOW);
         let taps = lay.fit(d::SizedTap::taps_bytes(tap_rows(pass, chats) as i32, 2048));
-        let sheets = (0..chats)
-            .map(|_| {
-                let mut given = |bytes| {
-                    let spot = lay.take(bytes);
-                    kept.push(spot);
-                    spot
-                };
-                Sheet {
-                    places: given(4 * u64::from(rows)),
-                    angles: given(512 * u64::from(rows)),
-                    family: given(32),
-                    request: given(20),
-                    first: given(4),
-                    root: given(4),
-                    turns: given(15 * 512),
-                    ring: given(RING),
-                    saved: given(RING),
-                    anchor: lay.take(4),
-                    extra: lay.take(4),
-                    path: lay.take(32),
-                }
-            })
-            .collect();
+        // A launch for several chats finds each one's sheet by its slot.
+        let mut one = Lay::default();
+        let sheet = Sheet {
+            places: one.take(4 * u64::from(rows)),
+            angles: one.take(512 * u64::from(rows)),
+            family: one.take(32),
+            request: one.take(20),
+            first: one.take(4),
+            root: one.take(4),
+            turns: one.take(15 * 512),
+            ring: one.take(RING),
+            saved: one.take(RING),
+            anchor: one.take(4),
+            extra: one.take(4),
+            path: one.take(32),
+        };
+        let one = one.used().next_multiple_of(256);
+        let all = lay.take(u64::from(chats) * one);
+        let sheets: Vec<_> = (0..u64::from(chats)).map(|slot| sheet.behind(all.at + slot * one)).collect();
+        kept.push(all);
         Ok(Some(Self {
             panels: w.panels.map(|p| p.doors),
             taps,
+            all,
             screen: (head.rank.count() == 4).then(|| screen::Screen::new(lay, &mut w.fixed)),
             sheets,
             peers: head.rank.count() > 1,
@@ -178,13 +209,19 @@ impl Draft {
         }))
     }
 
-    pub fn tap(&self, list: &mut Vec<Step>, layer: usize, rows: i32, hidden: Spot) {
+    /// Whether one launch goes through the five layers for all chats.
+    pub fn together(&self) -> bool {
+        self.program.together().is_some()
+    }
+
+    /// What the drafter keeps of these rows of the pass in front of this layer.
+    pub fn tap(&self, list: &mut Vec<Step>, layer: usize, first: u64, rows: i32, hidden: Spot) {
         // IncoAI's causal taps are the mixed inputs of the following
         // attention blocks. The unweighted mean is for noncausal drafts.
         if let Some(tap) = TAPS.iter().position(|id| id + 1 == layer) {
             let skip = rows - tap_rows(rows as u32, self.sheets.len() as u8) as i32;
             list.push(
-                d::SizedTap { rows: rows - skip, hidden: 2048, tap: tap as i32, input: hidden.from(skip as u64 * 4096), taps: self.taps }
+                d::SizedTap { rows: rows - skip, hidden: 2048, tap: tap as i32, input: hidden.from((first + skip as u64) * 4096), taps: self.taps.from(first * TAP_BYTES) }
                     .into(),
             );
         }

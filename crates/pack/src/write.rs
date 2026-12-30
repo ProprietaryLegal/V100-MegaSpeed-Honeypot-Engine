@@ -3,7 +3,7 @@ use crate::fingerprint::fingerprint;
 use crate::format::{MAGIC, PREFIX, VERSION, head_bytes};
 use crate::load::DIRECT;
 use crate::plan::{Plan, Source};
-use crate::{BLOCK, Crc32c, Head, PAGE, Rank, STEP, aligned, invalid, scales, wrong};
+use crate::{BLOCK, Crc32c, Head, PAGE, Rank, STEP, aligned, bases, invalid, scales, wrong};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Result, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
@@ -167,14 +167,19 @@ pub(crate) fn build(
         }
         return crate::nano::build(source, output, cards, workers);
     }
-    let main = Source::open(source)?;
-    let draft = drafter.map(Source::open).transpose()?;
-    let family = main.config.at("config").field("model_type").and_then(|v| v.text()).map_err(wrong)?;
-    let describe = match family {
+    let mut main = Source::open(source)?;
+    let mut draft = drafter.map(Source::open).transpose()?;
+    let family = main.config.at("config").field("model_type").and_then(|v| v.text()).map_err(wrong)?.to_owned();
+    let describe = match family.as_str() {
         crate::deepseek::FAMILY if !pictures => {
             return crate::deepseek::build(&main, draft.as_ref(), (source, output), 0..cards, workers);
         }
-        crate::muse::FAMILY => crate::muse::describe,
+        crate::muse::FAMILY => {
+            for source in std::iter::once(&mut main).chain(&mut draft) {
+                source.bases = bases::all(&source.checkpoint, workers)?;
+            }
+            crate::muse::describe
+        }
         crate::qwen4::FAMILY if !pictures => {
             return crate::qwen4::build(&main, draft.as_ref(), (source, output), cards, workers, crate::qwen4::Form::Rows);
         }

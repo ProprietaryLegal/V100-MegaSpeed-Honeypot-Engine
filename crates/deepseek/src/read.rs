@@ -7,6 +7,7 @@ use crate::Stage;
 use crate::family::{Live, STRIDE};
 use crate::round::{Arrays, Pass, bytes, panels};
 use crate::share::{Job, Run};
+use crate::sight::Choice;
 use assist::Where;
 use doors::{attention, experts, links, state};
 use model::{Spot, Step};
@@ -170,6 +171,7 @@ impl Pass<'_> {
                 chosen: v.chosen,
                 blocks: v.blocks,
                 taps: v.taps,
+                kinds: if r.seen { v.kinds.from(skip) } else { v.kinds },
             };
             let tail = Pass {
                 m,
@@ -1287,16 +1289,19 @@ impl Pass<'_> {
         if !direct {
             out.push(fence());
         }
+        let Choice { bias, kinds, picture_bias } = self.choice(i);
         out.push(
             experts::FlashChoose {
                 rows,
                 rank: rank as i32,
-                bias: w("bias"),
+                bias,
                 logits: m.temp,
                 dst0,
                 dst1,
                 dst2,
                 dst3,
+                kinds,
+                picture_bias,
             }
             .into(),
         );
@@ -1743,6 +1748,7 @@ mod tests {
                 finish: true,
                 job,
                 bank: 1,
+                seen: false,
             };
             let mut meetings = Vec::new();
             for (rank, &count) in counts.iter().enumerate() {
@@ -1846,6 +1852,7 @@ mod tests {
             finish: true,
             job: Job::Read,
             bank: 1,
+            seen: false,
         };
         // Layer 27 needs 256 + 11*127 - 1024 = 629 rows, rounded
         // to 640. Intersect [384,544), [544,704), [704,864), [864,1024)
@@ -1994,6 +2001,7 @@ mod tests {
                 finish: true,
                 job,
                 bank: 1,
+                seen: false,
             };
             let mut meetings = vec![];
             for rank in 0..4 {
@@ -2066,6 +2074,7 @@ mod tests {
                 finish: true,
                 job: Job::Last { save: true },
                 bank: 1,
+                seen: false,
             };
             let mut meetings = vec![];
             for (rank, &count) in tapped.iter().enumerate() {

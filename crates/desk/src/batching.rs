@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::chat::{Doing, Holds, Next, Running};
+use crate::chat::{Chat, Doing, Holds, Next, Running};
 use crate::copies::{Pick, Text};
 use crate::pages::Need;
 use crate::policy::{Entry, Reader};
@@ -16,6 +16,7 @@ pub struct Pass {
     pub rows: Rows,
     pub cost: Time,
     price: Price,
+    several: bool,
     pub(crate) relay: Option<relay::Port>,
 }
 
@@ -52,7 +53,13 @@ impl Drafter {
 
 impl Pass {
     pub const fn new(rows: u32, micros: u64) -> Self {
-        Self { rows: Rows(rows), cost: Time(micros), price: Price::Fixed, relay: None }
+        Self { rows: Rows(rows), cost: Time(micros), price: Price::Fixed, several: false, relay: None }
+    }
+
+    /// Beside writers only while several prompts are to be read. One alone gains less by so long a pass than whoever writes loses.
+    pub const fn for_several(mut self) -> Self {
+        self.several = true;
+        self
     }
 
     pub fn measure(mut self) -> Self {
@@ -158,11 +165,25 @@ impl Batching {
         if let Window::Paged { pages, rows } = self.window {
             assert!(pages > 0 && rows.0 > 0, "empty window");
         }
-        assert!(self.beside_writer(slots).0 > 0, "writer wait too short for a read and a turn for every writer");
+        assert!(self.beside_writer(slots, 1).0 > 0, "writer wait too short for a read and a turn for every writer");
     }
 
     pub(crate) fn max_read(&self) -> Rows {
         self.read.last().expect("no read passes").rows
+    }
+
+    /// What a read pass of so many rows takes. Between two passes of the table on the straight line from one to the other.
+    fn read_time(&self, rows: Rows) -> Time {
+        let k = self.read.iter().position(|p| p.rows >= rows).expect("a read pass no longer than the longest");
+        let Some(less) = k.checked_sub(1).map(|k| &self.read[k]) else { return self.read[k].cost };
+        let (more, part) = (&self.read[k], u64::from(rows.0 - less.rows.0));
+        Time(less.cost.0 + (more.cost.0 - less.cost.0) * part / u64::from(more.rows.0 - less.rows.0))
+    }
+
+    /// Whether whoever gets a first word by a pass of so many rows waits at most twice as long for it with so many more.
+    fn may_grow(&self, rows: Rows, more: Rows) -> bool {
+        let all = Rows(rows.0 + more.0);
+        all <= self.max_read() && self.read_time(all).0 <= 2 * self.read_time(rows).0
     }
 
     pub(crate) fn max_write(&self) -> Rows {
@@ -189,9 +210,9 @@ impl Batching {
             Price::Draft { greedy, .. } | Price::Measured { greedy, .. } => *greedy,
             Price::Measure | Price::Fixed => None,
         };
-        self.write = vec![Pass { rows, cost, price: Price::Measured { times: times.into(), greedy }, relay: None }];
+        self.write = vec![Pass { rows, cost, price: Price::Measured { times: times.into(), greedy }, several: false, relay: None }];
         self.company.clear();
-        if self.beside_writer(self.drafts.len() as u8) == Rows(0) {
+        if self.beside_writer(self.drafts.len() as u8, 1) == Rows(0) {
             return Err(format!("a write of {} us leaves no room for a read within {} us", cost.0, self.max_wait.0));
         }
         Ok(self)
@@ -221,13 +242,20 @@ impl Batching {
         surest::choose(offers, self.max_write().0 as usize - offers.len(), |rows| self.round_time(offers.len(), rows))
     }
 
-    /// In the worst case the oldest writer is last in a full set of batches.
-    pub(crate) fn beside_writer(&self, slots: u8) -> Rows {
+    /// A prompt that came then and has so many rows to read is due when it has waited twice as long as it takes to read alone. Whoever is due first reads next:
+    /// a short prompt passes a long one, but not for ever.
+    pub(crate) fn due(&self, came: Time, rows: Rows) -> Time {
+        let pass = self.read.last().expect("no read passes");
+        Time(came.0 + 2 * pass.cost.0 * u64::from(rows.0) / u64::from(pass.rows.0))
+    }
+
+    /// The longest pass beside writers while so many prompts are to be read. In the worst case the oldest writer is last in a full set of batches.
+    pub(crate) fn beside_writer(&self, slots: u8, prompts: usize) -> Rows {
         let pass = self.write.last().expect("no write passes");
         let waves = u32::from(slots).div_ceil(pass.rows.0);
         let budget = self.max_wait.0 / u64::from(waves);
         let left = budget.saturating_sub(pass.cost.0);
-        self.read.iter().rev().find(|p| p.cost.0 <= left).map_or(Rows(0), |p| p.rows)
+        self.read.iter().rev().find(|p| p.cost.0 <= left && (prompts > 1 || !p.several)).map_or(Rows(0), |p| p.rows)
     }
 }
 
@@ -260,6 +288,20 @@ impl Model for Batching {
     }
 }
 
+/// Whose turn it is among the prompts.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(Hash))]
+pub(crate) struct Turns {
+    /// The next pass begins with the prompt that is due first, and not with one that ends in it.
+    due: bool,
+    /// The next rows are those of somebody new, if one can come in.
+    newcomer: bool,
+}
+
+impl Turns {
+    pub(crate) const FIRST: Self = Self { due: true, newcomer: true };
+}
+
 struct Writer {
     chat: ChatNo,
     rows: Rows,
@@ -283,6 +325,12 @@ impl<M: Model> Desk<M> {
     pub(crate) fn forced_width(&self, chats: u8) -> u32 {
         if self.model.drafts(1).0 != 0 { return 0 }
         (self.model.batching().unwrap().max_write().0 / u32::from(chats)).min(8)
+    }
+
+    /// So many prompts are read or can come in to be read: a pass goes before each round.
+    fn prompts(&self) -> usize {
+        let free = self.slots.iter().filter(|s| s.is_free()).count();
+        self.running.iter().filter(|r| r.reads()).count() + self.waiting.len().min(free)
     }
 
     /// Price just the next group. On a shortage the newest chat leaves
@@ -310,6 +358,7 @@ impl<M: Model> Desk<M> {
                 && ready[0].chat.ask.question.more.as_ref().is_none_or(|m| m.form().is_none());
             let width = self.writer_width(ready.len() as u8);
             let forced = Rows(self.forced_width(ready.len() as u8));
+            let reading = self.prompts() > 0;
             let solo = self.running.len() == 1 && !(self.model.batching().unwrap().mixed && !self.waiting.is_empty());
             let books = self.books.as_mut().unwrap();
             let mut group: Vec<_> = ready.into_iter().map(|r| {
@@ -364,7 +413,8 @@ impl<M: Model> Desk<M> {
             if timed {
                 let offers: Vec<_> = group.iter().map(|w| w.copy.map_or_else(|| own(w), |p| books.copies[&w.chat].chances(p))).collect();
                 let kept = plan.checks(&offers, greedy && group[0].copy.is_none());
-                for (w, kept) in group.iter_mut().zip(kept) {
+                let least = if reading { surest::certain(&offers, cap as usize - offers.len()) } else { vec![0; offers.len()] };
+                for (w, kept) in group.iter_mut().zip(kept.into_iter().zip(least).map(|(kept, least)| kept.max(least))) {
                     w.rows = Rows(1 + kept);
                     if let Some(p) = w.copy {
                         w.copy = p.cut(kept);
@@ -412,7 +462,9 @@ impl<M: Model> Desk<M> {
         let admit = self.running.len() == residents;
         let plan = self.model.batching().unwrap();
         let n = writers.iter().map(|w| w.rows.0).sum::<u32>();
-        let budget = if n == 0 { plan.max_read().0 } else { plan.beside_writer(self.settings.slots).0 };
+        let budget = if n == 0 { plan.max_read().0 } else {
+            plan.beside_writer(self.settings.slots, self.prompts()).0
+        };
         // A cheaper width can make mixing possible after a pure read.
         // The previous read already spent this turn's entire read allowance.
         let mixed = plan.mixed && n > 0 && n < budget && !self.reader_was_last;
@@ -424,6 +476,14 @@ impl<M: Model> Desk<M> {
             budget
         };
         let mut room = if mixed { Batching::CHANGES - writers.iter().map(|w| w.changes).sum::<usize>() } else { Batching::CHANGES };
+        // Whoever finds room comes in at once, and who reads is then a question among all: a short prompt does not stand in line behind long ones.
+        // A slot's own state is copied in the order that reads the first rows. There a chat comes in only with these.
+        let at_once = !self.model.needs_slot();
+        if at_once && admit && left > 0 {
+            while let Some(entry) = self.admit_first() {
+                self.let_in(entry);
+            }
+        }
         let mut chunks = Vec::new();
         while left > 0 {
             if let Some(tower) = &self.tower {
@@ -432,28 +492,39 @@ impl<M: Model> Desk<M> {
                     self.reader_was_last = n > 0;
                     return Some(self.send(stage));
                 }
-                let (mut prompt, _) = self.read_rows(reader, piece, Rows(left));
-                let t = self.tower.as_mut().unwrap();
-                prompt.start = t.start.take();
-                if prompt.from.plus(prompt.rows) == t.through { self.tower = None; }
+                let (prompt, _) = self.read_rows(reader, piece, Rows(left));
+                if prompt.from.plus(prompt.rows) == self.tower.as_ref().unwrap().through { self.tower = None; }
                 chunks.push(Chunk::Read(prompt));
                 break;
             }
-            let here = self.running.iter().filter(|r| r.reads() && r.last != piece && r.chat.changes() <= room).min_by_key(|r| (r.last, r.chat.no)).map(|r| r.chat.no);
-            // Alternate when both can run. A long read gets at least every
-            // other turn of the readers even under continuous arrivals.
-            let fits = self.waiting.first().is_some_and(|w| w.chat.changes() <= room);
-            if !chunks.is_empty() && (self.waiting.first().is_some_and(|w| w.chat.ask.question.more.as_ref().is_some_and(|m| !m.pictures.is_empty()))
-                || self.running.iter().any(|r| Some(r.chat.no) == here && r.chat.ask.question.more.as_ref().is_some_and(|m| !m.pictures.is_empty()))) {
+            // Where nobody writes a pass may take long. There no first word waits for rows of a prompt that goes on beyond it, nor for so many that the pass takes
+            // more than twice as long.
+            let ends = n == 0 && chunks.iter().any(|c| matches!(c, Chunk::Read(p) if p.last.is_some()));
+            let plan = self.model.batching().unwrap();
+            let joins = |rows: Rows| !ends || plan.may_grow(Rows(budget - left), rows);
+            let turns = self.books.as_ref().unwrap().turns;
+            let readers = || self.running.iter().filter(|r| r.reads() && r.last != piece && r.chat.changes() <= room && joins(r.left()));
+            let due = |r: &&Running| (plan.due(r.chat.came, r.whole()), r.chat.no);
+            // The prompts that end in this pass go first, for only they get a word by it. But every other pass begins with the prompt that is due first,
+            // so that a long one goes on whoever comes.
+            let ending = if chunks.is_empty() && turns.due { None } else { readers().filter(|r| r.left().0 <= left).min_by_key(due) };
+            let here = ending.or_else(|| readers().min_by_key(due));
+            // Somebody new and those who are here take turns where a newcomer has to wait for the pass that reads its first rows.
+            let new = self.waiting.first().filter(|w| !at_once && admit && w.chat.changes() <= room && joins(self.to_read(w)))
+                .filter(|_| here.is_none() || turns.newcomer);
+            let shows = |chat: &Chat| chat.ask.question.more.as_ref().is_some_and(|m| !m.pictures.is_empty());
+            if !chunks.is_empty() && (new.is_some_and(|w| shows(&w.chat)) || here.is_some_and(|r| shows(&r.chat))) {
                 break;
             }
-            let new = if admit && fits && (here.is_none() || self.books.as_ref().unwrap().newcomer_due) { self.admit_first() } else { None };
-            let reader = match (new, here) {
+            let (new, here) = (new.is_some(), here.map(|r| r.chat.no));
+            let reader = match (if new { self.admit_first() } else { None }, here) {
                 (Some(entry), _) => Reader::New(entry),
                 (None, Some(chat)) => Reader::Here(chat),
                 (None, None) => break,
             };
-            self.books.as_mut().unwrap().newcomer_due = here.is_none() || matches!(reader, Reader::Here(_));
+            let turns = &mut self.books.as_mut().unwrap().turns;
+            turns.newcomer = here.is_none() || matches!(reader, Reader::Here(_));
+            turns.due ^= chunks.is_empty();
             if let Some(stage) = self.tower_turn(&reader, piece) {
                 assert!(chunks.is_empty());
                 self.reader_was_last = n > 0;
@@ -475,8 +546,10 @@ impl<M: Model> Desk<M> {
         let mut rounds = Vec::new();
         if chunks.is_empty() || mixed {
             for w in writers {
+                let mut copies_on = false;
                 // A read can defer a group. Only score proposals that actually go out.
                 if let Some(index) = self.books.as_mut().unwrap().copies.get_mut(&w.chat) {
+                    copies_on = w.copy.is_some_and(|p| index.goes_on(p));
                     index.issue(w.copy, w.declined, w.rows);
                     if let Some(p) = w.copy {
                         let r = self.running.iter_mut().find(|r| r.chat.no == w.chat).unwrap();
@@ -484,7 +557,7 @@ impl<M: Model> Desk<M> {
                         *drafts = Proposed::Here(p.drafts(Text(&r.chat.ask.question.prompt, answer)));
                     }
                 }
-                rounds.push(self.round(w.chat, piece, w.rows));
+                rounds.push(self.round(w.chat, piece, w.rows, copies_on));
             }
         }
         self.reader_was_last = !chunks.is_empty() && rounds.is_empty() && n > 0;
@@ -601,8 +674,22 @@ mod round_prices {
         assert_eq!(plan.round_time(2, Rows(2)), Time(12));
         assert_eq!(plan.round_time(1, Rows(4)), Time(16));
         assert_eq!(plan.round_time(2, Rows(4)), Time(22));
-        assert_eq!(plan.beside_writer(2), Rows(8)); // 40 - 22 leaves only 18.
+        assert_eq!(plan.beside_writer(2, 5), Rows(8)); // 40 - 22 leaves only 18.
         assert!(plan.clone().with_times(vec![vec![Time(8); 4]]).is_err());
         assert!(plan.with_times(vec![vec![Time(9); 4], vec![Time(8); 4]]).is_err());
+    }
+
+    #[test]
+    fn a_read_pass_takes_what_lies_between_the_two_of_the_table() {
+        let plan = Batching {
+            common: 16, window: Window::None, drafts: vec![Rows(1); 2], read: vec![Pass::new(8, 10), Pass::new(16, 20), Pass::new(32, 60)],
+            write: vec![Pass::new(4, 10)], company: vec![], mixed: false, max_wait: Time(40),
+        };
+        // up to the shortest every pass takes as long as that; 12 lies half way from 8 to 16, and 20 a quarter of the way from 16 to 32
+        assert_eq!([3, 8, 12, 16, 20, 32].map(|rows| plan.read_time(Rows(rows)).0), [10, 10, 15, 20, 30, 60]);
+        // Eight rows take 10: up to 16 it is twice that. Twelve take 15: up to 20. No pass has more than 32.
+        for (rows, more) in [(8, 8), (12, 8), (31, 1)] {
+            assert!(plan.may_grow(Rows(rows), Rows(more)) && !plan.may_grow(Rows(rows), Rows(more + 1)), "{rows} rows and {more} more");
+        }
     }
 }

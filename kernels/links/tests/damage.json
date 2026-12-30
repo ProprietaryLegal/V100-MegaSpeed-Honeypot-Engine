@@ -55,7 +55,7 @@
     },
     {
       "name": "before",
-      "file": "../draft.cu",
+      "file": "../filter.cuh",
       "what": "take each row's own numbers for those of the row before it, on the filter's first side",
       "where": "card",
       "old": "fours_of(a.input + size_t(row - k) * (H / 8), piece)",

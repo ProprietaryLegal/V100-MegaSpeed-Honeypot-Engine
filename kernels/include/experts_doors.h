@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from experts_doors(): the engine refuses one that was built for other doors. */
-#define EXPERTS_DOORS 0xd35db334b45964eaull
+#define EXPERTS_DOORS 0x0947ebc6a723266aull
 
 #ifdef __cplusplus
 extern "C" {
@@ -265,9 +265,11 @@ typedef struct experts_rank_slots_t {
   void* perm; /* written: i32 [rows * picks], at a multiple of 4 */
   void* ids; /* written: i32 [rows * picks], at a multiple of 4 */
   void* offsets; /* written: i32 [(rows * picks) + 1], at a multiple of 4 */
+  const void* kinds; /* read: u8 [rows], at a multiple of 1; may be missing. 1: a picture's row, chosen with picture_bias; without it all rows are words */
+  const void* picture_bias; /* read: f32 [count], at a multiple of 4; may be missing */
 } experts_rank_slots_t;
-DOORS_CHECK(sizeof(experts_rank_slots_t) == 72, "layout");
-DOORS_CHECK(offsetof(experts_rank_slots_t, offsets) == 64, "layout");
+DOORS_CHECK(sizeof(experts_rank_slots_t) == 88, "layout");
+DOORS_CHECK(offsetof(experts_rank_slots_t, picture_bias) == 80, "layout");
 int32_t experts_rank_slots(const experts_rank_slots_t* d, void* queue);
 
 /* Rank share of routed and shared experts, followed by links.sum */
@@ -480,6 +482,7 @@ typedef struct experts_qwen_moe_t {
   void* scores; /* written: f32 [16][3][32][4], at a multiple of 16. of a row for eight experts each: the four best, the other four, who they are */
   void* jobs; /* written: f32 [129][16], at a multiple of 16. what each chosen expert, ascending, counts for the rows, then the shared one's gains */
   void* middle; /* written: half [129][16][16][8], at a multiple of 16. what gate and up let through, in the jobs' order: eight places of all rows lie together */
+  void* sums; /* read and written: u32 [64][16][32][2], at a multiple of 16. what sixteen experts hand on to the next ones: 32 columns of a row, each with how many sixteens it has; zero before and after */
   void* work; /* read and written: u32 [352], at a multiple of 16. zero before and after */
   void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16. from here on the mixer behind the experts, as state's qwen_mixer has it */
   void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
@@ -488,10 +491,10 @@ typedef struct experts_qwen_moe_t {
   const void* mix_down; /* read: half [256][8192], at a multiple of 16 */
   const void* mix_up; /* read: half [8192][256], at a multiple of 16 */
   const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
-  void* mix_work; /* read and written: f32 [73920], at a multiple of 16 */
+  void* mix_work; /* read and written: f32 [147664], at a multiple of 16 */
 } experts_qwen_moe_t;
-DOORS_CHECK(sizeof(experts_qwen_moe_t) == 240, "layout");
-DOORS_CHECK(offsetof(experts_qwen_moe_t, mix_work) == 232, "layout");
+DOORS_CHECK(sizeof(experts_qwen_moe_t) == 248, "layout");
+DOORS_CHECK(offsetof(experts_qwen_moe_t, mix_work) == 240, "layout");
 int32_t experts_qwen_moe(const experts_qwen_moe_t* d, void* queue);
 
 /* Full FP32 gate projection on this rank's quarter of a prompt */
@@ -516,9 +519,11 @@ typedef struct experts_flash_choose_t {
   void* dst1; /* read and written: u8 [rows][48], at a multiple of 16 */
   void* dst2; /* read and written: u8 [rows][48], at a multiple of 16 */
   void* dst3; /* read and written: u8 [rows][48], at a multiple of 16 */
+  const void* kinds; /* read: u8 [rows], at a multiple of 1; may be missing. as in rank_slots */
+  const void* picture_bias; /* read: f32 [384], at a multiple of 16; may be missing */
 } experts_flash_choose_t;
-DOORS_CHECK(sizeof(experts_flash_choose_t) == 56, "layout");
-DOORS_CHECK(offsetof(experts_flash_choose_t, dst3) == 48, "layout");
+DOORS_CHECK(sizeof(experts_flash_choose_t) == 72, "layout");
+DOORS_CHECK(offsetof(experts_flash_choose_t, picture_bias) == 64, "layout");
 int32_t experts_flash_choose(const experts_flash_choose_t* d, void* queue);
 
 /* Choose experts by row stripe, share winners, then group slots in order */
@@ -551,9 +556,9 @@ DOORS_CHECK(sizeof(experts_qwen_long_route_t) == 176, "layout");
 DOORS_CHECK(offsetof(experts_qwen_long_route_t, peer2) == 168, "layout");
 int32_t experts_qwen_long_route(const experts_qwen_long_route_t* d, void* queue);
 
-/* The eight routed experts of every row of a long prompt on one of four cards: what each of them adds to the row, as halves */
+/* The eight routed experts of every row of a prompt on one of four cards: what each of them adds to the row, as halves */
 typedef struct experts_qwen_rows_t {
-  int32_t rows; /* 512..=4096 */
+  int32_t rows; /* 64..=4096 */
   const void* hidden; /* read: half [rows][2048], at a multiple of 16 */
   const void* weights; /* read: f32 [rows][8], at a multiple of 4 */
   const void* perm; /* read: i32 [rows * 8], at a multiple of 4 */
@@ -571,6 +576,20 @@ typedef struct experts_qwen_rows_t {
 DOORS_CHECK(sizeof(experts_qwen_rows_t) == 112, "layout");
 DOORS_CHECK(offsetof(experts_qwen_rows_t, parts) == 104, "layout");
 int32_t experts_qwen_rows(const experts_qwen_rows_t* d, void* queue);
+
+/* Shared expert middle and bypass gain for one quarter of Qwen4 columns */
+typedef struct experts_qwen_short_gate_t {
+  int32_t rows; /* 65..=511 */
+  const void* hidden; /* read: half [rows][2048], at a multiple of 16 */
+  const void* gate; /* read: half [128][2048], at a multiple of 16 */
+  const void* up; /* read: half [128][2048], at a multiple of 16 */
+  const void* bypass; /* read: half [2048], at a multiple of 16 */
+  void* middle; /* written: half [rows][128], at a multiple of 16 */
+  void* gain; /* written: f32 [rows], at a multiple of 4 */
+} experts_qwen_short_gate_t;
+DOORS_CHECK(sizeof(experts_qwen_short_gate_t) == 56, "layout");
+DOORS_CHECK(offsetof(experts_qwen_short_gate_t, gain) == 48, "layout");
+int32_t experts_qwen_short_gate(const experts_qwen_short_gate_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

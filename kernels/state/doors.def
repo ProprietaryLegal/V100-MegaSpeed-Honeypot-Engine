@@ -380,7 +380,7 @@ door qwen_mixer "The four streams of up to sixteen rows, each of four cards a qu
   block maybe in half [4][8192]
   hidden out half [rows][2048]
   gains inout f32 [rows][4]
-  work inout f32 [73920] @16
+  work inout f32 [147664] @16
 
 door qwen_delta "All of a state layer that comes before its experts, for up to sixteen rows of up to eight chats on one of four cards, with the mixer behind it"
   rank i32 0..=3
@@ -412,7 +412,7 @@ door qwen_delta "All of a state layer that comes before its experts, for up to s
   mix_block maybe in half [4][8192]
   mixed maybe out half [rows][2048]    # if named, the mixer gives its rows here
   gains inout f32 [rows][4]
-  mix_work inout f32 [73920] @16
+  mix_work inout f32 [147664] @16
   work inout u32 [123456] @16
 
 door qwen_settle "Bring the rows of a chat's last written round that stayed into the states of all its state layers"
@@ -663,3 +663,83 @@ door qwen_block_delta "Advance the state of a prompt on four cards, 32 rows at a
   matrices out f32 [keep][32/cards][128][128]
   output out half [rows][4096/cards]
   scratch work f32 [rows][8192/cards] @16
+
+door qwen_block_inner "The same, but what the heads make of a row goes to the card that keeps the row's streams, beside what the three others put there"
+  rank i32 0..=3
+  cards i32 4..=4
+  rows i32 256..=4096
+  stripe i32 64..=1024
+  keep i32 1..=1
+  projected in half [rows][12352/cards]
+  conv in half [8192][4]
+  decay in half [32/cards]
+  bias in half [32/cards]
+  norm in half [128]
+  past in half [3][8192/cards]
+  before in f32 [32/cards][128][128]
+  history out half [keep][3][8192/cards]
+  matrices out f32 [keep][32/cards][128][128]
+  inner0 inout half [stripe][4096] @16
+  inner1 inout half [stripe][4096] @16
+  inner2 inout half [stripe][4096] @16
+  inner3 inout half [stripe][4096] @16
+  scratch work f32 [rows][8192/cards] @16
+
+# Four cards keep their own residuals from the first embedding onwards.
+door qwen_gather "Put a local mixer's rows in the full hidden matrix of all four cards"
+  rank i32 0..=3
+  rows i32 17..=4096
+  stripe i32 5..=1024
+  owned i32 2..=1024
+  state inout u8 [256] @16
+  mail0 inout u8 [768] @16
+  mail1 inout u8 [768] @16
+  mail2 inout u8 [768] @16
+  mail3 inout u8 [768] @16
+  local in half [owned][2048] @16
+  hidden out half [rows][2048] @16
+  peer0 out half [owned][2048] @16
+  peer1 out half [owned][2048] @16
+  peer2 out half [owned][2048] @16
+
+door qwen_ngram "Add the first experts and project the local rows, leaving normalized halves in place of the shares"
+  rank i32 0..=3
+  rows i32 17..=4096
+  stripe i32 5..=1024
+  owned i32 2..=1024
+  state inout u8 [256] @16
+  mail0 inout u8 [768] @16
+  mail1 inout u8 [768] @16
+  mail2 inout u8 [768] @16
+  mail3 inout u8 [768] @16
+  share inout half [4][stripe][2048] @16
+  gains in f32 [owned][4] @16
+  scale f32
+  features in u8 [owned][2048]
+  key in half [8192][2048] @16
+  value in half [2048][2048] @16
+  nk in half [4][2048]
+  nq in half [4][2048]
+  nc in half [4][2048]
+  wide inout f32 [owned][4][2048] @16
+  gated out f32 [owned][4][2048] @16
+  scratch work f32 [owned][12288] @16
+
+door qwen_convolve "Convolve this chat's local rows and keep its last nine normalized rows on each card"
+  rank i32 0..=3
+  rows i32 17..=4096
+  stripe i32 5..=1024
+  owned i32 2..=1024
+  state in u8 [256] @16
+  start i32 0..=4095
+  count i32 1..=4096
+  keep i32 1..=8
+  share0 in half [stripe][8192] @16
+  share1 in half [stripe][8192] @16
+  share2 in half [stripe][8192] @16
+  share3 in half [stripe][8192] @16
+  conv in half [8192][4]
+  past in half [9][8192]
+  history out half [keep][9][8192]
+  gated in f32 [owned][8192] @16
+  wide inout f32 [owned][8192] @16

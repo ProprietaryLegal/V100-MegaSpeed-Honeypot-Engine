@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from links_doors(): the engine refuses one that was built for other doors. */
-#define LINKS_DOORS 0x9eced5e92d0665faull
+#define LINKS_DOORS 0xc6c990358ba46a38ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -120,6 +120,7 @@ typedef struct links_sandwich_t {
   float factor;
   const void* codes; /* read: u4 [columns][width], at a multiple of 16 */
   const void* scales; /* read: u8 [columns][width / 16], at a multiple of 16 */
+  const void* bases; /* read: u8 [columns], at a multiple of 16; may be missing. as in multiply's plain */
   const void* input; /* read: half [rows][width], at a multiple of 16 */
   float post_eps;
   float next_eps;
@@ -136,6 +137,7 @@ typedef struct links_sandwich_t {
   float next_scale[4];
   const void* next_codes; /* read: u4 [next_columns][columns], at a multiple of 16; may be missing */
   const void* next_scales; /* read: u8 [next_columns][columns / 16], at a multiple of 16; may be missing */
+  const void* next_bases; /* read: u8 [next_columns], at a multiple of 16; may be missing */
   void* q; /* written: half [rows][more_columns], at a multiple of 16; may be missing */
   void* gate; /* written: half [rows][more_columns], at a multiple of 16; may be missing */
   void* k; /* written: half [rows][kv_columns], at a multiple of 16; may be missing */
@@ -144,8 +146,8 @@ typedef struct links_sandwich_t {
   const void* soon_codes; /* read: u4 [6656][soon_width], at a multiple of 16; may be missing */
   const void* soon_scales; /* read: u8 [6656][soon_width / 16], at a multiple of 16; may be missing */
 } links_sandwich_t;
-DOORS_CHECK(sizeof(links_sandwich_t) == 256, "layout");
-DOORS_CHECK(offsetof(links_sandwich_t, soon_scales) == 248, "layout");
+DOORS_CHECK(sizeof(links_sandwich_t) == 272, "layout");
+DOORS_CHECK(offsetof(links_sandwich_t, soon_scales) == 264, "layout");
 int32_t links_sandwich(const links_sandwich_t* d, void* queue);
 
 /* A matrix over all cards, by its width, and an RMS norm if there is a weight for it */
@@ -250,6 +252,7 @@ typedef struct links_inlet_t {
   float next_scale[4];
   const void* next_codes; /* read: u4 [next_columns][6656], at a multiple of 16; may be missing */
   const void* next_scales; /* read: u8 [next_columns][6656 / 16], at a multiple of 16; may be missing */
+  const void* next_bases; /* read: u8 [next_columns], at a multiple of 16; may be missing */
   void* q; /* written: half [chats * block][more_columns], at a multiple of 16; may be missing */
   void* gate; /* written: half [chats * block][more_columns], at a multiple of 16; may be missing */
   void* k; /* written: half [chats * block][kv_columns], at a multiple of 16; may be missing */
@@ -258,8 +261,8 @@ typedef struct links_inlet_t {
   const void* soon_codes; /* read: u4 [6656][soon_width], at a multiple of 16; may be missing */
   const void* soon_scales; /* read: u8 [6656][soon_width / 16], at a multiple of 16; may be missing */
 } links_inlet_t;
-DOORS_CHECK(sizeof(links_inlet_t) == 224, "layout");
-DOORS_CHECK(offsetof(links_inlet_t, soon_scales) == 216, "layout");
+DOORS_CHECK(sizeof(links_inlet_t) == 232, "layout");
+DOORS_CHECK(offsetof(links_inlet_t, soon_scales) == 224, "layout");
 int32_t links_inlet(const links_inlet_t* d, void* queue);
 
 /* O or down of the drafter over all cards, the filter's second side, the residual and a norm */
@@ -279,6 +282,7 @@ typedef struct links_outlet_t {
   float factor;
   const void* codes; /* read: u4 [columns][width], at a multiple of 16 */
   const void* scales; /* read: u8 [columns][width / 16], at a multiple of 16 */
+  const void* bases; /* read: u8 [columns], at a multiple of 16; may be missing */
   const void* input; /* read: half [chats * block][width], at a multiple of 16 */
   const void* delta; /* read: half [chats * block][1664], at a multiple of 16 */
   const void* base; /* read: half [2][2][6656], at a multiple of 16 */
@@ -286,8 +290,8 @@ typedef struct links_outlet_t {
   const void* weight; /* read: half [6656], at a multiple of 16 */
   void* hidden; /* written: half [chats * block][6656], at a multiple of 16 */
 } links_outlet_t;
-DOORS_CHECK(sizeof(links_outlet_t) == 144, "layout");
-DOORS_CHECK(offsetof(links_outlet_t, hidden) == 136, "layout");
+DOORS_CHECK(sizeof(links_outlet_t) == 152, "layout");
+DOORS_CHECK(offsetof(links_outlet_t, hidden) == 144, "layout");
 int32_t links_outlet(const links_outlet_t* d, void* queue);
 
 /* Exchange one score and global word number per row. Smallest ID wins ties. Invalid local choices give -1 everywhere */
@@ -906,8 +910,8 @@ int32_t links_qwen_long_reduce(const links_qwen_long_reduce_t* d, void* queue);
 typedef struct links_qwen_share_heads_t {
   int32_t rank; /* 0..=3 */
   int32_t cards; /* 4..=4 */
-  int32_t rows; /* 512..=4096 */
-  int32_t stripe; /* 128..=1024 */
+  int32_t rows; /* 64..=4096 */
+  int32_t stripe; /* 16..=1024 */
   void* state; /* read and written: u8 [256], at a multiple of 16 */
   void* share0; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
   void* share1; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
@@ -920,12 +924,32 @@ DOORS_CHECK(sizeof(links_qwen_share_heads_t) == 72, "layout");
 DOORS_CHECK(offsetof(links_qwen_share_heads_t, matrix) == 64, "layout");
 int32_t links_qwen_share_heads(const links_qwen_share_heads_t* d, void* queue);
 
+/* Multiply this card's rows of what four cards' heads made, all of it, with the whole output projection */
+typedef struct links_qwen_own_heads_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t rows; /* 2048..=4096 */
+  int32_t stripe; /* 512..=1024 */
+  int32_t owned; /* 509..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [768], at a multiple of 16 */
+  const void* inner; /* read: half [stripe][4096], at a multiple of 16 */
+  const void* matrix; /* read: half [2048][4096], at a multiple of 16 */
+  void* share; /* written: half [owned][2048], at a multiple of 16 */
+} links_qwen_own_heads_t;
+DOORS_CHECK(sizeof(links_qwen_own_heads_t) == 88, "layout");
+DOORS_CHECK(offsetof(links_qwen_own_heads_t, share) == 80, "layout");
+int32_t links_qwen_own_heads(const links_qwen_own_heads_t* d, void* queue);
+
 /* Hand every row's card this card's share of the experts, the shared one with it, as halves */
 typedef struct links_qwen_share_experts_t {
   int32_t rank; /* 0..=3 */
   int32_t cards; /* 4..=4 */
-  int32_t rows; /* 512..=4096 */
-  int32_t stripe; /* 128..=1024 */
+  int32_t rows; /* 64..=4096 */
+  int32_t stripe; /* 16..=1024 */
   void* state; /* read and written: u8 [256], at a multiple of 16 */
   void* share0; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
   void* share1; /* read and written: half [cards][stripe][2048], at a multiple of 16 */
@@ -940,20 +964,21 @@ DOORS_CHECK(sizeof(links_qwen_share_experts_t) == 88, "layout");
 DOORS_CHECK(offsetof(links_qwen_share_experts_t, down) == 80, "layout");
 int32_t links_qwen_share_experts(const links_qwen_share_experts_t* d, void* queue);
 
-/* Add the four cards' shares to a card's own rows, read their four streams and hand the finished rows to all cards */
+/* Add the four cards' shares, or the one that is the whole, to a card's own rows, read their four streams and hand the finished rows to all cards */
 typedef struct links_qwen_long_mix_t {
   int32_t rank; /* 0..=3 */
   int32_t cards; /* 4..=4 */
-  int32_t rows; /* 512..=4096 */
-  int32_t stripe; /* 128..=1024 */
-  int32_t owned; /* 125..=1024 */
+  int32_t given; /* 1..=4 */
+  int32_t rows; /* 64..=4096 */
+  int32_t stripe; /* 16..=1024 */
+  int32_t owned; /* 14..=1024 */
   void* state; /* read and written: u8 [256], at a multiple of 16 */
   void* mail0; /* read and written: u8 [768], at a multiple of 16 */
   void* mail1; /* read and written: u8 [768], at a multiple of 16 */
   void* mail2; /* read and written: u8 [768], at a multiple of 16 */
   void* mail3; /* read and written: u8 [768], at a multiple of 16 */
-  const void* share; /* read: half [cards][stripe][2048], at a multiple of 16 */
-  void* wide; /* read and written: f32 [owned][4][2048], at a multiple of 16 */
+  const void* share; /* read: half [given][stripe][2048], at a multiple of 16 */
+  void* slim; /* read and written: half [owned][4][2048], at a multiple of 16. a sixteenth of the streams */
   const void* norm; /* read: half [4][2048], at a multiple of 16 */
   const void* down; /* read: half [256][8192], at a multiple of 16 */
   const void* up; /* read: half [8192][256], at a multiple of 16 */
@@ -968,6 +993,37 @@ typedef struct links_qwen_long_mix_t {
 DOORS_CHECK(sizeof(links_qwen_long_mix_t) == 160, "layout");
 DOORS_CHECK(offsetof(links_qwen_long_mix_t, peer2) == 152, "layout");
 int32_t links_qwen_long_mix(const links_qwen_long_mix_t* d, void* queue);
+
+/* The same beside the first layer, whose programs work on the streams in FP32 */
+typedef struct links_qwen_first_mix_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t given; /* 1..=4 */
+  int32_t rows; /* 64..=4096 */
+  int32_t stripe; /* 16..=1024 */
+  int32_t owned; /* 14..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [768], at a multiple of 16 */
+  const void* share; /* read: half [given][stripe][2048], at a multiple of 16 */
+  void* wide; /* read and written: f32 [owned][4][2048], at a multiple of 16 */
+  void* slim; /* written: half [owned][4][2048], at a multiple of 16. a sixteenth of the streams, for qwen_long_mix */
+  const void* norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* down; /* read: half [256][8192], at a multiple of 16 */
+  const void* up; /* read: half [8192][256], at a multiple of 16 */
+  const void* block; /* read: half [4][8192], at a multiple of 16 */
+  void* gains; /* read and written: f32 [owned][4], at a multiple of 4 */
+  void* scratch; /* work space: f32 [owned][8192 + 256], at a multiple of 16 */
+  void* hidden; /* written: half [owned][2048], at a multiple of 16 */
+  void* peer0; /* written: half [owned][2048], at a multiple of 16 */
+  void* peer1; /* written: half [owned][2048], at a multiple of 16 */
+  void* peer2; /* written: half [owned][2048], at a multiple of 16 */
+} links_qwen_first_mix_t;
+DOORS_CHECK(sizeof(links_qwen_first_mix_t) == 168, "layout");
+DOORS_CHECK(offsetof(links_qwen_first_mix_t, peer2) == 160, "layout");
+int32_t links_qwen_first_mix(const links_qwen_first_mix_t* d, void* queue);
 
 /* QPN8 on local recurrent heads with the two FP16 gates */
 typedef struct links_qwen_delta_t {

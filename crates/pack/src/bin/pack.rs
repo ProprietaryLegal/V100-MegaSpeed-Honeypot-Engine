@@ -58,6 +58,11 @@ fn run(args: &[String]) -> Result<()> {
             println!("{cards} {unit} in {:.3} s, source {}", started.elapsed().as_secs_f64(), heads[0].fingerprint);
             Ok(())
         }
+        [command, source, pack, workers] if command == "pictures" => {
+            let head = pack::deepseek_eyes::write(Path::new(source), Path::new(pack), threads(workers)?)?;
+            println!("{pack}/{} {} weights, {} data bytes", pack::deepseek_eyes::FILE, head.tensors.len(), head.data_bytes);
+            Ok(())
+        }
         [command, source] if command == "list" => {
             let checkpoint = Checkpoint::open(source)?;
             let mut entries = json::Object::default();
@@ -100,12 +105,13 @@ fn run(args: &[String]) -> Result<()> {
             }
             let elapsed = started.elapsed().as_secs_f64();
             pack.check_scales(count)?;
+            pack.check_bases(count)?;
             println!("{path} {bytes} bytes with CRC-32C in {elapsed:.3} s, {:.3} GB/s", bytes as f64 / elapsed / 1e9);
             Ok(())
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: pack build CHECKPOINT NEW_DIR CARDS THREADS [DRAFTER] [--pictures | --qwen-panels | --qwen-dual] | ranks CHECKPOINT NEW_DIR CARDS FIRST THREADS | nano-rows TP4 NEW_DIR | list CHECKPOINT | head FILE | check FILE THREADS",
+            "usage: pack build CHECKPOINT NEW_DIR CARDS THREADS [DRAFTER] [--pictures | --qwen-panels | --qwen-dual] | ranks CHECKPOINT NEW_DIR CARDS FIRST THREADS | pictures CHECKPOINT PACK THREADS (DeepSeek's, which the server does not read yet) | nano-rows TP4 NEW_DIR | list CHECKPOINT | head FILE | check FILE THREADS",
         )),
     }
 }

@@ -1292,7 +1292,7 @@ door qwen_heads "All of a layer of heads that comes before its experts, for up t
   mix_block maybe in half [4][8192]
   mixed maybe out half [rows][2048]    # if named, the mixer gives its rows here
   gains inout f32 [rows][4]
-  mix_work inout f32 [73920] @16
+  mix_work inout f32 [147664] @16
   work inout u32 [1704320] @16
 
 
@@ -1516,3 +1516,41 @@ door qwen_long_index "Score disjoint query rows and share just their chosen key 
   peer2 maybe work i32 [rows][512] @16
   sums work f32 [rows][4608]
   output out half [rows][16/cards][256]
+
+door qwen_long_inner "The same on four cards, but what the heads make of a row goes to the card that keeps the row's streams, beside what the three others put there"
+  rank i32 0..=3
+  cards i32 4..=4
+  state inout u8 [256] @16
+  mail0 inout u8 [768] @16
+  mail1 inout u8 [768] @16
+  mail2 inout u8 [768] @16
+  mail3 inout u8 [768] @16
+  rows i32 2048..=4096
+  stripe i32 512..=1024
+  keep i32 1..=1
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  first in i32 [1]
+  places in i32 [rows]
+  table in i32 [pages]
+  projected in half [rows][8192/cards+1152]
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  angles in f32 [rows][2][64]
+  past in half [3][128]
+  history out half [keep][3][128]
+  keys inout half [slots][256]
+  values inout half [slots][256]
+  index inout half [slots/4][128]
+  scores work f32 [stripe][slots/4]
+  chosen work i32 [rows][512] @16
+  peer0 work i32 [rows][512] @16
+  peer1 work i32 [rows][512] @16
+  peer2 work i32 [rows][512] @16
+  sums work f32 [rows][4608]
+  inner0 inout half [stripe][4096] @16
+  inner1 inout half [stripe][4096] @16
+  inner2 inout half [stripe][4096] @16
+  inner3 inout half [stripe][4096] @16

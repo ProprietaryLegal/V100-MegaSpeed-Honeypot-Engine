@@ -13,20 +13,10 @@
 #pragma once
 
 #include "../multiply/crew.cuh"
+#include "planes.cuh"
 #include "step.cuh"
 
 namespace honeypot::walk {
-
-// Codes and scales are read once a round. The cache of all processors throws lines out first that were asked for like this, so what the steps write stays there until it is written again:
-// otherwise each written line goes back to the card's memory while the codes come, and half a megabyte of them costs a fifth of the flow (MEASURED on a V100, 72 blocks).
-template <class T>
-__device__ __forceinline__ T read_once(const T* p) {
-#ifdef HONEYPOT_CODES_STAY
-  return __ldg(p);
-#else
-  return __ldcs(p);
-#endif
-}
 
 constexpr int Window = crew::Window;  // groups of 16 values that a warp has on their way
 constexpr int Chunk = 4, Chunks = 3;  // windows of rows that are brought at a time, and how many times that lies in shared memory
@@ -35,6 +25,7 @@ constexpr int Near = 2;               // windows that are asked for before the s
 struct Product {
   const uint2* codes;     // [panel][groups][32], docs/formats.md
   const uint8_t* scales;  // [panel][groups][32]
+  const uint8_t* bases;   // [panel][32], or null: see planes.cuh
   const half* input;      // [rows][16 * groups]
   uint4* sums;            // [pair of panels][parts][2][2][32]
   uint32_t* met;          // [pair of panels]: how many parts of either are there. Zero before and after
@@ -66,18 +57,8 @@ constexpr int blocks_for(int panels, int parts) {
   return least > room ? 0 : room * parts;
 }
 
-// A warp has so many groups of its panel brought to the cache of all processors, and does not wait for them. A thread asks for 32 bytes at a time.
-template <int Groups>
-__device__ __forceinline__ void bring_near(const uint2* codes, const uint8_t* scales) {
-  const int lane = threadIdx.x & 31;
-  const char *c = reinterpret_cast<const char*>(codes) + lane * 32, *s = reinterpret_cast<const char*>(scales) + lane * 32;
-#pragma unroll
-  for (int i = 0; i < Groups / 4; ++i) asm volatile("prefetch.global.L2 [%0];" ::"l"(c + i * 1024));
-  if (lane < Groups) asm volatile("prefetch.global.L2 [%0];" ::"l"(s));
-}
-
 // `put(panel, seat, sum, gate)` is called by the threads of a warp that has a panel's finished sums. Of gate and up it gets both, and `panel` counts in their halves.
-template <class Put>
+template <class Form, class Put>
 __device__ __forceinline__ void multiply(Here& here, const Product& m, const Put& put) {
   const Step& s = here.step();
   uint4 (*const stage)[Window * 2][8] = reinterpret_cast<uint4 (*)[Window * 2][8]>(here.room());  // [window][eight values][row]
@@ -89,24 +70,18 @@ __device__ __forceinline__ void multiply(Here& here, const Product& m, const Put
   const int many = share.many, number = share.number;
   const bool idle = share.idle, together = m.together;
 
-  const size_t begin = idle ? 0 : (size_t(share.panel) * m.groups + share.first) * 32;
-  const uint2* codes = m.codes + begin + lane;
-  const uint8_t* scales = m.scales + begin + lane;
-  uint2 code[Window] = {};  // with a value in every case: otherwise they count as in use through all other steps
-  uint32_t scale[Window] = {};
+  typename Form::template Reader<Window> weights;
+  weights.begin(m, idle ? 0 : share.panel, idle ? 0 : share.first, lane);
   // Asks for a group, by fours: a part may end in the middle of a window. `at` is where the window stands in the part, `on` from where the pointers are.
   const auto ask = [&](int at, int on, int g) {
-    if (at + g / 4 * 4 < many) {
-      code[g] = read_once(codes + (on + g) * 32);
-      scale[g] = read_once(scales + (on + g) * 32);
-    }
+    if (at + g / 4 * 4 < many) weights.ask(on, g);
   };
   if (!idle) {
 #pragma unroll
     for (int g = 0; g < Window; ++g) ask(0, 0, g);
 #pragma unroll 1
     for (int k = 1; k < Near; ++k)
-      if (k * Window < many) bring_near<Window>(codes - lane + k * Window * 32, scales - lane + k * Window * 32);
+      if (k * Window < many) weights.near(k * Window, lane);
   }
 
   // A load is 64 values of four rows. A chunk has sixteen of them; a warp does two, for the first and the last four rows.
@@ -131,6 +106,7 @@ __device__ __forceinline__ void multiply(Here& here, const Product& m, const Put
   here.wait();
   {
     const Two first = bring(0), second = bring(1);
+    weights.ready();
     lay_down(0, first);
     lay_down(1, second);
   }
@@ -152,8 +128,8 @@ __device__ __forceinline__ void multiply(Here& here, const Product& m, const Put
         if (four == 0 || at + four < many)
 #pragma unroll
           for (int g = four; g < four + 4; ++g) {
-            const half2 factor = pack_scale_pair(scale[g]);
-            const uint4 b0 = eight_of_panel(code[g].x, factor), b1 = eight_of_panel(code[g].y, factor);
+            uint4 b0, b1;
+            weights.values(g, b0, b1);
             ask(at + Window, Window, g);  // into the registers that have just been read
             const uint4 x0 = laid[g * 2][seat.line], x1 = laid[g * 2 + 1][seat.line ^ 4];
             if (here.walk.count > 0) {  // always; the compiler does not know it, and so all tensor steps of a group stay together
@@ -163,8 +139,7 @@ __device__ __forceinline__ void multiply(Here& here, const Product& m, const Put
               sum.add_row_column(crew::high(x1), crew::high(b1));
             }
           }
-      codes += Window * 32;
-      scales += Window * 32;
+      weights.on();
     }
     if (window % Chunk == 1) lay_down(chunk + 2, brought);  // where the chunk before this one lay
   }
@@ -230,10 +205,11 @@ struct MatrixStep {
 };
 __device__ __forceinline__ int place_of(const Places& p, int panel) { return int(panel >= p.first[1]) + int(panel >= p.first[2]) + int(panel >= p.first[3]); }
 
-__device__ __forceinline__ void matrix_step(Here& here) {
+template <class Form>
+__device__ __forceinline__ void matrix_step(Here& here, Form) {
   const Step& s = here.step();
   const Product& m = s.as<MatrixStep>().of;
-  multiply(here, m, [&](int panel, const Seat& seat, const Tile& sum, const Tile& gate) {
+  multiply<Form>(here, m, [&](int panel, const Seat& seat, const Tile& sum, const Tile& gate) {
     const Places& p = s.as<MatrixStep>().places;
     const int k = m.together ? 0 : place_of(p, panel), columns = p.columns[k];
     half* const to = p.to[k] + size_t(seat.row) * columns + (panel - p.first[k]) * Panel + seat.column;
@@ -255,6 +231,10 @@ __device__ __forceinline__ void matrix_step(Here& here) {
       two(2, 4, sum.v6 * times, sum.v7 * times);
     }
   });
+}
+__device__ __forceinline__ void matrix_step(Here& here) {
+  if (here.step().as<MatrixStep>().of.bases) matrix_step(here, Bases{});
+  else matrix_step(here, Scales{});
 }
 
 }  // namespace honeypot::walk

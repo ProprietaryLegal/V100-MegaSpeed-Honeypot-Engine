@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """flash_tall_test.py LIBS DATA --read-only measures the production door.
+Add --against OLD_LIBS to compare two builds of that door on the same pack.
 
 For a build with the experimental flash_tall door, omit --read-only to
 compare the two doors. Only that comparison accepts --times and
@@ -112,6 +113,24 @@ class Piece:
             item.free()
 
 
+def reject_invalid(card: Card, kind: Kind, bank: dict[str, Room], x: np.ndarray, ids: np.ndarray, door: str) -> None:
+    # -1 in a real slot must not be confused with the planner's empty lanes.
+    for rows, bad, prior in ((65, -1, 0), (1536, -1, 0), (65, 384, 0), (65, -2147483648, 0),
+                             (65, 2147483647, 0), (65, 384, 17)):
+        corrupt = ids[:rows].copy()
+        corrupt[-1, -1] = bad
+        piece = Piece(card, kind, bank, x[:rows], corrupt)
+        piece.buffers["status"].put(np.array([prior], np.uint32))
+        piece.launch(door)()
+        card.wait()
+        status = piece.buffers["status"].get()[0]
+        assert status == (prior or 22), (door, rows, bad, status)
+        assert np.isnan(piece.buffers["output"].get()).all()
+        assert np.isnan(piece.buffers["mid"].get()).all()
+        piece.free()
+    print("bad IDs rejected, prior fault retained")
+
+
 def sweep(lib: Path, piece: Piece, x: np.ndarray, ids: np.ndarray, old: np.ndarray, mid: np.ndarray) -> None:
     """Compare all values after a different rotation of the real rows for each length."""
     card, rooms = piece.card, piece.buffers
@@ -185,11 +204,14 @@ def main() -> None:
     cli.add_argument("--layer", choices=(0, 1, 2), type=int, default=2)
     cli.add_argument("--read-only", action="store_true",
                      help="check flash_read against FP64 across two piece sizes")
+    cli.add_argument("--against", type=Path, help="also require exact flash_read outputs and middles from this build")
     cli.add_argument("--times", action="store_true")
     cli.add_argument("--all-lengths", type=Path)
     args = cli.parse_args()
     if args.read_only and (args.times or args.all_lengths):
         cli.error("--times and --all-lengths require the second door")
+    if args.against and not args.read_only:
+        cli.error("--against compares two flash_read builds and requires --read-only")
     card = Card(0)
     print(card.name, flush=True)
     if args.times and "V100" not in card.name:
@@ -216,20 +238,29 @@ def main() -> None:
     def make(rows: np.ndarray) -> Piece:
         return Piece(card, kind, bank, x[rows], ids[rows])
 
-    def evaluate(rows: np.ndarray, door: str) -> tuple[np.ndarray, np.ndarray]:
-        piece = make(rows)
+    def evaluate(rows: np.ndarray, door: str, library: Kind = kind) -> tuple[np.ndarray, np.ndarray]:
+        piece = Piece(card, library, bank, x[rows], ids[rows])
         result = piece.result(door)
         piece.free()
         return result
 
+    reject_invalid(card, kind, bank, x, ids, "flash_read" if args.read_only else "flash_tall")
     # The old door ends at 4092. The overlap checks the small geometry as well.
     old, mid = evaluate(np.arange(4092), "flash_read")
     last, tail = evaluate(np.arange(4096-65, 4096), "flash_read")
     same("old overlap", old[-61:], last[:61])
+    same("middle overlap", mid[-61:], tail[:61])
     old = np.concatenate((old, last[-4:]))
     mid = np.concatenate((mid, tail[-4:]))
     target = read("fp64").reshape(old.shape)
     if args.read_only:
+        if args.against:
+            control = Kind(card, args.against, "experts")
+            for rows in (np.arange(4092), np.arange(4096-65, 4096)):
+                expected, inner = evaluate(rows, "flash_read", control)
+                same("control output", old[rows], expected)
+                same("control middle", mid[rows], inner)
+            print("both builds match on all 4096 rows")
         # A real row must keep its bits when 1,024 rows use the 32-row
         # tiles instead of the long read's 40. Check every route on both.
         parts = [evaluate(rows, "flash_read") for rows in np.split(np.arange(4096), 4)]
@@ -239,18 +270,6 @@ def main() -> None:
         same("four short middles", np.concatenate([z for _, z in parts]), mid)
         print("flash_read matches across both partitions")
         return
-
-    for bad, prior in ((-1, 0), (384, 0), (-2147483648, 0), (2147483647, 0), (384, 17)):
-        corrupt = ids[:65].copy()
-        corrupt[-1, -1] = bad
-        piece = Piece(card, kind, bank, x[:65], corrupt)
-        piece.buffers["status"].put(np.array([prior], np.uint32))
-        piece.launch("flash_tall")()
-        card.wait()
-        assert piece.buffers["status"].get()[0] == (prior or 22)
-        assert np.isnan(piece.buffers["output"].get()).all()
-        piece.free()
-    print("bad IDs rejected, prior fault retained")
 
     new, middle = evaluate(np.arange(4096), "flash_tall")
     compare(old, new, target)

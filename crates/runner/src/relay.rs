@@ -300,7 +300,7 @@ impl<'id> Wire<'_, 'id> {
 
     fn run(&self, steps: &[Step]) -> Done {
         // Readiness only within this board. A rank may be late accepting
-        // its input. No peer starts the 100 ms exchange clock before it.
+        // its input. No peer starts the clock of an exchange before it.
         let mut entering = self.board.passes.ranks() > 1;
         for step in steps {
             if entering && matches!(step, Step::Run(_)) {

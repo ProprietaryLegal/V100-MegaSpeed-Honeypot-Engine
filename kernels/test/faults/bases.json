@@ -1,0 +1,50 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "other-group",
+   "file": "../../multiply/crew.cuh",
+   "what": "the scale of the group beside it",
+   "where": "card",
+   "old": "scale_of_mix(mix[p], g % 4, base[p])",
+   "new": "scale_of_mix(mix[p], (g ^ 1) % 4, base[p])"
+  },
+  {
+   "name": "a-group-twice",
+   "file": "../../multiply/crew.cuh",
+   "what": "the mix has the third group twice and not the fourth",
+   "where": "card",
+   "old": "c[g + 2][p], c[g + 3][p])",
+   "new": "c[g + 2][p], c[g + 2][p])"
+  },
+  {
+   "name": "first-of-the-pair",
+   "file": "../../multiply/crew.cuh",
+   "what": "the second panel of a pair has the base of the first",
+   "where": "card",
+   "old": "size_t(panel(p + other))) * 32 + lane);",
+   "new": "size_t(panel(0))) * 32 + lane);"
+  },
+  {
+   "name": "old-mix",
+   "file": "../../multiply/crew.cuh",
+   "what": "four groups later the mix is still that of the first ones",
+   "where": "card",
+   "old": "if (g % 4 == 0) mix[p] = mix_of_four(",
+   "new": "if (g == 0) mix[p] = mix_of_four("
+  }
+ ]
+}

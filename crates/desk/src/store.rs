@@ -367,7 +367,8 @@ impl<M: Model> Desk<M> {
         }
         let s = self.books.as_ref().unwrap().store.as_ref().unwrap();
         let saving = s.saving.is_some();
-        if s.loading.is_none() && self.running.iter().all(Running::writes) {
+        // Nobody is in the middle of a prompt.
+        if s.loading.is_none() && self.running.iter().all(|r| r.writes() || r.is_new()) {
             let piece = PieceNo(self.given.pieces + 1);
             // A producer must never publish into a pending load's path.
             if let Some(w) = self.waiting.first().filter(|w| !w.chat.ask.every_row

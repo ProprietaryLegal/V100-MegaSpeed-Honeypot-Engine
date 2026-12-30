@@ -111,7 +111,7 @@ pub fn before_the_end(work: fn()) {
 }
 
 /// The process ends here and now. By way of `process::exit` the driver would tidy up first, and for that it waits until every program in line is through: beside a
-/// card that has stopped each of them looks for that card's words, 100 ms at a time. MEASURED on twelve cards: after two and a half minutes it was still at it.
+/// card that has stopped each of them looks for that card's words. MEASURED on twelve cards, with a tenth of a second for each: after two and a half minutes it was still at it.
 /// Once the process is gone the system takes the cards back, and none of them reports an error.
 fn leave(exit: Exit) -> ! {
     unsafe extern "C" {

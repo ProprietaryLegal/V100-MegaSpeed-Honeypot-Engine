@@ -1,0 +1,180 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "draft",
+  "qwen_block.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "row-of-another-chat",
+   "file": "../../draft/qwen_block.cu",
+   "what": "the first row of a chat takes the last row of the chat before it",
+   "where": "card",
+   "old": "  if (row % d.block) {\n    const float2 b = weight(tap + 1)",
+   "new": "  if (row) {\n    const float2 b = weight(tap + 1)"
+  },
+  {
+   "name": "half-a-length",
+   "file": "../../draft/qwen_block.cu",
+   "what": "a row's length without what every second block keeps of it",
+   "where": "card",
+   "old": "const float all = warp_sum(v.x + v.y);",
+   "new": "const float all = warp_sum(v.x);"
+  },
+  {
+   "name": "first-filter-twice",
+   "file": "../../draft/qwen_block.cu",
+   "what": "the second filter has the weights of the first",
+   "where": "card",
+   "old": "v = filtered(room, d, half, 2, row, pair,",
+   "new": "v = filtered(room, d, half, 0, row, pair,"
+  },
+  {
+   "name": "one-addition-for-all",
+   "file": "../../draft/qwen_block.cu",
+   "what": "every channel of a block has what the rows add to the first sixteen",
+   "where": "card",
+   "old": "const float more = __half2float(room.sides[row][tap][pair / 8]);",
+   "new": "const float more = __half2float(room.sides[row][tap][0]);"
+  },
+  {
+   "name": "a-quarter-stays",
+   "file": "../../draft/qwen_block.cu",
+   "what": "what the attention gives is not brought back to its size",
+   "where": "card",
+   "old": "join(room, d, mine.sums[half], second ? 256.f : 4.f,",
+   "new": "join(room, d, mine.sums[half], second ? 256.f : 1.f,"
+  },
+  {
+   "name": "a-word-too-many",
+   "file": "../../draft/qwen_block.cu",
+   "what": "a row still sees the word that has just left its window",
+   "where": "card",
+   "old": "word > c.end() + query / Heads - Window;",
+   "new": "word >= c.end() + query / Heads - Window;"
+  },
+  {
+   "name": "the-next-row",
+   "file": "../../draft/qwen_block.cu",
+   "what": "a row sees the row behind it",
+   "where": "card",
+   "old": "own ? word <= query / Heads :",
+   "new": "own ? word <= query / Heads + 1 :"
+  },
+  {
+   "name": "own-rows-left-out",
+   "file": "../../draft/qwen_block.cu",
+   "what": "a row does not see the rows of its own block",
+   "where": "card",
+   "old": "  for (int i = 0; i <= Each; ++i) {\n    const int share = share_of(i);",
+   "new": "  for (int i = 0; i < Each; ++i) {\n    const int share = share_of(i);"
+  },
+  {
+   "name": "turned-from-the-root",
+   "file": "../../draft/qwen_block.cu",
+   "what": "the rows are turned as if none of the last guesses had been right",
+   "where": "card",
+   "old": "(c.extra + row) * Narrow);",
+   "new": "row * Narrow);"
+  },
+  {
+   "name": "the-other-head",
+   "file": "../../draft/qwen_block.cu",
+   "what": "the last two cards look at the first head of the words before the block",
+   "where": "card",
+   "old": "2 * Narrow + d.rank / 2 * Narrow + t % 16 * 8;",
+   "new": "2 * Narrow + t % 16 * 8;"
+  },
+  {
+   "name": "ring-of-2048",
+   "file": "../../draft/qwen_block.cu",
+   "what": "the ring begins again eight words too early",
+   "where": "card",
+   "old": "2 * Slots + word % Slots)",
+   "new": "2 * Slots + word % Window)"
+  },
+  {
+   "name": "word-of-the-answer",
+   "file": "../../draft/qwen_block.cu",
+   "what": "a chat that had guesses begins with the first word of its answer",
+   "where": "card",
+   "old": "return *as<int>(d.guessed[chat] ? sheet + d.anchor :",
+   "new": "return *as<int>(d.guessed[chat] > 1 ? sheet + d.anchor :"
+  },
+  {
+   "name": "one-word-a-launch",
+   "file": "../../draft/qwen_block.cu",
+   "what": "of several chats only the first has its last word, the others a mask",
+   "where": "card",
+   "old": "const int id = row % d.block ? Masked :",
+   "new": "const int id = row ? Masked :"
+  },
+  {
+   "name": "scores-by-the-width",
+   "file": "../../draft/qwen_block.cu",
+   "what": "scores are divided by the width of a head and not by its root",
+   "where": "card",
+   "old": "* 0.08838834764831845f",
+   "new": "* 0.0078125f"
+  },
+  {
+   "name": "gate-and-up",
+   "file": "../../draft/qwen_block.cu",
+   "what": "the gate's columns and the other matrix' change places",
+   "where": "card",
+   "old": "held(activation(a.x, b.x))",
+   "new": "held(activation(b.x, a.x))"
+  },
+  {
+   "name": "a-card-left-out",
+   "file": "../../draft/qwen_block.cu",
+   "what": "of the first of two channels one card's share is not added",
+   "where": "card",
+   "old": "(a.x + b.x) + (c.x + e.x)",
+   "new": "(a.x + b.x) + c.x"
+  },
+  {
+   "name": "the-norm-before",
+   "file": "../../draft/qwen_block.cu",
+   "what": "the rows go out weighed by the norm in front of the last half layer",
+   "where": "card",
+   "old": "w = pair_of(room.norms[Halves][pair]);",
+   "new": "w = pair_of(room.norms[Halves - 1][pair]);"
+  },
+  {
+   "name": "page-left",
+   "file": "../../draft/qwen_block.cu",
+   "what": "half of the page of the turn before is not emptied",
+   "where": "card",
+   "old": "const unsigned left = work.left[old] / 16;",
+   "new": "const unsigned left = work.left[old] / 32;"
+  },
+  {
+   "name": "a-share-left",
+   "file": "../../draft/qwen_block.cu",
+   "what": "one of the shares of the words before a row is not emptied",
+   "where": "card",
+   "old": "    if (i < Each || !warp) *reinterpret_cast<uint4*>",
+   "new": "    if ((i < Each && i != 1) || !warp) *reinterpret_cast<uint4*>"
+  },
+  {
+   "name": "three-cards-told",
+   "file": "../../draft/qwen_block.cu",
+   "what": "the last card is not told a sum",
+   "where": "card",
+   "old": "for (int card = 0; card < Cards; ++card) tell(",
+   "new": "for (int card = 0; card < Cards - 1; ++card) tell("
+  }
+ ]
+}

@@ -1,0 +1,76 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "round",
+  "qwen_layers.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "second-chain-as-the-first",
+   "file": "../../round/qwen_layers.cu",
+   "what": "the second company's walk begins one half layer late",
+   "where": "card",
+   "old": "const int first = second ? d.second / Steps : 0;",
+   "new": "const int first = second ? d.second / Steps + (d.steps - d.second > Steps) : 0;"
+  },
+  {
+   "name": "gain-of-a-letter",
+   "file": "../../links/qwen_walk.cuh",
+   "what": "a stream's gain is worked out from half of what the cards told",
+   "where": "card",
+   "old": "return 2.f / (1.f + expf(-.25f * __uint_as_float(got)));",
+   "new": "return 2.f / (1.f + expf(-.125f * __uint_as_float(got)));"
+  },
+  {
+   "name": "gains-stay",
+   "file": "../../round/qwen_layers.cu",
+   "what": "what the cards told of the gains is not cleared",
+   "where": "card",
+   "old": "if (t < Cards * turn.rows) heard.from[t % Cards].gains[t / Cards] = 0.f;",
+   "new": "if (t < Cards * turn.rows) heard.from[t % Cards].gains[t / Cards] *= 1.f;"
+  },
+  {
+   "name": "counts-stay",
+   "file": "../../round/qwen_layers.cu",
+   "what": "the last turn's count is left behind",
+   "where": "card",
+   "old": "if (t <= turn.last) counts[t] = {};",
+   "new": "if (t < turn.last) counts[t] = {};"
+  },
+  {
+   "name": "tap-of-other-places",
+   "file": "../../links/qwen_mixer.cuh",
+   "what": "the drafter's rows have their eights of places changed by pairs",
+   "where": "card",
+   "old": "if (tap) *reinterpret_cast<uint4*>(tap + row * Tapped + card * Channels + number * 8) = got;",
+   "new": "if (tap) *reinterpret_cast<uint4*>(tap + row * Tapped + card * Channels + (number ^ 1) * 8) = got;"
+  },
+  {
+   "name": "page-of-the-tapes",
+   "file": "../../round/qwen_layers.cu",
+   "what": "a state layer's page is turned twice",
+   "where": "card",
+   "old": "++half.state.work->page;",
+   "new": "half.state.work->page += 2;"
+  },
+  {
+   "name": "tap-number",
+   "file": "../../round/qwen_layers.cu",
+   "what": "the list puts all of the drafter's rows in the first place",
+   "where": "card",
+   "old": "static_cast<::half*>(d.taps) + d.tap * Hidden;",
+   "new": "static_cast<::half*>(d.taps) + 0 * d.tap * Hidden;"
+  }
+ ]
+}

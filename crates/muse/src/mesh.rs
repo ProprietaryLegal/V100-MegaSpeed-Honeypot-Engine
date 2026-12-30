@@ -70,6 +70,11 @@ fn beside(places: &[Spot]) -> Spot {
     Spot { bytes: places.iter().map(|place| place.bytes).sum(), ..places[0] }
 }
 
+/// The same for their bases, if each of them has some.
+fn bases_beside(places: &[Option<Spot>]) -> Option<Spot> {
+    places.iter().copied().collect::<Option<Vec<_>>>().map(|places| beside(&places))
+}
+
 /// O or down, when it is multiplied right behind a program that can ask for its first codes meanwhile.
 #[derive(Clone, Copy, Default)]
 struct Soon {
@@ -215,8 +220,8 @@ impl Mesh {
                             }
                             let alone = links::Sandwich {
                                 rank, cards, most, state, mail0, mail1, mail2, mail3, rows, width: d.width, columns: width, factor: d.scale,
-                                codes: d.codes, scales: d.scales, input: d.input, post_eps, next_eps, next_gemma, hidden, past, post, next,
-                                what: 0, next_columns: 0, more_columns: 0, kv_columns: 0, parts: 0, next_scale: [0.; 4], next_codes: None, next_scales: None,
+                                codes: d.codes, scales: d.scales, bases: d.bases, input: d.input, post_eps, next_eps, next_gemma, hidden, past, post, next,
+                                what: 0, next_columns: 0, more_columns: 0, kv_columns: 0, parts: 0, next_scale: [0.; 4], next_codes: None, next_scales: None, next_bases: None,
                                 q: None, gate: None, k: None, v: None, soon_width: 0, soon_codes: None, soon_scales: None,
                             };
                             // For few rows the next part's first matrix goes in the same program. A tap of the drafter that stands between reads what goes past,
@@ -233,12 +238,12 @@ impl Mesh {
                                     soon_width, soon_codes, soon_scales,
                                     what: 2, next_columns: 2 * m.columns, more_columns: m.columns, parts: Pieces::in_a_block(m.columns / 32),
                                     next_scale: [m.scale[0], m.scale[1], 0., 0.],
-                                    next_codes: Some(m.codes), next_scales: Some(m.scales), q: Some(m.output), ..alone
+                                    next_codes: Some(m.codes), next_scales: Some(m.scales), next_bases: m.bases, q: Some(m.output), ..alone
                                 }.into(),
                                 Some(Step::Run(Launch::MultiplySplit(m))) => links::Sandwich {
                                     what: 1, next_columns: 2 * (m.columns + m.kv_columns), more_columns: m.columns, kv_columns: m.kv_columns,
                                     parts: Pieces::in_a_block((m.columns + m.kv_columns) / 16), next_scale: m.scale,
-                                    next_codes: Some(m.codes), next_scales: Some(m.scales), q: Some(m.q), gate: Some(m.gate), k: Some(m.k), v: Some(m.v), ..alone
+                                    next_codes: Some(m.codes), next_scales: Some(m.scales), next_bases: m.bases, q: Some(m.q), gate: Some(m.gate), k: Some(m.k), v: Some(m.v), ..alone
                                 }.into(),
                                 _ => alone.into(),
                             });
@@ -359,7 +364,7 @@ impl Mesh {
                     let alone = links::Inlet {
                         rank, cards, most, state, mail0: filters(0), mail1: filters(1), mail2: (cards == 4).then(|| filters(2)), mail3: (cards == 4).then(|| filters(3)),
                         chats: f.chats, block: f.block, columns: d.columns, scale: f.scale, input: d.input, weight: d.weight, base: f.base, delta: d.output, output: f.output,
-                        what: 0, next_columns: 0, more_columns: 0, kv_columns: 0, parts: 0, next_scale: [0.; 4], next_codes: None, next_scales: None,
+                        what: 0, next_columns: 0, more_columns: 0, kv_columns: 0, parts: 0, next_scale: [0.; 4], next_codes: None, next_scales: None, next_bases: None,
                         q: None, gate: None, k: None, v: None, soon_width: 0, soon_codes: None, soon_scales: None,
                     };
                     // For one chat the matrices that get the first side go in the same program: Q, K and V, or gate and up.
@@ -380,7 +385,8 @@ impl Mesh {
                             links::Inlet {
                                 soon_width, soon_codes, soon_scales,
                                 what: 3, next_columns: 2 * columns, more_columns: columns, parts, next_scale: [first.scale, second.scale, 0., 0.],
-                                next_codes: Some(beside(&[first.codes, second.codes])), next_scales: Some(beside(&[first.scales, second.scales])), q: Some(end.output), ..alone
+                                next_codes: Some(beside(&[first.codes, second.codes])), next_scales: Some(beside(&[first.scales, second.scales])),
+                                next_bases: bases_beside(&[first.bases, second.bases]), q: Some(end.output), ..alone
                             }.into()
                         } else {
                             let third = next();
@@ -388,7 +394,7 @@ impl Mesh {
                             links::Inlet {
                                 what: 1, next_columns: columns + 2 * kv, more_columns: columns, kv_columns: kv, parts, next_scale: [first.scale, 0., second.scale, third.scale],
                                 next_codes: Some(beside(&[first.codes, second.codes, third.codes])), next_scales: Some(beside(&[first.scales, second.scales, third.scales])),
-                                q: Some(first.output), k: Some(second.output), v: Some(third.output), ..alone
+                                next_bases: bases_beside(&[first.bases, second.bases, third.bases]), q: Some(first.output), k: Some(second.output), v: Some(third.output), ..alone
                             }.into()
                         }
                     }
@@ -400,7 +406,7 @@ impl Mesh {
                     // What down gets is held by 1 / 256, and what the filter gets of it counts 1 / 256: so of the MLP's part no scale is left.
                     links::Outlet {
                         rank, cards, most, state, mail0, mail1, mail2, mail3, chats: f.chats, block: f.block, width: d.width / cards, columns: d.columns, factor: d.scale,
-                        codes: d.codes, scales: d.scales, input: d.input, delta: f.delta, base: f.base, past: end.past, weight: end.weight, hidden: end.hidden,
+                        codes: d.codes, scales: d.scales, bases: d.bases, input: d.input, delta: f.delta, base: f.base, past: end.past, weight: end.weight, hidden: end.hidden,
                     }.into()
                 }
                 Step::Run(Launch::MultiplyPlain(d)) if drafting => {
@@ -516,7 +522,7 @@ mod tests {
                 let mut bytes = vec![0; fit.parts[0].plan().letter as usize];
                 let sizes = [1, 8, 9, 64, 65, 80, 81, 127, 128, 129, 255, 256, 257, 511, 512, 513, 1023, 1024, 2047, 2048, 4095, 4096, 4097, 6145, 8191, 8192];
                 let single = sizes.into_iter().filter(|&n| n <= pass).map(|n| (n, 0));
-                for (one, two) in single.chain((pass == 8192).then_some((3000, 5192))) {
+                for (one, two) in single.chain((pass == 8192).then_some((4096, 4096))) {
                     let n = one + two;
                     let mut desk = Desk::new(fit.batching.clone(), fit.settings);
                     for prompt in [0..one, one..n].into_iter().filter(|p| !p.is_empty()) {
@@ -541,7 +547,7 @@ mod tests {
                                 Step::Run(Launch::LinksFeatures(d)) => Some(d.rows),
                                 _ => None,
                             });
-                            assert_eq!(kept, Some(2048 + 5192));
+                            assert_eq!(kept, Some(2048 + 4096));
                         }
                         let count = |name| steps.iter().filter(|s| matches!(s, Step::Run(d) if d.name() == name)).count();
                         let large = cards > 1 && n > 80;

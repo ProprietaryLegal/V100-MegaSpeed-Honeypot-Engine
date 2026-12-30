@@ -41,6 +41,7 @@ __device__ __forceinline__ void turns_step(Here& here) {
 struct Joint {
   const uint2* codes;
   const uint8_t* scales;
+  const uint8_t* bases;  // or null: see planes.cuh
   const half* input;
   int groups;       // of 16 values: the width
   int units, parts;
@@ -60,7 +61,7 @@ struct Whole {
   static constexpr bool Handed = false;
   __device__ __forceinline__ Lot lot(const Here& here) const { return {here.block(), 0, BlockWarps}; }
 };
-template <int Panels, int Ahead, int Tall, class Put, class Own = Whole>
+template <class Form, int Panels, int Ahead, int Tall, class Put, class Own = Whole>
 __device__ __forceinline__ void within(Here& here, const Joint& m, const Put& put, const Own& own = {}) {
   constexpr int Eights = Ahead * 2, Fours = Tall * 2, Loads = Eights / 8 * Fours;  // of a window of the rows
   union Stage {
@@ -74,29 +75,19 @@ __device__ __forceinline__ void within(Here& here, const Joint& m, const Put& pu
   const int many = unit < m.units && part < lot.to ? (m.groups / 4) * (part + 1) / parts * 4 - first : 0;
   const Seat seat(lane);
 
-  const uint2* codes[Panels];
-  const uint8_t* scales[Panels];
-  uint2 code[Ahead][Panels] = {};
-  uint32_t scale[Ahead][Panels] = {};
+  typename Form::template Reader<Ahead> weights[Panels];
 #pragma unroll
-  for (int p = 0; p < Panels; ++p) {
-    const size_t at = many ? (size_t(unit * m.each + p * m.apart) * m.groups + first) * 32 + lane : lane;
-    codes[p] = m.codes + at;
-    scales[p] = m.scales + at;
-  }
+  for (int p = 0; p < Panels; ++p) weights[p].begin(m, many ? unit * m.each + p * m.apart : 0, many ? first : 0, lane);
   // `at`: a window's first group in this part; `on`: the same from where the pointers stand.
   const auto ask = [&](int at, int on, int g) {
     if (at + g / 4 * 4 < many)
 #pragma unroll
-      for (int p = 0; p < Panels; ++p) {
-        code[g][p] = read_once(codes[p] + (on + g) * 32);
-        scale[g][p] = read_once(scales[p] + (on + g) * 32);
-      }
+      for (int p = 0; p < Panels; ++p) weights[p].ask(on, g);
   };
   const auto ask_near = [&](int at, int on) {
     if (at < many)
 #pragma unroll
-      for (int p = 0; p < Panels; ++p) bring_near<Ahead>(codes[p] - lane + on * 32, scales[p] - lane + on * 32);
+      for (int p = 0; p < Panels; ++p) weights[p].near(on, lane);
   };
 #pragma unroll
   for (int g = 0; g < Ahead; ++g) ask(0, 0, g);
@@ -124,6 +115,8 @@ __device__ __forceinline__ void within(Here& here, const Joint& m, const Put& pu
   };
   here.wait();
   bring(0, 0);
+#pragma unroll
+  for (int p = 0; p < Panels; ++p) weights[p].ready();
   lay_down();
 
   Tile sum[Tall][Panels];
@@ -138,11 +131,7 @@ __device__ __forceinline__ void within(Here& here, const Joint& m, const Put& pu
       if (g < 4 || at + g / 4 * 4 < many) {
         uint4 b[Panels][2];
 #pragma unroll
-        for (int p = 0; p < Panels; ++p) {
-          const half2 by = pack_scale_pair(scale[g][p]);
-          b[p][0] = eight_of_panel(code[g][p].x, by);
-          b[p][1] = eight_of_panel(code[g][p].y, by);
-        }
+        for (int p = 0; p < Panels; ++p) weights[p].values(g, b[p][0], b[p][1]);
         ask(at + Ahead, Ahead, g);
 #pragma unroll
         for (int e = 0; e < 2; ++e)
@@ -156,7 +145,7 @@ __device__ __forceinline__ void within(Here& here, const Joint& m, const Put& pu
           }
       }
 #pragma unroll
-    for (int p = 0; p < Panels; ++p) codes[p] += Ahead * 32, scales[p] += Ahead * 32;
+    for (int p = 0; p < Panels; ++p) weights[p].on();
 #pragma unroll
     for (int i = 0; i < Fours; ++i) from[i] += Ahead * 2;
     if (at + Ahead < many) lay_down();
@@ -243,10 +232,10 @@ struct SharedOut {
 constexpr int Senders = RowWidth / (2 * Panel), Doubled = Senders - Blocks / 2;  // of a walk's blocks, and of the card's processors
 static_assert(2 * Doubled <= Hands && 2 * Doubled * (Panel / 2) <= RowWidth / 8 && Senders + 2 * Doubled <= Blocks);
 
-template <int Tall>
-__device__ __forceinline__ void send_step(Here& here) {
+template <int Tall, class Form>
+__device__ __forceinline__ void send_step(Here& here, Form) {
   const SendStep& s = here.step().as<SendStep>();
-  within<2, 4, Tall>(here, s.of, [&](int row, int pair, int column, const float2 (&x)[2]) {
+  within<Form, 2, 4, Tall>(here, s.of, [&](int row, int pair, int column, const float2 (&x)[2]) {
     const Mail& mail = s.mail;
     const unsigned turn = here.turns()[row] + unsigned(s.exchange);
 #pragma unroll
@@ -257,6 +246,11 @@ __device__ __forceinline__ void send_step(Here& here) {
         if (k < mail.cards) mail.row(k, mail.rank, row, turn)[((2 * pair + p) * Panel + column) / 2] = word;
     }
   }, SharedOut{s});
+}
+template <int Tall>
+__device__ __forceinline__ void send_step(Here& here) {
+  if (here.step().as<SendStep>().of.bases) send_step<Tall>(here, Bases{});
+  else send_step<Tall>(here, Scales{});
 }
 
 // A warp takes a piece of a row from all cards; then the norm behind the part, the residual and the norm before the next part. Every card does that for all rows and gets the same.
@@ -313,23 +307,28 @@ struct WithinStep {
 struct SiluTimes {
   static __device__ __forceinline__ float of(float gate, float up) { return silu(gate) * up; }
 };
-template <int Tall, class Gate = SiluTimes>
-__device__ __forceinline__ void within_step(Here& here) {
+template <int Tall, class Gate, class Form>
+__device__ __forceinline__ void within_step(Here& here, Form) {
   const WithinStep& s = here.step().as<WithinStep>();
   if (s.of.apart) {
-    within<2, 4, Tall>(here, s.of, [&](int row, int unit, int column, const float2 (&x)[2]) {
+    within<Form, 2, 4, Tall>(here, s.of, [&](int row, int unit, int column, const float2 (&x)[2]) {
       const float gate = s.places.scale[0], up = s.places.up;
       *reinterpret_cast<half2*>(s.places.to[0] + size_t(row) * s.places.columns[0] + unit * Panel + column) =
           __floats2half2_rn(Gate::of(x[0].x * gate, x[1].x * up), Gate::of(x[0].y * gate, x[1].y * up));
     });
   } else {
-    within<1, Tall == 1 ? 8 : 4, Tall>(here, s.of, [&](int row, int unit, int column, const float2 (&x)[1]) {
+    within<Form, 1, Tall == 1 ? 8 : 4, Tall>(here, s.of, [&](int row, int unit, int column, const float2 (&x)[1]) {
       const int k = place_of(s.places, unit);
       const float by = s.places.scale[k];
       *reinterpret_cast<half2*>(s.places.to[k] + size_t(row) * s.places.columns[k] + (unit - s.places.first[k]) * Panel + column) = __floats2half2_rn(x[0].x * by, x[0].y * by);
     });
   }
   here.block_tells();
+}
+template <int Tall, class Gate = SiluTimes>
+__device__ __forceinline__ void within_step(Here& here) {
+  if (here.step().as<WithinStep>().of.bases) within_step<Tall, Gate>(here, Bases{});
+  else within_step<Tall, Gate>(here, Scales{});
 }
 
 }  // namespace honeypot::walk

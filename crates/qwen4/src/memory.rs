@@ -38,7 +38,7 @@ pub fn fixed(head: &Head, layers: usize, pass: u32, chats: u8, drafts: u32) -> u
     let peers = if head.rank.count() == 1 { 0 } else { Mesh::bytes(head, pass).unwrap() };
     let (spared, sift) = if Mesh::by_letters(head) { (7 * deltas(layers, 4), Sift::bytes()) } else { (0, 0) };
     head.data_bytes as u64
-        + if head.drafter.is_some() && drafts > 0 { crate::draft::reserve(pass, chats, head.rank.count()) } else { 0 }
+        + if head.drafter.is_some() && drafts > 0 { crate::draft::reserve(head, pass, chats) } else { 0 }
         + peers
         + sift
         + (10 * state(layers, head.rank.count()) - spared) * u64::from(chats)
@@ -249,7 +249,7 @@ impl Memory {
         };
         let reply_bytes = (Self::LOG_OFFSET + draw::Logprobs::logs_bytes(ROWS).unwrap()).next_multiple_of(256);
         let mut answer = lay.take(reply_bytes * u64::from(chats));
-        let mesh = Mesh::new(&mut lay, head, pass, &mut kept, &mut answer);
+        let mesh = Mesh::new(&mut lay, head, pass, work.routed, &mut kept, &mut answer);
         let embed = w.half("embed_tokens.weight", &[sizes.vocab as usize, 2048])?;
         let mut lexical = None;
         let lexical_tail = Track::new(&mut lay, &mut tracks, chats, state::Lexical::past_bytes().unwrap());
@@ -324,6 +324,10 @@ impl Memory {
         let draft = crate::draft::Draft::read(head, &mut w, &mut lay, &mut kept, pass, chats, drafts, pages * 16)?;
         if draft.is_some() {
             letter += u64::from(chats) * (u64::from(pass.min(2048)) * 516 + 16384);
+        }
+        if draft.as_ref().is_some_and(crate::draft::Draft::together) {
+            // One launch for all chats gets all answers, and finds in them the word of those that had no guesses. A round writes no more of them than it has to say.
+            kept.push(answer);
         }
         w.finish()?;
         for slot in 0..usize::from(chats) {

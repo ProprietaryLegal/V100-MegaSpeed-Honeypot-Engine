@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Checkpoints, weight images and the host half of loading.
 
+mod bases;
 pub mod deepseek;
+pub mod deepseek_eyes;
 mod fingerprint;
 mod format;
 mod ggml;

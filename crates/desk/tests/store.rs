@@ -190,6 +190,27 @@ fn stale_save() {
 }
 
 #[test]
+fn a_save_goes_before_the_first_rows_of_somebody_who_is_in_already() {
+    // Both came in before the first pass, and one is read after the other. Between them nobody is in the middle of a prompt.
+    let mut d = with_slots(8, 6, 10, 2);
+    for first in [1, 100] {
+        arrive(&mut d, first, 63);
+    }
+    for pos in [0, 16, 32, 48] {
+        read(&mut d, pos);
+    }
+    let Some(Command::SavePages(s)) = d.next_command(Time(0)) else { panic!("the second one has not begun") };
+    read(&mut d, 0);
+    finish(&mut d, &s);
+    for pos in [16, 32, 48] {
+        read(&mut d, pos);
+    }
+    let Some(Command::SavePages(s)) = d.next_command(Time(0)) else { panic!("and then the second one's") };
+    finish(&mut d, &s);
+    assert!(d.next_command(Time(0)).is_none() && d.is_idle());
+}
+
+#[test]
 fn a_writer_uses_its_reservation_during_a_save() {
     let mut d = configured(6, 10);
     let prior = save(&mut d, 1);

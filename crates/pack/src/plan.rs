@@ -3,7 +3,8 @@
 //! checks the source and assigns byte ranges before any output file exists.
 use crate::layout::{Piece, Slice, Split};
 use crate::safetensors::{Checkpoint, Dtype, Tensor};
-use crate::{ALIGN, Layout, Rank, Weight, invalid, wrong};
+use crate::{ALIGN, Layout, Rank, Weight, bases, invalid, wrong};
+use std::collections::BTreeMap;
 use std::io::Result;
 use std::path::Path;
 
@@ -12,13 +13,15 @@ pub(crate) struct Source {
     pub checkpoint: Checkpoint,
     pub config: json::Value,
     pub raw: Vec<u8>,
+    /// Of the matrices whose scales can be told from their codes (bases.rs), by name. Empty where nobody looks for them.
+    pub bases: BTreeMap<String, Vec<u8>>,
 }
 
 impl Source {
     pub fn open(path: &Path) -> Result<Self> {
         let raw = std::fs::read(path.join("config.json"))?;
         let config = json::parse(&raw).map_err(wrong)?;
-        Ok(Self { checkpoint: Checkpoint::open(path)?, config, raw, config_name: "config.json" })
+        Ok(Self { checkpoint: Checkpoint::open(path)?, config, raw, config_name: "config.json", bases: BTreeMap::new() })
     }
 }
 
@@ -37,7 +40,7 @@ impl<'a> Plan<'a> {
     }
 
     pub fn section<'b>(&'b mut self, src: &'a Source, input: &'b str, output: &'b str) -> Section<'a, 'b> {
-        Section { plan: self, source: &src.checkpoint, input, output }
+        Section { plan: self, source: src, input, output }
     }
 
     pub fn end(&self) -> usize {
@@ -52,17 +55,22 @@ impl<'a> Plan<'a> {
         shape: Vec<usize>,
         slice: &Slice,
     ) -> Result<()> {
+        self.pieces.push(Piece::new(self.next(name, layout, shape)?, source, slice)?);
+        Ok(())
+    }
+
+    /// A weight behind all others.
+    fn next(&self, name: String, layout: Layout, shape: Vec<usize>) -> Result<Weight> {
         let offset = self.end().checked_next_multiple_of(ALIGN).ok_or_else(|| invalid("weight alignment overflow"))?;
         let bytes = layout.bytes(&shape)?;
         offset.checked_add(bytes).ok_or_else(|| invalid("weight image too large"))?;
-        self.pieces.push(Piece::new(Weight { name, layout, shape, offset, bytes }, source, slice)?);
-        Ok(())
+        Ok(Weight { name, layout, shape, offset, bytes })
     }
 }
 
 pub(crate) struct Section<'a, 'b> {
     plan: &'b mut Plan<'a>,
-    source: &'a Checkpoint,
+    source: &'a Source,
     input: &'b str,
     output: &'b str,
 }
@@ -83,7 +91,7 @@ impl<'a> Section<'a, '_> {
 
     fn require(&self, name: &str, types: &[Dtype], shape: &[usize]) -> Result<Tensor<'a>> {
         let key = format!("{}{name}", self.input);
-        let t = self.source.get(&key)?;
+        let t = self.source.checkpoint.get(&key)?;
         if !types.contains(&t.extent.dtype) || t.extent.shape != shape {
             return Err(invalid(format!(
                 "{key} is {:?} {:?}, expected {types:?} {shape:?}",
@@ -105,8 +113,27 @@ impl<'a> Section<'a, '_> {
         self.nvfp4(&[matrix], false)
     }
 
+    /// The fused group's codes, its scales and, where every matrix of it has them, its bases.
     pub fn panels(&mut self, group: &[Matrix<'_>]) -> Result<()> {
-        self.nvfp4(group, true)
+        self.nvfp4(group, true)?;
+        if let Some(bases) = self.bases(group)? {
+            let weight = self.plan.next(format!("{}{}.weight_bases", self.output, group[0].0), Layout::Qpn2Bases, vec![bases.len()])?;
+            self.plan.pieces.push(Piece::held(weight, bases));
+        }
+        Ok(())
+    }
+
+    fn bases(&self, group: &[Matrix<'_>]) -> Result<Option<Vec<u8>>> {
+        let mut all = Vec::new();
+        for &(key, n, k, split) in group {
+            let slice = split.select(self.plan.rank, n, k)?;
+            let Some(bases) = self.source.bases.get(&format!("{}{key}.weight", self.input)) else { return Ok(None) };
+            if !slice.cuts_at(bases::WIDE) {
+                return Ok(None);
+            }
+            all.extend(bases::of_panels(bases, &slice));
+        }
+        Ok(Some(all))
     }
 
     fn nvfp4(&mut self, group: &[Matrix<'_>], panel: bool) -> Result<()> {
@@ -126,7 +153,7 @@ impl<'a> Section<'a, '_> {
                     (name, src, layout, slice.width / 16)
                 } else {
                     let src = self.require(&name, &[Dtype::U8], &[n, k / 2])?;
-                    let factor = self.source.get(&format!("{}{name}_scale_2", self.input))?;
+                    let factor = self.source.checkpoint.get(&format!("{}{name}_scale_2", self.input))?;
                     if factor.extent.dtype != Dtype::F32 || !matches!(factor.extent.shape.as_slice(), [] | [1]) {
                         return Err(invalid(format!("{name}_scale_2 must be a single F32")));
                     }

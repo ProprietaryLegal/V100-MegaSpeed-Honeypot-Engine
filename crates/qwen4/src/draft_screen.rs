@@ -33,7 +33,7 @@ impl Screen {
     }
 }
 
-pub(crate) fn bind(m: &mut Memory, folder: &Path) -> Result<(), String> {
+pub(super) fn bind(m: &mut Memory, folder: &Path) -> Result<(), String> {
     let Some(table) = m.draft.as_ref().and_then(|d| d.screen) else { return Ok(()) };
     let file = folder.join(format!("rank{}.hpk", m.rank.index()));
     let pack = Pack::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;

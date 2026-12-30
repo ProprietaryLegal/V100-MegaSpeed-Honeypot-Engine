@@ -35,9 +35,118 @@ pub(crate) fn advance(d: state::DeltaPart) -> Step {
     }
 }
 
+/// From so many rows of one chat on, four cards hand on what their heads made of a row, and the row's card multiplies it: half the bytes on the links, and one share to add instead of
+/// four. With fewer rows a card's own are too few for all its processors.
+const OWN: i32 = 2048;
+
+/// Where what the heads made of this card's rows comes together, and what the projection makes of it. Both lie where the experts' four shares lie later in the layer.
+#[derive(Clone, Copy)]
+struct Own {
+    inner: Spot,
+    share: Spot,
+}
+
+impl Own {
+    fn new(shares: Spot, rows: i32) -> Self {
+        let inner = shares.part(0, links::QwenOwnHeads::inner_bytes(quarter(rows)).expect("rows of a card"));
+        Self { inner, share: shares.part(inner.bytes, links::QwenOwnHeads::share_bytes(quarter(rows)).expect("rows of a card")) }
+    }
+
+    /// The doors that leave a row's numbers on the row's card, instead of in a table of this one.
+    fn advance(self, d: state::QwenBlockDelta) -> Step {
+        let inner = |i| on(d.rank, i, self.inner);
+        state::QwenBlockInner {
+            rank: d.rank,
+            cards: d.cards,
+            rows: d.rows,
+            stripe: quarter(d.rows),
+            keep: d.keep,
+            projected: d.projected,
+            conv: d.conv,
+            decay: d.decay,
+            bias: d.bias,
+            norm: d.norm,
+            past: d.past,
+            before: d.before,
+            history: d.history,
+            matrices: d.matrices,
+            inner0: inner(0),
+            inner1: inner(1),
+            inner2: inner(2),
+            inner3: inner(3),
+            scratch: d.scratch,
+        }
+        .into()
+    }
+
+    fn read(self, d: attention::QwenLongIndex) -> Step {
+        let inner = |i| on(d.rank, i, self.inner);
+        let four = "four cards";
+        attention::QwenLongInner {
+            rank: d.rank,
+            cards: d.cards,
+            state: d.state,
+            mail0: d.mail0,
+            mail1: d.mail1,
+            mail2: d.mail2.expect(four),
+            mail3: d.mail3.expect(four),
+            rows: d.rows,
+            stripe: d.stripe,
+            keep: d.keep,
+            pages: d.pages,
+            slots: d.slots,
+            first: d.first,
+            places: d.places,
+            table: d.table,
+            projected: d.projected,
+            qnorm: d.qnorm,
+            knorm: d.knorm,
+            iqnorm: d.iqnorm,
+            iknorm: d.iknorm,
+            angles: d.angles,
+            past: d.past,
+            history: d.history,
+            keys: d.keys,
+            values: d.values,
+            index: d.index,
+            scores: d.scores,
+            chosen: d.chosen,
+            peer0: d.peer0,
+            peer1: d.peer1.expect(four),
+            peer2: d.peer2.expect(four),
+            sums: d.sums,
+            inner0: inner(0),
+            inner1: inner(1),
+            inner2: inner(2),
+            inner3: inner(3),
+        }
+        .into()
+    }
+
+    fn multiply(self, d: links::QwenOut) -> Step {
+        let stripe = quarter(d.rows);
+        let owned = stripe.min(d.rows - stripe * d.rank);
+        links::QwenOwnHeads {
+            rank: d.rank,
+            cards: d.cards,
+            rows: d.rows,
+            stripe,
+            owned,
+            state: d.state,
+            mail0: header(d.mail0),
+            mail1: header(d.mail1),
+            mail2: header(d.mail2.expect("four cards")),
+            mail3: header(d.mail3.expect("four cards")),
+            inner: self.inner,
+            matrix: d.matrix,
+            share: self.share.part(0, links::QwenOwnHeads::share_bytes(owned).expect("rows of a card")),
+        }
+        .into()
+    }
+}
+
 /// `shares`: where a card gets what four cards add to its rows.
 pub(super) fn join(steps: Vec<Step>, shares: Option<Spot>) -> Vec<Step> {
-    // The first expert sends complete contributions for the lexical convolution.
     let start = steps
         .iter()
         .position(|s| matches!(s, Step::Run(Launch::StateQwenLexical(_))))
@@ -49,21 +158,45 @@ pub(super) fn join(steps: Vec<Step>, shares: Option<Spot>) -> Vec<Step> {
             _ => None,
         })
         .expect("first sharded Qwen projection");
-    // A single chat can feed the local mixer directly. Each chat in
-    // a mixed pass needs its own tail before the common gather.
-    let striped = (mail.cards == 4 || mail.rows % mail.cards == 0)
+    // Two cards keep the stamped first layer. They can split the
+    // projection of one chat when both own the same number of rows.
+    let striped = mail.rows % mail.cards == 0
         && matches!(steps[start],
         Step::Run(Launch::StateQwenLexical(d)) if d.rows == mail.rows);
     let mut plan = Vec::with_capacity(steps.len() + steps.len() / 4);
+    let mut chats = Vec::new();
+    // The first layer's doors work on the streams in FP32. The first read behind the n-gram step is the last that needs them so.
+    let (mut lexical, mut exact) = (false, true);
     // Where a row's eight experts have left what they add to it.
     let mut parts = None;
+    // The heads of a pass of several chats begin in the middle of a card's rows; they stay with the table. So does the last step of a piece that nobody reads on: no meeting stands behind
+    // it, so it may not write to other cards.
+    let one_chat = steps.iter().all(|s| !matches!(s, Step::Run(Launch::StateDeltaPart(_))) && !matches!(s, Step::Run(Launch::StateQwenBlockDelta(d)) if d.rows != mail.rows));
+    let own = shares.filter(|_| one_chat && mail.rows >= OWN).map(|shares| Own::new(shares, mail.rows));
+    let last_out = steps.iter().rposition(|s| matches!(s, Step::Run(Launch::LinksQwenOut(_)))).expect("a projection of the heads");
+    // What the next mixer adds: the one share that is the whole, or four.
+    let mut whole = None;
     for (i, step) in steps.into_iter().enumerate() {
         match step {
             Step::Run(Launch::AttentionIndexedPart(d)) if d.rows >= 512 => {
-                plan.push(index(d, &mail));
+                let read = index(d, &mail);
+                plan.push(match own {
+                    Some(own) if i < last_out => own.read(read),
+                    _ => read.into(),
+                });
             }
-            // The first layer's experts are added up for the lexical step on every card.
-            Step::Run(Launch::ExpertsSkinny(d)) if shares.is_some() && i > start => {
+            Step::Run(Launch::StateQwenBlockDelta(d)) if own.is_some() && i < last_out => plan.push(own.expect("asked above").advance(d)),
+            Step::Run(Launch::StateExpand(d)) if shares.is_some() => {
+                let first = mail.rank * quarter(d.rows);
+                let rows = quarter(d.rows).min(d.rows - first);
+                plan.push(state::Expand {
+                    rows,
+                    words: stripe(d.words, first, rows, 4),
+                    table: d.table,
+                    wide: stripe(d.wide, first, rows, 8192 * 4),
+                }.into());
+            }
+            Step::Run(Launch::ExpertsSkinny(d)) if shares.is_some() => {
                 let halves = d.partial.part(0, experts::QwenRows::parts_bytes(d.rows).expect("rows of a long pass"));
                 parts = Some(halves);
                 plan.push(
@@ -85,6 +218,28 @@ pub(super) fn join(steps: Vec<Step>, shares: Option<Spot>) -> Vec<Step> {
                     }
                     .into(),
                 );
+            }
+            // Above 64 rows the router already chooses and groups separately.
+            // Keep that exact choice and give the narrow gate more blocks.
+            Step::Run(Launch::ExpertsQwenRoute(d)) if shares.is_some() && (65..512).contains(&d.rows) => {
+                plan.push(experts::Route {
+                    rows: d.rows,
+                    hidden: d.hidden,
+                    router: d.router,
+                    weights: d.weights,
+                    perm: d.perm,
+                    ids: d.ids,
+                    offsets: d.offsets,
+                }.into());
+                plan.push(experts::QwenShortGate {
+                    rows: d.rows,
+                    hidden: d.hidden,
+                    gate: d.gate,
+                    up: d.up,
+                    bypass: d.bypass,
+                    middle: d.middle,
+                    gain: d.gain,
+                }.into());
             }
             Step::Run(Launch::ExpertsQwenRoute(d)) if d.rows >= 1024 => {
                 let peer = |i| beside(d.rank, i, d.scores);
@@ -117,7 +272,16 @@ pub(super) fn join(steps: Vec<Step>, shares: Option<Spot>) -> Vec<Step> {
                     .into(),
                 )
             }
-            _ if i < start => plan.push(step),
+            _ if shares.is_none() && i < start => plan.push(step),
+            Step::Run(Launch::StateQwenLexical(d)) if shares.is_some() => chats.push(d),
+            Step::Run(Launch::StateMix(d)) if shares.is_some() => {
+                if !chats.is_empty() {
+                    ngram(&mut plan, &chats, mail, d, shares.expect("four cards"));
+                    chats.clear();
+                    lexical = true;
+                }
+                local_read(&mut plan, mail, d);
+            }
             Step::Run(Launch::StateQwenLexical(d)) if striped => {
                 macro_rules! lexical {
                     ($door:ident) => {
@@ -169,6 +333,11 @@ pub(super) fn join(steps: Vec<Step>, shares: Option<Spot>) -> Vec<Step> {
                 plan.push(gather(mail, d.hidden, true));
             }
 
+            Step::Run(Launch::LinksQwenOut(d)) if own.is_some() => {
+                let own = own.expect("asked above");
+                plan.push(own.multiply(d));
+                whole = Some(own.share);
+            }
             // Four cards hand their shares to each row's own card as halves, two send them as FP32 into the mailbox.
             Step::Run(Launch::LinksQwenOut(d)) => plan.push(match shares {
                 Some(shares) => {
@@ -217,7 +386,7 @@ pub(super) fn join(steps: Vec<Step>, shares: Option<Spot>) -> Vec<Step> {
                         share1: share(1),
                         share2: share(2),
                         share3: share(3),
-                        parts: parts.expect("the experts of this layer"),
+                        parts: parts.take().expect("the experts of this layer"),
                         middle: d.middle,
                         gain: d.gain,
                         down: d.down,
@@ -243,12 +412,17 @@ pub(super) fn join(steps: Vec<Step>, shares: Option<Spot>) -> Vec<Step> {
                 .into(),
             }),
             Step::Run(Launch::StateQwenMix(d)) => match shares {
-                Some(shares) => plan.push(mix_of_four(d, shares)),
+                Some(shares) => {
+                    let (given, share) = whole.take().map_or((4, shares), |share| (1, share));
+                    plan.push(mix_of_four(d, given, share, exact));
+                    exact &= !lexical;
+                }
                 None => mix_of_two(&mut plan, mail, d),
             },
             _ => plan.push(step),
         }
     }
+    assert!(chats.is_empty(), "missing mixer after the n-gram step");
     plan
 }
 
@@ -272,7 +446,7 @@ fn header(mail: Spot) -> Spot {
     mail.part(0, 768)
 }
 
-fn index(d: attention::IndexedPart, m: &links::QwenOut) -> Step {
+fn index(d: attention::IndexedPart, m: &links::QwenOut) -> attention::QwenLongIndex {
     // All ranks have the same four index queries, even though each keeps
     // its own attention heads. Only the chosen logical groups travel.
     let peer = |i| beside(m.rank, i, d.chosen);
@@ -311,46 +485,172 @@ fn index(d: attention::IndexedPart, m: &links::QwenOut) -> Step {
         sums: d.sums,
         output: d.output,
     }
-    .into()
 }
 
 fn stripe(s: Spot, first: i32, rows: i32, width: u64) -> Spot {
     s.part(first as u64 * width, rows as u64 * width)
 }
 
-/// A card adds the four shares to its own rows, mixes them and hands them to all cards.
-fn mix_of_four(d: state::QwenMix, shares: Spot) -> Step {
+/// The embedding and the result of the n-gram step have no incoming shares.
+/// Keep the local mixer's result behind its work until the gather publishes it.
+fn local_read(plan: &mut Vec<Step>, m: links::QwenOut, d: state::Mix) {
+    let width = quarter(d.rows);
+    let first = width * m.rank;
+    let owned = width.min(d.rows - first);
+    let work = state::Mix::scratch_bytes(owned).expect("positive stripe");
+    let local = d.scratch.part(work, owned as u64 * 4096);
+    plan.push(state::Mix {
+        rows: owned,
+        wide: stripe(d.wide, first, owned, 8192 * 4),
+        gains: stripe(d.gains, first, owned, 4 * 4),
+        hidden: local,
+        scratch: d.scratch.part(0, work),
+        ..d
+    }.into());
+    let peer = |i| beside(m.rank, i, stripe(d.hidden, first, owned, 4096));
+    plan.push(state::QwenGather {
+        rank: m.rank,
+        rows: d.rows,
+        stripe: width,
+        owned,
+        state: m.state,
+        mail0: header(m.mail0),
+        mail1: header(m.mail1),
+        mail2: header(m.mail2.expect("four cards")),
+        mail3: header(m.mail3.expect("four cards")),
+        local,
+        hidden: d.hidden,
+        peer0: peer(0),
+        peer1: peer(1),
+        peer2: peer(2),
+    }.into());
+}
+
+/// Project the local rows together. Only the convolution has chat boundaries.
+fn ngram(plan: &mut Vec<Step>, chats: &[state::QwenLexical], m: links::QwenOut, d: state::Mix, shares: Spot) {
+    let width = quarter(d.rows);
+    let first = width * m.rank;
+    let owned = width.min(d.rows - first);
+    let wide = stripe(d.wide, first, owned, 8192 * 4);
+    let scratch = d.scratch.part(0, state::QwenNgram::scratch_bytes(owned).expect("positive stripe"));
+    let gated = d.scratch.part(scratch.bytes, state::QwenNgram::gated_bytes(owned).expect("positive stripe"));
+    let lex = &chats[0];
+    let features = if chats.len() == 1 {
+        stripe(lex.features, first, owned, 2048)
+    } else {
+        // Each chat has a separate letter. Join just the parts on this card.
+        let joined = d.scratch.part(scratch.bytes + gated.bytes, owned as u64 * 2048);
+        for chat in chats {
+            let begin = first.max(chat.start);
+            let end = (first + owned).min(chat.start + chat.rows);
+            if begin < end {
+                plan.push(Step::Copy {
+                    from: stripe(chat.features, begin - chat.start, end - begin, 2048),
+                    to: stripe(joined, begin - first, end - begin, 2048),
+                });
+            }
+        }
+        joined
+    };
+    plan.push(state::QwenNgram {
+        rank: m.rank,
+        rows: d.rows,
+        stripe: width,
+        owned,
+        state: m.state,
+        mail0: header(m.mail0),
+        mail1: header(m.mail1),
+        mail2: header(m.mail2.expect("four cards")),
+        mail3: header(m.mail3.expect("four cards")),
+        share: shares,
+        gains: stripe(d.gains, first, owned, 16),
+        scale: lex.scale,
+        features,
+        key: lex.key,
+        value: lex.value,
+        nk: lex.nk,
+        nq: lex.nq,
+        nc: lex.nc,
+        wide,
+        gated,
+        scratch,
+    }.into());
+    // Every rank saves every chat, even when all its rows lie on another card.
+    for chat in chats {
+        plan.push(state::QwenConvolve {
+            rank: m.rank,
+            rows: d.rows,
+            stripe: width,
+            owned,
+            state: m.state,
+            start: chat.start,
+            count: chat.rows,
+            keep: chat.keep,
+            share0: on(m.rank, 0, shares),
+            share1: on(m.rank, 1, shares),
+            share2: on(m.rank, 2, shares),
+            share3: on(m.rank, 3, shares),
+            conv: chat.conv,
+            past: chat.past,
+            history: chat.history,
+            wide,
+            gated,
+        }.into());
+    }
+}
+
+/// The streams of this card's rows as halves. They lie where the next card has its rows, which this one never works on; half of that room is enough.
+fn slim(wide: Spot, rank: i32, rows: i32) -> Spot {
+    let width = quarter(rows);
+    let owned = width.min(rows - width * rank);
+    wide.part(((rank + 1) % 4) as u64 * width as u64 * 4 * 2048 * 4, owned as u64 * 4 * 2048 * 2)
+}
+
+/// A card adds the four shares, or the one that is the whole, to its own rows, mixes them and hands them to all cards. `exact`: the streams stand there in FP32.
+fn mix_of_four(d: state::QwenMix, given: i32, share: Spot, exact: bool) -> Step {
     let width = quarter(d.rows);
     let first = width * d.rank;
     let owned = width.min(d.rows - first);
     let part = |s: Spot, bytes: u64| stripe(s, first, owned, bytes);
     let hidden = part(d.hidden, 2048 * 2);
     let four = "a mailbox of each of four cards";
-    links::QwenLongMix {
-        rank: d.rank,
-        cards: d.cards,
-        rows: d.rows,
-        stripe: width,
-        owned,
-        state: d.state,
-        mail0: header(d.mail0),
-        mail1: header(d.mail1),
-        mail2: header(d.mail2.expect(four)),
-        mail3: header(d.mail3.expect(four)),
-        share: shares,
-        wide: part(d.wide, 4 * 2048 * 4),
-        norm: d.norm,
-        down: d.down,
-        up: d.up,
-        block: d.block,
-        gains: part(d.gains, 4 * 4),
-        scratch: d.scratch.part(0, links::QwenLongMix::scratch_bytes(owned).expect("positive stripe")),
-        hidden,
-        peer0: beside(d.rank, 0, hidden),
-        peer1: beside(d.rank, 1, hidden),
-        peer2: beside(d.rank, 2, hidden),
+    macro_rules! read {
+        ($door:ident, $block:expr $(, $wide:ident: $at:expr)?) => {
+            links::$door {
+                rank: d.rank,
+                cards: d.cards,
+                given,
+                rows: d.rows,
+                stripe: width,
+                owned,
+                state: d.state,
+                mail0: header(d.mail0),
+                mail1: header(d.mail1),
+                mail2: header(d.mail2.expect(four)),
+                mail3: header(d.mail3.expect(four)),
+                share,
+                slim: slim(d.wide, d.rank, d.rows),
+                norm: d.norm,
+                down: d.down,
+                up: d.up,
+                block: $block,
+                $($wide: $at,)?
+                gains: part(d.gains, 4 * 4),
+                scratch: d.scratch.part(0, links::QwenLongMix::scratch_bytes(owned).expect("positive stripe")),
+                hidden,
+                peer0: beside(d.rank, 0, hidden),
+                peer1: beside(d.rank, 1, hidden),
+                peer2: beside(d.rank, 2, hidden),
+            }
+            .into()
+        };
     }
-    .into()
+    if exact {
+        let block = d.block.expect("only the last read leaves no gains");
+        read!(QwenFirstMix, block, wide: part(d.wide, 4 * 2048 * 4))
+    } else {
+        read!(QwenLongMix, d.block)
+    }
 }
 
 fn mix_of_two(plan: &mut Vec<Step>, mail: links::QwenOut, d: state::QwenMix) {
@@ -465,21 +765,61 @@ fn owned_prompt_rows() {
                 .filter(|s| matches!(s, Step::Run(d) if d.name() == name))
                 .count()
         };
-        assert_eq!(count("state_qwen_lexical"), 2);
-        assert_eq!(count("links_qwen_share_heads"), 39);
-        assert_eq!(count("links_qwen_share_experts"), 39);
+        assert_eq!(count("state_qwen_lexical"), 0);
+        assert_eq!(count("state_qwen_ngram"), 1);
+        assert_eq!(count("state_qwen_convolve"), 2);
+        assert_eq!(count("links_qwen_share_heads"), 40);
+        assert_eq!(count("links_qwen_share_experts"), 40);
         assert_eq!(count("state_qwen_block_delta"), 60);
         assert_eq!(count("state_qwen_long_delta"), 0);
         assert_eq!(count("state_qwen_long_lexical"), 0);
         assert_eq!(count("experts_qwen_long_route"), 40);
         assert_eq!(count("links_qwen_long_reduce"), 0);
-        assert_eq!(count("links_qwen_long_mix"), 78);
+        assert_eq!((count("links_qwen_first_mix"), count("links_qwen_long_mix")), (2, 77));
         assert_eq!(count("attention_qwen_long_index"), 20);
-        // The first layer's experts are added up at once, for the lexical step.
-        assert_eq!(count("experts_qwen_rows"), 39);
-        assert_eq!(count("experts_skinny"), 1);
+        assert_eq!(count("experts_qwen_rows"), 40);
+        assert_eq!(count("experts_skinny"), 0);
+
+        // Put slot 1 first. The chat boundary cuts the first or the last
+        // stripe, and the eight-row chat must save all eight snapshots.
+        for (rows, cut) in [(17_usize, 8), (31, 23), (65, 8), (115, 50), (127, 119), (148, 33), (148, 115), (149, 64), (513, 125), (513, 505)] {
+            let mut a = Shape::new(cut, End::Prompt { last: false, save: true });
+            a.slot = 1;
+            let b = Shape::new(rows - cut, end);
+            let steps = part.steps(&Batch(vec![a, b]));
+            part.plan().audit(&steps).unwrap();
+            if rows < 512 && cut.min(rows - cut) < 64 {
+                let old = steps.iter().filter(|s| matches!(s, Step::Run(Launch::StateQwenLexical(_))));
+                assert_eq!(old.count(), 2);
+                continue;
+            }
+            let at = steps.iter().position(|s| matches!(s, Step::Run(Launch::StateQwenNgram(_)))).unwrap();
+            let Step::Run(Launch::StateQwenNgram(p)) = steps[at] else { unreachable!() };
+            let width = rows.div_ceil(4);
+            let first = rank * width;
+            let last = (first + width).min(rows);
+            assert_eq!(p.features.bytes, ((last - first) * 2048) as u64);
+            let mut copies = Vec::new();
+            for (j, (slot, start, stop)) in [(1, 0, cut), (0, cut, rows)].into_iter().enumerate() {
+                let Step::Run(Launch::StateQwenConvolve(c)) = steps[at + j + 1] else { panic!("missing chat") };
+                let tail = part.memory.lexical_tail.at(slot);
+                assert_eq!((c.past, c.history), (tail.before, tail.after));
+                assert_eq!((c.start, c.count), (start as i32, (stop - start) as i32));
+                assert_eq!(c.keep, if stop - start == 8 { 8 } else { 1 });
+                let lo = first.max(start);
+                let hi = last.min(stop);
+                if lo < hi {
+                    let bytes = ((hi - lo) * 2048) as u64;
+                    copies.push(Step::Copy {
+                        from: part.memory.sheets[slot].features.part(((lo - start) * 2048) as u64, bytes),
+                        to: p.features.part(((lo - first) * 2048) as u64, bytes),
+                    });
+                }
+            }
+            assert_eq!(&steps[at - copies.len()..at], copies);
+        }
         for n in [
-            65, 256, 511, 512, 513, 611, 900, 986, 987, 1000, 1023, 1024, 1025, 2048, 4095, 4096,
+            16, 17, 31, 32, 33, 63, 64, 65, 115, 128, 255, 256, 384, 511, 512, 513, 611, 900, 986, 987, 1000, 1023, 1024, 1025, 2048, 4095, 4096,
         ] {
             for last in [false, true] {
                 let steps = part.steps(&Batch(vec![Shape::new(
@@ -493,39 +833,51 @@ fn owned_prompt_rows() {
                         .filter(|s| matches!(s, Step::Run(d) if d.name() == name))
                         .count()
                 };
-                // The lexical convolution sees the first whole layer. A
-                // non-final piece ends after the last attention cache write.
-                let pairs = if n < 512 {
+                // One expert send feeds the n-gram step instead of a mixer.
+                // A non-final piece ends after the last attention cache write.
+                let pairs = if n < 64 {
                     0
                 } else if last {
-                    39
+                    40
                 } else {
-                    38
+                    39
                 };
-                assert_eq!(count("links_qwen_share_heads"), pairs);
+                let own = n >= OWN as usize;
+                assert_eq!((count("links_qwen_share_heads"), count("links_qwen_own_heads")), if own { (0, pairs) } else { (pairs, 0) });
                 assert_eq!(count("links_qwen_share_experts"), pairs);
                 for two_cards in ["out", "send", "reduce", "gather"] {
                     assert_eq!(count(&format!("links_qwen_long_{two_cards}")), 0);
                 }
-                let turn_stripes = usize::from((512..1024).contains(&n));
-                assert_eq!(count("state_qwen_turn_lexical"), turn_stripes);
-                assert_eq!(count("links_qwen_lexical_gather"), usize::from(n >= 512));
-                assert_eq!(count("state_qwen_lexical"), usize::from(n < 512));
-                let shared = if n >= 512 { 10 } else { 0 };
-                assert_eq!(count("attention_qwen_long_index"), shared);
-                assert_eq!(count("attention_indexed_part"), 10 - shared);
+                let striped = usize::from(n >= 64);
+                assert_eq!(count("state_qwen_turn_lexical"), 0);
+                assert_eq!(count("state_qwen_ngram"), striped);
+                assert_eq!(count("state_qwen_convolve"), striped);
+                assert_eq!(count("state_qwen_gather"), 2 * striped);
+                assert_eq!(count("links_qwen_lexical_gather"), 0);
                 let layers = if last { 40 } else { 39 };
+                assert_eq!(count("links_qwen_out"), if n < 64 { layers } else { 0 });
+                assert_eq!(count("experts_qwen_send"), count("links_qwen_out"));
+                assert_eq!(count("state_qwen_lexical"), usize::from(n < 64));
+                let shared = if n >= 512 { 10 } else { 0 };
+                // Behind the last reading of a piece that goes on stands no meeting: it stays on its card.
+                let inner = if own { shared - usize::from(!last) } else { 0 };
+                assert_eq!((count("attention_qwen_long_index"), count("attention_qwen_long_inner")), (shared - inner, inner));
+                assert_eq!(count("attention_indexed_part"), 10 - shared);
                 assert_eq!(
                     count("experts_qwen_rows"),
-                    if n >= 512 { layers - 1 } else { 0 }
+                    if n >= 64 { layers } else { 0 }
                 );
-                assert_eq!(count("experts_skinny"), if n < 512 { layers } else { 1 });
-                assert_eq!(count("links_qwen_long_mix"), 2 * pairs);
+                let gates = if (65..512).contains(&n) { layers } else { 0 };
+                assert_eq!(count("experts_qwen_short_gate"), gates);
+                assert_eq!(count("experts_route"), gates);
+                assert_eq!(count("experts_skinny"), if n < 64 { layers } else { 0 });
+                assert_eq!((count("links_qwen_first_mix"), count("links_qwen_long_mix")), (2 * striped, 2 * pairs - 3 * striped));
                 assert_eq!(count("state_qwen_long_delta"), 0);
-                assert_eq!(
-                    count("state_qwen_block_delta"),
-                    if n >= 256 { 30 } else { 0 }
-                );
+                assert_eq!((count("state_qwen_block_delta"), count("state_qwen_block_inner")), match n {
+                    ..256 => (0, 0),
+                    256..2048 => (30, 0),
+                    _ => (0, 30),
+                });
                 assert_eq!(count("state_qwen_turn_delta"), 0);
                 assert_eq!(count("state_delta_part"), if n < 256 { 30 } else { 0 });
                 assert_eq!(
@@ -536,13 +888,18 @@ fn owned_prompt_rows() {
                         0
                     }
                 );
-                let stripes = usize::from(n >= 1024);
-                assert_eq!(count("state_qwen_long_lexical"), stripes);
+                assert_eq!(count("state_qwen_long_lexical"), 0);
                 let first = n.div_ceil(4) * rank;
                 let owned = n.div_ceil(4).min(n - first);
                 let mut local = 0;
+                let work = &part.memory.work;
+                let (mut mixed_rows, mut mixes) = (None, 0);
                 let shares = part.memory.mesh.as_ref().unwrap().shares.unwrap();
                 let card = |i: usize| if i == rank { On::Here } else { On::Peer(i as u8) };
+                // A card's rows of 4,096 numbers, and behind them its rows of what they make; both where the experts leave four shares.
+                let stripe = n.div_ceil(4) as u64;
+                let (table, product) = (shares.part(0, stripe * 8192), shares.part(stripe * 8192, stripe * 4096));
+                let mut adds = (4, shares);
                 for step in steps {
                     let (rows, hidden, wide, gains) = match step {
                         Step::Run(Launch::LinksQwenShareHeads(links::QwenShareHeads { rows, stripe, share0, share1, share2, share3, .. })
@@ -551,31 +908,77 @@ fn owned_prompt_rows() {
                             for (i, share) in [share0, share1, share2, share3].into_iter().enumerate() {
                                 assert_eq!(share, Spot { on: card(i), ..shares });
                             }
+                            adds = (4, shares);
                             continue;
                         }
-                        Step::Run(Launch::LinksQwenLongMix(d)) => {
-                            assert_eq!((d.rows as usize, d.stripe as usize, d.share), (n, n.div_ceil(4), shares));
-                            // The finished rows go to the same place on the three other cards.
-                            let others: Vec<_> = (0..4).filter(|&i| i != rank).map(|i| Spot { on: card(i), ..d.hidden }).collect();
-                            assert_eq!([d.peer0, d.peer1, d.peer2], others[..]);
-                            (d.owned, d.hidden, d.wide, d.gains)
+                        Step::Run(Launch::StateQwenBlockInner(state::QwenBlockInner { rows, inner0, inner1, inner2, inner3, .. })
+                        | Launch::AttentionQwenLongInner(attention::QwenLongInner { rows, inner0, inner1, inner2, inner3, .. })) => {
+                            assert_eq!(rows as usize, n);
+                            assert_eq!([inner0, inner1, inner2, inner3], [0, 1, 2, 3].map(|i| Spot { on: card(i), ..table }));
+                            continue;
                         }
-                        Step::Run(Launch::StateMix(d)) if d.rows != n as i32 => {
-                            (d.rows, d.hidden, d.wide, d.gains)
+                        Step::Run(Launch::LinksQwenOwnHeads(d)) => {
+                            assert_eq!((d.rows as usize, d.owned as usize, d.inner, d.share), (n, owned, table, product.part(0, owned as u64 * 4096)));
+                            adds = (1, product);
+                            continue;
+                        }
+                        Step::Run(Launch::LinksQwenFirstMix(links::QwenFirstMix { rows, given, stripe, share, hidden, peer0, peer1, peer2, owned, slim, gains, .. })
+                        | Launch::LinksQwenLongMix(links::QwenLongMix { rows, given, stripe, share, hidden, peer0, peer1, peer2, owned, slim, gains, .. })) => {
+                            assert_eq!((rows as usize, stripe as usize, (given, share)), (n, n.div_ceil(4), adds));
+                            // The finished rows go to the same place on the three other cards.
+                            let others: Vec<_> = (0..4).filter(|&i| i != rank).map(|i| Spot { on: card(i), ..hidden }).collect();
+                            assert_eq!([peer0, peer1, peer2], others[..]);
+                            // The streams: in FP32 for the first layer's reads and the one behind them, as halves
+                            // from the first on, where the next card has its rows.
+                            let here = work.wide.part(first as u64 * 32768, owned as u64 * 32768);
+                            match step {
+                                Step::Run(Launch::LinksQwenFirstMix(d)) => assert_eq!((mixes < 2, d.wide), (true, here)),
+                                _ => assert!(mixes >= 2),
+                            }
+                            let next = (rank + 1) % 4 * n.div_ceil(4);
+                            assert_eq!(slim, work.wide.part(next as u64 * 32768, owned as u64 * 16384));
+                            assert!(slim.end() <= here.at || here.end() <= slim.at);
+                            mixes += 1;
+                            (owned, hidden, here, gains)
+                        }
+                        Step::Run(Launch::StateMix(d)) if n >= 64 => {
+                            assert_eq!(d.rows as usize, owned);
+                            assert_eq!(d.hidden.at, d.scratch.end());
+                            assert_eq!(d.wide.at, work.wide.at + first as u64 * 32768);
+                            assert_eq!(d.gains.at, work.gains.at + first as u64 * 16);
+                            assert!(mixed_rows.replace(d.hidden).is_none());
+                            local += 1;
+                            continue;
+                        }
+                        Step::Run(Launch::StateQwenGather(d)) => {
+                            assert_eq!(mixed_rows.take(), Some(d.local));
+                            assert_eq!(d.hidden, work.hidden);
+                            let piece = work.hidden.part(first as u64 * 4096, owned as u64 * 4096);
+                            let peers: Vec<_> = (0..4).filter(|&i| i != rank).map(|i| Spot { on: card(i), ..piece }).collect();
+                            assert_eq!([d.peer0, d.peer1, d.peer2], peers[..]);
+                            continue;
+                        }
+                        Step::Run(Launch::StateQwenNgram(d)) => {
+                            assert_eq!(d.owned as usize, owned);
+                            assert_eq!(d.share, shares);
+                            assert_eq!(d.wide.at, work.wide.at + first as u64 * 32768);
+                            assert_eq!(d.gains.at, work.gains.at + first as u64 * 16);
+                            assert_eq!(d.features.at, part.memory.sheets[0].features.at + first as u64 * 2048);
+                            continue;
                         }
                         Step::Run(Launch::StateAddMix(d)) if d.rows != n as i32 => {
                             (d.rows, d.hidden, d.wide, d.gains)
                         }
                         _ => continue,
                     };
-                    let work = &part.memory.work;
                     assert_eq!(rows as usize, owned);
                     assert_eq!(hidden.at, work.hidden.at + first as u64 * 4096);
                     assert_eq!(wide.at, work.wide.at + first as u64 * 32768);
                     assert_eq!(gains.at, work.gains.at + first as u64 * 16);
                     local += 1;
                 }
-                assert_eq!(local, 2 * pairs + stripes + turn_stripes);
+                assert!(mixed_rows.is_none());
+                assert_eq!(local, 2 * pairs + striped);
             }
         }
     }

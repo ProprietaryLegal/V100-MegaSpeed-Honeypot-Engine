@@ -18,7 +18,7 @@ pub(crate) const HOST: u64 = BANK * 4 * 3 * 2;
 pub(crate) struct Space {
     pub meta: [Spot; 3],
     saved: Spot,
-    rows: [Live; 3],
+    pub rows: [Live; 3],
     mix: [Spot; 3],
     checks: Spot,
 }
@@ -65,6 +65,7 @@ impl Space {
             Stage::X => Live {
                 wide: reserve(PASS * 81920),
                 pre: reserve(PASS * 16),
+                kinds: reserve(read.kinds.bytes),
                 ..read
             },
             _ => unreachable!(),
@@ -85,6 +86,8 @@ pub(crate) struct Chunk {
     at: u32,
     slot: usize,
     bank: usize,
+    /// Some of its rows are a picture's.
+    seen: bool,
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Tick {
@@ -98,7 +101,7 @@ impl Tick {
     /// each piece in an order of its own: between two of them a writer may
     /// have used everything that is not kept. Board P has nothing to do in
     /// an order whose piece asks nothing, but for the opening of a run.
-    pub fn check(cap: u32, stage: Stage, slot: usize) -> impl Iterator<Item = Self> {
+    pub fn check(cap: u32, stage: Stage, slot: usize, seen: bool) -> impl Iterator<Item = Self> {
         (0..3)
             .filter(move |_| cap >= Overlap::MIN_READ.0)
             .flat_map(move |bank| {
@@ -106,6 +109,7 @@ impl Tick {
                     at: (cap - PASS as u32 - Overlap::MIN_TAIL.0) & !3,
                     slot,
                     bank,
+                    seen,
                 };
                 let of = move |pieces: std::ops::Range<u8>| Self {
                     open: (pieces.start == 0).then_some(chunk),
@@ -123,6 +127,7 @@ impl Tick {
                 at: p.from.0,
                 slot: p.slot.0 as usize,
                 bank: p.no.0 as usize % 3,
+                seen: crate::sight::any(crate::share::chunk(p)),
             };
             (chunk, piece)
         };
@@ -152,6 +157,7 @@ impl Tick {
                 layers: 0..1,
                 begin: false,
                 finish: false,
+                seen: chunk.seen,
             };
             let pass = Pass {
                 m,
@@ -455,6 +461,7 @@ fn final_passes_keep_their_own_slots_on_all_twelve_ranks() {
             finish: true,
             job: Job::Last { save: true },
             bank: 1 + (31 + slot) % 3,
+            seen: false,
         }));
         assert_eq!(shape.receipt, Some(last.piece().0 as usize % 2));
         let steps = part.steps(&shape);

@@ -5,7 +5,8 @@
 
 NEW and --round as in walk.py. --card: those that share, two or four with direct links between them (0,1). One card alone plays all of them: its mail lies so that what it sends to a
 neighbour comes back as the neighbour's own word; so everything but the wires is tried, and how long it takes without them.
-Walks and single launches go by turns, for the mail counts for both. With several cards: one of them comes late, and one never. Ends with 0 if every case held, 1 if one did not."""
+Walks and single launches go by turns, for the mail counts for both. Walks also go with the bases of their matrices, as in walk.py. With several cards: one of them comes late, and one
+never. Ends with 0 if every case held, 1 if one did not."""
 from __future__ import annotations
 
 import argparse
@@ -21,7 +22,7 @@ import numpy as np
 from beside import NORM_EPS, POST_EPS, WIDTH, Rooms, halves
 from card import Card, Gate, Room
 from replay import SMALL
-from walk import ATTEND, CHATS, MORE_CHATS, PLAIN, SHARED, SPLIT, TAP, TAPS, Engine, Layers, Place, made_up, rounds_of
+from walk import ATTEND, CHATS, MORE_CHATS, PLAIN, SHARED, SPLIT, TAP, TAPS, Engine, Layers, Place, made_up, rounds_of, shapes_of, spread
 
 MOST, HEAD_BYTES, PIECES = 160, 768, 26  # rows of a mail; links/mail.cuh
 WORDS = 202240  # columns of the head
@@ -85,11 +86,6 @@ class Shared(Layers):
             self.head(on, row)
 
 
-def made_up_head(seed: int, cards: int) -> tuple[np.ndarray, np.ndarray]:
-    random, columns = np.random.default_rng(seed), WORDS // cards
-    return random.integers(0, 256, (columns, WIDTH // 2), np.uint8), random.integers(0x10, 0x48, (columns, WIDTH // 16), np.uint8)
-
-
 class Side:
     """One of the cards: its queue and libraries, its weights and its mail."""
 
@@ -99,8 +95,7 @@ class Side:
         self.card("cuCtxGetCurrent", C.byref(self.context))
         self.engine, self.gate = Engine(self.card, folder, walks), Gate(self.card)
         self.outer = Rooms(self.card)
-        weights = made_up(7 * cards + rank, cards) | {"head": made_up_head(8 * cards + rank, cards)}
-        self.weights = {name: (self.outer(codes), self.outer(scales)) for name, (codes, scales) in weights.items()}
+        self.weights = self.engine.place(self.outer, made_up(7 * cards + rank, shapes_of(cards) | {"head": (WORDS // cards, WIDTH)}))
         self.mail, self.box = self.outer(np.zeros(mail_bytes(cards), np.uint8)), self.outer(np.zeros(256, np.uint8))
 
     def select(self) -> None:
@@ -169,7 +164,7 @@ class Trial:
 
     def __init__(self, sides: list[Side], rows: int, before: int, layers: int, gone: Room | None = None, chats: str = "") -> None:
         self.sides, self.rows, self.layers, self.rooms = sides, rows, layers, [Rooms(side.card) for side in sides]
-        self.ones, self.walks, self.wrong = [], [], ""
+        self.ones, self.walks, self.based, self.wrong = [], [], [], ""
         for side, room in zip(sides, self.rooms):
             side.select()
             one = Shared(side.engine, room, side.weights, side.cards, rows, before, layers, side.fields(sides, gone), chats)
@@ -178,8 +173,14 @@ class Trial:
                 self.wrong = f"the walk takes {made.launches} of {len(one.launches)} launches, for {made.rows} rows and {made.heads} heads of {made.cards} cards: {why}"
                 return
             self.ones.append(one)
-            self.walks.append(side.engine.kinds["round"].door("walk", steps=made.steps, heads=made.heads, cards=made.cards, several=made.several, rows=made.rows, list=room(table),
-                                                              counts=one.zeros["counts"]))
+            self.walk(side, room, one, made, table)
+
+    def walk(self, side: Side, room: Rooms, one: Layers, made: C.Structure, table: np.ndarray) -> None:
+        """The walk that was made of a card's launches, and the one that knows the bases of their matrices."""
+        also, other, _ = side.engine.list(side.engine.with_bases(one.launches))
+        assert bytes(also) == bytes(made) and not np.array_equal(other, table)
+        self.walks, self.based = ([*some, side.engine.kinds["round"].door("walk", steps=made.steps, heads=made.heads, cards=made.cards, several=made.several, rows=made.rows, list=room(steps),
+                                                                          counts=one.zeros["counts"])] for some, steps in ((self.walks, table), (self.based, other)))
 
     def alone(self) -> list[Callable[[], None]]:
         def one_by_one(one: Shared) -> Callable[[], None]:
@@ -252,20 +253,21 @@ def main() -> int:
             expected = one.go(one.alone())
             judge(f"{case}, one by one", one.judge(expected, expected))
             sent += each
-            for lap, work, late in (("", one.walks, None), (", once more", one.walks, (rows + before) % cards), (", one by one behind walks", one.alone(), None), (", a last time", one.walks, None)):
+            for lap, work, late in (("", one.walks, None), (", once more", one.walks, (rows + before) % cards), (", with bases", one.based, None), (", one by one behind walks", one.alone(), None),
+                                    (", a last time", one.walks, None), (", with bases once more", one.based, (rows + before) % cards)):
                 judge(case + lap, one.judge(one.go(work, late), expected))
                 sent += each
             for side in sides:
                 side.select()
                 judge(f"{case}, card {side.rank}'s counts", side.miscounted(sent))
             if said.times and before == 2500:
-                laps: dict[str, list[float]] = {"alone": [], "walk": []}
-                for lap in range(7):
-                    for what, work in (("alone", one.alone()), ("walk", one.walks))[:: 1 if lap % 2 else -1]:
+                laps: dict[str, list[float]] = {"alone": [], "walk": [], "based": []}
+                for lap in range(9):
+                    for what, work in (("alone", one.alone()), ("walk", one.walks), ("based", one.based))[:: 1 if lap % 2 else -1]:
                         together(sides, work)
                         sent += each
                         laps[what].append(took(sides) / said.layers)
-                print(f"time  {case}: {statistics.median(laps['alone']):.1f} us a layer one by one, {statistics.median(laps['walk']):.1f} in a walk", flush=True)
+                print(f"time  {case}: {statistics.median(laps['alone']):.1f} us a layer one by one, in a walk {spread(laps['walk'])}, with bases {spread(laps['based'])}", flush=True)
             one.free()
         # One card never comes: every other one says so in time, and every program ends.
         sides[0].select()

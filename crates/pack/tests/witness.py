@@ -17,6 +17,8 @@ MIB = 1 << 20
 WIDTH = {"F32": 4, "BF16": 2, "F16": 2, "U8": 1, "F8_E4M3": 1}
 # Rows read by the 32 lanes, in lane order, from the multiply's convention.
 LANE_ROWS = [8 * group + base + col for base in (0, 4) for group in range(4) for col in range(4)]
+# What four neighbouring groups' codes count by, two words a group (docs/formats.md, "Bases").
+MIX = np.array([0x9e3779b1, 0x85ebca77, 0xc2b2ae3d, 0x27d4eb2f, 0x165667b1, 0xd6e8feb9, 0xa0761d65, 0xe7037ed1], "<u4")
 
 
 def source(root):
@@ -182,6 +184,51 @@ def inverse(packed, codes):
     return row_order.reshape(n, width)
 
 
+def told(codes, scales):
+    """The byte of each row from which its codes tell its scales, or None where one row has no such byte."""
+    if codes.shape[1] % 32:
+        return None
+    bases = []
+    for begin in range(0, len(codes), 1024):
+        raw, given = codes[begin:begin + 1024], scales[begin:begin + 1024].astype("<i4")
+        columns = np.stack((raw & 15, raw >> 4), axis=2).reshape(len(raw), -1, 8, 8).astype("<u4")
+        words = sum(columns[..., column] << 4 * nibble for nibble, column in enumerate((0, 2, 4, 6, 1, 3, 5, 7)))
+        mix = (words * MIX).sum(axis=2, dtype="<u4")[..., None]
+        base = given - (mix >> np.array([28, 24, 20, 16], "<u4") & 15).reshape(given.shape).astype("<i4")
+        free = (columns.reshape(*given.shape, 16) & 7 == 0).all(axis=2)
+        low, high = (f(base, axis=1, where=~free, initial=start) for f, start in ((np.min, 1000), (np.max, -1000)))
+        empty = free.all(axis=1)
+        if not (((low == high) & (low >= 0x08) & (low <= 0x7e - 15)) | empty).all():
+            return None
+        bases.append(np.where(empty, 0x08, low).astype("u1"))
+    return np.concatenate(bases)
+
+
+def check_bases(file, start, entries, tensors, cards, rank):
+    """Of every fused group whose matrices all have bases a pack has them, of the others it has none. Counts the rows."""
+    groups, rows, before = [], 0, False
+    for name, t in sorted(entries.items(), key=lambda item: item[1]["offset"]):
+        if t["layout"] == "qpn2":
+            groups.append([*groups.pop(), name] if before else [name])
+        before = t["layout"] == "qpn2"
+    for group in groups:
+        parts = []
+        for name in group:
+            key, bases = name.split(".weight")[0], told(tensors[name], tensors[name + "_scale"])
+            if bases is None or entries[name]["shape"][1] % 64:
+                break
+            mine, n = cut(key, np.broadcast_to(bases[:, None], (len(bases), cards)), cards, rank)
+            parts.append(np.pad(mine[:, 0], (0, n - len(mine)), constant_values=0x08))
+        t = entries.get(group[0] + "_bases")
+        assert (t is not None) == (len(parts) == len(group)), (file, group, "bases")
+        if t:
+            expected = np.concatenate(parts).reshape(-1, 32)[:, LANE_ROWS].reshape(-1)
+            assert t["layout"] == "qpn2_bases" and t["shape"] == [len(expected)] and t["bytes"] == len(expected)
+            assert np.array_equal(np.memmap(file, mode="r", offset=start + t["offset"], dtype="u1", shape=len(expected)), expected), (file, group)
+            rows += len(expected)
+    return rows
+
+
 def reference(file):
     with file.open("rb") as f:
         assert f.read(8) == b"1CW00001"
@@ -214,6 +261,8 @@ def verify(root, files, old=None, kernel=None):
         for asset in ("tokenizer", "chat_form"):
             name = h[asset]
             assert (file.parent / name).read_bytes() == (root / name).read_bytes()
+        based = check_bases(file, start, entries, tensors, cards, rank)
+        entries = {name: t for name, t in entries.items() if t["layout"] != "qpn2_bases"}
         assert set(entries) == {k for k in tensors if not k.endswith("_scale_2")}
         if old:
             ref = old / f"pub-tp{cards}" / f"rank{rank}.1cw"
@@ -285,7 +334,7 @@ def verify(root, files, old=None, kernel=None):
             assert consumed == {k: v["nbytes"] for k, v in original.items()
                                 if k not in
                                 ("embed_tokens.weight", "muse_glimmer.meta_json", "dflash2.meta", "dflash2.config_meta")}
-        print(file, "checked", len(entries), flush=True)
+        print(file, "checked", len(entries), "and the bases of", based, "rows", flush=True)
     if kernel:
         assert tested
         print(len(tested), "distinct CUDA shapes")

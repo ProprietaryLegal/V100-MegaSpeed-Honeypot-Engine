@@ -158,6 +158,38 @@
    "where": "card",
    "old": "const int at = (i * Threads + turned) % (4 * Threads);\n      if constexpr (Window) {",
    "new": "const int at = i * Threads + t;\n      if constexpr (Window) {"
+  },
+  {
+   "name": "base-to-0x3f",
+   "file": "../../common/nvfp4.cuh",
+   "what": "bases from 0x40 on lose their highest bit",
+   "where": "card",
+   "old": "return (base << 7) + 0x3c00u;",
+   "new": "return ((base & 0x3fu) << 7) + 0x3c00u;"
+  },
+  {
+   "name": "base-other-group",
+   "file": "../../round/planes.cuh",
+   "what": "with bases: the scale of the group beside it",
+   "where": "card",
+   "old": "scale_of_mix(mix, g % 4, base)",
+   "new": "scale_of_mix(mix, (g ^ 1) % 4, base)"
+  },
+  {
+   "name": "base-other-lane",
+   "file": "../../round/planes.cuh",
+   "what": "the base of the lane beside it",
+   "where": "card",
+   "old": "m.bases + size_t(panel) * 32 + lane)",
+   "new": "m.bases + size_t(panel) * 32 + (lane ^ 1))"
+  },
+  {
+   "name": "base-of-the-first-panel",
+   "file": "../../round/head.cuh",
+   "what": "in the head, with bases: every panel of a warp has the base of the warp's first one",
+   "where": "card",
+   "old": "if (at < until && (at == from || at % Windows == 0)) weights.turn(",
+   "new": "if (at == from) weights.turn("
   }
  ]
 }

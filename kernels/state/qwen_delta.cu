@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// All of a state layer that comes before its experts, on one of four cards in one launch: a block on each processor, whose two sides first do
-// what each of them has to do for the layer's first half (links/qwen_delta.cuh). Then they take parts by number, two at a time: those of the
-// last matrix and those of the mixer behind it (links/qwen_mixer.cuh). A part waits only for the first half or for lower numbers, here or on another
-// card: so nobody waits for ever.
+// All of a state layer that comes before its experts, on one of four cards in one launch: a block on each processor (links/qwen_delta.cuh). Most of a round's
+// state layers are turns of a walk instead (round/qwen_layers.cu).
 #include "../links/qwen_delta.cuh"
 
 #include "../common/door.hpp"
@@ -21,16 +19,7 @@ struct Launch {
   qwen::Groups chats;
 };
 
-template <int Eights>
-struct Hall {
-  union {
-    delta::Carrying<Eights> carrying;
-    delta::Steps<Eights> steps;
-    qwen::Last<Eights> last;
-    mixer::Hall<Eights> mixing[Sides];
-  };
-  int number;
-};
+using delta::Hall;
 static_assert(sizeof(Hall<1>) <= 96 << 10 && sizeof(Hall<2>) <= 96 << 10);
 
 template <int Eights>
@@ -41,36 +30,17 @@ __global__ void __launch_bounds__(256 * Sides, Crew / Sides / 80) layer(const __
   const auto post = [](void* p) { return static_cast<qwen::Post*>(p); };
   const auto halves = [](const void* p) { return static_cast<const half*>(p); };
   delta::Work& work = *static_cast<delta::Work*>(d.work);
-  const delta::Round a{d.rank, d.rows, launch.chats, d.state, halves(d.hidden), halves(d.matrix), halves(d.conv), halves(d.decay), halves(d.bias),
+  const delta::Round a{d.rank, d.rows, launch.chats, d.state, halves(d.matrix), halves(d.conv), halves(d.decay), halves(d.bias),
                        halves(d.norm), halves(d.last), &work, static_cast<float*>(d.before), halves(d.tail), static_cast<char*>(d.tapes),
                        size_t(d.stride), static_cast<const unsigned*>(d.pending)};
   const mixer::Round next{d.rank, d.rows, 1, d.state, post(d.post0), post(d.post1), post(d.post2), post(d.post3), static_cast<float*>(d.wide),
                           halves(d.mix_norm), halves(d.mix_down), halves(d.mix_up), halves(d.mix_block), static_cast<half*>(d.mixed),
                           static_cast<float*>(d.gains), static_cast<mixer::Work*>(d.mix_work)};
-  constexpr int Bearing = delta::States / Sides;
-  const int t = threadIdx.x, block = blockIdx.x;
   const delta::Now now(a, qwen::look(&work.page));
-  unsigned number = 0;
-  // Whoever asks early gets a number that he is late for, and nobody else can take it: so each asks when only little is left to do.
-  const auto ask = [&] { if (!t) number = atomicAdd(&work.next, 1u); };
-  const auto turn = [&] {
-    __syncthreads();
-    if (!t) hall.number = number;
-    __syncthreads();
-    return hall.number * Sides;
-  };
-  const bool bears = block < Bearing;
-  const int own = (bears ? block : block - Bearing) * Sides + qwen::side();
-  if (!bears || block * Sides < delta::Projects - delta::Carried)
-    delta::carry(a, hall.carrying, now, bears ? delta::Carried + own : own, delta::Carriers, bears ? delta::Projects : delta::Carried, [&] { if (!bears) ask(); });
-  if (bears) delta::bear(a, hall.steps, now, block), ask();
-  // A number is a part for each side.
-#pragma unroll 1
-  for (int part = turn(); part < mixer::Outs + mixer::parts(next); part = turn()) {
-    if (part < mixer::Outs) qwen::last(next, a.last, now.own.output, hall.last, part + qwen::side(), ask);
-    else mixer::part(next, hall.mixing[qwen::side()], part - mixer::Outs + qwen::side(), ask);
-  }
-  if (!t && count_up(&work.through) == unsigned(gridDim.x) - 1) {
+  const auto take = [&] { return delta::Blocks + atomicAdd(&work.next, 1u); };
+  const int own = blockIdx.x;
+  mixer::all_parts(next, hall.mixing, hall.number, delta::layer<delta::Blocks>(a, mixer::Plain{halves(d.hidden)}, next, hall, now, own, take), take);
+  if (!threadIdx.x && count_up(&work.through) == unsigned(gridDim.x) - 1) {
     work.next = work.through = 0;
     ++work.page;
     mixer::turn_page(next);
@@ -92,11 +62,11 @@ __global__ void __launch_bounds__(256 * Sides, Crew / Sides / 80) settle_all(con
     const Tape& done = reinterpret_cast<const Tape*>(static_cast<const char*>(d.tapes) + size_t(at) * d.stride)[was.tape];
     if (was.rows) {
       const delta::Part<16 * Sides> own(part);
-      float4 *const whole = own.of(static_cast<float*>(d.before) + size_t(at) * delta::Heads * delta::Wide * delta::Wide), *const here = own.of(in.state[0]);
+      float4* const whole = own.of(static_cast<float*>(d.before) + size_t(at) * delta::Heads * delta::Wide * delta::Wide);
       const float4 low = whole[0], high = whole[1];
-      here[0] = low, here[1] = high;
+      own.of(in.state[0], 0) = low, own.of(in.state[0], 1) = high;
       delta::bring_in(in, in.state[0], delta::Stayed(done, was.rows, own), was.rows);
-      whole[0] = here[0], whole[1] = here[1];
+      whole[0] = own.of(in.state[0], 0), whole[1] = own.of(in.state[0], 1);
     }
     if (part < delta::Past && t < delta::Mixed / 8)
       static_cast<uint4*>(d.tail)[(at * delta::Past + part) * (delta::Mixed / 8) + t] = reinterpret_cast<const uint4*>(done.window[was.rows + part])[t];

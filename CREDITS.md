@@ -10,6 +10,7 @@ NVIDIA owns cuBLASLt. The multiply library links to it in the CUDA 12.8 toolkit 
 | `crates/text/src/classes.rs` | Unicode Character Database 16.0.0 | Unicode-3.0 (NOTICE) | generated character classes |
 | `kernels/experts/nano_read.cuh`, `kernels/state/nano_read.cu` | PLI Labs Nemo `3891324fc1` | Apache-2.0 | HPK rows, direct slot stores and Nano state layout |
 | `kernels/attention/nano_read.cu`, `kernels/experts/nano_read_router.cu`, `kernels/experts/qwen_router_product.cuh`, `kernels/multiply/nano_read_tn.cuh`, `kernels/state/nano_read_gdp.cuh`, `kernels/state/nano_read_wide.cu` | PLI Labs Nemo `3891324fc1`, `dcp_prompt_pair.cu`, `gemm/prompt_tn.{cuh,cu}`, `gdp_prompt.cuh`, `nvlink_wide_direct.cuh` | Apache-2.0 | prompt attention on four cards, router products, recurrent state and the transfers between the cards for our packs |
+| `kernels/common/nvfp4.cuh`, `crates/pack/src/bases.rs`, `crates/pack/tests/witness.py`, `kernels/test/beside.py` | the eight multipliers of the bases: xxHash's five 32-bit primes, Yann Collet; the front halves of three 64-bit multipliers, two of them of wyhash, Wang Yi | numbers only, no code | two of them made odd |
 | `tools/bench/prompts.py` | PLI Labs `f6cc9fe` | Apache-2.0 | public prompts and text sizing |
 | `crates/card` | PLI Labs' Rust prototype, branch `rust-card`, `4a376da` | ours | - |
 | `crates/desk` | PLI Labs' Rust prototype, branch `rust-desk`, `f84281c` | ours | the number types moved to `crates/units` |

@@ -4,6 +4,7 @@ use desk::{Batching, Cut, Drafts, Model, Reading, Record, Save, Sizes, Start};
 use std::sync::Arc;
 use units::{PAGE, Pos, Rows, Word};
 
+#[derive(Clone)]
 pub struct Policy(pub Batching);
 
 // A repeated question needs at least one input row to draw again. Keep a

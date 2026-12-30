@@ -5,7 +5,7 @@ use crate::driver::{self, Driver, Graph, Making, NOT_READY, Node, Runnable, Stre
 use crate::fault::{At, Done, Fault, What};
 use crate::memory::{HostBlock, Place, Sort};
 use crate::program::{Function, Shape};
-use crate::{Brand, CHANNELS, Card};
+use crate::{Brand, Card};
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_int, c_void};
 use std::marker::PhantomData;
@@ -192,8 +192,8 @@ impl<'id> Card<'id> {
     }
 
     fn enlist(&self, stream: Stream) -> Done<Queue<'id>> {
-        if self.queues.borrow().len() == CHANNELS {
-            return Err(Fault::refused(format!("more than {CHANNELS} queues: two would share a channel, and one that waits would hold up the other")));
+        if self.queues.borrow().len() == self.channels {
+            return Err(Fault::refused(format!("more than {} queues: two would share a channel, and one that waits would hold up the other", self.channels)));
         }
         self.queues.borrow_mut().push(stream);
         Ok(Queue { driver: self.driver, stream, passed: self.host_block(4)?, ticks: Cell::new(0) })

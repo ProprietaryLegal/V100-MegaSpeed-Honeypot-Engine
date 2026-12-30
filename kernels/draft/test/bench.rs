@@ -31,7 +31,6 @@ struct Sweep {
 
 impl Part for Sweep {
     type Shape = Shape;
-
     fn plan(&self) -> &Plan {
         self.variants[0].plan()
     }

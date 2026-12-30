@@ -203,6 +203,7 @@ driver! {
     map = "cuMemMap"(at: u64, bytes: usize, offset: usize, memory: u64, flags: u64);
     allow = "cuMemSetAccess"(at: u64, bytes: usize, who: *const Access, count: usize);
     register = "cuMemHostRegister_v2"(host: *mut c_void, bytes: usize, flags: c_uint);
+    unregister = "cuMemHostUnregister"(host: *mut c_void);
     seen_as = "cuMemHostGetDevicePointer_v2"(at: *mut u64, host: *mut c_void, flags: c_uint);
     load = "cuModuleLoadData"(module: *mut Module, compiled: *const c_void);
     entry = "cuModuleGetFunction"(entry: *mut Entry, module: Module, name: *const c_char);

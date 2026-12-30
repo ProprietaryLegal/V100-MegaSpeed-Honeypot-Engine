@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from multiply_doors(): the engine refuses one that was built for other doors. */
-#define MULTIPLY_DOORS 0x3a1551ef4abe8ea7ull
+#define MULTIPLY_DOORS 0x32c96c3235385961ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,13 +28,14 @@ typedef struct multiply_plain_t {
   float scale; /* the matrix's global scale */
   const void* codes; /* read: u4 [columns][width], at a multiple of 16 */
   const void* scales; /* read: u8 [columns][width / 16], at a multiple of 16 */
+  const void* bases; /* read: u8 [columns], at a multiple of 16; may be missing */
   const void* input; /* read: half [rows][width], at a multiple of 16 */
   void* sums; /* work space: f32 [up(columns, 64)][parts][up(rows, 8)], at a multiple of 4; may be missing */
   void* met; /* read and written: u32 [up(rows, 8) / 8][up(columns, 64) / 64], at a multiple of 4; may be missing */
   void* output; /* written: half [rows][columns], at a multiple of 16 */
 } multiply_plain_t;
-DOORS_CHECK(sizeof(multiply_plain_t) == 72, "layout");
-DOORS_CHECK(offsetof(multiply_plain_t, output) == 64, "layout");
+DOORS_CHECK(sizeof(multiply_plain_t) == 80, "layout");
+DOORS_CHECK(offsetof(multiply_plain_t, output) == 72, "layout");
 int32_t multiply_plain(const multiply_plain_t* d, void* queue);
 
 /* Q, gate, K and V in one multiply, each to a place of its own, the rows of a round */
@@ -47,6 +48,7 @@ typedef struct multiply_split_t {
   float scale[4]; /* global scales of Q, gate, K, V */
   const void* codes; /* read: u4 [(2 * columns) + (2 * kv_columns)][width], at a multiple of 16. the panels of Q, of the gate, of K, of V */
   const void* scales; /* read: u8 [(2 * columns) + (2 * kv_columns)][width / 16], at a multiple of 16 */
+  const void* bases; /* read: u8 [(2 * columns) + (2 * kv_columns)], at a multiple of 16; may be missing */
   const void* input; /* read: half [rows][width], at a multiple of 16 */
   void* sums; /* work space: f32 [(2 * columns) + (2 * kv_columns)][parts][up(rows, 8)], at a multiple of 4; may be missing */
   void* met; /* read and written: u32 [up(rows, 8) / 8][((2 * columns) + (2 * kv_columns)) / 64], at a multiple of 4; may be missing */
@@ -55,8 +57,8 @@ typedef struct multiply_split_t {
   void* k; /* written: half [rows][kv_columns], at a multiple of 16 */
   void* v; /* written: half [rows][kv_columns], at a multiple of 16 */
 } multiply_split_t;
-DOORS_CHECK(sizeof(multiply_split_t) == 112, "layout");
-DOORS_CHECK(offsetof(multiply_split_t, v) == 104, "layout");
+DOORS_CHECK(sizeof(multiply_split_t) == 120, "layout");
+DOORS_CHECK(offsetof(multiply_split_t, v) == 112, "layout");
 int32_t multiply_split(const multiply_split_t* d, void* queue);
 
 /* Gate and up in one multiply: silu(gate) * up, the rows of a round */
@@ -68,13 +70,14 @@ typedef struct multiply_silu_t {
   float scale[2]; /* global scales of gate and up */
   const void* codes; /* read: u4 [2 * columns][width], at a multiple of 16. the panels of the gate, then those of up */
   const void* scales; /* read: u8 [2 * columns][width / 16], at a multiple of 16 */
+  const void* bases; /* read: u8 [2 * columns], at a multiple of 16; may be missing */
   const void* input; /* read: half [rows][width], at a multiple of 16 */
   void* sums; /* work space: f32 [2 * columns][parts][up(rows, 8)], at a multiple of 4; may be missing */
   void* met; /* read and written: u32 [up(rows, 8) / 8][columns / 32], at a multiple of 4; may be missing */
   void* output; /* written: half [rows][columns], at a multiple of 16 */
 } multiply_silu_t;
-DOORS_CHECK(sizeof(multiply_silu_t) == 72, "layout");
-DOORS_CHECK(offsetof(multiply_silu_t, output) == 64, "layout");
+DOORS_CHECK(sizeof(multiply_silu_t) == 80, "layout");
+DOORS_CHECK(offsetof(multiply_silu_t, output) == 72, "layout");
 int32_t multiply_silu(const multiply_silu_t* d, void* queue);
 
 /* One matrix, the rows of a prompt */

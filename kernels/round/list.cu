@@ -78,13 +78,15 @@ class Steps {
   }
 
   // On several cards: a matrix that this card has its columns of.
-  const char* within(const void* codes, const void* scales, const void* input, int width, int panels, bool together, int parts, int rows, const Places& places) {
+  const char* within(const void* codes, const void* scales, const void* bases, const void* input, int width, int panels, bool together, int parts, int rows, const Places& places) {
     if (parts != 1 && parts != 2 && parts != 4 && parts != 8) return "on several cards the parts of a matrix meet in a block: 1, 2, 4 or 8";
     const int units = together ? panels / 2 : panels, across = BlockWarps / parts, blocks = (units + across - 1) / across;
     if (blocks > Blocks) return TooMany;
     if (const char* what = full(1)) return what;
     step(Kind::Within, rows, 0, blocks, blocks).as<WithinStep>() = {
-        {static_cast<const uint2*>(codes), static_cast<const uint8_t*>(scales), static_cast<const half*>(input), width / 16, units, parts, 1, together ? units : 0}, places};
+        {static_cast<const uint2*>(codes), static_cast<const uint8_t*>(scales), static_cast<const uint8_t*>(bases), static_cast<const half*>(input), width / 16, units, parts, 1,
+         together ? units : 0},
+        places};
     return nullptr;
   }
   static constexpr const char* TooMany = "more parts and columns than a walk has blocks for";
@@ -93,8 +95,8 @@ class Steps {
   static bool is_head(const multiply_plain_t& d) { return d.parts == 1 && head_fits(d.width, d.columns / Panel); }
   const char* head(const multiply_plain_t& d) {
     if (const char* what = full(1)) return what;
-    step(Kind::Head, d.rows, 0, Blocks, Blocks).as<HeadStep>() = {static_cast<const uint2*>(d.codes), static_cast<const uint8_t*>(d.scales), static_cast<const half*>(d.input),
-                                                                  static_cast<half*>(d.output), d.columns / Panel, d.columns, d.scale * Undone};
+    step(Kind::Head, d.rows, 0, Blocks, Blocks).as<HeadStep>() = {static_cast<const uint2*>(d.codes), static_cast<const uint8_t*>(d.scales), static_cast<const uint8_t*>(d.bases),
+                                                                  static_cast<const half*>(d.input), static_cast<half*>(d.output), d.columns / Panel, d.columns, d.scale * Undone};
     return nullptr;
   }
 
@@ -146,15 +148,15 @@ class List : public Steps {
   template <class Door>
   const char* multiply(const Door& d, int panels, bool together, const Places& places) {
     if (const char* what = too_many(d.rows)) return what;
-    if (cards_ > 1) return within(d.codes, d.scales, d.input, d.width, panels, together, d.parts, d.rows, places);
+    if (cards_ > 1) return within(d.codes, d.scales, d.bases, d.input, d.width, panels, together, d.parts, d.rows, places);
     if (d.parts < 1 || d.parts > d.width / 64) return "more parts than 64 values of the width";
     if (d.parts > 1 && (!d.sums || !d.met)) return "more than one part needs sums and met";
     const int blocks = d.parts > Blocks ? 0 : blocks_for(panels, d.parts);
     if (!blocks) return TooMany;
     if (const char* what = full(1)) return what;
     Step& s = step(Kind::Matrix, d.rows, 0, blocks, together ? panels / 2 : panels);
-    s.as<MatrixStep>() = {{static_cast<const uint2*>(d.codes), static_cast<const uint8_t*>(d.scales), static_cast<const half*>(d.input), static_cast<uint4*>(d.sums),
-                           static_cast<uint32_t*>(d.met), d.width / 16, panels, d.parts, together},
+    s.as<MatrixStep>() = {{static_cast<const uint2*>(d.codes), static_cast<const uint8_t*>(d.scales), static_cast<const uint8_t*>(d.bases), static_cast<const half*>(d.input),
+                           static_cast<uint4*>(d.sums), static_cast<uint32_t*>(d.met), d.width / 16, panels, d.parts, together},
                           places};
     return nullptr;
   }
@@ -235,7 +237,8 @@ class List : public Steps {
     if (d.what && links::next_of(d, d.hidden, d.rows).blocks > Blocks) return TooMany;
     // Behind the blocks that send stand those that have parts of theirs. What these add up lies in `hidden`: nobody reads that any more, and it is written when every word of a row has come.
     step(Kind::Send, d.rows, 0, Senders + 2 * Doubled, 0).as<SendStep>() = {
-        {static_cast<const uint2*>(d.codes), static_cast<const uint8_t*>(d.scales), static_cast<const half*>(d.input), d.width / 16, Senders, BlockWarps, 2, 1},
+        {static_cast<const uint2*>(d.codes), static_cast<const uint8_t*>(d.scales), static_cast<const uint8_t*>(d.bases), static_cast<const half*>(d.input), d.width / 16, Senders,
+         BlockWarps, 2, 1},
         mail, d.factor * Undone, exchanges_, Doubled, static_cast<uint4*>(d.hidden)};
     // The last exchange of a row brings its count in the mail up to date. Until now the one before this was the last.
     if (take_ && d.rows == take_->rows) take_->as<TakeStep>().raise = 0;
@@ -245,7 +248,7 @@ class List : public Steps {
                             d.post_eps, d.next_eps, exchanges_, ++since_, d.next_gemma};
     ++exchanges_;
     take_ = &takes;
-    return d.what ? within(d.next_codes, d.next_scales, d.hidden, RowWidth, panels, silu, d.parts, d.rows, places) : nullptr;
+    return d.what ? within(d.next_codes, d.next_scales, d.next_bases, d.hidden, RowWidth, panels, silu, d.parts, d.rows, places) : nullptr;
   }
 
   const char* add(const norm_sandwich_t& d) {
@@ -331,7 +334,7 @@ class DraftList : public Steps {
                                d.scale, d.block, filtered_, filtered_ + 1};
     ++filtered_;
     const auto [places, panels, together] = behind(d);
-    return d.what ? within(d.next_codes, d.next_scales, d.output, RowWidth, panels, together, d.parts, rows, places) : nullptr;
+    return d.what ? within(d.next_codes, d.next_scales, d.next_bases, d.output, RowWidth, panels, together, d.parts, rows, places) : nullptr;
   }
 
   const char* add(const links_look_t& d) {
@@ -355,8 +358,9 @@ class DraftList : public Steps {
     if (const char* what = full(2)) return what;
     const int rows = d.chats * d.block;
     step(Kind::Send, rows, 0, Senders, 0).as<SendStep>() = {
-        {static_cast<const uint2*>(d.codes), static_cast<const uint8_t*>(d.scales), static_cast<const half*>(d.input), d.width / 16, Senders, BlockWarps, 2, 1}, mail_, d.factor * Undone,
-        sent_, 0, nullptr};
+        {static_cast<const uint2*>(d.codes), static_cast<const uint8_t*>(d.scales), static_cast<const uint8_t*>(d.bases), static_cast<const half*>(d.input), d.width / 16, Senders,
+         BlockWarps, 2, 1},
+        mail_, d.factor * Undone, sent_, 0, nullptr};
     if (second_) second_->as<SecondStep>().raise = 0;
     second_ = &step(Kind::Second, rows, Senders, Blocks - Senders, rows * RowPieces);
     second_->as<SecondStep>() = {mail_, static_cast<const half*>(d.delta), static_cast<const uint4*>(d.base), static_cast<const uint4*>(d.weight), static_cast<float*>(d.past),

@@ -48,12 +48,14 @@ mod queue;
 pub mod seen;
 pub mod stands;
 mod threads;
+mod turn;
 
 pub use driver::Library;
 pub use fault::{At, Done, Fault, What};
-pub use memory::{HostBlock, Pages, Place, STEP, Sort, Space};
+pub use memory::{Coming, HostBlock, Pages, Place, STEP, Sort, Space};
 pub use program::{Function, Program, Shape};
 pub use queue::{Event, Fill, Lane, Mark, Orders, Pair, Queue, Round, Stamp, Value, sets, short};
+pub use turn::Turn;
 
 use driver::{Context, Driver, Stream};
 use std::cell::RefCell;
@@ -67,8 +69,10 @@ use std::time::Duration;
 /// Ties a thing to one card: `'id` fits nothing but itself, and the thing stays in its thread.
 type Brand<'id> = PhantomData<(fn(&'id ()) -> &'id (), *mut ())>;
 
-/// So many hardware channels a card can have. A queue that waits holds up every other queue on its channel, so no two queues may share one.
-const CHANNELS: usize = 32;
+/// So many hardware channels each card gets. A queue that waits holds up every other queue on its channel, so no two queues may share one, and more queues than channels are refused.
+/// An engine has six queues a card at most. Whoever plays many cards on one asks for more by hand, up to 32: every channel takes the driver its time when a card is opened, and it
+/// opens one card after the other.
+const CHANNELS: usize = 8;
 const CHANNELS_ASKED: &str = "CUDA_DEVICE_MAX_CONNECTIONS";
 
 /// Where the program itself lies in memory.
@@ -95,10 +99,9 @@ pub fn prepare_for(layout: Layout, cards: &[String]) -> Done {
     // SAFETY: only asks.
     let now = unsafe { personality(ASK) } as c_ulong;
     let wanted = if layout == Layout::OutOfTheWay { now | BOTTOM_UP } else { now };
-    let channels = CHANNELS.to_string();
     let left_alone = nodes::leave_memory_alone();
     let only = if std::env::var_os(seen::SEEN).is_none() { seen::only(cards) } else { None };
-    if now == wanted && std::env::var(CHANNELS_ASKED).as_deref() == Ok(&channels) && only.is_none() {
+    if now == wanted && channels().is_some() && only.is_none() {
         // In a container this may be forbidden. All works, only slower.
         if let Err(why) = left_alone {
             eprintln!("honeypot: the system may move this program's memory about while it works, which costs time in every round: {why}");
@@ -112,13 +115,19 @@ pub fn prepare_for(layout: Layout, cards: &[String]) -> Done {
     unsafe { personality(wanted) };
     let mut arguments = std::env::args_os();
     let name = arguments.next().unwrap_or_default();
-    let reason = std::process::Command::new("/proc/self/exe").arg0(name).args(arguments).env(CHANNELS_ASKED, channels).envs(only.map(|cards| (seen::SEEN, cards))).exec();
+    let reason = std::process::Command::new("/proc/self/exe").arg0(name).args(arguments).env(CHANNELS_ASKED, channels().unwrap_or(CHANNELS).to_string()).envs(only.map(|cards| (seen::SEEN, cards))).exec();
     Err(Fault::refused(format!("the program cannot start itself once more: {reason}")))
+}
+
+/// The number of channels that stands in the environment, if it is one an engine can work with.
+fn channels() -> Option<usize> {
+    std::env::var(CHANNELS_ASKED).ok()?.parse().ok().filter(|asked| (CHANNELS..=32).contains(asked))
 }
 
 /// The driver, started.
 pub struct Machine {
     driver: &'static Driver,
+    channels: usize,
     pairs: std::sync::Arc<peers::Pairs>,
     /// The cards that have a thread.
     held: Mutex<Vec<c_int>>,
@@ -127,13 +136,11 @@ pub struct Machine {
 impl Machine {
     /// Once `stopped` is true every wait of the host for a card breaks off. It may lie in memory shared with whoever watches over this program.
     pub fn start(stopped: &'static AtomicBool) -> Done<Self> {
-        if std::env::var(CHANNELS_ASKED).as_deref() != Ok(&CHANNELS.to_string()) {
-            return Err(Fault::refused(format!("{CHANNELS_ASKED} is not {CHANNELS}: `prepare` was not called")));
-        }
+        let channels = channels().ok_or_else(|| Fault::refused(format!("{CHANNELS_ASKED} is not from {CHANNELS} to 32: `prepare` was not called")))?;
         let driver = Box::leak(Box::new(Driver::open(stopped)?));
         // SAFETY: the first call into the driver.
         unsafe { driver.init(0) }?;
-        Ok(Self { driver, held: Mutex::default(), pairs: Default::default() })
+        Ok(Self { driver, channels, held: Mutex::default(), pairs: Default::default() })
     }
 
     /// The cards of this machine: where each sits, and what it is.
@@ -166,7 +173,7 @@ impl Machine {
             let thread = name.spawn_scoped(scope, || {
                 fault::HERE.set(Some(ordinal));
                 stands::drives(ordinal);
-                let card = Card::open(self.driver, bus, &self.held, self.pairs.clone())?;
+                let card = Card::open(self, bus)?;
                 let result = work(&card)?;
                 card.finish(Duration::from_secs(10))?;
                 Ok((result, stands::finish()))
@@ -183,7 +190,9 @@ pub struct Card<'id> {
     driver: &'static Driver,
     pairs: std::sync::Arc<peers::Pairs>,
     device: c_int,
+    context: Context,
     /// Every queue of this card, to run it dry and to count them.
+    channels: usize,
     queues: RefCell<Vec<Stream>>,
     /// Streams on which rounds are recorded and which no recording uses now; nothing ever runs on them.
     lanes: RefCell<Vec<Stream>>,
@@ -191,7 +200,8 @@ pub struct Card<'id> {
 }
 
 impl<'id> Card<'id> {
-    fn open(driver: &'static Driver, bus: &str, held: &Mutex<Vec<c_int>>, pairs: std::sync::Arc<peers::Pairs>) -> Done<Self> {
+    fn open(machine: &Machine, bus: &str) -> Done<Self> {
+        let driver = machine.driver;
         let (mut device, mut context, mut same) = (0, Context::NONE, 0);
         let name = CString::new(bus).map_err(|_| Fault::refused("not the name of a card's place"))?;
         const HOST_ADDRESS_IS_CARD_ADDRESS: c_int = 91;
@@ -199,7 +209,7 @@ impl<'id> Card<'id> {
         unsafe {
             driver.card_by_bus(&mut device, name.as_ptr()).at(|| format!("card at {bus}"))?;
             driver.can(&mut same, HOST_ADDRESS_IS_CARD_ADDRESS, device)?;
-            let mut held = held.lock().expect("no holder panics");
+            let mut held = machine.held.lock().expect("no holder panics");
             if held.contains(&device) { driver.another(&mut context, 0, device) } else { driver.retain(&mut context, device) }?;
             held.push(device);
             driver.set_current(context)?;
@@ -207,7 +217,7 @@ impl<'id> Card<'id> {
         if same != 1 {
             return Err(Fault::refused("this card does not see host memory at the host's own address"));
         }
-        Ok(Self { driver, device, pairs, queues: RefCell::default(), lanes: RefCell::default(), brand: PhantomData })
+        Ok(Self { driver, device, context, channels: machine.channels, pairs: machine.pairs.clone(), queues: RefCell::default(), lanes: RefCell::default(), brand: PhantomData })
     }
 
     /// Returns when everything given to the card's queues is done.

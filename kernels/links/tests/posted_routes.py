@@ -69,7 +69,7 @@ def check(args: argparse.Namespace, readers: list[Reader], n: int, layer: int) -
         calls.append(attention.door("latent_prompt_meet", phase=2, **meeting))
         fields = dict(rank=rank, rows=n, logits=room(np.zeros((quarter, 384), np.float32)))
         calls.append(experts.door("flash_logits", **fields, hidden=r.box.at + INPUT, router=room(gate["gate"])))
-        calls.append(experts.door("flash_choose", **fields, bias=room(gate["bias"]), **destinations(ROUTES)))
+        calls.append(experts.door("flash_choose", **fields, bias=room(gate["bias"]), kinds=None, picture_bias=None, **destinations(ROUTES)))
         calls.append(attention.door("latent_prompt_meet", phase=1, **meeting))
         graph, run = C.c_void_p(), C.c_void_p()
         r.card("cuStreamBeginCapture_v2", r.card.queue, 0)

@@ -125,9 +125,10 @@ pub struct StoredRunner<'c, 'id, P: Part> {
 }
 
 impl<'c, 'id, P: Part> Runner<'c, 'id, P> {
-    /// Call before announcing readiness. No driver allocation on the
+    /// With the store of `Bare::with_store`. Call before announcing readiness. No driver allocation on the
     /// serving path. Both queues and their completion words live here.
-    pub fn with_store(self, layout: PageLayout) -> Done<StoredRunner<'c, 'id, P>> {
+    pub fn stored(mut self) -> Done<StoredRunner<'c, 'id, P>> {
+        let (layout, pinned) = self.store.take().ok_or_else(|| Fault::refused("no store was asked for"))?;
         if self.me.0 >= layout.plan.cards || layout.bytes.checked_next_multiple_of(4096).is_none() {
             return Err(Fault::refused("invalid pinned store size or rank"));
         }
@@ -135,7 +136,6 @@ impl<'c, 'id, P: Part> Runner<'c, 'id, P> {
             self.ground.place(plane.device)?;
         }
         let held = Reservations::new(&layout);
-        let pinned = self.card.host_block(layout.bytes)?;
         let lane = |direction| -> Done<_> { Ok(Lane { queue: self.card.queue(0, 0)?, direction, pending: None }) };
         let lanes = [lane(Direction::Save)?, lane(Direction::Load)?];
         Ok(StoredRunner { archive: None, runner: self, layout, pinned, held, lanes })
@@ -168,6 +168,7 @@ impl<P: Part> StoredRunner<'_, '_, P> {
         mut copied: impl FnMut(PieceNo, CardNo),
     ) -> Done {
         let mut last = Instant::now();
+        self.runner.beat = crate::Beat::new();
         let mut transfers = [0u64; 2];
         let mut writes = [0u64; 2];
         let mut wide = 0u64;
@@ -242,7 +243,7 @@ impl<P: Part> StoredRunner<'_, '_, P> {
                             eprintln!("rank {}: {n} one-row writes {label}, mean {} us", me.0, total.as_micros() / u128::from(n));
                         }
                     }
-                    return self.checkpoint();
+                    return self.end();
                 }
                 Err(_) => (),
             }

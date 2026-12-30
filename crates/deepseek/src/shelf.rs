@@ -7,6 +7,7 @@
 //! process's memory map: now the same ones wait for the next job.
 
 use crate::Table;
+use crate::sight::FILLER;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -41,9 +42,9 @@ impl std::fmt::Debug for Wanted {
 }
 
 impl Wanted {
-    /// The three words in front of `at`. A prompt begins behind three of the filler, word 2.
+    /// The three words in front of `at`. A prompt begins behind three of the filler.
     pub fn past(&self, at: usize) -> [Word; 3] {
-        let (mut past, n) = ([Word(2); 3], at.min(3));
+        let (mut past, n) = ([FILLER; 3], at.min(3));
         past[3 - n..].copy_from_slice(&self.words[at - n..at]);
         past
     }

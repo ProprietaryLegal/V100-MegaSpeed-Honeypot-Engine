@@ -60,7 +60,7 @@ fn write(chats: u8, n: usize) -> Order {
                 scores: vec![],
                 parents: vec![],
                 pages: Tables::default(),
-                beside_prompt: false,
+                beside_prompt: false, copies_on: false,
             })
             .collect(),
     }

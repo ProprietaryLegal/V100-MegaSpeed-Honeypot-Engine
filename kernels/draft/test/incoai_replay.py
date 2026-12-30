@@ -21,6 +21,8 @@ WORDS = 248077
 SLOTS = 2056
 H = 2048
 WIDTH = 6144
+# Of the transcripts, and in each the word that the block begins with: from chats of a few words to some of 1,482.
+STATES = ((36, 0), (33, 3), (18, 60), (54, 100), (0, 100), (12, 150), (57, 300), (62, 380))
 # The calibrated parameters of the seven-guess chain, held fixed throughout.
 ODDS = dict(sharp=.725370, luck=.422882, tail=.249645, miss=.518954, warm=.468835, deeper=.285616)
 
@@ -314,6 +316,23 @@ class Replay:
         return offer
 
 
+def states(model: Replay, transcripts: list[Transcript], out: Path) -> None:
+    """What eight rows of the block begin with, and what the single launches make of them: for qwen_block.py."""
+    ends, words, keys, values, hidden = [], [], [], [], []
+    for index, at in STATES:
+        chat = transcripts[index]
+        model.history(chat)
+        model.block(chat, 7, {})(at)
+        ends.append(chat.start + at)
+        words.append(chat.words[at])
+        rings = [[room.get() for room in ring] for ring in model.rings]
+        keys.append(np.stack([k for k, _ in rings]))
+        values.append(np.stack([v for _, v in rings]))
+        hidden.append(model.hidden.get()[:8])
+    table = model.embed.get()
+    np.savez(out, ends=np.array(ends), words=np.array(words), rows=table[words], mask=table[WORDS], keys=np.stack(keys), values=np.stack(values), hidden=np.stack(hidden))
+
+
 def run(args: argparse.Namespace) -> None:
     check_block(args.checkpoint, args.steps)
     if (args.verify or args.audit) and args.steps != [7]:
@@ -322,6 +341,10 @@ def run(args: argparse.Namespace) -> None:
     if len(transcripts) != 64:
         raise ValueError("need 28 witness pairs and four page pairs")
     model = Replay(args.kernels, args.pack, args.checkpoint)
+    if args.states:
+        states(model, transcripts, args.states)
+        model.close()
+        return
     for i, chat in enumerate(transcripts):
         model.history(chat)
         prefixes: dict[int, np.ndarray] = {}
@@ -339,4 +362,5 @@ if __name__ == "__main__":
     check.add_argument("--verify", action="store_true", help="require identical proposals at recorded target boundaries")
     check.add_argument("--audit", action="store_true", help="measure changes in proposals and accepted prefix lengths")
     parser.add_argument("--steps", type=int, choices=[7, 11, 15], nargs="+", required=True)
+    parser.add_argument("--states", type=Path, help="write what eight rows begin with at some places into this file, and end")
     run(parser.parse_args())

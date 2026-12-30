@@ -37,14 +37,13 @@ pub(crate) fn limit(q: &Question, at: Pos, rows: Rows) -> Rows {
 }
 
 use crate::policy::Reader;
-use crate::{ChatNo, ChunkNo, Depth, Desk, Model, Order, PieceNo, Prompt, StageNo, Start, Work};
+use crate::{ChatNo, ChunkNo, Depth, Desk, Model, Order, PieceNo, Prompt, StageNo, Work};
 
 /// One tower uses the prompt scratch. Until its last cell has gone through
 /// text, writers can run beside it but another prompt cannot.
 #[derive(Clone, Debug)]
 pub(crate) struct Tower {
     pub chat: ChatNo,
-    pub start: Option<Start>,
     pub through: Pos,
     picture: pictures::Named,
     layer: u8,
@@ -66,11 +65,10 @@ impl<M: Model> Desk<M> {
             if cells < pictures::STAGED {
                 return None;
             }
-            let start = match reader {
-                Reader::New(entry) => Some(self.let_in(entry.clone())),
-                Reader::Here(_) => None,
-            };
-            self.tower = Some(Tower { chat, start, through: at.plus(Rows((cells - i) as u32)), picture, layer: 0 });
+            if let Reader::New(entry) = reader {
+                self.let_in(entry.clone());
+            }
+            self.tower = Some(Tower { chat, through: at.plus(Rows((cells - i) as u32)), picture, layer: 0 });
         }
         let t = self.tower.as_mut().unwrap();
         if t.layer == 50 {

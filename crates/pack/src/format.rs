@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Version 1. Offsets are always relative to the first byte copied to the card.
+use crate::bases::WIDE;
 use crate::{dimensions, elements, integer, invalid, leaf, wrong};
 use json::{At, Value, object};
 use std::collections::BTreeMap;
@@ -50,6 +51,8 @@ pub enum Layout {
     Mxfp4Scales,
     Qpn2 { global_scale: f32 },
     Qpn2Scales,
+    /// A byte a row from which, with the codes, the scales can be told: those of all matrices of a fused group.
+    Qpn2Bases,
     Nvfp4Rows { global_scale: f32 },
     Nvfp4RowsScales,
 }
@@ -76,6 +79,7 @@ impl Layout {
             Self::Mxfp4Scales => "mxfp4_scales",
             Self::Qpn2 { .. } => "qpn2",
             Self::Qpn2Scales => "qpn2_scales",
+            Self::Qpn2Bases => "qpn2_bases",
             Self::Nvfp4Rows { .. } => "nvfp4_rows",
             Self::Nvfp4RowsScales => "nvfp4_rows_scales",
         }
@@ -99,6 +103,7 @@ impl Layout {
             (Self::Mxfp4Scales, [_, _]) => Ok(count),
             (Self::Qpn2 { .. }, [n, k]) if n % 32 == 0 && k % 16 == 0 => Ok(count / 2),
             (Self::Qpn2Scales, [n, _]) if n % 32 == 0 => Ok(count),
+            (Self::Qpn2Bases, [n]) if n % 32 == 0 => Ok(count),
             (Self::Nvfp4Rows { .. }, [_, k]) if k % 16 == 0 => Ok(count / 2),
             (Self::Nvfp4RowsScales, [_, _]) => Ok(count),
             _ => Err(invalid(format!("invalid {} shape {shape:?}", self.label()))),
@@ -133,6 +138,7 @@ impl Weight {
             "mxfp4_scales" => Layout::Mxfp4Scales,
             "qpn2" => Layout::Qpn2 { global_scale: scale()? },
             "qpn2_scales" => Layout::Qpn2Scales,
+            "qpn2_bases" => Layout::Qpn2Bases,
             "nvfp4_rows" => Layout::Nvfp4Rows { global_scale: scale()? },
             "nvfp4_rows_scales" => Layout::Nvfp4RowsScales,
             other => return Err(invalid(format!("unknown layout {other}"))),
@@ -176,6 +182,23 @@ pub struct Head {
 impl Head {
     pub fn weight(&self, name: &str) -> Result<&Weight> {
         self.tensors.iter().find(|t| t.name == name).ok_or_else(|| invalid(format!("pack lacks {name}")))
+    }
+
+    /// The fused group that a matrix in panels belongs to, and its place in it. The codes of a group lie behind each other; its scales part it from the next one.
+    pub(crate) fn fused(&self, name: &str) -> Option<(&[Weight], usize)> {
+        let codes = |t: &Weight| matches!(t.layout, Layout::Qpn2 { .. });
+        let place = self.tensors.iter().position(|t| t.name == name && codes(t))?;
+        let first = self.tensors[..place].iter().rposition(|t| !codes(t)).map_or(0, |other| other + 1);
+        let end = self.tensors[place..].iter().position(|t| !codes(t)).map_or(self.tensors.len(), |more| place + more);
+        Some((&self.tensors[first..end], place - first))
+    }
+
+    /// Where in the image the bases of a matrix lie, if it has any.
+    pub fn bases(&self, name: &str) -> Option<std::ops::Range<usize>> {
+        let (group, place) = self.fused(name)?;
+        let all = self.weight(&format!("{}_bases", group[0].name)).ok()?;
+        let first = all.offset + group[..place].iter().map(|matrix| matrix.shape[0]).sum::<usize>();
+        Some(first..first + group[place].shape[0])
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -234,6 +257,12 @@ impl Head {
                     };
                     if scales.layout != expected || scales.shape != [t.shape[0], t.shape[1] / 16] {
                         return Err(invalid(format!("wrong scales for {}", t.name)));
+                    }
+                }
+                Layout::Qpn2Bases => {
+                    let fits = |all: &[Weight]| all.iter().all(|m| m.shape[1].is_multiple_of(WIDE)) && all.iter().map(|m| m.shape[0]).sum::<usize>() == t.shape[0];
+                    if !t.name.strip_suffix("_bases").and_then(|first| self.fused(first)).is_some_and(|(all, place)| place == 0 && fits(all)) {
+                        return Err(invalid(format!("{} are not the bases of a fused group", t.name)));
                     }
                 }
                 Layout::Qpn2Scales | Layout::Nvfp4RowsScales => {

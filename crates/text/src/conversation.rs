@@ -163,6 +163,9 @@ pub trait Form: Send + Sync {
     fn plain(&self, text: &str) -> Vec<Word>;
     /// Each of these ends an answer.
     fn ends(&self) -> &[Word];
+    /// Passages that the model writes in the same words each time, where its answer begins or one part of it ends and the next begins. Nobody sees them. Each begins with a word that
+    /// stands nowhere else.
+    fn phrases(&self) -> Vec<Vec<Word>> { vec![] }
     /// Reads one answer to this conversation. `stops`: texts that end it and are not told.
     fn reader(&self, conversation: &Conversation, stops: &[String]) -> Box<dyn Reader>;
     /// Reads plain text back.

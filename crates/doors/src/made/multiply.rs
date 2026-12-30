@@ -28,7 +28,7 @@ impl Multiply {
         let library = Library::own(&file(folder, "multiply")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("multiply", library.entry::<unsafe extern "C" fn() -> u64>("multiply_doors")?(), 0x3a1551ef4abe8ea7)?;
+            fits("multiply", library.entry::<unsafe extern "C" fn() -> u64>("multiply_doors")?(), 0x32c96c3235385961)?;
             Ok(Self {
                 why: library.entry("multiply_why")?,
                 ready: library.entry("multiply_open")?,
@@ -73,6 +73,8 @@ pub struct Plain {
     pub codes: Spot,
     /// read: u8 [columns][width / 16], at a multiple of 16
     pub scales: Spot,
+    /// read: u8 [columns], at a multiple of 16; may be missing
+    pub bases: Option<Spot>,
     /// read: half [rows][width], at a multiple of 16
     pub input: Spot,
     /// work space: f32 [up(columns, 64)][parts][up(rows, 8)], at a multiple of 4; may be missing
@@ -92,12 +94,13 @@ pub(crate) struct RawPlain {
     scale: f32,
     codes: u64,
     scales: u64,
+    bases: u64,
     input: u64,
     sums: u64,
     met: u64,
     output: u64,
 }
-const _: () = assert!(size_of::<RawPlain>() == 72 && std::mem::offset_of!(RawPlain, output) == 64);
+const _: () = assert!(size_of::<RawPlain>() == 80 && std::mem::offset_of!(RawPlain, output) == 72);
 
 impl Plain {
     pub const NAME: &'static str = "multiply_plain";
@@ -110,6 +113,11 @@ impl Plain {
     /// So many bytes `scales` has; none if the numbers make no size.
     pub fn scales_bytes(columns: i32, width: i32) -> Option<u64> {
         bytes(8, &[whole(columns), over(whole(width), whole(16))])
+    }
+
+    /// So many bytes `bases` has; none if the numbers make no size.
+    pub fn bases_bytes(columns: i32) -> Option<u64> {
+        bytes(8, &[whole(columns)])
     }
 
     /// So many bytes `input` has; none if the numbers make no size.
@@ -140,6 +148,7 @@ impl Plain {
         range("parts", &[self.parts], 1..=64)?;
         self.codes.takes("codes", Self::codes_bytes(self.columns, self.width), 16)?;
         self.scales.takes("scales", Self::scales_bytes(self.columns, self.width), 16)?;
+        self.bases.map_or(Ok(()), |spot| spot.takes("bases", Self::bases_bytes(self.columns), 16))?;
         self.input.takes("input", Self::input_bytes(self.rows, self.width), 16)?;
         self.sums.map_or(Ok(()), |spot| spot.takes("sums", Self::sums_bytes(self.columns, self.parts, self.rows), 4))?;
         self.met.map_or(Ok(()), |spot| spot.takes("met", Self::met_bytes(self.rows, self.columns), 4))?;
@@ -152,6 +161,7 @@ impl Plain {
         [
             Some((Use::In, "codes", self.codes.first(Self::codes_bytes(self.columns, self.width)))),
             Some((Use::In, "scales", self.scales.first(Self::scales_bytes(self.columns, self.width)))),
+            self.bases.map(|spot| (Use::In, "bases", spot.first(Self::bases_bytes(self.columns)))),
             Some((Use::In, "input", self.input.first(Self::input_bytes(self.rows, self.width)))),
             self.sums.map(|spot| (Use::Work, "sums", spot.first(Self::sums_bytes(self.columns, self.parts, self.rows)))),
             self.met.map(|spot| (Use::InOut, "met", spot.first(Self::met_bytes(self.rows, self.columns)))),
@@ -170,6 +180,7 @@ impl Plain {
             scale: self.scale,
             codes: ground.address(self.codes)?,
             scales: ground.address(self.scales)?,
+            bases: self.bases.map_or(Ok(0), |spot| ground.address(spot))?,
             input: ground.address(self.input)?,
             sums: self.sums.map_or(Ok(0), |spot| ground.address(spot))?,
             met: self.met.map_or(Ok(0), |spot| ground.address(spot))?,
@@ -203,6 +214,8 @@ pub struct Split {
     pub codes: Spot,
     /// read: u8 [(2 * columns) + (2 * kv_columns)][width / 16], at a multiple of 16
     pub scales: Spot,
+    /// read: u8 [(2 * columns) + (2 * kv_columns)], at a multiple of 16; may be missing
+    pub bases: Option<Spot>,
     /// read: half [rows][width], at a multiple of 16
     pub input: Spot,
     /// work space: f32 [(2 * columns) + (2 * kv_columns)][parts][up(rows, 8)], at a multiple of 4; may be missing
@@ -229,6 +242,7 @@ pub(crate) struct RawSplit {
     scale: [f32; 4],
     codes: u64,
     scales: u64,
+    bases: u64,
     input: u64,
     sums: u64,
     met: u64,
@@ -237,7 +251,7 @@ pub(crate) struct RawSplit {
     k: u64,
     v: u64,
 }
-const _: () = assert!(size_of::<RawSplit>() == 112 && std::mem::offset_of!(RawSplit, v) == 104);
+const _: () = assert!(size_of::<RawSplit>() == 120 && std::mem::offset_of!(RawSplit, v) == 112);
 
 impl Split {
     pub const NAME: &'static str = "multiply_split";
@@ -250,6 +264,11 @@ impl Split {
     /// So many bytes `scales` has; none if the numbers make no size.
     pub fn scales_bytes(columns: i32, kv_columns: i32, width: i32) -> Option<u64> {
         bytes(8, &[plus(times(whole(2), whole(columns)), times(whole(2), whole(kv_columns))), over(whole(width), whole(16))])
+    }
+
+    /// So many bytes `bases` has; none if the numbers make no size.
+    pub fn bases_bytes(columns: i32, kv_columns: i32) -> Option<u64> {
+        bytes(8, &[plus(times(whole(2), whole(columns)), times(whole(2), whole(kv_columns)))])
     }
 
     /// So many bytes `input` has; none if the numbers make no size.
@@ -296,6 +315,7 @@ impl Split {
         range("parts", &[self.parts], 1..=64)?;
         self.codes.takes("codes", Self::codes_bytes(self.columns, self.kv_columns, self.width), 16)?;
         self.scales.takes("scales", Self::scales_bytes(self.columns, self.kv_columns, self.width), 16)?;
+        self.bases.map_or(Ok(()), |spot| spot.takes("bases", Self::bases_bytes(self.columns, self.kv_columns), 16))?;
         self.input.takes("input", Self::input_bytes(self.rows, self.width), 16)?;
         self.sums.map_or(Ok(()), |spot| spot.takes("sums", Self::sums_bytes(self.columns, self.kv_columns, self.parts, self.rows), 4))?;
         self.met.map_or(Ok(()), |spot| spot.takes("met", Self::met_bytes(self.rows, self.columns, self.kv_columns), 4))?;
@@ -311,6 +331,7 @@ impl Split {
         [
             Some((Use::In, "codes", self.codes.first(Self::codes_bytes(self.columns, self.kv_columns, self.width)))),
             Some((Use::In, "scales", self.scales.first(Self::scales_bytes(self.columns, self.kv_columns, self.width)))),
+            self.bases.map(|spot| (Use::In, "bases", spot.first(Self::bases_bytes(self.columns, self.kv_columns)))),
             Some((Use::In, "input", self.input.first(Self::input_bytes(self.rows, self.width)))),
             self.sums.map(|spot| (Use::Work, "sums", spot.first(Self::sums_bytes(self.columns, self.kv_columns, self.parts, self.rows)))),
             self.met.map(|spot| (Use::InOut, "met", spot.first(Self::met_bytes(self.rows, self.columns, self.kv_columns)))),
@@ -333,6 +354,7 @@ impl Split {
             scale: self.scale,
             codes: ground.address(self.codes)?,
             scales: ground.address(self.scales)?,
+            bases: self.bases.map_or(Ok(0), |spot| ground.address(spot))?,
             input: ground.address(self.input)?,
             sums: self.sums.map_or(Ok(0), |spot| ground.address(spot))?,
             met: self.met.map_or(Ok(0), |spot| ground.address(spot))?,
@@ -367,6 +389,8 @@ pub struct Silu {
     pub codes: Spot,
     /// read: u8 [2 * columns][width / 16], at a multiple of 16
     pub scales: Spot,
+    /// read: u8 [2 * columns], at a multiple of 16; may be missing
+    pub bases: Option<Spot>,
     /// read: half [rows][width], at a multiple of 16
     pub input: Spot,
     /// work space: f32 [2 * columns][parts][up(rows, 8)], at a multiple of 4; may be missing
@@ -386,12 +410,13 @@ pub(crate) struct RawSilu {
     scale: [f32; 2],
     codes: u64,
     scales: u64,
+    bases: u64,
     input: u64,
     sums: u64,
     met: u64,
     output: u64,
 }
-const _: () = assert!(size_of::<RawSilu>() == 72 && std::mem::offset_of!(RawSilu, output) == 64);
+const _: () = assert!(size_of::<RawSilu>() == 80 && std::mem::offset_of!(RawSilu, output) == 72);
 
 impl Silu {
     pub const NAME: &'static str = "multiply_silu";
@@ -404,6 +429,11 @@ impl Silu {
     /// So many bytes `scales` has; none if the numbers make no size.
     pub fn scales_bytes(columns: i32, width: i32) -> Option<u64> {
         bytes(8, &[times(whole(2), whole(columns)), over(whole(width), whole(16))])
+    }
+
+    /// So many bytes `bases` has; none if the numbers make no size.
+    pub fn bases_bytes(columns: i32) -> Option<u64> {
+        bytes(8, &[times(whole(2), whole(columns))])
     }
 
     /// So many bytes `input` has; none if the numbers make no size.
@@ -434,6 +464,7 @@ impl Silu {
         range("parts", &[self.parts], 1..=64)?;
         self.codes.takes("codes", Self::codes_bytes(self.columns, self.width), 16)?;
         self.scales.takes("scales", Self::scales_bytes(self.columns, self.width), 16)?;
+        self.bases.map_or(Ok(()), |spot| spot.takes("bases", Self::bases_bytes(self.columns), 16))?;
         self.input.takes("input", Self::input_bytes(self.rows, self.width), 16)?;
         self.sums.map_or(Ok(()), |spot| spot.takes("sums", Self::sums_bytes(self.columns, self.parts, self.rows), 4))?;
         self.met.map_or(Ok(()), |spot| spot.takes("met", Self::met_bytes(self.rows, self.columns), 4))?;
@@ -446,6 +477,7 @@ impl Silu {
         [
             Some((Use::In, "codes", self.codes.first(Self::codes_bytes(self.columns, self.width)))),
             Some((Use::In, "scales", self.scales.first(Self::scales_bytes(self.columns, self.width)))),
+            self.bases.map(|spot| (Use::In, "bases", spot.first(Self::bases_bytes(self.columns)))),
             Some((Use::In, "input", self.input.first(Self::input_bytes(self.rows, self.width)))),
             self.sums.map(|spot| (Use::Work, "sums", spot.first(Self::sums_bytes(self.columns, self.parts, self.rows)))),
             self.met.map(|spot| (Use::InOut, "met", spot.first(Self::met_bytes(self.rows, self.columns)))),
@@ -464,6 +496,7 @@ impl Silu {
             scale: self.scale,
             codes: ground.address(self.codes)?,
             scales: ground.address(self.scales)?,
+            bases: self.bases.map_or(Ok(0), |spot| ground.address(spot))?,
             input: ground.address(self.input)?,
             sums: self.sums.map_or(Ok(0), |spot| ground.address(spot))?,
             met: self.met.map_or(Ok(0), |spot| ground.address(spot))?,

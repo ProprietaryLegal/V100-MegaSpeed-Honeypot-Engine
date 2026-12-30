@@ -142,7 +142,7 @@ fn check(stream: &mut Stream, part: &mut Share, folder: &Path, case: &str, chats
                 slot: SlotNo(slot),
                 from: Pos(6),
                 pages: Tables::default(),
-                beside_prompt: false,
+                beside_prompt: false, copies_on: false,
             }
         };
         // Reverse the request order again. Both writers have the same first word but draw different second words.
@@ -184,7 +184,7 @@ fn check(stream: &mut Stream, part: &mut Share, folder: &Path, case: &str, chats
             slot: SlotNo(0),
             from: Pos(6),
             pages: Tables::default(),
-            beside_prompt: false,
+            beside_prompt: false, copies_on: false,
         };
         let order = Order::Write { piece: PieceNo(3), rounds: vec![write] };
         let verified = run(stream, part, order, false)?;

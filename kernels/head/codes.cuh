@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Words by their codes, and words in full: for the head (sift.cu), and for the drafter's walk (round/nano_draft.cuh).
+// Words by their codes, and words in full: for the head (nano_sift.cu, qwen_sift.cu), and for the drafter's guesses (guess.cu, round/nano_draft.cuh).
 #pragma once
 #include <climits>
 #include "../common/tensor.cuh"
@@ -50,13 +50,18 @@ struct Codes {
   // With `Many` times eight rows, `apart` from each other: of each the 32 inputs of every quarter, [eight of them][thread].
   template <int Many>
   __device__ __forceinline__ void multiply(Tile (&sum)[Many], const uint4* rows, int apart = 0) const {
+    multiply_with(sum, [&](int e, int j) { return rows[e * apart + j * 32]; });
+  }
+  // The same, and `rows_at(e, j)` gives the thread's part of the j-th eight inputs of the e-th eight rows.
+  template <int Many, class At>
+  __device__ __forceinline__ void multiply_with(Tile (&sum)[Many], const At& rows_at) const {
     const unsigned fours[4] = {high.x, high.y, high.z, high.w}, twos[4] = {low.x, low.x >> 8, low.y, low.y >> 8};
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       const uint2 front = make_uint2(pair(fours[j], twos[j], 0), pair(fours[j], twos[j], 1)), back = make_uint2(pair(fours[j], twos[j], 2), pair(fours[j], twos[j], 3));
 #pragma unroll
       for (int e = 0; e < Many; ++e) {
-        const uint4 x = rows[e * apart + j * 32];
+        const uint4 x = rows_at(e, j);
         sum[e].add_row_column(make_uint2(x.x, x.y), front);
         sum[e].add_row_column(make_uint2(x.z, x.w), back);
       }

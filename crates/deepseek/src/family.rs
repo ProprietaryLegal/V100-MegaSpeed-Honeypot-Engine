@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::share::HostFiles;
 use crate::read::assist;
+use crate::sight::{Eyes, Sight};
 use crate::{Image, Policy, Share, Sizes, Stage};
 use desk::Settings;
 use model::{Family, Fit, Lay, On, Plan, Spot, Wishes};
@@ -12,6 +13,7 @@ pub struct DeepSeek {
     pub sizes: Sizes,
     images: Vec<Image>,
     host: Arc<HostFiles>,
+    eyes: Eyes,
 }
 
 pub(crate) const PASS: u64 = 4092;
@@ -54,7 +56,17 @@ impl DeepSeek {
             sizes,
             images,
             host: Arc::new(HostFiles::new(config.clone())),
+            eyes: Eyes::None,
         })
+    }
+    /// Reads pictures too, if `folder` has the file for it beside the cards of this pack.
+    pub fn with_pictures(self, folder: &std::path::Path, pack: &Head) -> Result<Self, String> {
+        let file = pack::deepseek_eyes::open(folder, pack).map_err(|e| e.to_string())?;
+        Ok(Self { eyes: file.map_or(Eyes::None, |file| Eyes::File(Arc::new(file))), ..self })
+    }
+    /// As such a pack plans its cards. For checks before it is written.
+    pub fn planning_pictures(self) -> Self {
+        Self { eyes: Eyes::Planned, ..self }
     }
     /// Begins to lock and check the 203 GB of host shards while the cards
     /// load. All teams of this pack settle on the same checked open files.
@@ -112,7 +124,7 @@ impl Family<Policy> for DeepSeek {
         let mut parts = Vec::new();
         for img in &self.images {
             let from = (img.planes && img.stage == Stage::P).then(|| &self.images[img.rank.index() % 4]);
-            let m = Memory::new(img, longest.0, slots, from);
+            let m = Memory::new(img, longest.0, slots, from, !matches!(self.eyes, Eyes::None));
             if m.plan.here > room {
                 return Err(format!(
                     "rank {} needs {} bytes for {slots} chats at {} tokens, have {room}",
@@ -121,7 +133,7 @@ impl Family<Policy> for DeepSeek {
                     longest.0
                 ));
             }
-            let share = Share::new(m, slots, &self.host);
+            let share = Share::new(m, slots, &self.host, self.eyes.clone());
             share.audit_shapes()?;
             parts.push(share);
         }
@@ -190,15 +202,18 @@ pub(crate) struct Live {
     pub chosen: Spot,
     pub blocks: Spot,
     pub taps: [Spot; 3],
+    /// Which rows are a picture's, a byte each. Only a pass over a prompt has it, and only where the pack has its pictures.
+    pub kinds: Spot,
 }
 impl Live {
-    fn new(lay: &mut Lay, stage: Stage, n: u64) -> Self {
+    fn new(lay: &mut Lay, stage: Stage, n: u64, kinds: u64) -> Self {
         Self {
             wide: lay.take(n * 4 * 5120 * 4),
             pre: lay.take(n * 4 * 4),
             chosen: lay.take(n * 512 * 4),
             blocks: lay.take(if stage.layers().end > 20 { n * 2048 * 4 } else { 0 }),
             taps: std::array::from_fn(|_| lay.take(if stage.layers().end == 40 { n * 5120 * 2 } else { 0 })),
+            kinds: lay.take(kinds),
         }
     }
 }
@@ -356,6 +371,7 @@ pub(crate) struct Memory {
     pub stage: Stage,
     pub cap: u32,
     pub borrow: Option<crate::borrow::Borrow>,
+    pub sight: Option<Sight>,
     pub assist: Option<assist::Space>,
     pub slots: Vec<Slot>,
     pub read: Live,
@@ -384,7 +400,7 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
-    fn new(image: &Image, cap: u32, slots: u8, from: Option<&Image>) -> Self {
+    fn new(image: &Image, cap: u32, slots: u8, from: Option<&Image>, pictures: bool) -> Self {
         let stage = image.stage;
         let rank = image.rank;
         let mut l = Lay::default();
@@ -429,9 +445,9 @@ impl Memory {
             kept.extend([s.history, s.saved]);
             kept.extend(s.cache.values().copied());
         }
-        let read = Live::new(&mut l, stage, PASS);
-        let write = Live::new(&mut l, stage, 6);
-        kept.extend([read.wide, read.pre, read.chosen, read.blocks, write.wide, write.pre, write.blocks]);
+        let read = Live::new(&mut l, stage, PASS, if pictures { PASS } else { 0 });
+        let write = Live::new(&mut l, stage, 6, 0);
+        kept.extend([read.wide, read.pre, read.chosen, read.blocks, read.kinds, write.wide, write.pre, write.blocks]);
         kept.extend(read.taps);
         if image.planes {
             // Every card maps the same extent, including Y which does not
@@ -476,13 +492,14 @@ impl Memory {
                 kept.push(Self::mail(rank, edge, parity));
             }
         }
+        let sight = pictures.then(|| Sight::new(stage.layers(), &mut l, &mut weights, &mut kept));
         kept.retain(|s| s.bytes != 0);
         let plan = Plan {
             here: l.used(),
             weights: weight,
             fixed,
             kept,
-            letter: 64 + ids.bytes + features[0].bytes * 2 + u64::from(assist.is_some()) * 96,
+            letter: 64 + ids.bytes + features[0].bytes * 2 + u64::from(assist.is_some()) * 96 + read.kinds.bytes.next_multiple_of(16),
             answer,
         };
         Self {
@@ -490,6 +507,7 @@ impl Memory {
             onward,
             plan,
             borrow,
+            sight,
             assist,
             rank,
             stage,

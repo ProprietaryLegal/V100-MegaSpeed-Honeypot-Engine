@@ -104,6 +104,25 @@ def unrounded(scratch: np.ndarray, rows: int) -> np.ndarray:
     return values.transpose(1, 3, 0, 2, 4).reshape(blocks * 32, 1024)[:rows]
 
 
+def apart(card: Card, api: Kind, rank: int, rows: int, buffers: dict[str, Room]) -> None:
+    """The door that hands every row to its own card leaves the same bits there, in this card's place, and touches nothing else."""
+    want = {k: buffers[k].get() for k in ("output", "matrices", "history")}
+    stripe = (rows + 3) // 4
+    homes = [Room(card, np.full((stripe, 4096), np.nan, np.float16)) for _ in range(4)]
+    api.door("qwen_block_inner", rows=rows, stripe=stripe, keep=1, cards=4, rank=rank, **{k: v for k, v in buffers.items() if k != "output"},
+             **{f"inner{i}": home for i, home in enumerate(homes)})()
+    card.wait()
+    whole = np.concatenate([home.get() for home in homes])
+    mine = whole[:rows, rank * 1024:(rank + 1) * 1024]
+    np.testing.assert_array_equal(mine.view(np.uint16), want["output"].view(np.uint16))
+    mine[:] = np.nan
+    assert np.isnan(whole).all(), "a number beside this card's place"
+    for k in ("matrices", "history"):
+        np.testing.assert_array_equal(buffers[k].get().view(np.uint8), want[k].view(np.uint8))
+    for home in homes:
+        home.free()
+
+
 def evaluate(card: Card, api: Kind, data: dict[str, np.ndarray], name: str,
              sizes: tuple[int, ...], spoil: bool) -> dict[str, np.ndarray]:
     assert sum(sizes) == 4096
@@ -125,6 +144,8 @@ def evaluate(card: Card, api: Kind, data: dict[str, np.ndarray], name: str,
             buffers = {k: Room(card, x) for k, x in arrays.items()}
             api.door(name, rows=n, keep=1, cards=4, rank=rank, **buffers)()
             card.wait()
+            if name == "qwen_block_delta":
+                apart(card, api, rank, n, buffers)
             past = buffers["history"].get()
             np.testing.assert_array_equal(past.view(np.uint16), inputs[-3:, :2048].view(np.uint16))
             state = buffers["matrices"].get()

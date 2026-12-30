@@ -34,12 +34,14 @@ pub struct Shape {
     pub changes: i32,
     pub masks: i32,
     pub logs: i32,
+    /// The drafter keeps what it needs of these rows and guesses nothing behind them: the chat copies its own text.
+    pub rests: bool,
 }
 
 impl Shape {
     pub fn new(rows: usize, end: End) -> Self {
         assert!((1..=crate::memory::PASS as usize).contains(&rows) && (end != End::Verify || rows <= 8));
-        Self { slot: 0, count: rows as u16, end, route: Route::Greedy, changes: 0, masks: 0, logs: 0 }
+        Self { slot: 0, count: rows as u16, end, route: Route::Greedy, changes: 0, masks: 0, logs: 0, rests: false }
     }
     pub fn rows(self) -> usize {
         self.count.into()
@@ -49,6 +51,10 @@ impl Shape {
             End::Prompt { last, .. } => usize::from(last),
             End::Verify => self.rows(),
         }
+    }
+    /// A round that copies, as long as copies are.
+    pub fn copying() -> Self {
+        Self { rests: true, ..Self::new(8, End::Verify) }
     }
     pub fn all() -> Vec<Self> {
         (1..=8)
@@ -156,8 +162,12 @@ pub fn steps(m: &Memory, batch: &Batch, scale: f32) -> Vec<Step> {
         } else if !quick {
             steps.push(receive(&layer.read));
         }
+        if let (Some(mesh), true) = (split, quick && i == 1) {
+            mesh.written(&mut steps, m, batch);
+            break;
+        }
         if let Some(draft) = &m.draft {
-            draft.tap(&mut steps, i, rows, w.hidden);
+            draft.tap(&mut steps, i, 0, rows, w.hidden);
         }
         if let Some(mesh) = split {
             // At a prompt boundary only the last layer's state survives.
@@ -177,10 +187,6 @@ pub fn steps(m: &Memory, batch: &Batch, scale: f32) -> Vec<Step> {
             steps.push(add_mix(&layer.feed));
         }
         let e = &layer.experts;
-        if let (Some(mesh), true) = (split, quick && i > 0) {
-            steps.extend(mesh.moe(batch.rows(), w, e, m.layers.get(i + 1).map_or(&m.last, |next| &next.read)));
-            continue;
-        }
         steps.push(if let Some(mesh) = split {
             mesh.route(rows, w, e)
         } else if rows <= 8 {

@@ -2,6 +2,7 @@
 #define HONEYPOT_QWEN_WALK
 #include "delta.cu"
 #undef HONEYPOT_QWEN_WALK
+#include "../common/inner.cuh"
 
 namespace honeypot::delta::wide {
 template <int Cards>
@@ -100,17 +101,21 @@ int run(const state_delta_part_t& d, void* queue, const char* name) {
   return launch(name, finish<Cards>, dim3(4 / Cards, d.rows), 256, d, queue);
 }
 
-template <int First, int Last, bool Tensor = false, class D>
+template <int First, int Last, class D>
+const char* wrong(const D* d) {
+  return (d->cards != 2 && d->cards != 4) || d->rank < 0 || d->rank >= d->cards || d->rows < First || d->rows > Last || d->keep != 1 || uintptr_t(d->scratch) % 16
+             ? "invalid rank, rows, snapshot count or alignment" : nullptr;
+}
+
+template <class D>
+state_delta_part_t job_of(const D* d, void* output) {
+  return {d->rank, d->cards, d->rows, d->keep, d->projected, d->conv, d->decay, d->bias, d->norm, d->past, d->before, d->history, d->matrices, output, d->scratch};
+}
+
+template <int First, int Last, class D>
 int advance(const D* d, void* queue, const char* name) {
-  if ((d->cards != 2 && d->cards != 4) || d->rank < 0 || d->rank >= d->cards ||
-      d->rows < First || d->rows > Last || d->keep != 1 || uintptr_t(d->scratch) % 16)
-    return honeypot::refuse(name, "invalid rank, rows, snapshot count or alignment");
-  const state_delta_part_t a{d->rank, d->cards, d->rows, d->keep, d->projected, d->conv, d->decay, d->bias,
-                             d->norm, d->past, d->before, d->history, d->matrices, d->output, d->scratch};
-  if constexpr (Tensor) {
-    if (d->cards != 4) return honeypot::refuse(name, "expected four cards");
-    return tensor::run(a, queue, name);
-  }
+  if (const char* e = wrong<First, Last>(d)) return honeypot::refuse(name, e);
+  const auto a = job_of(d, d->output);
   return d->cards == 2 ? run<2>(a, queue, name) : run<4>(a, queue, name);
 }
 }  // namespace honeypot::delta::wide
@@ -125,5 +130,16 @@ int32_t state_qwen_turn_delta(const state_qwen_turn_delta_t* d, void* queue) {
 
 // The scratch of a pass is enough for the blocks from 227 rows on.
 int32_t state_qwen_block_delta(const state_qwen_block_delta_t* d, void* queue) {
-  return honeypot::delta::wide::advance<256, 4096, true>(d, queue, "state_qwen_block_delta");
+  using namespace honeypot::delta::wide;
+  constexpr auto name = "state_qwen_block_delta";
+  if (const char* e = d->cards == 4 ? wrong<256, 4096>(d) : "expected four cards") return honeypot::refuse(name, e);
+  return tensor::run(job_of(d, d->output), honeypot::inner_here(d->output, d->rows), queue, name);
+}
+
+int32_t state_qwen_block_inner(const state_qwen_block_inner_t* d, void* queue) {
+  using namespace honeypot::delta::wide;
+  constexpr auto name = "state_qwen_block_inner";
+  if (const char* e = d->cards == 4 ? wrong<256, 4096>(d) : "expected four cards") return honeypot::refuse(name, e);
+  if (const char* e = honeypot::inner_wrong(*d)) return honeypot::refuse(name, e);
+  return tensor::run(job_of(d, nullptr), honeypot::inner_at(*d), queue, name);
 }

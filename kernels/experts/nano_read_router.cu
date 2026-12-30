@@ -2,6 +2,7 @@
 // PLI Labs. Nemo 3891324fc1 gemm/prompt_tn.cuh and prompt_tn.cu,
 // specialized to the Nano prompt product with a predicated last tile.
 #include <math_constants.h>
+#include "nano_read_input.cuh"
 #include "../multiply/nano_read_tn.cuh"
 #include "../state/rows.cuh"
 #include "../include/experts_doors.h"
@@ -33,8 +34,9 @@ __global__ __launch_bounds__(128) void product(Job d) {
 }
 
 // All input rows are present. The last multiply barrier frees both
-// buffers, enough for a 128-square half tile. Exchange two 32-column
+// buffers, enough for the half tile. Exchange two 32-column
 // groups on rows four through seven to keep adjacent stores in different banks.
+template<int Rows>
 struct Tile {
   int rows, columns;
   const half *x, *w;
@@ -42,23 +44,24 @@ struct Tile {
   __device__ const half* left() const { return x; }
   __device__ const half* right() const { return w; }
   __device__ void store(int row, int col, float a, float b) const {
-    const int r = row & 127, j = (col & 127) / 2;
+    const int r = row & (Rows - 1), j = (col & 127) / 2;
     pairs[r * 64 + (j ^ ((r & 4) << 2))] = __floats2half2_rn(a, b);
   }
 };
 
-template<bool Paired>
+template<bool Paired, int Rows = 128>
 __global__ __launch_bounds__(128) void aligned(Linear d) {
-  __shared__ uint4 tile[2048];
-  Tile p{d.rows, d.columns, d.left(), d.right(), reinterpret_cast<half2*>(tile)};
-  nano_tn::multiply<3072, 128, 128, 64, 64, true, 1, Paired>(p, tile);
+  static_assert(Rows == 64 || Rows == 128);
+  __shared__ uint4 tile[8 * (Rows + 128)];
+  Tile<Rows> p{d.rows, d.columns, d.left(), d.right(), reinterpret_cast<half2*>(tile)};
+  nano_tn::multiply<3072, Rows, 128, Rows / 2, 64, true, 1, Paired>(p, tile);
   __syncthreads();
   // The last GDP tile has only three eight-half vectors per row.
   const int j = threadIdx.x & 15, col = blockIdx.y * 16 + j;
   if (col >= d.columns / 8) return;
 #pragma unroll
-  for (int r = threadIdx.x / 16; r < 128; r += 8)
-    static_cast<uint4*>(d.output)[(blockIdx.x * 128 + r) * (d.columns / 8) + col] =
+  for (int r = threadIdx.x / 16; r < Rows; r += 8)
+    static_cast<uint4*>(d.output)[(blockIdx.x * Rows + r) * (d.columns / 8) + col] =
         tile[r * 16 + (j ^ (r & 4))];
 }
 
@@ -102,7 +105,7 @@ __global__ void choose(experts_nano_read_router_t d) {
 }
 
 static Kernels brought(product<Linear,64,32,32,16,16>, product<Linear,64,64,32,32,16>,
-                       aligned<true>, aligned<false>, product<Linear,128,128,64,64>,
+                       full_input, aligned<true>, aligned<false>, aligned<true, 64>, product<Linear,128,128,64,64>,
                        product<Gate,128,128,64,64>, product<Gate,64,32,32,16>, choose);
 }  // namespace honeypot::nano_router
 
@@ -138,11 +141,17 @@ int32_t experts_nano_read_linear(const experts_nano_read_linear_t* d, void* queu
   // Shapes with a measured gain on the two prompt cuts. Other products
   // keep their direct stores, including partial final row tiles.
   const int m = d->rows, n = d->columns;
+  // Split the short pass's shared feed-forward and narrow attention
+  // products over twice as many blocks.
+  if ((m == 256 && n == 4096) || (m == 1024 && n == 512))
+    return honeypot::launch(name, aligned<true, 64>, dim3(m / 64, n / 128), 128, Linear{*d}, queue);
+  // Only full blocks. Step along columns first to reuse each input panel.
+  if (m == 4096 && n == 1024)
+    return honeypot::launch(name, full_input, dim3(grid.y, grid.x), 128, *d, queue);
   const bool paired = ((m == 4096 || m == 1024) && n == 4632) || (m == 256 && n == 12288);
   if (paired) return honeypot::launch(name, aligned<true>, grid, 128, Linear{*d}, queue);
-  const bool staged = (m == 4096 && (n == 1024 || n == 512)) ||
-                      (m == 1024 && (n == 1024 || n == 12288)) ||
-                      (m == 256 && n == 4096);
+  const bool staged = (m == 4096 && n == 512) ||
+                      (m == 1024 && (n == 1024 || n == 4096 || n == 12288));
   if (staged) return honeypot::launch(name, aligned<false>, grid, 128, Linear{*d}, queue);
   return honeypot::launch(name, product<Linear,128,128,64,64>, grid, 128, Linear{*d}, queue);
 }

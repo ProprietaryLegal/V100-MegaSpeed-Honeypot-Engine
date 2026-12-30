@@ -206,7 +206,7 @@ impl<M: Model> Desk<M> {
                 w.line = Line::Ahead(early);
                 let order = Round {
                     chat: w.chat, slot: r.slot, no: *round, from: r.done, rows: early.rows, draw: q.draw, words: early.words().to_vec(),
-                    parents: vec![], pages: Default::default(), scores: vec![], beside_prompt: false,
+                    parents: vec![], pages: Default::default(), scores: vec![], beside_prompt: false, copies_on: false,
                 };
                 Action::Send(Order::Write { piece: PieceNo(self.given.pieces + 1), rounds: vec![order] })
             }
@@ -301,7 +301,7 @@ impl<M: Model> Desk<M> {
         w.line = longer;
         let order = Round {
             chat: w.chat, slot: r.slot, no: *round, from, rows: WIDTH, draw: q.draw, words: words.to_vec(),
-            parents: vec![], pages: Default::default(), scores: vec![], beside_prompt: false,
+            parents: vec![], pages: Default::default(), scores: vec![], beside_prompt: false, copies_on: false,
         };
         Action::Send(Order::Write { piece: PieceNo(self.given.pieces + 1), rounds: vec![order] })
     }

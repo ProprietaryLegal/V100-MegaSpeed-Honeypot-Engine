@@ -298,7 +298,7 @@ fn a_learned_round_follows_the_new_pages_and_sibling_depths() {
             rounds.push(desk::Round {
                 words: [13796, 24, 26].map(Word).into(), parents: vec![0, 0],
                 no: RoundNo(1), chat: ChatNo(1 + u64::from(slot)), slot: SlotNo(slot),
-                from: Pos(6), rows: Rows(3), draw, scores: vec![], pages: Default::default(), beside_prompt: false,
+                from: Pos(6), rows: Rows(3), draw, scores: vec![], pages: Default::default(), beside_prompt: false, copies_on: false,
             });
         }
         let order = Order::Read { piece: PieceNo(1), chunks };
@@ -355,7 +355,7 @@ fn several_writers_get_a_tree_each_and_each_draw_selects_its_own_branch() {
         rows: Rows(words.len() as u32),
         draw,
         pages: desk::Tables::default(),
-        beside_prompt: false,
+        beside_prompt: false, copies_on: false,
     };
     let order = Order::Write { piece: PieceNo(2), rounds: vec![round(2, &[13796, 24, 26, 200007], &[0, 0, 2]), round(9, &[13796, 26], &[])] };
     let mut letter = Letter::new(&mut room);

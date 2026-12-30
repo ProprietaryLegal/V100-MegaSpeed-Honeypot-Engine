@@ -10,12 +10,18 @@ from card import Card, Room
 
 CARDS, ROWS, MOST, HIDDEN, STREAMS, INNER = 4, 8, 16, 2048, 4, 256  # MOST: rows of a launch, ROWS of a tile
 HALF, FLOAT = np.float16, np.float32
-LETTER = np.dtype([("sums", HALF, (MOST, HIDDEN)), ("hidden", HALF, (MOST, HIDDEN // CARDS)), ("inner", HALF, (MOST, INNER // CARDS)), ("gains", FLOAT, MOST),
+PARTS = 64  # the sums and the rows lie part by part, each part for all rows of a launch
+LETTER = np.dtype([("sums", HALF, (PARTS, MOST, HIDDEN // PARTS)), ("hidden", HALF, (PARTS, MOST, HIDDEN // CARDS // PARTS)), ("inner", HALF, (MOST, INNER // CARDS)), ("gains", FLOAT, MOST),
                    ("spare", np.uint32, 48)])
-POST = np.dtype([("page", np.uint32), ("through", np.uint32), ("ready", np.uint32), ("spare", np.uint32, 61), ("pages", LETTER, (3, CARDS))])
-WORK = np.dtype([("between", np.uint32, MOST * 4 * (64 * 16 + 64 * 2)), ("size", FLOAT, (3, MOST, STREAMS))])
-assert POST.itemsize == 1010944 and WORK.itemsize == 295680
+POST = np.dtype([("page", np.uint32), ("spare", np.uint32, 63), ("pages", LETTER, (3, CARDS))])
+WORK = np.dtype([("between", np.uint32, (2, MOST * 4 * (64 * 16 + 64 * 2))), ("size", FLOAT, (3, MOST, STREAMS)), ("ready", np.uint32, 3), ("spare", np.uint32, 13)])
+assert POST.itemsize == 1010944 and WORK.itemsize == 590656
 Said = dict[str, np.ndarray]
+
+
+def by_rows(letter: np.ndarray, key: str, rows: int) -> np.ndarray:
+    """What a letter has under this name for the first rows, one behind the other: not a copy."""
+    return np.moveaxis(letter[key], 1, 0)[:rows] if key in ("sums", "hidden") else letter[key][:rows]
 
 
 def shown(a: np.ndarray) -> np.ndarray:
@@ -95,7 +101,8 @@ class Rank:
             there = mine["pages"][0, page, k]
             for key, value in others.items():
                 if k != self.rank or (key == "sums" and not own):
-                    there[key][:rows] = shown(value[k, :rows])
+                    place = by_rows(there, key, rows)
+                    place[:] = shown(value[k, :rows]).reshape(place.shape)
         mine["pages"][0, (page + 2) % 3]["inner"][:] = 3  # what the turn before may have left
         for k, post in enumerate(self.posts):
             post.put((mine if k == self.rank else np.zeros(1, POST)).view(np.uint8))
@@ -110,12 +117,12 @@ class Rank:
         assert not self.state.get().any(), "a fault"
         posts = [p.get().view(POST)[0] for p in self.posts]
         head = posts[self.rank]
-        assert head["page"] == (page + 1) % 3 and not head["through"] and not head["ready"], "the counts"
-        said = {k: posts[(self.rank + 1) % CARDS]["pages"][page, self.rank][k][:rows].copy() for k in keys}
+        assert head["page"] == (page + 1) % 3 and not head["spare"].any(), "the counts"
+        said = {k: by_rows(posts[(self.rank + 1) % CARDS]["pages"][page, self.rank], k, rows).copy() for k in keys}
         for k, post in enumerate(posts):
             here = post["pages"][page]
             for key in keys:
-                got = here[self.rank][key][:rows]
+                got = by_rows(here[self.rank], key, rows)
                 read = k == self.rank and key != "inner"  # and made 0 again; the narrow side's turn comes with the next page
                 assert same(got, np.zeros_like(got) if read else said[key]), f"rank {self.rank}: post {k} differs in {key}"
                 got[:] = 0
@@ -123,9 +130,10 @@ class Rank:
                 here["inner"][:] = 0
             assert not post["pages"].view(np.uint8).any(), "a word where none belongs"
         work = self.work.get().view(WORK)[0]
-        assert not work["between"].any() and work["size"][page][:rows].all(), "the parts were left behind"
+        assert not work["between"].any() and not work["ready"].any() and not work["spare"].any() and work["size"][page][:rows].all(), "the parts were left behind"
         work["size"][page] = 0
         assert not work["size"].any(), "a stream's size was left behind"
+        said = {k: v.reshape(rows, -1) if v.ndim > 1 else v for k, v in said.items()}
         return {**said, **{{self.rows_are: "all", "gains": "next"}.get(k, k): v.get()[:rows] for k, v in self.has.items()}}
 
 

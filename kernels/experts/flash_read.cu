@@ -75,19 +75,22 @@ __global__ void __launch_bounds__(1024) native_plan(const __grid_constant__ expe
   __shared__ int size[E], cursor[E], place[E];
   const int t = threadIdx.x;
   int key[Mine];
+  bool invalid = false;
 #pragma unroll
   for (int u = 0; u < Mine; ++u) {
     const int s = u * 1024 + t;
-    key[u] = s < routes ? ids[s] : -1;
-  }
-#pragma unroll
-  for (int u = 0; u < Mine; ++u) {
-    // An expert that is not there is told to the host and left out: no address is made of it.
-    if (key[u] < -1 || key[u] >= E) atomicCAS(static_cast<unsigned*>(a.status), 0u, 22u);
-    key[u] = key[u] >= 0 && key[u] < E ? key[u] : E;
+    key[u] = s < routes ? ids[s] : E;
+    invalid |= s < routes && static_cast<unsigned>(key[u]) >= E;
   }
   if (t < E) size[t] = 0;
-  __syncthreads();
+  // A real -1 is a bad expert too. Reject the piece before indexing even the counts.
+  if (__syncthreads_or(invalid)) {
+    if (!t) {
+      atomicCAS(static_cast<unsigned*>(a.status), 0u, 22u);
+      work->tiles = work->next[0] = work->next[1] = 0;
+    }
+    return;
+  }
 #pragma unroll
   for (int u = 0; u < Mine; ++u)
     if (key[u] < count) atomicAdd(&size[key[u]], 1);

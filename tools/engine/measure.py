@@ -127,6 +127,28 @@ def read(case: Case) -> None:
     case.tell("read: words a second", middle(times), "words/s", "more", all=[round(t) for t in times])
 
 
+def beside(case: Case) -> None:
+    """Three long texts are read one after the other and nobody writes. Meanwhile somebody asks a short question every 1.3 seconds, whether the one before has its answer or not."""
+    lengths = 57_000, 60_000, 63_000  # so that their last passes are of different length
+    whole: list[Answer] = []
+    waits: list[float] = []
+
+    def reader() -> Person:
+        for words in lengths:
+            whole.append((yield case.ask(case.chat(words), 1)))
+
+    def asker(k: int) -> Person:
+        for n in range(k + 1):
+            yield Rest(1.3 if n else .4)
+            if len(whole) == len(lengths):
+                return
+        waits.append((yield case.ask(case.chat(100), 1)).first)
+    case.crowd([reader(), *(asker(k) for k in range(160))])
+    name = "beside a long read: "
+    case.tell(name + "first word of a short question", 1000 * middle(waits), "ms", "less", longest=round(1000 * max(waits), 1), all=[round(1000 * w) for w in waits])
+    case.tell(name + "its words a second", sum(a.usage["prompt_tokens"] for a in whole) / sum(a.first for a in whole), "words/s", "more", all=[round(a.usage["prompt_tokens"] / a.first) for a in whole])
+
+
 def again(words: int, times: int) -> Callable[[Case], None]:
     """A conversation that is known but for its last question: what stands around the cards' work."""
     def run(case: Case) -> None:
@@ -265,7 +287,7 @@ def memory(case: Case) -> None:
 
 
 PLAN: dict[str, Callable[[Case], None]] = {
-    "idle": idle, "write1": write(1, 2000), "write4": write(4), "write16": write(16), "write64": write(64, 400), "read": read, "again": again(1000, 21), "again-long": again(LONG, 9),
+    "idle": idle, "write1": write(1, 2000), "write4": write(4), "write16": write(16), "write64": write(64, 400), "read": read, "beside": beside, "again": again(1000, 21), "again-long": again(LONG, 9),
     "open": open_lines, "slow": slow_reader, "leaver": leaver(16), "load": load(300, 16), "memory": memory,
 }
 

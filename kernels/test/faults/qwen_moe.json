@@ -21,15 +21,15 @@
  "faults": [
   {
    "name": "scale-of-the-gate",
-   "file": "../../experts/qwen_moe.cu",
+   "file": "../../links/qwen_moe.cuh",
    "what": "the last matrix has the scale of gate and up",
    "where": "card",
-   "old": "scale_down = at<float>(a.g2)[t] * Undone;",
-   "new": "scale_down = at<float>(a.g13)[t] * Undone;"
+   "old": "scale_down = a.g2[t] * Undone;",
+   "new": "scale_down = a.g13[t] * Undone;"
   },
   {
    "name": "shared-gain",
-   "file": "../../experts/qwen_moe.cu",
+   "file": "../../links/qwen_moe.cuh",
    "what": "the shared expert's gain is the rest to one",
    "where": "card",
    "old": "in.gain[row] = 1.f / (1.f + expf(-sum));",
@@ -37,31 +37,63 @@
   },
   {
    "name": "next-scale",
-   "file": "../../experts/qwen_moe.cu",
-   "what": "sixteen weights of the last matrix have the scale of the next sixteen",
+   "file": "../../links/qwen_moe.cuh",
+   "what": "sixteen weights of the last matrix have the scale of others",
    "where": "card",
-   "old": "of[i].codes, of[i].scale);",
-   "new": "of[i].codes, of[i ^ 1].scale);"
+   "old": "held[i].codes, held[i].scale);\n        if (more) load(from, i);",
+   "new": "held[i].codes, held[i ^ 1].scale);\n        if (more) load(from, i);"
   },
   {
    "name": "first-eight-twice",
-   "file": "../../experts/qwen_moe.cu",
+   "file": "../../links/qwen_moe.cuh",
    "what": "the second eight rows take the first eight's middle",
    "where": "card",
    "old": "return in[2 * i + second][e * Rows + line]; }",
    "new": "return in[2 * i + second][line + e * 0]; }"
   },
   {
-   "name": "second-turn",
-   "file": "../../experts/qwen_moe.cu",
-   "what": "every second turn has the weights of the one before",
+   "name": "first-sixteen-forgotten",
+   "file": "../../links/qwen_moe.cuh",
+   "what": "what the first sixteen experts' last matrices came to is not in the sum",
    "where": "card",
-   "old": "take(two + 1, second);",
-   "new": "take(two + 1, first);"
+   "old": "        sum = before.sum;\n",
+   "new": "        sum = 0.f * before.sum;\n"
+  },
+  {
+   "name": "sums-stay",
+   "file": "../../links/qwen_moe.cuh",
+   "what": "what one sixteen leaves for the next stays there for the launch behind",
+   "where": "card",
+   "old": "        if (turn && row < a.rows) tell(so_far, {0.f, 0});\n",
+   "new": "        if (turn && row < 0) tell(so_far, {0.f, 0});\n"
+  },
+  {
+   "name": "rows-of-the-first",
+   "file": "../../links/qwen_moe.cuh",
+   "what": "the second sixteen experts take what the gates of the first let through",
+   "where": "card",
+   "old": "        fetch(turn);\n      }\n      ask();",
+   "new": "        fetch(turn ? turn - 1 : 0);\n      }\n      ask();"
+  },
+  {
+   "name": "second-half-again",
+   "file": "../../links/qwen_moe.cuh",
+   "what": "the second half of a gate's weights is its first one again",
+   "where": "card",
+   "old": "weights(min(then, end - 1), 0) : weights(task, 1);",
+   "new": "weights(min(then, end - 1), 0) : weights(task, 0);"
+  },
+  {
+   "name": "task-before-the-next",
+   "file": "../../links/qwen_moe.cuh",
+   "what": "who goes on fetches the weights of the task before the one it has",
+   "where": "card",
+   "old": "      const Where from = weights(min(then, end - 1), 0);\n      const bool takes",
+   "new": "      const Where from = weights(max(min(then, end - 1) - 1, ups), 0);\n      const bool takes"
   },
   {
    "name": "up-without-its-scale",
-   "file": "../../experts/qwen_moe.cu",
+   "file": "../../links/qwen_moe.cuh",
    "what": "gate and up lose the expert's scale",
    "where": "card",
    "old": "return sum * scale;",
@@ -69,7 +101,7 @@
   },
   {
    "name": "shares-in-the-row",
-   "file": "../../experts/qwen_moe.cu",
+   "file": "../../links/qwen_moe.cuh",
    "what": "a row's experts count alike",
    "where": "card",
    "old": "in.share[row][lane] = expf(in.best[row][lane] - in.best[row][0]);",

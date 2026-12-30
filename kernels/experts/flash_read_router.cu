@@ -104,6 +104,9 @@ __global__ void choose(experts_flash_choose_t a) {
   const int lane = threadIdx.x % 32, i = blockIdx.x * 4 + threadIdx.x / 32;
   const int count = (a.rows+3)/4, row = a.rank * count + i;
   if (i >= count || row >= a.rows) return;
+  // A prompt of words alone names no kinds, and nothing is read for them.
+  const bool picture = a.kinds && static_cast<const unsigned char*>(a.kinds)[row];
+  const auto* bias = static_cast<const float*>(picture ? a.picture_bias : a.bias);
   float raw[Lane], score[Lane], best[Picks];
   int winners[Picks];
 #pragma unroll
@@ -112,7 +115,7 @@ __global__ void choose(experts_flash_choose_t a) {
     const float g = static_cast<const float*>(a.logits)[i*N + id];
     const float s = g > 20.f ? g : logf(__fadd_rn(1.f, streams::expo(fminf(g, 20.f))));
     asm("sqrt.approx.ftz.f32 %0,%1;" : "=f"(raw[k]) : "f"(s));
-    score[k] = __fadd_rn(raw[k], static_cast<const float*>(a.bias)[id]);
+    score[k] = __fadd_rn(raw[k], bias[id]);
   }
 #pragma unroll 1
   for (int p = 0; p < Picks; ++p) {
@@ -150,5 +153,6 @@ int32_t experts_flash_logits(const experts_flash_logits_t* d, void* q) {
   return honeypot::launch(__func__, logits, dim3(N / Side, (d->rows + 4 * Rows - 1) / (4 * Rows)), Threads, *d, q);
 }
 int32_t experts_flash_choose(const experts_flash_choose_t* d, void* q) {
+  if (!d->kinds != !d->picture_bias) return honeypot::refuse(__func__, "kinds of rows and the pictures' bias, or neither");
   return honeypot::launch(__func__, choose, (d->rows+15)/16, 128, *d, q);
 }

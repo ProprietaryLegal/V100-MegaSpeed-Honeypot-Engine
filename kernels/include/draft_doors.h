@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from draft_doors(): the engine refuses one that was built for other doors. */
-#define DRAFT_DOORS 0x63bc69437c2bc568ull
+#define DRAFT_DOORS 0x824e1d75fcd542d7ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -990,6 +990,37 @@ typedef struct draft_causal_t {
 DOORS_CHECK(sizeof(draft_causal_t) == 80, "layout");
 DOORS_CHECK(offsetof(draft_causal_t, output) == 72, "layout");
 int32_t draft_causal(const draft_causal_t* d, void* queue);
+
+/* All five layers of Qwen4's drafter in one launch on each of four cards, for up to sixteen rows: of every chat its last word and a mask for each guess. What the cards tell each other, and what the blocks of a card do, is in it */
+typedef struct draft_qwen_block_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 2..=16. chats times block */
+  int32_t block; /* 2..=8. rows of a chat */
+  int32_t slots; /* 1..=64. chats that the card has room for */
+  int32_t which[8]; /* 0..=63. each chat's slot */
+  int32_t guessed[8]; /* 0..=1. whether its last round had guesses: then its word and how many of them were right stand in its sheet, else its word begins its answer */
+  int32_t answered; /* 16..=1048576. bytes from a slot's answer to the next one's, a multiple of 4 */
+  int32_t stride; /* 16..=1073741824. bytes from a slot's sheet to the next one's; this and the next five are multiples of 4 */
+  int32_t root; /* 0..=1073741820. where in a sheet stands how many words lay before the last round's guesses, i32 */
+  int32_t extra; /* 0..=1073741820. how many of those were right, i32 */
+  int32_t anchor; /* 0..=1073741820. and the word behind them, i32 */
+  int32_t turns; /* 0..=1073741820. cosines and sines of the fifteen places from `root` on, f32 [15][2][64] */
+  int32_t ring; /* 0..=1073741820. keys and values of the last 2,048 words, a word at its place modulo 2,056, half [5][2][2056][2][128] */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [2621440], at a multiple of 16 */
+  void* post1; /* read and written: u8 [2621440], at a multiple of 16 */
+  void* post2; /* read and written: u8 [2621440], at a multiple of 16 */
+  void* post3; /* read and written: u8 [2621440], at a multiple of 16 */
+  void* work; /* read and written: u8 [6103808], at a multiple of 16 */
+  const void* embed; /* read: half [248320][2048], at a multiple of 16 */
+  const void* layers; /* read: u8 [147012096], at a multiple of 16. as the pack has them, but the output and the down matrix have all rows and this card's columns (crates/qwen4/src/draft_block.rs) */
+  const void* sheets; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* answers; /* read: u8 [slots][answered], at a multiple of 4 */
+  void* output; /* written: half [rows][2048], at a multiple of 16 */
+} draft_qwen_block_t;
+DOORS_CHECK(sizeof(draft_qwen_block_t) == 200, "layout");
+DOORS_CHECK(offsetof(draft_qwen_block_t, output) == 192, "layout");
+int32_t draft_qwen_block(const draft_qwen_block_t* d, void* queue);
 
 /* Qwen4 turns and causal attention over independent K,V rings */
 typedef struct draft_qwen_rings_t {

@@ -44,7 +44,7 @@ __device__ __forceinline__ float4 times(float4 v, float by) { return make_float4
 // `Eights`: of rows, one or two.
 template <int Eights>
 struct Product {
-  uint4 x[Hidden / 8][Rows * Eights];  // the launch's rows, all of them together for every eight places
+  uint4 x[Hidden / 8][Rows * Eights];  // the launch's rows, all of them together for every eight places, and at every other of these turned()
   Piece sums[Sides][8][Eights];
 };
 
@@ -54,25 +54,30 @@ struct Product {
 // the place of those four steps before is empty, also over the end of a part. `begin` is called when the first ones are on their way, `early`
 // when a part begins, `between` when it is over, and behind a turn without one.
 constexpr int End = -1, Idle = -2;
-template <int Eights, class From, class Then, class Begin, class Early, class Late, class Between>
-__device__ __forceinline__ void project(const half* hidden, int rows, Product<Eights>& hall, int part, const From& from, const Then& then, const Begin& begin, const Early& early, const Late& late,
+template <int Eights, class Given, class From, class Then, class Begin, class Early, class Late, class Between>
+__device__ __forceinline__ void project(const Given& given, int rows, Product<Eights>& hall, int part, const From& from, const Then& then, const Begin& begin, const Early& early, const Late& late,
                                         const Between& between) {
   constexpr int Steps = Hidden / 8 / 32, Window = 4, Lines = Rows * Eights, Threads = 256 * Sides;
   const int t = in_side(), lane = t & 31, warp = t >> 5;
   const Seat seat(lane);
-  {
+  const auto bring = [&] {
     const int all = self();
-    const uint4* in = as<uint4>(hidden) + min(all % Lines, rows - 1) * (Hidden / 8) + all / Lines;
+    uint4 got[Hidden / 8 * Lines / Threads];
+    given.template every<Threads / Lines>(got, min(all % Lines, rows - 1), all / Lines);
 #pragma unroll
-    for (int i = 0; i < Hidden / 8 * Lines / Threads; ++i) (&hall.x[0][0])[all + i * Threads] = in[i * (Threads / Lines)];
-  }
+    for (int i = 0; i < Hidden / 8 * Lines / Threads; ++i) (&hall.x[0][0])[turned(all, all / Lines) + i * Threads] = got[i];
+  };
+  if (!Given::Waits) bring();
   auto& own = hall.sums[side()];
+  const auto by_warp = [](int w) { return Turned(w * 4 + w / 4); };  // who adds up takes from all eight warps' pieces at once
   const auto weights = [&](int part) { return as<uint4>(from(part) + size_t(seat.line) * Hidden + warp * (Hidden / 8)) + seat.group; };
   const uint4* w = weights(part);
   uint4 held[Window];
 #pragma unroll
   for (int i = 0; i < Window; ++i) held[i] = __ldcs(w + 4 * i);
   begin();
+  // Rows that somebody still works on are asked for when the first weights are on their way.
+  if (Given::Waits) given.sign(part), bring();
   __syncthreads();
 #pragma unroll 1
   for (int behind; part != End; part = behind) {
@@ -90,7 +95,7 @@ __device__ __forceinline__ void project(const half* hidden, int rows, Product<Ei
         const uint4* const then = inside ? w + 4 * (first + Window) : next;
 #pragma unroll
         for (int i = 0; i < Window; ++i) {
-          const uint4* const x = hall.x[warp * 32 + seat.group + 4 * (first + i)] + seat.line;
+          const uint4* const x = hall.x[warp * 32 + seat.group + 4 * (first + i)] + turned(seat.line, seat.group);
 #pragma unroll
           for (int e = 0; e < Eights; ++e) eight(sum[e], x[e * Rows], held[i]);
           if (inside || more) held[i] = __ldcs(then + 4 * i);
@@ -101,13 +106,13 @@ __device__ __forceinline__ void project(const half* hidden, int rows, Product<Ei
 #pragma unroll
       for (int e = 0; e < Eights; ++e) {
         add_groups(sum[e]);
-        if (!(lane & 12)) put_group(own[warp], e, sum[e]);
+        if (!(lane & 12)) put_group(own[warp][e], sum[e], by_warp(warp));
       }
       __syncthreads();
       float2 v[Eights];
 #pragma unroll
       for (int e = 0; e < Eights; ++e) {
-        v[e] = own[lane % 8][e][warp][lane / 8];
+        v[e] = by_warp(lane % 8).of(own[lane % 8][e], warp, lane / 8);
 #pragma unroll
         for (int far = 1; far < 8; far *= 2) v[e].x += __shfl_xor_sync(~0u, v[e].x, far), v[e].y += __shfl_xor_sync(~0u, v[e].y, far);
       }
@@ -122,13 +127,13 @@ __device__ __forceinline__ void project(const half* hidden, int rows, Product<Ei
 // places of each, which its blocks have put into `output`.
 template <int Eights>
 struct Last {
-  uint4 seen[Rows * Eights][mixer::Seen / 8];
-  Piece sums[Sides][32 * Eights];
+  uint4 seen[Rows * Eights][mixer::Seen / 8];  // as turned_place() has them
+  mixer::Outcome<Eights> ours[Sides];
 };
-template <int Eights, class Ask>
-__device__ __forceinline__ void last(const mixer::Round& next, const half* matrix, const half (*output)[mixer::Seen], Last<Eights>& hall, int part, const Ask& ask) {
+template <int Eights, class Next, class Ask>
+__device__ __forceinline__ void last(const Next& next, const half* matrix, const half (*output)[mixer::Seen], Last<Eights>& hall, int part, const Ask& ask) {
   const int lane = self() & 31, row = self() >> 5;
-  mixer::out<Eights>(next, hall.sums[side()], part, matrix, [&] {
+  mixer::out<Eights>(next, hall.ours[side()], part, matrix, [&] {
     first_sign(output[part % next.rows] + part % (mixer::Seen / 16) * 16);
     if (row < next.rows) {
       constexpr int Each = mixer::Seen / 8 / 32;
@@ -140,10 +145,10 @@ __device__ __forceinline__ void last(const mixer::Round& next, const half* matri
         return all;
       }, next.state);
 #pragma unroll
-      for (int i = 0; i < Each; ++i) hall.seen[row][lane + 32 * i] = got[i];
+      for (int i = 0; i < Each; ++i) hall.seen[row][turned_place(lane + 32 * i, row)] = got[i];
     }
     __syncthreads();
-    return hall.seen[0];
+    return [&](int row, int half, int group) { return Fourths(hall.seen[row] + half * (mixer::Seen / 16), row, group); };
   }, ask);
 }
 

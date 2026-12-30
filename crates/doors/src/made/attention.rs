@@ -112,6 +112,7 @@ pub struct Attention {
     latent_prompt_weights: unsafe extern "C" fn(*const RawLatentPromptWeights, Handle) -> i32,
     latent_prompt_clock: unsafe extern "C" fn(*const RawLatentPromptClock, Handle) -> i32,
     qwen_long_index: unsafe extern "C" fn(*const RawQwenLongIndex, Handle) -> i32,
+    qwen_long_inner: unsafe extern "C" fn(*const RawQwenLongInner, Handle) -> i32,
 }
 
 impl Attention {
@@ -119,7 +120,7 @@ impl Attention {
         let library = Library::own(&file(folder, "attention")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x1a43132766b64925)?;
+            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x87194638a3c48419)?;
             Ok(Self {
                 why: library.entry("attention_why")?,
                 ready: library.entry("attention_open")?,
@@ -227,6 +228,7 @@ impl Attention {
                 latent_prompt_weights: library.entry("attention_latent_prompt_weights")?,
                 latent_prompt_clock: library.entry("attention_latent_prompt_clock")?,
                 qwen_long_index: library.entry("attention_qwen_long_index")?,
+                qwen_long_inner: library.entry("attention_qwen_long_inner")?,
             })
         }
     }
@@ -12359,7 +12361,7 @@ pub struct QwenHeads {
     pub mixed: Option<Spot>,
     /// read and written: f32 [rows][4], at a multiple of 4
     pub gains: Spot,
-    /// read and written: f32 [73920], at a multiple of 16
+    /// read and written: f32 [147664], at a multiple of 16
     pub mix_work: Spot,
     /// read and written: u32 [1704320], at a multiple of 16
     pub work: Spot,
@@ -12562,7 +12564,7 @@ impl QwenHeads {
 
     /// So many bytes `mix_work` has; none if the numbers make no size.
     pub fn mix_work_bytes() -> Option<u64> {
-        bytes(32, &[whole(73920)])
+        bytes(32, &[whole(147664)])
     }
 
     /// So many bytes `work` has; none if the numbers make no size.
@@ -14913,5 +14915,397 @@ impl QwenLongIndex {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_long_index)(&raw, queue) }, of.why)
+    }
+}
+
+/// The same on four cards, but what the heads make of a row goes to the card that keeps the row's streams, beside what the three others put there
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenLongInner {
+    /// 0..=3
+    pub rank: i32,
+    /// 4..=4
+    pub cards: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail0: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail1: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail2: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail3: Spot,
+    /// 2048..=4096
+    pub rows: i32,
+    /// 512..=1024
+    pub stripe: i32,
+    /// 1..=1
+    pub keep: i32,
+    /// 1..=65536
+    pub pages: i32,
+    /// 16..=1048576
+    pub slots: i32,
+    /// read: i32 [1], at a multiple of 4
+    pub first: Spot,
+    /// read: i32 [rows], at a multiple of 4
+    pub places: Spot,
+    /// read: i32 [pages], at a multiple of 4
+    pub table: Spot,
+    /// read: half [rows][(8192 / cards) + 1152], at a multiple of 16
+    pub projected: Spot,
+    /// read: half [256], at a multiple of 16
+    pub qnorm: Spot,
+    /// read: half [256], at a multiple of 16
+    pub knorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iqnorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iknorm: Spot,
+    /// read: f32 [rows][2][64], at a multiple of 4
+    pub angles: Spot,
+    /// read: half [3][128], at a multiple of 16
+    pub past: Spot,
+    /// written: half [keep][3][128], at a multiple of 16
+    pub history: Spot,
+    /// read and written: half [slots][256], at a multiple of 16
+    pub keys: Spot,
+    /// read and written: half [slots][256], at a multiple of 16
+    pub values: Spot,
+    /// read and written: half [slots / 4][128], at a multiple of 16
+    pub index: Spot,
+    /// work space: f32 [stripe][slots / 4], at a multiple of 4
+    pub scores: Spot,
+    /// work space: i32 [rows][512], at a multiple of 16
+    pub chosen: Spot,
+    /// work space: i32 [rows][512], at a multiple of 16
+    pub peer0: Spot,
+    /// work space: i32 [rows][512], at a multiple of 16
+    pub peer1: Spot,
+    /// work space: i32 [rows][512], at a multiple of 16
+    pub peer2: Spot,
+    /// work space: f32 [rows][4608], at a multiple of 4
+    pub sums: Spot,
+    /// read and written: half [stripe][4096], at a multiple of 16
+    pub inner0: Spot,
+    /// read and written: half [stripe][4096], at a multiple of 16
+    pub inner1: Spot,
+    /// read and written: half [stripe][4096], at a multiple of 16
+    pub inner2: Spot,
+    /// read and written: half [stripe][4096], at a multiple of 16
+    pub inner3: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenLongInner {
+    rank: i32,
+    cards: i32,
+    state: u64,
+    mail0: u64,
+    mail1: u64,
+    mail2: u64,
+    mail3: u64,
+    rows: i32,
+    stripe: i32,
+    keep: i32,
+    pages: i32,
+    slots: i32,
+    first: u64,
+    places: u64,
+    table: u64,
+    projected: u64,
+    qnorm: u64,
+    knorm: u64,
+    iqnorm: u64,
+    iknorm: u64,
+    angles: u64,
+    past: u64,
+    history: u64,
+    keys: u64,
+    values: u64,
+    index: u64,
+    scores: u64,
+    chosen: u64,
+    peer0: u64,
+    peer1: u64,
+    peer2: u64,
+    sums: u64,
+    inner0: u64,
+    inner1: u64,
+    inner2: u64,
+    inner3: u64,
+}
+const _: () = assert!(size_of::<RawQwenLongInner>() == 264 && std::mem::offset_of!(RawQwenLongInner, inner3) == 256);
+
+impl QwenLongInner {
+    pub const NAME: &'static str = "attention_qwen_long_inner";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `mail0` has; none if the numbers make no size.
+    pub fn mail0_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `mail1` has; none if the numbers make no size.
+    pub fn mail1_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `mail2` has; none if the numbers make no size.
+    pub fn mail2_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `mail3` has; none if the numbers make no size.
+    pub fn mail3_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `first` has; none if the numbers make no size.
+    pub fn first_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes(pages: i32) -> Option<u64> {
+        bytes(32, &[whole(pages)])
+    }
+
+    /// So many bytes `projected` has; none if the numbers make no size.
+    pub fn projected_bytes(rows: i32, cards: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), plus(over(whole(8192), whole(cards)), whole(1152))])
+    }
+
+    /// So many bytes `qnorm` has; none if the numbers make no size.
+    pub fn qnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `knorm` has; none if the numbers make no size.
+    pub fn knorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `iqnorm` has; none if the numbers make no size.
+    pub fn iqnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `iknorm` has; none if the numbers make no size.
+    pub fn iknorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `angles` has; none if the numbers make no size.
+    pub fn angles_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(2), whole(64)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(128)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(keep: i32) -> Option<u64> {
+        bytes(16, &[whole(keep), whole(3), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(256)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(256)])
+    }
+
+    /// So many bytes `index` has; none if the numbers make no size.
+    pub fn index_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[over(whole(slots), whole(4)), whole(128)])
+    }
+
+    /// So many bytes `scores` has; none if the numbers make no size.
+    pub fn scores_bytes(stripe: i32, slots: i32) -> Option<u64> {
+        bytes(32, &[whole(stripe), over(whole(slots), whole(4))])
+    }
+
+    /// So many bytes `chosen` has; none if the numbers make no size.
+    pub fn chosen_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `peer0` has; none if the numbers make no size.
+    pub fn peer0_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `peer1` has; none if the numbers make no size.
+    pub fn peer1_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `peer2` has; none if the numbers make no size.
+    pub fn peer2_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4608)])
+    }
+
+    /// So many bytes `inner0` has; none if the numbers make no size.
+    pub fn inner0_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(4096)])
+    }
+
+    /// So many bytes `inner1` has; none if the numbers make no size.
+    pub fn inner1_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(4096)])
+    }
+
+    /// So many bytes `inner2` has; none if the numbers make no size.
+    pub fn inner2_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(4096)])
+    }
+
+    /// So many bytes `inner3` has; none if the numbers make no size.
+    pub fn inner3_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(4096)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("cards", &[self.cards], 4..=4)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.mail0.takes("mail0", Self::mail0_bytes(), 16)?;
+        self.mail1.takes("mail1", Self::mail1_bytes(), 16)?;
+        self.mail2.takes("mail2", Self::mail2_bytes(), 16)?;
+        self.mail3.takes("mail3", Self::mail3_bytes(), 16)?;
+        range("rows", &[self.rows], 2048..=4096)?;
+        range("stripe", &[self.stripe], 512..=1024)?;
+        range("keep", &[self.keep], 1..=1)?;
+        range("pages", &[self.pages], 1..=65536)?;
+        range("slots", &[self.slots], 16..=1048576)?;
+        self.first.takes("first", Self::first_bytes(), 4)?;
+        self.places.takes("places", Self::places_bytes(self.rows), 4)?;
+        self.table.takes("table", Self::table_bytes(self.pages), 4)?;
+        self.projected.takes("projected", Self::projected_bytes(self.rows, self.cards), 16)?;
+        self.qnorm.takes("qnorm", Self::qnorm_bytes(), 16)?;
+        self.knorm.takes("knorm", Self::knorm_bytes(), 16)?;
+        self.iqnorm.takes("iqnorm", Self::iqnorm_bytes(), 16)?;
+        self.iknorm.takes("iknorm", Self::iknorm_bytes(), 16)?;
+        self.angles.takes("angles", Self::angles_bytes(self.rows), 4)?;
+        self.past.takes("past", Self::past_bytes(), 16)?;
+        self.history.takes("history", Self::history_bytes(self.keep), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.slots), 16)?;
+        self.values.takes("values", Self::values_bytes(self.slots), 16)?;
+        self.index.takes("index", Self::index_bytes(self.slots), 16)?;
+        self.scores.takes("scores", Self::scores_bytes(self.stripe, self.slots), 4)?;
+        self.chosen.takes("chosen", Self::chosen_bytes(self.rows), 16)?;
+        self.peer0.takes("peer0", Self::peer0_bytes(self.rows), 16)?;
+        self.peer1.takes("peer1", Self::peer1_bytes(self.rows), 16)?;
+        self.peer2.takes("peer2", Self::peer2_bytes(self.rows), 16)?;
+        self.sums.takes("sums", Self::sums_bytes(self.rows), 4)?;
+        self.inner0.takes("inner0", Self::inner0_bytes(self.stripe), 16)?;
+        self.inner1.takes("inner1", Self::inner1_bytes(self.stripe), 16)?;
+        self.inner2.takes("inner2", Self::inner2_bytes(self.stripe), 16)?;
+        self.inner3.takes("inner3", Self::inner3_bytes(self.stripe), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "state", self.state.first(Self::state_bytes())),
+            (Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes())),
+            (Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes())),
+            (Use::InOut, "mail2", self.mail2.first(Self::mail2_bytes())),
+            (Use::InOut, "mail3", self.mail3.first(Self::mail3_bytes())),
+            (Use::In, "first", self.first.first(Self::first_bytes())),
+            (Use::In, "places", self.places.first(Self::places_bytes(self.rows))),
+            (Use::In, "table", self.table.first(Self::table_bytes(self.pages))),
+            (Use::In, "projected", self.projected.first(Self::projected_bytes(self.rows, self.cards))),
+            (Use::In, "qnorm", self.qnorm.first(Self::qnorm_bytes())),
+            (Use::In, "knorm", self.knorm.first(Self::knorm_bytes())),
+            (Use::In, "iqnorm", self.iqnorm.first(Self::iqnorm_bytes())),
+            (Use::In, "iknorm", self.iknorm.first(Self::iknorm_bytes())),
+            (Use::In, "angles", self.angles.first(Self::angles_bytes(self.rows))),
+            (Use::In, "past", self.past.first(Self::past_bytes())),
+            (Use::Out, "history", self.history.first(Self::history_bytes(self.keep))),
+            (Use::InOut, "keys", self.keys.first(Self::keys_bytes(self.slots))),
+            (Use::InOut, "values", self.values.first(Self::values_bytes(self.slots))),
+            (Use::InOut, "index", self.index.first(Self::index_bytes(self.slots))),
+            (Use::Work, "scores", self.scores.first(Self::scores_bytes(self.stripe, self.slots))),
+            (Use::Work, "chosen", self.chosen.first(Self::chosen_bytes(self.rows))),
+            (Use::Work, "peer0", self.peer0.first(Self::peer0_bytes(self.rows))),
+            (Use::Work, "peer1", self.peer1.first(Self::peer1_bytes(self.rows))),
+            (Use::Work, "peer2", self.peer2.first(Self::peer2_bytes(self.rows))),
+            (Use::Work, "sums", self.sums.first(Self::sums_bytes(self.rows))),
+            (Use::InOut, "inner0", self.inner0.first(Self::inner0_bytes(self.stripe))),
+            (Use::InOut, "inner1", self.inner1.first(Self::inner1_bytes(self.stripe))),
+            (Use::InOut, "inner2", self.inner2.first(Self::inner2_bytes(self.stripe))),
+            (Use::InOut, "inner3", self.inner3.first(Self::inner3_bytes(self.stripe))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenLongInner> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenLongInner {
+            rank: self.rank,
+            cards: self.cards,
+            state: ground.address(self.state)?,
+            mail0: ground.address(self.mail0)?,
+            mail1: ground.address(self.mail1)?,
+            mail2: ground.address(self.mail2)?,
+            mail3: ground.address(self.mail3)?,
+            rows: self.rows,
+            stripe: self.stripe,
+            keep: self.keep,
+            pages: self.pages,
+            slots: self.slots,
+            first: ground.address(self.first)?,
+            places: ground.address(self.places)?,
+            table: ground.address(self.table)?,
+            projected: ground.address(self.projected)?,
+            qnorm: ground.address(self.qnorm)?,
+            knorm: ground.address(self.knorm)?,
+            iqnorm: ground.address(self.iqnorm)?,
+            iknorm: ground.address(self.iknorm)?,
+            angles: ground.address(self.angles)?,
+            past: ground.address(self.past)?,
+            history: ground.address(self.history)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+            index: ground.address(self.index)?,
+            scores: ground.address(self.scores)?,
+            chosen: ground.address(self.chosen)?,
+            peer0: ground.address(self.peer0)?,
+            peer1: ground.address(self.peer1)?,
+            peer2: ground.address(self.peer2)?,
+            sums: ground.address(self.sums)?,
+            inner0: ground.address(self.inner0)?,
+            inner1: ground.address(self.inner1)?,
+            inner2: ground.address(self.inner2)?,
+            inner3: ground.address(self.inner3)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_long_inner)(&raw, queue) }, of.why)
     }
 }

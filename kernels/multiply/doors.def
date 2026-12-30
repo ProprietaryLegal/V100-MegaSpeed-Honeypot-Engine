@@ -10,6 +10,7 @@ kind multiply
 # with fewer as many as make about 624 warps: 4 for Q, gate, K and V, 6 for O and down.
 # More than one part needs `sums`, and `met`: zero when it is used for the first time, and written by nobody else. Every launch leaves it zero.
 # These three count on scales that are positive normal numbers of E4M3, or 0 over sixteen codes of 0: in Muse's packs all are (docs/formats.md).
+# A matrix may bring `bases`, a byte a column: then its scales can be told from its codes (docs/formats.md, "Bases"), and for up to sixteen rows they are not read. The bits are the same.
 
 door plain "One matrix, the rows of a round"
   rows       i32 1..=512
@@ -19,6 +20,7 @@ door plain "One matrix, the rows of a round"
   scale      f32                    # the matrix's global scale
   codes      in  u4   [columns][width]
   scales     in  u8   [columns][width / 16]
+  bases      maybe in u8 [columns]
   input      in  half [rows][width]
   sums       maybe work f32 [up(columns, 64)][parts][up(rows, 8)]
   met        maybe inout u32 [up(rows, 8) / 8][up(columns, 64) / 64]
@@ -33,6 +35,7 @@ door split "Q, gate, K and V in one multiply, each to a place of its own, the ro
   scale      f32 x4                 # global scales of Q, gate, K, V
   codes      in  u4   [2 * columns + 2 * kv_columns][width]        # the panels of Q, of the gate, of K, of V
   scales     in  u8   [2 * columns + 2 * kv_columns][width / 16]
+  bases      maybe in u8 [2 * columns + 2 * kv_columns]
   input      in  half [rows][width]
   sums       maybe work f32 [2 * columns + 2 * kv_columns][parts][up(rows, 8)]
   met        maybe inout u32 [up(rows, 8) / 8][(2 * columns + 2 * kv_columns) / 64]
@@ -49,6 +52,7 @@ door silu "Gate and up in one multiply: silu(gate) * up, the rows of a round"
   scale      f32 x2                 # global scales of gate and up
   codes      in  u4   [2 * columns][width]        # the panels of the gate, then those of up
   scales     in  u8   [2 * columns][width / 16]
+  bases      maybe in u8 [2 * columns]
   input      in  half [rows][width]
   sums       maybe work f32 [2 * columns][parts][up(rows, 8)]
   met        maybe inout u32 [up(rows, 8) / 8][columns / 32]

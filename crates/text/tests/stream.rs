@@ -70,6 +70,30 @@ fn cuts(f: &ChatForm, raw: &str, expected: Vec<Piece>) {
 }
 
 #[test]
+fn nobody_sees_the_set_phrases_of_muse_and_its_own_template_writes_them() {
+    let form = load("muse");
+    let template: Vec<String> = include_str!("data/muse.chats").lines().map(|row| {
+        let row = json::parse(row.as_bytes()).unwrap();
+        row.at("row").list().unwrap()[3].text().unwrap().into()
+    }).collect();
+    let phrases = form.phrases();
+    assert_eq!(phrases.len(), 3);
+    for phrase in phrases {
+        let text = form.tokenizer().unwrap().decode(&phrase, false).unwrap();
+        assert!(template.iter().any(|chat| chat.contains(&text)), "{text}");
+        assert!(form.special(phrase[0]), "{text} begins with a word that can stand in any text");
+        // The prompt ends with the first words of a passage, or the thoughts stand before all of them.
+        let (before, answer, shown) = match text.strip_prefix("<|start|>assistant") {
+            Some(rest) => ("", form.plain(rest), vec![]),
+            None => (" to=self<|message|>So.", phrase.clone(), vec![Thinking("So.".into())]),
+        };
+        assert!(phrase.ends_with(&answer), "{text}");
+        assert_eq!(together(&run(form.reader(&chat(), &[]), &[&form.plain(before), &answer]).0), shown, "{text}");
+    }
+    assert!(load("inkling2").phrases().is_empty());
+}
+
+#[test]
 fn muse() {
     let f = load("muse");
     cuts(

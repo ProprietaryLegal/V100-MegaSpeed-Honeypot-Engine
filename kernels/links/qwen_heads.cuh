@@ -148,7 +148,7 @@ __device__ __forceinline__ void carry(const Round& a, Product<Eights>& hall, con
     if (part < Crew) return part < again ? part + Crew : far ? Idle : End;
     return part < Crew + again ? part + again : End;
   };
-  project(a.hidden, a.rows, hall, part, [&](int part) { return a.matrix + size_t(source(a.rank, column_of(part))) * Hidden; }, then, [] {},
+  project(mixer::Plain{a.hidden}, a.rows, hall, part, [&](int part) { return a.matrix + size_t(source(a.rank, column_of(part))) * Hidden; }, then, [] {},
           [&](int, bool more) { if (!more && !far) ask(); },
           [&](int part, const float2(&v)[Eights]) {
             const int column = column_of(part);
@@ -248,7 +248,7 @@ __device__ __forceinline__ uint2 index_key(const Round& a, const Lines& c, int r
 // shared memory, one after the other. So these rows have 16 bytes more than they need.
 struct Reading {
   static constexpr int Queries = Rows * Heads, Lists = 32, Words = Lists * Group, Own = 3 * Group, Pages = MostPages / FarShares;
-  uint4 queries[Wide / 8][Queries];
+  uint4 queries[Wide / 8][Queries];  // turned() at every other place
   float scores[Queries][Words + 4];
   half weights[Queries][Words + 8];  // each by the highest of the share
   float sums[Queries][Wide + 4];
@@ -344,7 +344,7 @@ __device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now
       hear(a, now.own.lines[c.row + from + row] + head * Wide, x);
       settle(x, a.qnorm, a.letter<float>(c.chat, a.angles) + (from + row) * 128);
 #pragma unroll
-      for (int k = 0; k < 2; ++k) reinterpret_cast<uint2*>(&in.queries[lane / 2 + 16 * k][row * Heads + head])[lane % 2] = halves(x[k]);
+      for (int k = 0; k < 2; ++k) reinterpret_cast<uint2*>(&in.queries[lane / 2 + 16 * k][turned(row * Heads + head, lane / 2)])[lane % 2] = halves(x[k]);
     }
   }
   // The round's own words; in front of them what the cache has of their first group, and behind them nothing.
@@ -403,7 +403,7 @@ __device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now
         Tile sum;
         sum.clear();
 #pragma unroll
-        for (int i = 0; i < Quarter; ++i) eight(sum, in.queries[seat.group + 4 * i][e * 8 + seat.line], key[i]);
+        for (int i = 0; i < Quarter; ++i) eight(sum, in.queries[seat.group + 4 * i][e * 8 + turned(seat.line, seat.group)], key[i]);
         add_groups(sum);
         if (!(lane & 12)) {
           float2* const upper = reinterpret_cast<float2*>(in.scores[e * 8 + seat.row] + warp * 8) + (lane & 2) / 2;

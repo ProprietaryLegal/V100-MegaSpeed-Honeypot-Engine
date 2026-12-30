@@ -28,6 +28,16 @@ pub(crate) fn choose(offers: &[Vec<Chance>], room: usize, time: impl Fn(Rows) ->
     kept
 }
 
+/// So many of each chat's drafts are certain, as far as there is room. Where prompts are read between the rounds these are checked whatever their rows cost: each saves its chat a
+/// round and the pass before it, and that pass is no part of a round's time.
+pub(crate) fn certain(offers: &[Vec<Chance>], mut room: usize) -> Vec<u32> {
+    offers.iter().map(|chances| {
+        let count = chances.iter().take_while(|chance| **chance == Chance::SURE).count().min(room);
+        room -= count;
+        count as u32
+    }).collect()
+}
+
 /// A greedy tree changes the order of attention sums. Give each prefix a fixed score so that
 /// a fluctuation of the clock cannot move its siblings. The first two have full weight.
 pub(crate) fn greedy(offers: &[Chance], weights: &[u32; 5]) -> u32 {
@@ -289,6 +299,14 @@ mod tests {
         assert_eq!(choose(&[sure.clone(), unsure.clone()], 3, steps), [3, 0]);
         assert_eq!(choose(&[sure.clone(), unsure.clone()], 5, steps), [4, 1]);
         assert_eq!(choose(&[sure, unsure], 0, steps), [0, 0]);
+    }
+
+    #[test]
+    fn certain_words_fill_the_room_in_the_order_of_the_chats() {
+        let offers = [chances(&[1.0, 1.0, 0.9]), vec![], chances(&[0.99]), chances(&[1.0, 1.0, 1.0])];
+        assert_eq!(certain(&offers, 60), [2, 0, 0, 3]);
+        assert_eq!(certain(&offers, 4), [2, 0, 0, 2]);
+        assert_eq!(certain(&offers, 1), [1, 0, 0, 0]);
     }
 
     #[test]

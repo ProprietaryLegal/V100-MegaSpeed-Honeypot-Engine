@@ -21,7 +21,8 @@ fn context(m: &Memory, rows: i32, matrix: Matrix<1>, width: i32, columns: i32, i
 fn plain(m: &Memory, rows: i32, matrix: Matrix<1>, width: i32, columns: i32, input: Spot, output: Spot, scale: f32) -> Step {
     let parts = Pieces::best(width, columns);
     let (sums, met) = m.pieces.places(parts);
-    multiply::Plain { rows, width, columns, parts, scale: matrix.scale[0] * scale, codes: matrix.codes, scales: matrix.scales, input, sums, met, output }.into()
+    let Matrix { codes, scales, bases, scale: [own] } = matrix;
+    multiply::Plain { rows, width, columns, parts, scale: own * scale, codes, scales, bases, input, sums, met, output }.into()
 }
 
 /// Columns and pieces of what `plain` is asked for. Of several cards each has its share of the columns, and O and down go out in the program of the exchange.

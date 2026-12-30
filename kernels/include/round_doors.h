@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from round_doors(): the engine refuses one that was built for other doors. */
-#define ROUND_DOORS 0x22113287212f10feull
+#define ROUND_DOORS 0xa9059245a2ac8e51ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -75,6 +75,18 @@ typedef struct round_nano_draft_t {
 DOORS_CHECK(sizeof(round_nano_draft_t) == 24, "layout");
 DOORS_CHECK(offsetof(round_nano_draft_t, counts) == 16, "layout");
 int32_t round_nano_draft(const round_nano_draft_t* d, void* queue);
+
+/* Half layers of a written round of Qwen4 that follow each other, state layers and experts by turns, for one or two companies of chats, on one of four cards, joined by round_qwen_layers_list */
+typedef struct round_qwen_layers_t {
+  int32_t steps; /* 2..=256. two a half layer */
+  int32_t second; /* 0..=254. the step with which the second company begins; 0: there is one */
+  int32_t rows; /* 8..=16. which program: as round_qwen_layers_list says it, 8 or 16 */
+  const void* list; /* read: u8 [steps][192], at a multiple of 16 */
+  void* counts; /* read and written: u32 [256], at a multiple of 16 */
+} round_qwen_layers_t;
+DOORS_CHECK(sizeof(round_qwen_layers_t) == 32, "layout");
+DOORS_CHECK(offsetof(round_qwen_layers_t, counts) == 24, "layout");
+int32_t round_qwen_layers(const round_qwen_layers_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

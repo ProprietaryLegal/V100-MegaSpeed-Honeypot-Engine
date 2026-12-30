@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""qwen_stripes_check.py LIB QWEN_TEST_ROOT [--cards 0,0,0,0] [--rows ...] [--times]: between two halves of a layer, for a long prompt.
+"""qwen_stripes_check.py LIB QWEN_TEST_ROOT [--cards 0,0,0,0] [--rows ...] [--times]: between two halves of a layer, for a prompt of 64 rows and more.
 
 Four ranks, each with a queue of its own, on as many cards as named. Real rows, weights and streams of a layer; everything is held
-against FP64: a share may be off by what rounding it to a half costs, the streams by what four such shares cost, the finished
-rows and the gains by little more than one rounding. All four cards end with the same rows, and a row has the same bits in every
-prompt that it stands in. --times: microseconds of the doors, all four cards at once."""
+against FP64: a share may be off by what rounding it to a half costs, the streams by what four such shares cost (and once more by
+a rounding, where they are kept as halves), the finished rows and the gains by little more than one rounding. All four cards end with the same rows, and a row has the same bits in every
+prompt of 512 rows and more that it stands in, and the same in every shorter one. From 2,048 rows on the heads' rows can also come to their own card before they are multiplied
+(own heads): then one share is the whole. --times: microseconds of the doors, all four cards at once."""
 from __future__ import annotations
 
 import argparse
@@ -20,9 +21,10 @@ from card import Card, Gate, Kind, Room  # noqa: E402
 from qwen_check import matrix, read_weights  # noqa: E402
 
 CARDS, WIDTH, STREAMS = 4, 2048, 4
+LOW = 16  # the streams as halves: a sixteenth of them
 HALF, FLOAT = np.float16, np.float32
 MIXTURE = np.array([.5, -.2, .4, .3])  # how the routed experts' part is spread over the cards
-EXPERTS = np.array([.6, .5, -.4, .3, .2, -.3, .15, -.05])  # and over a row's eight experts
+EXPERTS = np.array([.5, .4, -.3, .1, .35, -.2, .25, -.1])  # and over a row's eight experts: no four of them add up to nothing
 
 
 def off(got: np.ndarray, want: np.ndarray) -> float:
@@ -63,9 +65,10 @@ class Layer:
         part = np.einsum("krc,kwc->krw", x, w)
         return self.parts.astype(np.float64).sum(2) + self.gain[:, None] * part if experts else part
 
-    def finished(self, total: np.ndarray, block: bool) -> dict[str, np.ndarray]:
+    def finished(self, total: np.ndarray, block: bool, exact: bool) -> dict[str, np.ndarray]:
         w = {k: v.astype(np.float64) for k, v in self.weights.items()}
-        wide = self.wide.reshape(-1, STREAMS, WIDTH) + self.gains.astype(np.float64)[..., None] * total[:, None]
+        start = self.wide if exact else (self.wide / LOW).astype(HALF).astype(np.float64) * LOW
+        wide = start.reshape(-1, STREAMS, WIDTH) + self.gains.astype(np.float64)[..., None] * total[:, None]
         even = wide / np.sqrt((wide**2).mean(-1, keepdims=True) + 1e-6) * (1 + w["norm"].reshape(STREAMS, WIDTH))
         flat = even.reshape(len(even), -1)
         silu = .25 * flat @ w["down"].reshape(256, -1).T
@@ -100,21 +103,25 @@ class Rank:
         self.rooms = {name: Room(self.card, np.ascontiguousarray(v)) for name, v in dict(
             input=np.split(layer.input, CARDS, 1)[k][all_rows], middle=np.split(layer.middle, CARDS, 1)[k][all_rows], gain=layer.gain[all_rows],
             parts=layer.parts[k][all_rows], share=np.full((CARDS, self.stripe, WIDTH), np.nan, HALF), wide=layer.wide[mine], gains=layer.gains[mine],
-            hidden=np.full((n, WIDTH), np.nan, HALF), scratch=np.full((self.owned, 8448), np.nan, FLOAT)).items()}
+            inner=np.concatenate([layer.input[mine], np.full((self.stripe - self.owned, 2 * WIDTH), np.nan, HALF)]),
+            slim=(layer.wide[mine] / LOW).astype(HALF), hidden=np.full((n, WIDTH), np.nan, HALF), scratch=np.full((self.owned, 8448), np.nan, FLOAT)).items()}
 
-    def doors(self, ranks: list[Rank], experts: bool, block: bool) -> None:
+    def doors(self, ranks: list[Rank], experts: bool, block: bool, exact: bool, own: bool = False) -> None:
         self.here()
+        mail = {f"mail{i}": p.mail for i, p in enumerate(ranks)}
         r = self.rooms
         common = dict(rank=self.rank, cards=CARDS, rows=self.n, stripe=self.stripe, state=self.box)
         to = common | {f"share{i}": p.rooms["share"] for i, p in enumerate(ranks)}
         if experts:
             self.send = self.links.door("qwen_share_experts", **to, parts=r["parts"], middle=r["middle"], gain=r["gain"], down=self.down)
+        elif own:
+            self.send = self.links.door("qwen_own_heads", **common, **mail, owned=self.owned, inner=r["inner"], matrix=self.matrix, share=r["share"])
         else:
             self.send = self.links.door("qwen_share_heads", **to, input=r["input"], matrix=self.matrix)
         line = self.first * WIDTH * 2
         others = [p.rooms["hidden"].at + line for p in ranks if p is not self]
-        self.mix = self.links.door("qwen_long_mix", **common, owned=self.owned, **{f"mail{i}": p.mail for i, p in enumerate(ranks)}, share=r["share"],
-                                   **self.weights | ({} if block else {"block": None}), wide=r["wide"], gains=r["gains"], scratch=r["scratch"],
+        self.mix = self.links.door("qwen_first_mix" if exact else "qwen_long_mix", **common, **({"wide": r["wide"]} if exact else {}), owned=self.owned, **mail, given=1 if own else CARDS, share=r["share"],
+                                   **self.weights | ({} if block else {"block": None}), slim=r["slim"], gains=r["gains"], scratch=r["scratch"],
                                    hidden=r["hidden"].at + line, **{f"peer{i}": at for i, at in enumerate(others)})
 
     def results(self) -> dict[str, np.ndarray]:
@@ -153,36 +160,44 @@ def together(ranks: list[Rank], doors: list[str]) -> float:
     return max(spans)
 
 
-def right(layer: Layer, ranks: list[Rank], n: int, experts: bool, block: bool, seen: dict[bool, dict[str, np.ndarray]]) -> None:
+def right(layer: Layer, ranks: list[Rank], n: int, experts: bool, block: bool, exact: bool, seen: dict[tuple[bool, ...], dict[str, np.ndarray]], own: bool = False) -> None:
     for r in ranks:
         r.hold(layer, n)
     for r in ranks:
-        r.doors(ranks, experts, block)
+        r.doors(ranks, experts, block, exact, own)
     together(ranks, ["send", "mix"])
     got = [r.results() for r in ranks]
     parts = layer.shares(experts)
+    if own:
+        parts = parts.sum(0, keepdims=True)
+        assert all(np.isnan(g["share"].reshape(-1)[r.owned * WIDTH:]).all() for r, g in zip(ranks, got)), "own heads: numbers behind the card's last row"
     # The best that halves can do.
     halves = parts.astype(HALF)
-    want, best = (layer.finished(p.astype(np.float64).sum(0), block) for p in (parts, halves))
+    want, best = (layer.finished(p.astype(np.float64).sum(0), block, exact) for p in (parts, halves))
     ids = np.arange(n) % layer.rows
-    share = np.stack([np.concatenate([g["share"][k][:r.owned] for r, g in zip(ranks, got)]) for k in range(CARDS)])
-    whole = {k: np.concatenate([g[k] for g in got]) for k in ("wide", "gains")} | {"hidden": got[0]["hidden"]}
+    share = np.stack([np.concatenate([g["share"][k][:r.owned] for r, g in zip(ranks, got)]) for k in range(len(parts))])
+    whole = {k: np.concatenate([g[k] for g in got]) for k in ("wide", "slim", "gains")} | {"hidden": got[0]["hidden"]}
+    for of in (want, best):
+        of["slim"] = of["wide"] / LOW
+    best["slim"] = best["slim"].astype(HALF)
     for r, g in zip(ranks, got):
         assert np.array_equal(g["hidden"].view(np.uint16), whole["hidden"].view(np.uint16)), f"card {r.rank} has other finished rows than card 0"
     once = np.isin(np.arange(n), np.unique(ids, return_index=True)[1])
     for k, v in ({"share": share.swapaxes(0, 1)} | whole).items():
         assert np.array_equal(v, v[once][ids]), f"{k}: a row does not have the same bits everywhere"
-        known = seen.setdefault((experts, block), {})
+        known = seen.setdefault((experts, block, exact, own, n < 512), {})
         assert k not in known or np.array_equal(known[k][:min(n, layer.rows)], v[once]), f"{k}: other bits than in another prompt"
         known.setdefault(k, v[once])
     few = slice(0, min(n, layer.rows))
-    errors = {"share": max(off(share[k][once], parts[k][few]) for k in range(CARDS)), "wide": off(whole["wide"][once], want["wide"][few]),
-              "hidden": off(whole["hidden"][once], want["hidden"][few]),
-              "gains": float(np.abs(whole["gains"][once] - want["gains"][few]).max())}
-    bars = {"share": 1.05 * max(off(halves[k][few], parts[k][few]) for k in range(CARDS)), "wide": 1.05 * off(best["wide"][few], want["wide"][few]),
+    streams = ("wide", "slim") if exact else ("slim",)
+    if not exact:
+        assert np.array_equal(whole["wide"], layer.wide[ids]), "the streams in FP32 are not this read's"
+    errors = {"share": max(off(share[k][once], parts[k][few]) for k in range(len(parts)))} | {k: off(whole[k][once], want[k][few]) for k in streams} | {
+        "hidden": off(whole["hidden"][once], want["hidden"][few]), "gains": float(np.abs(whole["gains"][once] - want["gains"][few]).max())}
+    bars = {"share": 1.05 * max(off(halves[k][few], parts[k][few]) for k in range(len(parts)))} | {k: 1.05 * off(best[k][few], want[k][few]) for k in streams} | {
             "hidden": 2.5 * off(want["hidden"][few].astype(HALF), want["hidden"][few]), "gains": 2.0**-11}
     line = ", ".join(f"{k} {errors[k]:.2e} (bar {bars[k]:.2e})" for k in errors)
-    print(f"{n:5} rows, {'experts' if experts else 'heads'}{'' if block else ', no gains'}: {line}", flush=True)
+    print(f"{n:5} rows, {'experts' if experts else 'own heads' if own else 'heads'}{', first layer' if exact else ''}{'' if block else ', no gains'}: {line}", flush=True)
     assert all(errors[k] <= bars[k] for k in errors), "over the bar"
     if not block:
         assert not whole["gains"].any()
@@ -194,12 +209,14 @@ def times(layer: Layer, ranks: list[Rank], rows: list[int]) -> None:
     for n in rows:
         for r in ranks:
             r.hold(layer, n)
-        for experts in (False, True):
+        for of in ("heads", "own heads", "experts"):
+            if of == "own heads" and n < 2048:
+                continue
             for r in ranks:
-                r.doors(ranks, experts, True)
+                r.doors(ranks, of == "experts", True, False, of == "own heads")
             for name in ("send", "mix"):
                 laps = sorted(together(ranks, [name] * 20) * 1000 / 20 for _ in range(7))
-                print(f"{n:5} rows, {'experts' if experts else 'heads'}, {name}: {laps[3]:.1f} us ({laps[0]:.1f} to {laps[-1]:.1f})", flush=True)
+                print(f"{n:5} rows, {of}, {name}: {laps[3]:.1f} us ({laps[0]:.1f} to {laps[-1]:.1f})", flush=True)
         for r in ranks:
             r.results()
             r.free()
@@ -210,7 +227,7 @@ if __name__ == "__main__":
     parser.add_argument("lib", type=Path)
     parser.add_argument("root", type=Path)
     parser.add_argument("--cards", default="0,0,0,0")
-    parser.add_argument("--rows", default="512,513,900,1023,1024,1025,1027,2048,3001,4095,4096")
+    parser.add_argument("--rows", default="512,513,900,1023,1024,1025,1027,2048,3001,4095,4096,511,384,64,65,115,128,129,255,256")
     parser.add_argument("--times", action="store_true")
     given = parser.parse_args()
     layer = Layer(given.root)
@@ -226,6 +243,10 @@ if __name__ == "__main__":
     else:
         seen: dict = {}
         for n in rows:
-            right(layer, ranks, n, False, True, seen)
-            right(layer, ranks, n, True, n % 2 == 0, seen)
+            right(layer, ranks, n, False, True, True, seen)
+            right(layer, ranks, n, False, True, False, seen)
+            right(layer, ranks, n, True, n % 2 == 0, False, seen)
+            if n >= 2048:
+                right(layer, ranks, n, False, True, True, seen, own=True)
+                right(layer, ranks, n, False, True, False, seen, own=True)
         print("all right")

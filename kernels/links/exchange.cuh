@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../common/door.hpp"
+#include "../common/patience.cuh"
 #include "../common/warp.cuh"
 #include "../include/links_doors.h"
 
@@ -114,7 +115,7 @@ __device__ __forceinline__ Epoch nanos() {
 // whose bank the neighbours' numbers lie; 0 if one did not come or came with something else, and then the card writes
 // nothing any more. The last block through counts the meeting, since the others have read its number by then.
 __device__ __forceinline__ Epoch meet(const Group& g, const uint4& wanted, int block, int blocks,
-                                      Epoch limit = 100000000ull) {
+                                      Epoch limit = Patience) {
   Box* mine = g.here();
   if (mine->fault) return 0;
   const Epoch next = mine->generation + 1;

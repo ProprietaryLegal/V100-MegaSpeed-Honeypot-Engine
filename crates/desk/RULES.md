@@ -5,7 +5,7 @@ One thread supplies events and asks for orders. The desk has no clock or device.
 ## One stage, one or many chats
 
 - `arrive` puts a valid question at the back of the line. Empty prompts, zero answer limits, prompts without room for a reply and requests too big even alone are refused. `Offer` may change while the chat waits.
-- The first read takes exactly one free slot. `alone` requires an empty desk of running chats and bars company. `every_row` starts at zero. A new start clears both old page tables. A family with slot state must also approve reuse through `pick_up`. Otherwise a matching prefix suffices. A better store offer restores rows before the first read. The store owns those transfers.
+- Whoever finds a free slot and room comes in before the next pass that reads, in the order of the line. A family with slot state lets a chat in only together with its first rows, for the state is copied in that order. `alone` requires an empty desk of running chats and bars company. `every_row` starts at zero. A new start clears both old page tables. A family with slot state must also approve reuse through `pick_up`. Otherwise a matching prefix suffices. A better store offer restores rows before the first read. The store owns those transfers.
 - A reader advances through positive chunks and becomes `FirstWord` on its final chunk. A first word starts a ready writer. Issuing its round puts it under way. Only a completion can make it ready again. At most one batch is outstanding. Each chat appears at most once per pass.
 - Pack each vector from front to back. A prompt carries the full text and a slice range. A writing round carries the last word, then proposals in parent-first order. An empty parent list means a chain. Otherwise row `r > 0` follows `parents[r−1]`, always an earlier row. The cards put the accepted path in consecutive rows before reporting it. The staged family keeps proposals on the cards and gives only a count.
 - `done` takes one `Said` per entry of `order.answers()`, in order. Only final prompt chunks and writing rounds answer. The runner owns that correspondence. A wrong count, unknown piece, malformed tree or impossible word count is a fault. Each chat stops independently at its first end word or length limit. The last word returned is the next input, so it has no committed row yet.
@@ -13,7 +13,7 @@ One thread supplies events and asks for orders. The desk has no clock or device.
 
 ## Copies from the chat
 
-`Batching::with_copy_rows(Rows(16), Rows(8))` sets the verification limits for one writer and a group. Each cap includes the waiting word. A zero draft allowance disables copying. Muse uses these limits by default. It verifies a lone chain of nine through sixteen rows in two consecutive attention groups. On that pass the draft layers remember the rows but issue no neural proposal. An explicit `--drafts` uses the family cap. A copy replaces a proposed tree before issue. The target verifies it like any other chain. Only confirmed words enter the index.
+`Batching::with_copy_rows(Rows(16), Rows(8))` sets the verification limits for one writer and a group. Each cap includes the waiting word. A zero draft allowance disables copying. Muse uses these limits by default. It verifies a lone chain of nine through sixteen rows in two consecutive attention groups. On that pass the draft layers remember the rows but issue no neural proposal. An explicit `--drafts` uses the family cap. A copy replaces a proposed tree before issue. The target verifies it like any other chain. Only confirmed words enter the index. Those of a prompt do so while the cards read its end (`Desk::tidy`), for 250,000 of them take the host 7 ms and the first word would wait for it.
 
 Each six-word ending links to an older ending in the same bucket. Check the actual words at up to eight matches on either side of the model window. Require the entire continuation. Prefer longest through 70 words, then latest. The start of a quotation and a nearby resumption after an edit need six matching words. Else require eight outside the window and 70 inside. Generated sources and the 16 words after a bad miss require at least twelve. Compare eight recent samples from each source. Give the copy the 10% discount only when the whole group qualifies. Score a declined continuation after its words become known. With at least seven confirmed hits, the second group of eight rows pays at estimated survival through eight above 0.5, equivalent to more than 1.5 times the expected ordinary yield. See [drafts](../../docs/drafts.md) for the policy.
 
@@ -28,6 +28,12 @@ P=python3
 "$P" -B crates/desk/examples/copy-replay.py | ./build.sh "$T" run --release -p desk --example copy-replay
 "$P" -B crates/desk/examples/copy-replay.py --time | ./build.sh "$T" test --release -p desk --lib index_cost -- --ignored --nocapture
 ```
+
+## Passages that are always the same
+
+Between the parts of its answer a model writes marks that nobody sees, and always the same ones in the same order. The text's form knows them (`Form::phrases`), and `Desk::with_phrases` takes them. When the end of prompt and answer is the beginning of such a passage, its rest stands in for the card's guesses if it promises as many words. The longest passage that has begun counts. Its words are checked like any others, as a chain, and the model still draws every word itself: a wrong passage costs rows and changes no answer. Such a round says nothing about the luck of the card's own guesses.
+
+The known words are weighed as certain by the price of the rows. Where prompts are read between the rounds they are checked whatever the rows cost, as far as the round has room, for there each further round waits for a whole pass. Muse writes two such words behind its first one and five behind the mark that ends its thinking. With sixteen callers each of them took a pass of up to half a second.
 
 ## What fits and what survives
 
@@ -80,15 +86,19 @@ The [store design](STORE.md) is optional. Use one desk and one pinned image per 
 
 A released chat offers its last complete start, including common ancestors and its final window. Include an extra preceding window page when leaving one input crosses a page boundary and the page is available. Recent branches share identical blocks. Reclaim the least recently used complete sets until both pools fit. A save reserves its host blocks but publishes none before the final receipt. Only committed leading rows travel. A host block keeps its save number until replaced. Aliased, stale and duplicate transfers are faults.
 
-Start transfers between passes when all residents are writers or the desk is empty. Give the head waiter first chance at a load. Leave a second better host match in line until it can get its own turn. Beside writers the new path must diverge within committed pages or at the first word. Compare the read table from the best local or offered start with the table from the combined start plus setup and missing pages. Keep a cheaper or tied read. Pin surviving pages before assigning the holes. Only after all ranks finish can any waiter use the new tables. A save may overlap a load and independent work. Count every transfer pin and reserve enough for each resident's entire remaining answer before starting a copy. A reader admitted during a save must also fit through its last draw. No writer needs to wait for a receipt to grow. Defer an unsafe save. Continuous traffic may discard old unsaved candidates. The runner checks computation between groups of at most 16 copy commands per direction. Disk reads finish before readiness and disk writes begin only after orderly shutdown drains the cards.
+Start transfers between passes when nobody is in the middle of a prompt: every resident writes or has not begun to be read. Give the head waiter first chance at a load. Leave a second better host match in line until it can get its own turn. Beside writers the new path must diverge within committed pages or at the first word. Compare the read table from the best local or offered start with the table from the combined start plus setup and missing pages. Keep a cheaper or tied read. Pin surviving pages before assigning the holes. Only after all ranks finish can any waiter use the new tables. A save may overlap a load and independent work. Count every transfer pin and reserve enough for each resident's entire remaining answer before starting a copy. A reader admitted during a save must also fit through its last draw. No writer needs to wait for a receipt to grow. Defer an unsafe save. Continuous traffic may discard old unsaved candidates. The runner checks computation between groups of at most 16 copy commands per direction. Disk reads finish before readiness and disk writes begin only after orderly shutdown drains the cards.
 
 ## Why work ends
 
 A writer group takes the oldest orders first, breaking ties by chat number. For n selected writers and R maximum write rows, each gets at most `min(1 + model.drafts(n), floor(R/n))` rows, clipped by available drafts and remaining length. Thus every writer gets a row within `ceil(slots / R)` groups. No recent arrival can repeatedly pass an older writer.
 
-For that many groups, divide `max_wait` equally and subtract the worst write cost from each share. Use the largest read that fits the remainder. Reject a plan if no read fits. Only one read may precede the next writer group. A model may put that group into the read if all rows fit and its read times include that cost. A change of width cannot erase a turn owed. With no writers the full read table applies. This bounds gaps for **resident writers** if pass costs are upper bounds and the caller dispatches promptly. Time back in line can exceed that bound.
+For that many groups, divide `max_wait` equally and subtract the worst write cost from each share. Use the largest read that fits the remainder. A family may keep a pass for the time in which two or more prompts are to be read (`Pass::for_several`): one prompt alone gains less by it than who writes beside it loses, but when prompts wait for each other the last of them gains by all. Reject a plan if no read fits. Only one read may precede the next writer group. A model may put that group into the read if all rows fit and its read times include that cost. A change of width cannot erase a turn owed. With no writers the full read table applies. This bounds gaps for **resident writers** if pass costs are upper bounds and the caller dispatches promptly. Time back in line can exceed that bound.
 
-New and resident readers alternate when both can run. Among residents the reader whose last order is oldest goes first. While a reader waits, at most one pure writer turn intervenes between opportunities to read.
+Who is read next is a question among all residents whose prompts are not through. Every other pass begins with the prompt that is due first. A prompt is due when it has waited twice as long as it takes to read alone: `came + 2 × rows to read × cost / rows of the largest pass`. In the passes between, and behind the first prompt of each pass, those that end in the pass go first, for only they get a word by it, and among them the one that is due first. So a short question waits for the pass that runs and at most one more before its own, however many long prompts came before it, and equal prompts are read one after the other and not by turns, which brings the first of them its word in half the time and the second no later. Who comes after a prompt was due is due later still, so only finitely many begin a pass before it, and from then on every other pass is its. Where a family has slot state, somebody new and the residents take turns, chunk by chunk. While a reader waits, at most one pure writer turn intervenes between opportunities to read.
+
+Where nobody writes, a pass in which a prompt ends takes no rows of one that goes on beyond it: its first word would wait for them, up to two seconds in the longest pass, and what a pass costs beside its rows is a hundredth of that.
+
+**ESTIMATE** of the order, from a made-up load with the prices of Muse on four cards: twenty crowds of sixteen callers for five minutes, prompts of 100 to 12,000 words. The longest wait for the first word of a prompt under 1,000 words is 1.0 s, one in twenty of all first words takes 3.32 s or more, words a second are 383.
 
 **The oldest never goes back.** Residents followed by waiters are always in arrival order. Taking only the last resident and putting it first in line preserves that order. One resident always fits alone. For the oldest count `E + 1 − committed rows`, zero at completion. It cannot increase. Every pass serving that chat reduces it, even if all drafts fail. The reader and writer turns above guarantee such a pass within finitely many orders. A younger chat can lose work but cannot put its predecessor back. Thus the oldest ends and each finite set of predecessors drains. This assumes that the cards complete every order or declare a fault.
 
@@ -107,12 +117,12 @@ The grouped one-card Muse plan in `crates/muse/src/{lib,memory}.rs` at `0e36706`
 
 | Common pages | Hold in rows | Starts | Put back | Words/s | Worst first ms | Worst gap ms |
 |---:|---:|---:|---:|---:|---:|---:|
-| 68,037 | Full | 4 | 0 | 61.71 | 91,734 | 454 |
-| 68,037 | 1,024 | 16 | 0 | 91.61 | 56,344 | 458 |
-| 68,037 | 64 | 16 | 0 | 91.61 | 56,344 | 458 |
+| 68,037 | Full | 4 | 0 | 62.18 | 90,958 | 454 |
+| 68,037 | 1,024 | 16 | 0 | 91.31 | 56,777 | 458 |
+| 68,037 | 64 | 16 | 0 | 91.31 | 56,777 | 458 |
 | 4,000 | Full | 1 | 0 | 26.40 | 230,493 | 30 |
-| 4,000 | 1,024 | 12 | 0 | 78.87 | 69,179 | 458 |
-| 4,000 | 64 | 15 | 1 | 78.31 | 69,700 | 2,385 |
+| 4,000 | 1,024 | 12 | 0 | 80.52 | 67,419 | 458 |
+| 4,000 | 64 | 15 | 1 | 77.63 | 69,811 | 10,403 |
 
 The 1,024-row default covers all 400 words of each admitted answer. With only 64 rows held, one writer on the smaller pool goes back. Its wait includes time out of the slot.
 
@@ -138,11 +148,11 @@ For the warm-chat estimates, each chat starts with a cached 4,000-token prompt a
 | Rule | Elapsed words/s | Mean first ms | Worst first ms | Worst writer gap ms |
 |---|---:|---:|---:|---:|
 | FIFO | 122.1 | 8,715.7 | 14,759.0 | 11.3 |
-| Separate, 500 ms | 160.5 | 3,361.6 | 8,766.7 | 456.1 |
-| Bounded, 250 ms | 145.8 | 3,933.5 | 10,302.8 | 202.7 |
-| Mixed, 250 ms | 153.1 | 3,680.9 | 9,662.4 | 183.1 |
+| Separate, 500 ms | 160.3 | 3,026.9 | 8,781.5 | 456.1 |
+| Bounded, 250 ms | 145.3 | 3,357.6 | 10,358.8 | 202.7 |
+| Mixed, 250 ms | 153.2 | 3,131.7 | 9,662.4 | 183.1 |
 
-Batching wins all four elapsed comparisons. Choose the wait limit according to the tolerated pause. The tighter limit costs about 9% of the rate on staggered arrivals. Alternating readers and sharing space for one pass reduced mean first wait from 6,349 to 3,934 ms at 250 ms, while worst first wait rose from 9,905 to 10,303 ms. Mixing is opt-in. Its estimated advantage disappears at about `(2,000 / 145.8 − 2,000 / 153.1) / 53` seconds of extra work per combined pass, about 12 ms. The public runs give no paired cost for this pass. Measure it on the intended family before enabling it.
+Batching wins all four elapsed comparisons. Choose the wait limit according to the tolerated pause. The tighter limit costs about 9% of the rate on staggered arrivals. At 250 ms the mean first wait is 3,358 ms and the worst 10,359 ms. Mixing is opt-in. Its estimated advantage disappears at about `(2,000 / 145.3 − 2,000 / 153.2) / 53` seconds of extra work per combined pass, about 13 ms. The public runs give no paired cost for this pass. Measure it on the intended family before enabling it.
 
 # DeepSeek on three stages
 

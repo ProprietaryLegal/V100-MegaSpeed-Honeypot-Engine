@@ -1,6 +1,6 @@
 # DeepSeek V4.1 Flash 1214 on twelve V100s: every figure
 
-Measured 2026-12-29 over HTTP: twelve Tesla V100-SXM2-32GB on three boards of four, 185 to 200 W a card. Greedy, thinking off, 1,024 tokens of answer, prompts the server has never seen; 1K is 1,024 tokens. Each figure is the median of its laps. Reading is all prompt tokens over the time to the last first token. Several chats start together, all with the same text; each is read in full.
+Measured 2026-12-29 over HTTP: twelve Tesla V100-SXM2-32GB on three boards of four, 185 to 200 W a card, memory at 1,053 MHz on two of the boards and at the stock 877 MHz on the third. Greedy, thinking off, 1,024 tokens of answer, prompts the server has never seen; 1K is 1,024 tokens. Each figure is the median of its laps. Reading is all prompt tokens over the time to the last first token. Several chats start together, all with the same text; each is read in full.
 
 ## One chat, tokens a second
 

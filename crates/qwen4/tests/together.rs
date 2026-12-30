@@ -30,6 +30,19 @@ struct Company {
     wide: Spot,
 }
 
+/// The launches of a round by what they have in common, a layer's weights or caches: companies go through the layers beside each other, so a layer's launches need not
+/// stand together, but they stand in the order of the chats.
+fn by_layer<T, K: PartialEq>(launches: Vec<T>, of: impl Fn(&T) -> K) -> Vec<Vec<T>> {
+    let mut layers: Vec<Vec<T>> = vec![];
+    for launch in launches {
+        match layers.iter_mut().find(|layer| of(&layer[0]) == of(&launch)) {
+            Some(layer) => layer.push(launch),
+            None => layers.push(vec![launch]),
+        }
+    }
+    layers
+}
+
 #[test]
 fn one_trunk_even_when_slots_change() {
     let root = PathBuf::from(std::env::var_os("QWEN4_TEST_PACK").unwrap());
@@ -66,7 +79,7 @@ fn one_trunk_even_when_slots_change() {
                         | Launch::HeadGreedyHalf(_)
                         | Launch::LinksQwenBest(_),
                     ) => panic!("a written round has these within its launches"),
-                    Step::Run(Launch::ExpertsQwenMoe(d)) => sends.push((d.hidden, d.rows)),
+                    Step::Run(Launch::ExpertsQwenMoe(d)) => sends.push(d),
                     Step::Run(Launch::StateQwenDelta(d)) => deltas.push(d),
                     Step::Run(Launch::AttentionQwenHeads(d)) => heads.push(d),
                     Step::Run(Launch::HeadQwenSift(d)) => greedy.push(d),
@@ -77,22 +90,18 @@ fn one_trunk_even_when_slots_change() {
             assert_eq!(greedy.iter().map(|d| d.rows).sum::<i32>(), rows);
             assert!(greedy.windows(2).all(|w| w[0].rows == 16 && w[0].input.end() == w[1].input.at && w[0].best.end() == w[1].best.at));
             // Every layer's experts but the first's take all rows, sixteen at a time, whosever they are.
-            for layer in sends.chunks_exact((rows as usize).div_ceil(16)) {
-                assert_eq!(layer.iter().map(|(_, n)| n).sum::<i32>(), rows);
-                assert!(layer.windows(2).all(|w| w[0].1 == 16 && w[0].0.end() == w[1].0.at));
+            let sends = by_layer(sends, |d| d.router.at);
+            assert!(sends.len() == 39 && sends.iter().all(|layer| layer.len() == (rows as usize).div_ceil(16)));
+            for layer in &sends {
+                assert_eq!(layer.iter().map(|d| d.rows).sum::<i32>(), rows);
+                assert!(layer.windows(2).all(|w| w[0].rows == 16 && w[0].hidden.end() == w[1].hidden.at));
             }
-            assert_eq!(sends.len(), 39 * (rows as usize).div_ceil(16));
             // A state layer and one of heads take the chats in their order, each with its own slot, and as many a launch as have room in it.
-            let states = deltas.chunk_by(|a, b| a.before == b.before).map(|of| {
-                of.iter().map(|d| Company { which: d.which, counts: d.counts, rows: d.rows, hidden: d.hidden, wide: d.wide }).collect()
-            });
-            let states: Vec<Vec<_>> = states.collect();
-            let reads = heads.chunk_by(|a, b| a.keys == b.keys).map(|of| {
-                of.iter().map(|d| Company { which: d.which, counts: d.counts, rows: d.rows, hidden: d.hidden, wide: d.wide }).collect()
-            });
-            let reads: Vec<Vec<_>> = reads.collect();
+            let company = |which, counts, rows, hidden, wide| Company { which, counts, rows, hidden, wide };
+            let states = by_layer(deltas.iter().map(|d| (d.before, company(d.which, d.counts, d.rows, d.hidden, d.wide))).collect(), |d| d.0);
+            let reads = by_layer(heads.iter().map(|d| (d.keys, company(d.which, d.counts, d.rows, d.hidden, d.wide))).collect(), |d| d.0);
             assert_eq!((states.len(), reads.len()), (30, 10));
-            for launches in states.iter().chain(&reads) {
+            for launches in states.iter().chain(&reads).map(|layer| layer.iter().map(|d| &d.1).collect::<Vec<_>>()) {
                 let whose = launches.iter().flat_map(|d| d.which.iter().zip(&d.counts).filter(|(_, n)| **n > 0));
                 assert!(whose.map(|(&slot, &n)| (slot as usize, n as usize)).eq(batch.0.iter().map(|s| (s.slot, s.rows()))));
                 assert!(launches.iter().all(|d| d.rows <= 16 && d.rows == d.counts.iter().sum::<i32>()));
@@ -293,4 +302,18 @@ fn desk_charges_one_pass_for_all_writers() {
             assert_eq!(b.drafts, [7, 7, 7, 3, 3, 3, 7, 7].map(Rows));
         }
     }
+}
+
+/// Priced like a card alone (227 ms for 256 rows) a prompt went in passes of 64 rows as long as somebody wrote: 20,000 words took 300 of them.
+#[test]
+fn a_prompt_beside_writers_goes_in_passes_as_long_as_they_can_wait() {
+    let root = PathBuf::from(std::env::var_os("QWEN4_TEST_PACK").unwrap());
+    let packs: Vec<_> = (0..4).map(|i| Pack::open(root.parent().unwrap().join(format!("tp4/rank{i}.hpk"))).unwrap()).collect();
+    let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
+    let wishes = Wishes { chats: Some(8), longest: Some(Pos(65536)), ..Default::default() };
+    let b = family.fit(30_000 << 20, &wishes).unwrap().batching;
+    // Nobody waits longer for the readers than he did before. 2,048 rows take 121 ms behind 30,000 words, and 4,096 take 219.
+    let left = b.max_wait.0 - b.write.last().unwrap().cost.0;
+    assert_eq!(left, 170_000);
+    assert_eq!(b.read.iter().rfind(|pass| pass.cost.0 <= left).unwrap().rows, Rows(2048));
 }

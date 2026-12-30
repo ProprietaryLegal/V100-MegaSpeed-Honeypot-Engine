@@ -5,7 +5,8 @@
   "build",
   "{dir}",
   "{src}",
-  "{out}"
+  "{out}",
+  "round"
  ],
  "code": [
   "bash",
@@ -101,6 +102,30 @@
    "where": "card",
    "old": "tap[size_t(row) * Taps * NormedEights + j * Threads + t] = r[j];",
    "new": "tap[size_t(row) * Taps * NormedEights + j * Threads + t] = x[j];"
+  },
+  {
+   "name": "base-to-0x3f",
+   "file": "../../common/nvfp4.cuh",
+   "what": "bases from 0x40 on lose their highest bit",
+   "where": "card",
+   "old": "return (base << 7) + 0x3c00u;",
+   "new": "return ((base & 0x3fu) << 7) + 0x3c00u;"
+  },
+  {
+   "name": "base-other-group",
+   "file": "../../round/planes.cuh",
+   "what": "with bases: the scale of the group beside it",
+   "where": "card",
+   "old": "scale_of_mix(mix, g % 4, base)",
+   "new": "scale_of_mix(mix, (g ^ 1) % 4, base)"
+  },
+  {
+   "name": "base-other-lane",
+   "file": "../../round/planes.cuh",
+   "what": "the base of the lane beside it",
+   "where": "card",
+   "old": "m.bases + size_t(panel) * 32 + lane)",
+   "new": "m.bases + size_t(panel) * 32 + (lane ^ 1))"
   }
  ]
 }

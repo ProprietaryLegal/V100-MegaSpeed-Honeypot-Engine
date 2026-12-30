@@ -358,10 +358,6 @@ impl Part for Share {
         }
     }
 
-    fn timed_without_weights(&self) -> bool {
-        true // every row goes through every matrix
-    }
-
     fn plan(&self) -> &Plan {
         &self.memory.plan
     }
@@ -643,7 +639,7 @@ mod copies {
                     draw: Draw::Greedy,
                     scores: vec![],
                     pages: Tables::default(),
-                    beside_prompt: false,
+                    beside_prompt: false, copies_on: false,
                 }],
             };
             let shape = part.letter(&order, &mut Letter::new(&mut bytes));

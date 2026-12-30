@@ -13,12 +13,14 @@ __global__ void choose(experts_rank_slots_t a) {
   }
   __syncthreads();
   if(t) return;
+  const bool picture=a.kinds && ptr<Byte>(a.kinds)[r];
+  const auto* bias=ptr<float>(picture?a.picture_bias:a.bias);
   float s=1.e-20f;
   int base=r*a.picks;
   for(int k=0;k<a.picks;k++) {
     int best=0; float top=-INFINITY;
     for(int j=0;j<a.count;j++) {
-      float x=u[j]+ptr<float>(a.bias)[j];
+      float x=u[j]+bias[j];
       if(x>top) { top=x; best=j; }
     }
     ptr<int>(a.ids)[base+k]=best;
@@ -177,6 +179,8 @@ honeypot::Kernels brought(choose,order,up,invert,down);
 int32_t experts_rank_slots(const experts_rank_slots_t* d, void* q) {
   if(!((d->count==384 && d->picks==6)||(d->count==128 && d->picks==3)))
     return honeypot::refuse(__func__,"router shape");
+  if(!d->kinds != !d->picture_bias)
+    return honeypot::refuse(__func__,"kinds of rows and the pictures' bias, or neither");
   if(int e=honeypot::launch(__func__,choose,d->rows,N,*d,q)) return e;
   return honeypot::launch(__func__,order,1,1,*d,q);
 }

@@ -7,11 +7,13 @@ use json::{At, Object, Value, object};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use talk::{Draw, Question, Rows, Word};
+use talk::{Draw, Pos, Question, Rows, Word};
 use text::{Choice, Conversation, Message, Part, Piece, Reader, Thinking};
 
 pub(crate) enum Work {
     Json(Value),
+    /// The words of a text, and what their list is called.
+    Words(&'static str, Vec<Word>, Pos),
     Metrics,
     WrongMethod(&'static str),
     Answer(Box<Turn>, Question),
@@ -135,10 +137,15 @@ fn tokens(model: &Model, root: &At<'_>) -> Result<Work> {
         fields(root, &[CHAT])?;
         crate::pictures::prompt(model, &conversation(root, false, model.deepseek)?.0, false)?.0
     };
-    Ok(Work::Json(object! {
-        "count" => prompt.len(), "max_model_len" => model.engine.facts().longest.0,
-        "tokens" => prompt.into_iter().map(|w| w.0).collect::<Vec<_>>()
-    }))
+    Ok(Work::Words("tokens", prompt, model.engine.facts().longest))
+}
+
+/// `{"count":2,"max_model_len":4096,"tokens":[5,6]}`
+pub(crate) fn listed(name: &str, words: &[Word], longest: Pos) -> String {
+    let mut out = format!(r#"{{"count":{},"max_model_len":{},"{name}":"#, words.len(), longest.0);
+    json::write_list(&mut out, words.iter().map(|word| word.0));
+    out.push('}');
+    out
 }
 
 fn detokenize(model: &Model, root: &At<'_>) -> Result<Work> {
@@ -286,25 +293,22 @@ pub(crate) fn prepare(path: &str, model: &Model, root: At<'_>, serial: u64) -> R
         "/detokenize" => return detokenize(model, &root),
         "/v1/messages/count_tokens" | "/v1/messages/tokenize" => {
             let ids = path == "/v1/messages/tokenize";
-            let longest = model.engine.facts().longest.0;
+            let longest = model.engine.facts().longest;
             if ids {
                 // The pin client supplies a generation body, including its output limit.
                 let settings = message_settings(&root)?;
                 let at = settings.at("");
-                most(&at, Format::Messages, longest, 0)?;
+                most(&at, Format::Messages, longest.0, 0)?;
                 flag(&at, "stream", false)?;
                 stops(&at, Format::Messages)?;
                 draw(&at, Format::Messages, model.greedy_only)?;
             }
             let prompt = crate::pictures::prompt(model, &conversation(&root, true, model.deepseek)?.0, false)?.0;
-            return Ok(Work::Json(if ids {
-                object! {
-                    "count" => prompt.len(), "max_model_len" => longest,
-                    "ids" => prompt.into_iter().map(|w| talk::pictures::vocabulary(w).0).collect::<Vec<_>>()
-                }
+            return Ok(if ids {
+                Work::Words("ids", prompt.into_iter().map(talk::pictures::vocabulary).collect(), longest)
             } else {
-                object! { "input_tokens" => prompt.len() }
-            }));
+                Work::Json(object! { "input_tokens" => prompt.len() })
+            });
         }
         "/v1/chat/completions" => {
             fields(&root, &[DECODE, OPENAI, CHAT, &["response_format", "top_logprobs"]])?;

@@ -17,6 +17,10 @@ use std::fmt::Write;
 const TURN: &str = "<|eot|>";
 const MORE: &str = "<|eom|>";
 
+/// How the thoughts begin, how what the user is to read begins, and how one follows the other. The first two words of an answer's first part are the last ones of the prompt.
+pub(super) const PHRASES: [&str; 3] =
+    ["<|start|>assistant to=self<|message|>", "<|start|>assistant to=user<|message|>", "<|eom|><|start|>assistant to=user<|message|>"];
+
 pub(super) fn open(tok: Tokenizer) -> Result<ChatForm, Unreadable> {
     ChatForm::new(
         tok,

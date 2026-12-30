@@ -68,6 +68,18 @@ impl Split {
     }
 }
 
+impl Slice {
+    /// Which rows of the whole matrix these are; behind them come rows that only fill up.
+    pub fn valid_rows(&self) -> std::ops::Range<usize> {
+        self.first..self.first + self.valid
+    }
+
+    /// Whether both ends of its columns are multiples of so many.
+    pub fn cuts_at(&self, columns: usize) -> bool {
+        self.column.is_multiple_of(columns) && self.width.is_multiple_of(columns)
+    }
+}
+
 enum Transform<'a> {
     Stripe(crate::nano::Plane),
     Native(crate::deepseek::Stripe),
@@ -85,6 +97,8 @@ pub(crate) struct Piece<'a> {
 enum Origin<'a> {
     Tensor(Cut<'a>),
     Qwen(crate::qwen4::panels::Plane<'a>),
+    /// Worked out while the plan was made.
+    Held(Vec<u8>),
     /// Made whole when its first block is written; whoever needs another block of it waits.
     Made { bundle: Bundle, lane: usize, from: Published<'a>, bytes: OnceLock<std::result::Result<Vec<u8>, String>> },
 }
@@ -104,6 +118,10 @@ fn whole<'a>(weight: Weight, source: Tensor<'a>, transform: Transform<'a>) -> Pi
 impl<'a> Piece<'a> {
     pub fn qwen(weight: Weight, plane: crate::qwen4::panels::Plane<'a>) -> Self {
         Self { origin: Origin::Qwen(plane), weight }
+    }
+
+    pub fn held(weight: Weight, bytes: Vec<u8>) -> Self {
+        Self { origin: Origin::Held(bytes), weight }
     }
 
     pub fn stripe(plane: crate::nano::Plane, source: Tensor<'a>) -> Self {
@@ -153,6 +171,10 @@ impl<'a> Piece<'a> {
         match &self.origin {
             Origin::Qwen(plane) => plane.fill(offset, dst, scratch),
             Origin::Tensor(cut) => cut.fill(offset, dst, scratch),
+            Origin::Held(bytes) => {
+                dst.copy_from_slice(&bytes[offset..offset + dst.len()]);
+                Ok(())
+            }
             Origin::Made { bundle, lane, from, bytes } => {
                 let made = bytes.get_or_init(|| bundle.make(*lane, *from).map_err(|e| e.to_string())).as_ref().map_err(invalid)?;
                 let part = &made[offset.min(made.len())..(offset + dst.len()).min(made.len())];
@@ -225,18 +247,22 @@ pub(crate) fn panels(
 // Two independent groups of eight nibbles. Exchange adjacent nibbles
 // within each pair of bytes, then exchange the middle bytes in each word.
 #[inline(always)]
-fn even_odd(mut word: u64) -> u64 {
+pub(crate) fn even_odd(mut word: u64) -> u64 {
     let pairs = (word ^ (word >> 4)) & 0x00f0_00f0_00f0_00f0;
     word ^= pairs ^ (pairs << 4);
     let bytes = (word ^ (word >> 8)) & 0x0000_ff00_0000_ff00;
     word ^ bytes ^ (bytes << 8)
 }
 
+/// The lane of a row of a panel. Four adjacent rows per quad. Bit 2 of the row chooses the half warp.
+pub(crate) fn lane(row: usize) -> usize {
+    (row % 4) + 4 * (row / 8) + 16 * ((row / 4) % 2)
+}
+
 fn panel(input: &[u8], stride: usize, output: &mut [u8], codes: bool) {
     let width = output.len() / 32;
     for row in 0..32 {
-        // Four adjacent rows per quad. Bit 2 of the row chooses the half warp.
-        let lane = (row % 4) + 4 * (row / 8) + 16 * ((row / 4) % 2);
+        let lane = lane(row);
         let src = &input[row * stride..row * stride + width];
         if codes {
             let words = src.as_chunks::<8>().0;

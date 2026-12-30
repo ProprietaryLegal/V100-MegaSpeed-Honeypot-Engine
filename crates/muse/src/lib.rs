@@ -214,6 +214,19 @@ impl Family for Lending {
     }
 }
 
+/// A pass over so many rows, and what the desk is told that it takes. ESTIMATE from the reference on one V100 at 200 W: a round of a group takes 30 ms, and a prompt goes at 1,300
+/// words a second a card. What was measured is in the tests; it lies within a tenth.
+///
+/// Four cards read 4,350 to 4,560 words a second in passes of 1,024 and only 4,470 to 4,680 in passes of 2,048. For that nobody who writes need wait half a second instead of a
+/// quarter while one prompt is read. When several wait for each other it counts for the last of them. One card would lose an eighth of its speed with 256 words instead of 512.
+fn reading(rows: u32, cards: usize) -> Pass {
+    let pass = Pass::new(rows, 30_000 + u64::from(rows) * 770 / cards as u64);
+    if cards > 1 && pass.cost > Time(300_000) { pass.for_several() } else { pass }
+}
+
+/// So long may who writes wait for the next word because others read.
+const BETWEEN_TWO_WORDS: Time = Time(600_000);
+
 impl Muse {
     fn local_fit(&self, room: u64, wishes: &Wishes) -> Result<Fit<Share>, String> {
         let chats = wishes.chats.unwrap_or(16);
@@ -233,9 +246,9 @@ impl Muse {
         if longest > most || longest == Pos::ZERO {
             return Err(format!("chats of {} words; there is room for {}", longest.0, most.0));
         }
-        // ESTIMATE from the reference on one V100 at 200 W: a round of a group takes 30 ms, a prompt goes at 1,300 words a second
+        let cards = 1 + self.others.len();
         let sizes = [8, 64, 256, 512, 1024, 2048, 4096].into_iter().filter(|rows| *rows < pass).chain([pass]);
-        let read = sizes.map(|rows| Pass::new(rows, 30_000 + u64::from(rows) * 770)).collect();
+        let read = sizes.map(|rows| reading(rows, cards)).collect();
         let (parts, write) = self.planned(pages, Need { longest, ..need }, wishes)?;
         let batching = Batching {
             company: vec![],
@@ -245,7 +258,7 @@ impl Muse {
             read,
             write: vec![write],
             mixed: false,
-            max_wait: Time(600_000),
+            max_wait: BETWEEN_TWO_WORDS,
         };
         let settings = Settings { slots: chats, longest, company_us: 0 };
         Ok(Fit { parts, batching, settings, words: self.sizes.words as u32 })
@@ -256,7 +269,7 @@ impl Muse {
 mod tests {
     use super::*;
     use model::Part;
-    use units::CardNo;
+    use units::{CardNo, Word};
 
     #[test]
     fn greedy_tree_keeps_its_prefix_across_changes_in_round_prices() {
@@ -274,6 +287,60 @@ mod tests {
                 let priced = plan.clone().with_times(vec![row.map(Time).to_vec()]).unwrap();
                 assert_eq!(priced.checks(&[offer.to_vec()], true), [expected]);
                 assert_eq!(priced.checks(&[offer.to_vec()], false), [sampled]);
+            }
+        }
+    }
+
+    /// MEASURED 2026-12-29 on V100s at 185 W with `honeypot time`: so many cards read so many rows in so many milliseconds. For four cards first behind 1,000 words, then behind 12,000.
+    const PASSES: [(usize, u32, f64); 17] = [
+        (1, 256, 211.5), (1, 512, 419.2), (1, 1024, 783.8), (1, 2048, 1543.0), (1, 4096, 2972.2),
+        (4, 256, 73.5), (4, 512, 128.5), (4, 1024, 224.8), (4, 2048, 437.6), (4, 4096, 853.4), (4, 8192, 1683.5),
+        (4, 256, 77.0), (4, 512, 134.8), (4, 1024, 235.4), (4, 2048, 458.6), (4, 4096, 892.3), (4, 8192, 1761.7),
+    ];
+
+    #[test]
+    fn a_pass_takes_what_the_desk_is_told_within_a_tenth() {
+        for (cards, rows, measured) in PASSES {
+            let told = reading(rows, cards).cost.0 as f64 / 1000.;
+            assert!((told / measured - 1.).abs() < 0.1, "{rows} rows on {cards} cards: {told} ms, measured {measured}");
+        }
+    }
+
+    /// A chat writes, and one or three with 20,000 words come. Between two words of the first so much is read as fits its wait by the measured times, a full round of 64 rows included
+    /// (81 ms on one card, 30 on four). With half as much a prompt that is read alone would lose more than a tenth of its speed.
+    #[test]
+    fn who_writes_waits_for_as_much_as_reads_well_and_no_more() {
+        for (cards, prompts, rows, round) in [(1, 1, 512, 81.), (1, 3, 512, 81.), (4, 1, 1024, 30.), (4, 3, 2048, 30.)] {
+            let plan = Batching {
+                common: 4000, window: Window::Paged { pages: 1000, rows: Rows(sizes::WINDOW) }, drafts: vec![Rows(0); 16],
+                read: [8, 64, 256, 512, 1024, 2048, 4096].map(|rows| reading(rows, cards)).to_vec(),
+                write: vec![Pass::new(64, 1)], mixed: false, max_wait: BETWEEN_TWO_WORDS, company: vec![],
+            };
+            let plan = plan.with_times(vec![vec![Time((round * 1000.) as u64); 64]; 16]).unwrap();
+            let mut desk = desk::Desk::new(plan, Settings { slots: 16, longest: Pos(30_000), company_us: 0 });
+            let ask = |words: u32, first: u32| {
+                let question = desk::Question { prompt: (first..first + words).map(Word).collect(), most: Rows(500), ends: [].into(), draw: desk::Draw::Greedy, more: None };
+                desk::Ask { question, alone: false, every_row: false }
+            };
+            desk.arrive(ask(100, 0), Time(0)).unwrap();
+            let mut read = vec![];
+            for turn in 0..9 {
+                let order = desk.next(Time(turn)).unwrap();
+                let (desk::Order::Read { piece, .. } | desk::Order::Write { piece, .. }) = &order else { panic!("{order:?}") };
+                if turn > 0 && let desk::Order::Read { chunks, .. } = &order {
+                    read.push(chunks.iter().map(|chunk| if let desk::Chunk::Read(prompt) = chunk { prompt.rows.0 } else { 0 }).sum::<u32>());
+                }
+                let said = order.answers().iter().map(|_| desk::Said { words: vec![Word(7)], logs: None, drafts: desk::Drafts::default() }).collect();
+                desk.done(*piece, said);
+                if turn == 0 {
+                    for k in 1..=prompts { desk.arrive(ask(20_000, k * 30_000), Time(0)).unwrap(); }
+                }
+            }
+            assert_eq!(read, [rows; 4], "{cards} cards, {prompts} prompts");
+            let times = |rows| PASSES.iter().filter(move |(with, of, _)| (*with, *of) == (cards, rows)).map(|(.., pass)| pass + round);
+            for (whole, half) in times(rows).zip(times(rows / 2)) {
+                assert!(whole * 1000. <= BETWEEN_TWO_WORDS.0 as f64);
+                assert!(prompts > 1 || f64::from(rows / 2) / half < 0.9 * f64::from(rows) / whole);
             }
         }
     }

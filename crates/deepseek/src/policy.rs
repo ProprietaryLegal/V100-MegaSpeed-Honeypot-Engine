@@ -82,7 +82,7 @@ impl Model for Policy {
 pub fn verify(inputs: &[Word], target: &[Word]) -> Result<Rows, String> {
     if !(1..=6).contains(&inputs.len())
         || target.len() != inputs.len()
-        || inputs.iter().chain(target).any(|w| w.0 >= 129280 || w.0 == 129264)
+        || !inputs.iter().chain(target).copied().all(crate::text)
     {
         return Err("expected one to six text inputs with matching target rows".into());
     }

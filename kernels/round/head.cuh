@@ -13,6 +13,7 @@ namespace honeypot::walk {
 struct HeadStep {
   const uint2* codes;  // [panel][group][32]
   const uint8_t* scales;
+  const uint8_t* bases;  // or null: see planes.cuh
   const half* input;
   half* output;
   int panels, columns;  // columns: of the output, 32 a panel
@@ -22,8 +23,8 @@ constexpr int HeadGroups = RowWidth / 16;
 // Every block needs as many panels as it has warps, or a panel would be longer than a stretch.
 constexpr bool head_fits(int width, int panels) { return width == RowWidth && panels >= Blocks * BlockWarps; }
 
-template <int Tall>
-__device__ __forceinline__ void head_step(Here& here) {
+template <int Tall, class Form>
+__device__ __forceinline__ void head_step(Here& here, Form) {
   constexpr int Ahead = Tall == 1 ? 8 : 4, Eights = Ahead * 2, Windows = HeadGroups / Ahead, Fours = Tall * 2, Loads = Eights / 8 * Fours;
   struct Stage {
     uint4 rows[Tall][Eights][Rows];
@@ -46,13 +47,15 @@ __device__ __forceinline__ void head_step(Here& here) {
   const auto window = [&](int at) { return at / Windows * Windows < from ? at - from : (at / Windows + 1) * Windows > until ? Windows - (until - at) : at % Windows; };
   const auto group = [&](int at) { return (size_t(begin + at / Windows) * HeadGroups + window(at) * Ahead) * 32; };
 
-  uint2 code[Ahead] = {};
-  uint32_t scale[Ahead] = {};
+  typename Form::template Reader<Ahead> weights;
   const auto ask = [&](int at, size_t on, int g) {
-    if (at >= until) return;
-    code[g] = read_once(door().codes + on + g * 32 + lane);
-    scale[g] = read_once(door().scales + on + g * 32 + lane);
+    if (at < until) weights.load(door(), on + g * 32 + lane, g);
   };
+  // The panel of a window, if that is the first one that this warp has of it.
+  const auto turn = [&](int at) {
+    if (at < until && (at == from || at % Windows == 0)) weights.turn(door(), begin + at / Windows, lane);
+  };
+  turn(from);
 #pragma unroll
   for (int g = 0; g < Ahead; ++g) ask(from, group(from), g);
 
@@ -80,6 +83,7 @@ __device__ __forceinline__ void head_step(Here& here) {
 #pragma unroll 1
   for (int at = from; at < until; ++at) {
     if (at == from || at % Windows == 0) {  // a panel begins
+      weights.ready();
       const bool taken = (at / Windows + 1) * Windows > until;
       if (taken) {
         while (!*const_cast<const volatile int*>(&room.there[warp])) {}
@@ -93,10 +97,11 @@ __device__ __forceinline__ void head_step(Here& here) {
     }
     bring(at + 1);  // no window further: 1,280 warps with two windows each on their way drive each other out of the second cache (four cards: 338 us then, 253 without)
     const size_t on = at + 1 < until ? group(at + 1) : 0;
+    turn(at + 1);
 #pragma unroll
     for (int g = 0; g < Ahead; ++g) {
-      const half2 by = pack_scale_pair(scale[g]);
-      const uint4 b[2] = {eight_of_panel(code[g].x, by), eight_of_panel(code[g].y, by)};
+      uint4 b[2];
+      weights.values(g, b[0], b[1]);
       ask(at + 1, on, g);
 #pragma unroll
       for (int e = 0; e < 2; ++e)
@@ -128,6 +133,11 @@ __device__ __forceinline__ void head_step(Here& here) {
     if (at + 1 < until) lay_down();
   }
   here.block_tells();
+}
+template <int Tall>
+__device__ __forceinline__ void head_step(Here& here) {
+  if (here.step().as<HeadStep>().bases) head_step<Tall>(here, Bases{});
+  else head_step<Tall>(here, Scales{});
 }
 
 }  // namespace honeypot::walk

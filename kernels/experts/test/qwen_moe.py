@@ -130,16 +130,16 @@ class Moe(Rank):
         self.hidden = Room(card, np.concatenate([x, np.full((LINES - len(x), HIDDEN), 5, HALF)]))
         room = lambda *shape, kind=FLOAT: Room(card, np.full(shape, 77, kind))  # noqa: E731
         self.kind, self.w, self.mix = experts, w, {f"mix_{k}": v for k, v in mix.items()}
-        self.counts = Room(card, np.zeros(352, np.uint32))
+        self.counts, self.sums = Room(card, np.zeros(352, np.uint32)), Room(card, np.zeros((64, 16, 32, 2), np.uint32))
         self.between = {"scores": room(16, 3, 32, 4), "jobs": room(129, 16), "middle": room(129, 16, 16, 8, kind=HALF)}
 
     def door(self, rows: int, posts: dict[str, object], w: dict[str, Room] | None = None) -> Callable[[], None]:
-        return self.kind.door("qwen_moe", rank=self.rank, rows=rows, state=self.state, hidden=self.hidden, work=self.counts, mix_work=self.work, **posts, **self.has, **self.between,
+        return self.kind.door("qwen_moe", rank=self.rank, rows=rows, state=self.state, hidden=self.hidden, work=self.counts, sums=self.sums, mix_work=self.work, **posts, **self.has, **self.between,
                               **{**self.w, **self.mix, **(w or {})})
 
     def run(self, rows: int, page: int, others: Said) -> Said:
         said = self.go(self.door(rows, self.names()), rows, page, others, True)
-        assert not self.counts.get().any(), "the counts were left behind"
+        assert not self.counts.get().any() and not self.sums.get().any(), "the counts or the sums were left behind"
         return said
 
 

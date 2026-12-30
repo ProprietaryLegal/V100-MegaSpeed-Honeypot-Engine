@@ -349,7 +349,7 @@ fn a_letter_says_where_every_row_goes() {
         rows: Rows(3),
         draw: Draw::Greedy,
         pages: Tables::default(),
-        beside_prompt: false,
+        beside_prompt: false, copies_on: false,
     };
     let order = Order::Write { piece: PieceNo(2), rounds: vec![round] };
     let mut letter = Letter::new(&mut room);
@@ -410,7 +410,7 @@ fn round(slot: u8, from: u32, words: &[u32], parents: &[u8]) -> Round {
         rows: Rows(words.len() as u32),
         draw: Draw::Greedy,
         pages: Tables::default(),
-        beside_prompt: false,
+        beside_prompt: false, copies_on: false,
     }
 }
 

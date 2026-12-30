@@ -206,6 +206,8 @@ door rank_slots "Six of 384 or three of 128 with correction only at selection"
   perm out i32 [rows*picks]
   ids out i32 [rows*picks]
   offsets out i32 [rows*picks+1]
+  kinds maybe in u8 [rows] @1          # 1: a picture's row, chosen with picture_bias; without it all rows are words
+  picture_bias maybe in f32 [count]
 # u=sqrt(softplus(B router*x)), take descending u+bias. gains=1.5*u/
 # (sum selected u+1e-20). Sort slots picks*r+j by (expert,slot).
 # Qwen4 convention, ids distinct ascending then -1, prefix offsets from
@@ -409,6 +411,7 @@ door qwen_moe "A round's experts on one of four cards in one launch: router, cho
   scores out f32 [16][3][32][4] @16    # of a row for eight experts each: the four best, the other four, who they are
   jobs out f32 [129][16] @16           # what each chosen expert, ascending, counts for the rows, then the shared one's gains
   middle out half [129][16][16][8] @16 # what gate and up let through, in the jobs' order: eight places of all rows lie together
+  sums inout u32 [64][16][32][2] @16   # what sixteen experts hand on to the next ones: 32 columns of a row, each with how many sixteens it has; zero before and after
   work inout u32 [352] @16             # zero before and after
   wide inout f32 [rows][4][2048] @16   # from here on the mixer behind the experts, as state's qwen_mixer has it
   gains inout f32 [rows][4]
@@ -417,7 +420,7 @@ door qwen_moe "A round's experts on one of four cards in one launch: router, cho
   mix_down in half [256][8192] @16
   mix_up in half [8192][256] @16
   mix_block maybe in half [4][8192] @16
-  mix_work inout f32 [73920] @16
+  mix_work inout f32 [147664] @16
 
 
 # GATE_ROWS assigns ceil(rows / 4) adjacent rows to each rank. The last
@@ -438,6 +441,8 @@ door flash_choose "Biased top six with unbiased gains, posted to all four ranks"
   dst1 inout u8 [rows][48] @16
   dst2 inout u8 [rows][48] @16
   dst3 inout u8 [rows][48] @16
+  kinds maybe in u8 [rows] @1          # as in rank_slots
+  picture_bias maybe in f32 [384] @16
 
 door qwen_long_route "Choose experts by row stripe, share winners, then group slots in order"
   rank i32 0..=3
@@ -464,8 +469,8 @@ door qwen_long_route "Choose experts by row stripe, share winners, then group sl
   peer1 maybe out f32 [rows][16] @16
   peer2 maybe out f32 [rows][16] @16
 
-door qwen_rows "The eight routed experts of every row of a long prompt on one of four cards: what each of them adds to the row, as halves"
-  rows i32 512..=4096
+door qwen_rows "The eight routed experts of every row of a prompt on one of four cards: what each of them adds to the row, as halves"
+  rows i32 64..=4096
   hidden in half [rows][2048] @16
   weights in f32 [rows][8]
   perm in i32 [rows*8]
@@ -479,3 +484,12 @@ door qwen_rows "The eight routed experts of every row of a long prompt on one of
   g2 in f32 [256]
   middle work half [rows][8][128] @16   # SiLU(gate*x) * (up*x), no clamp
   parts out half [rows][8][2048] @16    # links qwen_share_experts adds them
+
+door qwen_short_gate "Shared expert middle and bypass gain for one quarter of Qwen4 columns"
+  rows i32 65..=511
+  hidden in half [rows][2048] @16
+  gate in half [128][2048] @16
+  up in half [128][2048] @16
+  bypass in half [2048]
+  middle out half [rows][128] @16
+  gain out f32 [rows]

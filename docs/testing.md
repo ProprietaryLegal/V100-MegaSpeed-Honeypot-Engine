@@ -46,6 +46,8 @@ kernels/build.sh OUT/kernels sm_70
 python3 kernels/draw/check.py OUT/kernels --quick
 ```
 
+`walk_shared.py` and `walk_draft.py` leave one card out on purpose and want its absence told within a second: build their kernels with `MORE=-DPATIENCE=100000000ull`, for `broken.py` too. With the engine's five seconds that case fails.
+
 A test of a kernel counts only if it fails on a wrong one. The lists `kernels/**/*.json` name one wrong line each; `make_broken.py` of [PLI Volta Builder](https://github.com/ProprietaryLegal/pli-volta-builder) builds them, and `kernels/test/broken.py` shows which test catches which. A review ran every entry of Muse's kernels on 29 December 2026, and all were caught.
 
 For an RTX 3090, replace `sm_70` with `compute_70`. The driver compiles PTX for that card. It can check computed values, but V100 instruction selection, memory use, throughput and interconnect behavior require V100 hardware.

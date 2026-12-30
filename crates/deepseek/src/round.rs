@@ -4,6 +4,7 @@
 use crate::Stage;
 use crate::family::{Fast, Live, Memory, STRIDE};
 use crate::share::{Job, Run, Shape, Share};
+use crate::sight::Choice;
 use doors::{Launch, attention, experts, links, state};
 use model::{Spot, Step};
 
@@ -281,6 +282,7 @@ impl Pass<'_> {
         out.push(mix(w("ffn")));
         let (count, picks) = if draft { (128, 3) } else { (384, 6) };
         let [gains, perm, ids, offsets] = m.route;
+        let Choice { bias, kinds, picture_bias } = self.choice(i);
         out.push(
             experts::RankSlots {
                 rows,
@@ -288,11 +290,13 @@ impl Pass<'_> {
                 picks,
                 hidden: m.hidden,
                 router: w("router"),
-                bias: w("bias"),
+                bias,
                 gains,
                 perm,
                 ids,
                 offsets,
+                kinds,
+                picture_bias,
             }
             .into(),
         );
@@ -341,6 +345,7 @@ impl Pass<'_> {
         self.last_engram(out);
     }
     fn six_layers(&self, f: &Fast, take: [bool; 2], out: &mut Vec<Step>) {
+        assert!(!self.r.seen, "a round's programs know words alone");
         let layers = self.r.layers.clone();
         // Layers 0 and 1 have no picks.
         for indexed in [false, true].into_iter().skip(usize::from(layers.start > 1)) {

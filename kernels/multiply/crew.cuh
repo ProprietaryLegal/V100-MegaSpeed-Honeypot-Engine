@@ -56,10 +56,13 @@ enum class Way {
 // How the matrix is read: as anything else, or so that the card's second cache lets go of it before all else.
 enum class Read { Plainly, InPassing };
 
-// `Eights` times eight rows a strip. A warp has `Each` panels: a pair, or one of it, and the next warp the other. Codes are brought `Ahead` groups at a time.
-template <int EightsOfRows, int PanelsEach, int GroupsAhead, Way Which, Read Reads>
+// `Eights` times eight rows a strip. A warp has `Each` panels: a pair, or one of it, and the next warp the other. Codes are brought `Ahead` groups at a time. `FromCodes`: the matrix has
+// bases, and its scales are told from its codes, those of four groups at once (docs/formats.md).
+template <int EightsOfRows, int PanelsEach, int GroupsAhead, Way Which, Read Reads, bool FromCodes = false>
 struct Form {
   static constexpr int Eights = EightsOfRows, Each = PanelsEach, Ahead = GroupsAhead;
+  static constexpr bool Bases = FromCodes;
+  static_assert(!Bases || Ahead % 4 == 0);
   static constexpr Way How = Which;
   static constexpr int Threads = Most * 32, Blocks = Pair / Each;  // of a block, and on a processor, for __launch_bounds__
 
@@ -74,6 +77,8 @@ using Forms = std::tuple<Form<1, 1, 8, Way::Block, Read::Plainly>, Form<2, 2, 4,
                          Form<4, 2, 2, Way::Slices, Read::InPassing>, Form<5, 2, 2, Way::Eights, Read::InPassing>, Form<6, 2, 2, Way::Eights, Read::InPassing>,
                          Form<7, 2, 2, Way::Eights, Read::InPassing>, Form<8, 2, 1, Way::Eights, Read::Plainly>>;
 constexpr int FormCount = std::tuple_size_v<Forms>;
+// Those that wait for the matrix, and so gain when it is shorter by its scales.
+using FormsWithBases = std::tuple<Form<1, 1, 8, Way::Block, Read::Plainly, true>, Form<2, 2, 4, Way::Block, Read::InPassing, true>>;
 
 // A block's shared memory. `Meet`: a pair's two warps bring their panels together.
 template <bool Meet, int Eights>
@@ -144,12 +149,14 @@ __device__ __forceinline__ bool multiply(const Task& a, int block, Stage<F, Toge
   // Of an odd number of panels the last one is multiplied twice and given out once.
   const auto panel = [&](int of_pair) { return Together ? pair + of_pair * a.pairs : min(2 * pair + of_pair, a.panels - 1); };
   const uint2* codes[Each];
-  const uint8_t* scales[Each];
+  const uint8_t* scales[Each] = {};
+  uint32_t base[Each] = {};
 #pragma unroll
   for (int p = 0; p < Each; ++p) {
     const size_t at = idle ? 0 : (size_t(panel(p + other)) * apart + first) * 32 + lane;
     codes[p] = a.matrix.codes + at;
-    scales[p] = a.matrix.scales + at;
+    if constexpr (F::Bases) base[p] = __ldg(a.matrix.bases + (idle ? 0 : size_t(panel(p + other))) * 32 + lane);
+    else scales[p] = a.matrix.scales + at;
   }
 
   // The rows of a window: a load is 64 values of four rows, `Loads` of them are shared out among the warps.
@@ -194,7 +201,7 @@ __device__ __forceinline__ bool multiply(const Task& a, int block, Stage<F, Toge
   };
 
   uint2 code[Ahead][Each];
-  uint8_t scale[Ahead][Each];
+  uint8_t scale[Ahead][Each] = {};
   // Asks for the next groups, by fours: a part may end in the middle of a window. `at` is where they stand from the first one, `on` from where the pointers are.
   const auto ask = [&](int at, int on) {
 #pragma unroll
@@ -203,13 +210,16 @@ __device__ __forceinline__ bool multiply(const Task& a, int block, Stage<F, Toge
       for (int p = 0; p < Each; ++p)
         if (at + g / 4 * 4 < many) {
           code[g][p] = F::of_matrix(codes[p] + (on + g) * 32);
-          scale[g][p] = F::of_matrix(scales[p] + (on + g) * 32);
+          if constexpr (!F::Bases) scale[g][p] = F::of_matrix(scales[p] + (on + g) * 32);
         }
   };
   ask(0, 0);
   rows_there();
   bring(0);
   lay_down(0);
+  if constexpr (F::Bases)
+#pragma unroll
+    for (int p = 0; p < Each; ++p) base[p] = ready_base(base[p]);
   int at = 0, now = 0;  // groups that are done, and the half of the stage that is read
 #pragma unroll 1
   for (int part = share * each; part < (share + 1) * each; ++part) {
@@ -232,13 +242,16 @@ __device__ __forceinline__ bool multiply(const Task& a, int block, Stage<F, Toge
               s[g][p] = scale[g][p];
             }
           ask(at + from + Ahead, Ahead);
+          uint32_t mix[Each] = {};
 #pragma unroll
           for (int g = 0; g < Ahead; ++g) {
             if (g >= 4 && at + from + 4 >= until) continue;  // the last window of a part may be half a one
             uint4 b[Each][2];  // sixteen values of a column
 #pragma unroll
             for (int p = 0; p < Each; ++p) {
-              const half2 by = scale_pair(s[g][p]);
+              if constexpr (F::Bases)
+                if (g % 4 == 0) mix[p] = mix_of_four(c[g][p], c[g + 1][p], c[g + 2][p], c[g + 3][p]);
+              const half2 by = F::Bases ? scale_of_mix(mix[p], g % 4, base[p]) : scale_pair(s[g][p]);
               b[p][0] = eight_values(c[g][p].x, by);
               b[p][1] = eight_values(c[g][p].y, by);
             }

@@ -12,6 +12,7 @@ pub struct Kernels {
     list: List,
     qwen_list: List,
     nano_list: List,
+    layers_list: List,
     pub(crate) letter: Letter,
     pub(crate) why: Why,
 }
@@ -22,6 +23,8 @@ type List = unsafe extern "C" fn(*const One, i32, *mut c_void, i32) -> Taken;
 // crosses the ABI, so builders cannot read another family's structs.
 const QWEN: i32 = 256;
 const NANO: i32 = 512;
+/// Half layers of a written round of Qwen4 over four cards, which go by letters.
+const LAYERS: i32 = 768;
 
 /// A walk through Nano's layers takes so many rows at most.
 pub const NANO_ROWS: i32 = 32;
@@ -87,6 +90,7 @@ enum Program {
     QwenCards { cards: i32 },
     Nano { rows: i32 },
     NanoDraft { rows: i32 },
+    QwenLayers { second: i32, rows: i32 },
 }
 
 impl Joined {
@@ -98,6 +102,7 @@ impl Joined {
             Program::Qwen => Launch::RoundQwen(round::Qwen { steps, list, counts }),
             Program::Nano { rows } => Launch::RoundNano(round::Nano { steps, rows, list, counts }),
             Program::NanoDraft { rows } => Launch::RoundNanoDraft(round::NanoDraft { steps, rows, list, counts }),
+            Program::QwenLayers { second, rows } => Launch::RoundQwenLayers(round::QwenLayers { steps, second, rows, list, counts }),
         }
     }
 }
@@ -167,6 +172,9 @@ enum Known {
     QwenM8(state::RawQwenM8),
     Scan(head::RawScan),
     Pick(links::RawQwenPick),
+    States(state::RawQwenDelta),
+    Chosen(experts::RawQwenMoe),
+    SizedTap(draft::RawSizedTap),
 }
 
 impl Known {
@@ -241,6 +249,9 @@ impl Known {
             Launch::HeadScan(door) => door.raw(ground).map(Known::Scan),
             Launch::LinksQwenPick(door) => door.raw(ground).map(Known::Pick),
             Launch::StateQwenM8(door) => door.raw(ground).map(Known::QwenM8),
+            Launch::StateQwenDelta(door) => door.raw(ground).map(Known::States),
+            Launch::ExpertsQwenMoe(door) => door.raw(ground).map(Known::Chosen),
+            Launch::DraftSizedTap(door) => door.raw(ground).map(Known::SizedTap),
             _ => return None,
         })
     }
@@ -311,6 +322,9 @@ impl Known {
             Known::Scan(raw) => (QWEN + 28, std::ptr::from_ref(raw).cast()),
             Known::Pick(raw) => (QWEN + 29, std::ptr::from_ref(raw).cast()),
             Known::QwenM8(raw) => (QWEN + 27, std::ptr::from_ref(raw).cast()),
+            Known::States(raw) => (LAYERS + 1, std::ptr::from_ref(raw).cast()),
+            Known::Chosen(raw) => (LAYERS + 2, std::ptr::from_ref(raw).cast()),
+            Known::SizedTap(raw) => (LAYERS + 3, std::ptr::from_ref(raw).cast()),
         };
         One { kind, door }
     }
@@ -339,10 +353,11 @@ impl Kernels {
         })?;
         let library = Library::own(&file(folder, "round")?)?;
         // SAFETY: the signatures of kernels/round/list.h and letter.h; the library is the one whose fingerprint was looked at above.
-        let (list, qwen_list, nano_list, letter, why) = unsafe {
-            (library.entry("round_list")?, library.entry("round_qwen_list")?, library.entry("round_nano_list")?, library.entry("round_letter")?, library.entry("round_why")?)
-        };
-        Ok(Self { doors, list, qwen_list, nano_list, letter, why })
+        let (list, qwen_list, nano_list, layers_list) =
+            unsafe { (library.entry("round_list")?, library.entry("round_qwen_list")?, library.entry("round_nano_list")?, library.entry("round_qwen_layers_list")?) };
+        // SAFETY: as before.
+        let (letter, why) = unsafe { (library.entry("round_letter")?, library.entry("round_why")?) };
+        Ok(Self { doors, list, qwen_list, nano_list, layers_list, letter, why })
     }
 
     /// Makes ready on this card what must be ready before anything waits. Once a card, at the start.
@@ -402,6 +417,7 @@ impl Kernels {
             0 => self.list,
             QWEN => self.qwen_list,
             NANO => self.nano_list,
+            LAYERS => self.layers_list,
             _ => unreachable!(),
         };
         // SAFETY: `ones` point into what the caller keeps; `steps` has the room that is named.
@@ -424,6 +440,7 @@ impl Kernels {
             (QWEN, cards @ (2 | 4)) => Program::QwenCards { cards },
             (QWEN, _) => return Err(card::Fault::refused("round_qwen_list returned an invalid card count")),
             (NANO, _) => Program::Nano { rows: taken.rows },
+            (LAYERS, _) => Program::QwenLayers { second: taken.heads, rows: taken.rows },
             _ => unreachable!(),
         };
         Ok(Some(Joined { launches: taken.launches as usize, steps: taken.steps, program, list }))

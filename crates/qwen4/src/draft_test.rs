@@ -62,6 +62,38 @@ fn one_product_builds_the_five_history_pairs() {
 }
 
 #[test]
+fn a_round_that_copies_keeps_its_rows_for_the_drafter_and_guesses_nothing() {
+    let packs = packs(4);
+    let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
+    let wishes = Wishes { pass: Some(Rows(16)), longest: Some(Pos(8192)), chats: Some(2), drafts: Some(Rows(7)), ..Wishes::default() };
+    let fit = family.fit(32 << 30, &wishes).unwrap();
+    let second = |mut shape: Shape| { shape.slot = 1; shape };
+    for part in &fit.parts {
+        let steps = |shapes: &[Shape]| {
+            let steps = part.steps(&Batch(shapes.to_vec()));
+            part.plan().audit(&steps).unwrap();
+            steps
+        };
+        let text = |steps: &[Step]| steps.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>();
+        let guessed = |steps: &[Step]| {
+            let blocks = steps.iter().filter_map(|s| match s { Step::Run(Launch::DraftQwenBlock(b)) => Some(b.which[..(b.rows / b.block) as usize].to_vec()), _ => None });
+            (blocks.flatten().collect::<Vec<_>>(), steps.iter().filter(|s| matches!(s, Step::Run(Launch::DraftQwenScreen(_)))).count())
+        };
+        let (plain, copying) = (steps(&[Shape::new(8, End::Verify)]), steps(&[Shape::copying()]));
+        assert_eq!((guessed(&plain), guessed(&copying)), ((vec![0], 1), (vec![], 0)));
+        // Step for step the same up to where the guessing begins: the next words, the rows that were right, the five layers' history of them.
+        assert_eq!(text(&copying), text(&plain[..copying.len()]));
+        assert_eq!(copying.iter().filter(|s| matches!(s, Step::Run(Launch::DraftDenseKeep(_)))).count(), 5);
+        // Of two chats in a round only the one that does not copy.
+        assert_eq!(guessed(&steps(&[Shape::copying(), second(Shape::new(4, End::Verify))])), (vec![1], 1));
+        assert_eq!(guessed(&steps(&[Shape::copying(), second(Shape::copying())])), (vec![], 0));
+        // Its answer is the words alone.
+        assert_eq!([Shape::copying(), Shape::new(8, End::Verify)].map(|s| part.answer_bytes(&Batch(vec![s]))), [8 * 4, crate::draft::REPLY]);
+        assert!(part.recorded().contains(&Batch(vec![Shape::copying()])));
+    }
+}
+
+#[test]
 fn twelve_masks_read_only_the_codes_and_their_short_list_on_four_ranks() {
     let packs = packs(4);
     let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
@@ -93,8 +125,99 @@ fn twelve_masks_read_only_the_codes_and_their_short_list_on_four_ranks() {
         assert!(!steps.iter().any(|s| matches!(s, Step::Run(Launch::DraftQwenHead(_)))));
         assert!(!steps.iter().any(|s| matches!(s, Step::Run(Launch::MultiplyHalfRows(p)) if p.matrix == head.matrix)));
         assert_eq!(head.output, part.memory.work.logits);
-        let direct = steps.iter().filter(|s| matches!(s, Step::Run(Launch::LinksQwenProject(_)))).count();
-        assert_eq!(direct, 4 * 5);
+        assert_eq!(five_layers(part, &batch, 4, &steps), 1);
+    }
+}
+
+/// Four cards go through the five layers in one launch for up to sixteen rows: every chat of the batch once and in its order, its own sheet and answer, its rows where the head takes them.
+fn five_layers(part: &crate::share::Share, batch: &Batch, block: i32, steps: &[Step]) -> usize {
+    let m = &part.memory;
+    let draft = m.draft.as_ref().unwrap();
+    let mut shapes = batch.0.iter();
+    let mut launches = 0;
+    for step in steps {
+        let Step::Run(Launch::DraftQwenBlock(b)) = step else {
+            // None of the launches that take the layers step by step.
+            assert!(!matches!(
+                step,
+                Step::Run(
+                    Launch::DraftDenseSeed(_)
+                        | Launch::DraftSizedFilter(_)
+                        | Launch::DraftProduct(_)
+                        | Launch::DraftQwenJoin(_)
+                        | Launch::DraftQwenRings(_)
+                        | Launch::DraftCausal(_)
+                        | Launch::LinksQwenProject(_)
+                )
+            ));
+            continue;
+        };
+        assert_eq!((b.rank as usize, b.block), (m.rank.index(), block));
+        assert_eq!(b.output.at, m.work.hidden.at + launches as u64 * (16 / block * block) as u64 * 4096);
+        let chats = (b.rows / block) as usize;
+        assert!(b.rows % block == 0 && b.rows <= 16);
+        for (&slot, &guessed) in b.which.iter().zip(&b.guessed).take(chats) {
+            let shape = shapes.next().expect("a chat that the batch has");
+            assert_eq!((slot as usize, guessed), (shape.slot, i32::from(shape.rows() > 1)));
+            let sheet = &draft.sheets[shape.slot];
+            let on = |place: i32| b.sheets.at + slot as u64 * b.stride as u64 + place as u64;
+            assert_eq!(
+                [b.root, b.extra, b.anchor, b.turns, b.ring].map(on),
+                [sheet.root, sheet.extra, sheet.anchor, sheet.turns, sheet.ring].map(|s| s.at)
+            );
+            assert_eq!(b.answers.at + slot as u64 * b.answered as u64, m.reply(shape.slot).at);
+        }
+        launches += 1;
+    }
+    assert!(shapes.next().is_none(), "every chat of the batch has its rows");
+    launches
+}
+
+/// Of two matrices a layer a card gets the columns that belong to its own heads and gated columns, for all rows; the pack gives it some rows with all columns.
+#[test]
+fn output_and_down_lie_by_columns_on_four_ranks() {
+    use std::os::unix::fs::FileExt;
+    let packs = packs(4);
+    let folder = PathBuf::from(std::env::var_os("QWEN4_DRAFT_PACK").unwrap()).with_file_name("tp4");
+    let files: Vec<_> = (0..4).map(|rank| std::fs::File::open(folder.join(format!("rank{rank}.hpk"))).unwrap()).collect();
+    let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
+    let wishes = Wishes { longest: Some(Pos(8192)), pass: Some(Rows(16)), drafts: Some(Rows(7)), ..Wishes::default() };
+    let mut fit = family.fit(32 << 30, &wishes).unwrap();
+    for (rank, part) in fit.parts.iter_mut().enumerate() {
+        super::bind(&mut part.memory, &folder).unwrap();
+        let weights = part.memory.plan.weights.at;
+        for (name, wide) in [("layers.0.self_attn.o_proj", 2048), ("layers.3.self_attn.o_proj", 2048), ("layers.2.mlp.down_proj", 6144), ("layers.4.mlp.down_proj", 6144)] {
+            let name = format!("dflash2.{name}.weight");
+            let place = weights + packs[rank].head().weight(&name).unwrap().offset as u64;
+            let (_, turned) = part.memory.plan.fixed.iter().find(|(at, _)| at.at == place).unwrap();
+            let own = wide / 4;
+            assert_eq!(turned.len(), 2048 * own * 2);
+            for row in [0, 1, 511, 512, 1300, 2047] {
+                let of = packs[row / 512].head().weight(&name).unwrap();
+                let at = (packs[row / 512].data_offset() + of.offset + (row % 512 * wide + rank * own) * 2) as u64;
+                let mut want = vec![0; own * 2];
+                files[row / 512].read_exact_at(&mut want, at).unwrap();
+                assert!(want.iter().any(|&byte| byte != 0));
+                assert_eq!(turned[row * own * 2..][..own * 2], want, "card {rank}, {name}, row {row}");
+            }
+        }
+    }
+}
+
+/// With the longest chats that a card takes, what the driver and the graphs need is still free: so what is set aside for the drafter is enough.
+#[test]
+fn a_full_card_holds_the_drafter_for_any_number_of_chats() {
+    let packs = packs(4);
+    let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
+    let room = 16144 << 20;
+    for chats in 1..=8 {
+        for guesses in [1, 7] {
+            let wishes = Wishes { pass: Some(Rows(256)), chats: Some(chats), drafts: Some(Rows(guesses)), ..Wishes::default() };
+            let fit = family.fit(room, &wishes).unwrap();
+            let free = fit.parts.iter().map(|part| room - part.plan().here).min().unwrap();
+            println!("{chats} chats, {guesses} guesses: the longest has {} words, {:.1} MiB stay free", fit.settings.longest.0, free as f64 / 1048576.);
+            assert!(free >= 384 << 20, "{chats} chats and {guesses} guesses leave {free} bytes");
+        }
     }
 }
 
@@ -132,8 +255,12 @@ fn writers_share_the_five_layers_but_keep_their_own_history_and_draw() {
                         .iter()
                         .filter(|step| matches!(step, Step::Run(Launch::DraftCausal(_) | Launch::DraftQwenRings(_))))
                         .count();
-                    assert_eq!(rings, 5 * count.div_ceil(4));
                     let block = guesses as i32 + 1;
+                    let together = cards == 4;
+                    if together {
+                        assert_eq!(five_layers(part, &batch, block, &steps), count.div_ceil(16 / block as usize));
+                    }
+                    assert_eq!(rings, if together { 0 } else { 5 * count.div_ceil(4) });
                     let mut filters = 0;
                     let mut products = 0;
                     let mut attentions = 0;
@@ -171,7 +298,7 @@ fn writers_share_the_five_layers_but_keep_their_own_history_and_draw() {
                     for step in &steps {
                         let Step::Run(op) = step else { continue };
                         match op {
-                            Launch::DraftDenseSeed(_) => tail = true,
+                            Launch::DraftDenseSeed(_) | Launch::DraftQwenBlock(_) => tail = true,
                             Launch::MultiplyHalfRows(h)
                                 if tail && cards == 4 && count == 4 && block == 4 && h.width == 2048 && h.columns <= 1024 =>
                             {
@@ -287,19 +414,18 @@ fn writers_share_the_five_layers_but_keep_their_own_history_and_draw() {
                             _ => (),
                         }
                     }
-                    assert_eq!((filters, products, attentions), (10, 5, 5 * count));
+                    assert_eq!((filters, products, attentions), if together { (0, 0, 0) } else { (10, 5, 5 * count) });
                     assert_eq!(heads, [count as i32 * guesses as i32]);
-                    assert_eq!(joined, 10 * rows);
-                    assert_eq!(joins, 10 * count.div_ceil(32 / block as usize));
-                    assert_eq!(direct, if cards > 1 && rows <= 16 { 4 * 5 } else { 0 });
-                    if cards == 4 && count == 4 && block == 4 {
-                        // K,V,Q and O now send directly. Both convolutions and the selector still use two groups.
-                        assert_eq!(narrow, (2 * 5 + 1) * 2);
+                    assert_eq!(joined, if together { 0 } else { 10 * rows });
+                    assert_eq!(joins, if together { 0 } else { 10 * count.div_ceil(32 / block as usize) });
+                    assert_eq!(direct, if cards == 2 && rows <= 16 { 4 * 5 } else { 0 });
+                    if together && count == 4 && block == 4 {
+                        assert_eq!(narrow, 2, "the selector takes twelve rows in two groups");
                     }
                     if cards > 1 {
                         assert_eq!(features, [batch.rows() as i32]);
                         assert_eq!(ranks, 1);
-                        assert_eq!(qkv, 5);
+                        assert_eq!(qkv, if together { 0 } else { 5 });
                     }
                     assert_eq!(answers.len(), count);
                     for (shape, (requests, dice, picks, answer)) in batch.0.iter().zip(answers) {
@@ -315,8 +441,9 @@ fn writers_share_the_five_layers_but_keep_their_own_history_and_draw() {
 }
 
 #[test]
-fn gate_and_up_cross_the_board_once_per_layer() {
-    for cards in [2, 4] {
+fn gate_and_up_cross_two_cards_once_per_layer() {
+    {
+        let cards = 2;
         let packs = packs(cards);
         let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
         for guesses in [1, 3, 7] {

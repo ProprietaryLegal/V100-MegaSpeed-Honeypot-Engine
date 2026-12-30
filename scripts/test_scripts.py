@@ -83,6 +83,22 @@ class Scripts(unittest.TestCase):
         self.write("hub/weights", "weights")
         self.assertEqual(self.start()[:2], (0, ["curl weights", "curl drafter", "pack", "serve"]))
 
+    def test_what_a_link_leads_to_stays_as_it_is(self) -> None:
+        """Weights of another revision behind a link: another server may be running from them."""
+        theirs = self.top.resolve() / "another server"
+        theirs.mkdir()
+        (theirs / "weights").write_text("another revision")
+        for link, target in (("muse", theirs), ("muse/weights", theirs / "weights")):
+            with self.subTest(link):
+                shutil.rmtree(self.top / "out/weights", ignore_errors=True)
+                here = self.top / "out/weights" / link
+                here.parent.mkdir(parents=True)
+                here.symlink_to(target)
+                code, _, said = self.start()
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"A link leads to {theirs}/weights", said)
+                self.assertEqual((theirs / "weights").read_text(), "another revision")
+
     def test_too_little_room_is_said_before_the_download(self) -> None:
         self.write("bin/df", '#!/bin/sh\necho Head\ncase $1 in --output=target) echo / ;; *) echo 39 ;; esac\n').chmod(0o755)
         code, calls, said = self.start()

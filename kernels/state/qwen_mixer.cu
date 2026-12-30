@@ -11,9 +11,18 @@ using namespace honeypot;
 namespace mixer = qwen::mixer;
 constexpr int Threads = 256, Crew = 160;
 
+// Every fourth place of a row in the card's memory.
+struct AsTheyLie {
+  const uint4* first;
+  __device__ __forceinline__ uint4 operator[](int i) const { return first[4 * i]; }
+};
+
 template <int Eights>
 __global__ void __launch_bounds__(Threads, 2) mix(const __grid_constant__ state_qwen_mixer_t d) {
-  __shared__ mixer::Hall<Eights> hall;
+  __shared__ union Room {
+    mixer::Outcome<Eights> ours;
+    mixer::Hall<Eights> mixing;
+  } hall;
   const auto post = [](void* p) { return static_cast<qwen::Post*>(p); };
   const auto halves = [](const void* p) { return static_cast<const half*>(p); };
   const mixer::Round a{d.rank, d.rows, d.incoming, d.state, post(d.post0), post(d.post1), post(d.post2), post(d.post3),
@@ -21,15 +30,15 @@ __global__ void __launch_bounds__(Threads, 2) mix(const __grid_constant__ state_
                        static_cast<float*>(d.gains), static_cast<mixer::Work*>(d.work)};
   const int block = blockIdx.x, blocks = gridDim.x, last = block - (blocks - mixer::Outs);
   if (d.matrix && last >= 0) {
-    mixer::out<Eights>(a, hall.sums, last, halves(d.matrix), [&] { return static_cast<const uint4*>(d.seen); }, [] {});
+    mixer::out<Eights>(a, hall.ours, last, halves(d.matrix), [&] { return [&](int row, int half, int group) { return AsTheyLie{static_cast<const uint4*>(d.seen) + (row * 2 + half) * (mixer::Seen / 16) + group}; }; }, [] {});
     __syncthreads();
   }
 #pragma unroll 1
   for (int part = block; part < mixer::parts(a); part += blocks) {
-    mixer::part(a, hall, part, [] {});  // nobody asks for another
+    mixer::part(a, hall.mixing, part, [] {});  // nobody asks for another
     __syncthreads();
   }
-  if (!threadIdx.x && count_up(&a.own().through) == unsigned(blocks) - 1) mixer::turn_page(a);
+  if (!threadIdx.x && count_up(a.work->spare) == unsigned(blocks) - 1) a.work->spare[0] = 0, mixer::turn_page(a);
 }
 Kernels programs(mix<1>, mix<2>);
 }  // namespace

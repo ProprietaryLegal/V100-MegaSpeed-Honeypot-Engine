@@ -45,6 +45,11 @@ fetch() { # fetch REPOSITORY REVISION FOLDER SUMS: every file that SUMS names; g
     mv "$3/$file.part" "$3/$file"
   done < "$4"
   echo "$1: checking every file"
-  # A wrong file loses its name, so that the next start fetches it again.
-  (cd "$3" && xargs -P 4 -L 1 sh -c '[ "$(sha256sum < "$2" | cut -d" " -f1)" = "$1" ] || { mv "$2" "$2.bad"; echo "$PWD/$2 is not the published file and is called $2.bad now. Delete it and start again: it is fetched anew" >&2; exit 1; }' check) < "$4"
+  # A wrong file loses its name, so that the next start fetches it again. One behind a link stays as it is: another server may be running from it.
+  (cd "$3" && xargs -P 4 -L 1 sh -c '
+    [ "$(sha256sum < "$2" | cut -d" " -f1)" = "$1" ] && exit
+    if [ "$(realpath "$2")" = "$PWD/$2" ]; then
+      mv "$2" "$2.bad"; echo "$PWD/$2 is not the published file and is called $2.bad now. Delete it and start again: it is fetched anew" >&2
+    else echo "$PWD/$2 is not the published file. A link leads to $(realpath "$2"), so it stays as it is. Take the link away and start again" >&2; fi
+    exit 1' check) < "$4"
 }

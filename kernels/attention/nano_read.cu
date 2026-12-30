@@ -122,12 +122,12 @@ struct CacheTile {
   static constexpr int Iterations = 32 / N;
   uint4 data[Iterations];
 
-  __device__ __forceinline__ void fetch(const half* cache, const int* list, int count) {
+  __device__ __forceinline__ void fetch(const half* cache, int entry) {
     const int tid = threadIdx.x;
 #pragma unroll
     for (int i = 0; i < Iterations; ++i) {
       const int row = tid / 32 + i * N;
-      const int sl = row < count ? list[row] >> 8 : -1;
+      const int sl = __shfl_sync(~0u, entry, row) >> 8;
       data[i] = sl < 0 ? make_uint4(0, 0, 0, 0)
                        : __ldg(reinterpret_cast<const uint4*>(cache + sl * 640) + tid % 32);
     }
@@ -140,9 +140,10 @@ struct CacheTile {
       int row = tid / 32 + i * N;
       uint4 x = data[i];
       int col = staggered(row, (tid % 32) * 2);
-      auto* dst = reinterpret_cast<uint2*>(sm.kv[row]);
-      dst[col] = make_uint2(x.x, x.y);
-      dst[col ^ 1] = make_uint2(x.z, x.w);
+      // The two adjacent four-half fragments share an aligned vector.
+      // Staggering exchanges their order on odd rows.
+      reinterpret_cast<uint4*>(sm.kv[row])[col / 2] =
+          col & 1 ? make_uint4(x.z, x.w, x.x, x.y) : x;
     }
   }
 };
@@ -263,17 +264,23 @@ __global__ __launch_bounds__(32*N, 2) void pair_attention(Desc d) {
   for (auto& o : out) o.clear();
   float peak = -FLT_MAX, mass = 0.f;
   CacheTile<N> k, v;
-  k.fetch(h(d.cache), list, n);
+  // Each lane holds one position for the tile. The key, mask and
+  // value all use that same position, even in a short last tile.
+  int entry = lane < n ? list[lane] : -1;
+  k.fetch(h(d.cache), entry);
   for (int t = 0; t < n; t += 32) {
     k.publish(sm);
-    if (tid < 32) sm.mask[tid] = t + tid < n ? list[t + tid] & 255 : 0;
-    v.fetch(h(d.cache) + 256, list + t, n - t);
+    if (tid < 32) sm.mask[tid] = entry >= 0 ? entry & 255 : 0;
+    v.fetch(h(d.cache) + 256, entry);
     __syncthreads();
     float raw[4];
     scores(sm, half_id, group, re, ro, col, raw);
     __syncthreads();
     v.publish(sm);
-    if (t + 32 < n) k.fetch(h(d.cache), list + t + 32, n - t - 32);
+    if (t + 32 < n) {
+      entry = t + 32 + lane < n ? list[t + 32 + lane] : -1;
+      k.fetch(h(d.cache), entry);
+    }
     softmax(sm, my, col, raw, peak, mass);
     __syncthreads();
     values(sm, half_id, group, re, ro, out);

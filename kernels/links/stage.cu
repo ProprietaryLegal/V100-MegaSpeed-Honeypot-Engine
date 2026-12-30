@@ -37,8 +37,8 @@ __device__ bool await(Box* box, unsigned peer, unsigned* at, unsigned wanted) {
   for (;;) {
     unsigned state;
     asm volatile("ld.acquire.sys.global.u32 %0, [%1];" : "=r"(state) : "l"(at) : "memory");
-    // Keep one millisecond of the 100 ms budget for dispatch and exit.
-    if (now() - start >= 99000000ull) {
+    // Keep one millisecond of the neighbours' patience for dispatch and exit.
+    if (now() - start >= links::Patience - 1000000) {
       fail(box, peer, Late);
       return false;
     }

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from state_doors(): the engine refuses one that was built for other doors. */
-#define STATE_DOORS 0xb88342793d372ed2ull
+#define STATE_DOORS 0x50767b15ba233ddeull
 
 #ifdef __cplusplus
 extern "C" {
@@ -493,7 +493,7 @@ typedef struct state_qwen_mixer_t {
   const void* block; /* read: half [4][8192], at a multiple of 16; may be missing */
   void* hidden; /* written: half [rows][2048], at a multiple of 16 */
   void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
-  void* work; /* read and written: f32 [73920], at a multiple of 16 */
+  void* work; /* read and written: f32 [147664], at a multiple of 16 */
 } state_qwen_mixer_t;
 DOORS_CHECK(sizeof(state_qwen_mixer_t) == 136, "layout");
 DOORS_CHECK(offsetof(state_qwen_mixer_t, work) == 128, "layout");
@@ -530,7 +530,7 @@ typedef struct state_qwen_delta_t {
   const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
   void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing. if named, the mixer gives its rows here */
   void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
-  void* mix_work; /* read and written: f32 [73920], at a multiple of 16 */
+  void* mix_work; /* read and written: f32 [147664], at a multiple of 16 */
   void* work; /* read and written: u32 [123456], at a multiple of 16 */
 } state_qwen_delta_t;
 DOORS_CHECK(sizeof(state_qwen_delta_t) == 280, "layout");
@@ -872,6 +872,105 @@ typedef struct state_qwen_block_delta_t {
 DOORS_CHECK(sizeof(state_qwen_block_delta_t) == 104, "layout");
 DOORS_CHECK(offsetof(state_qwen_block_delta_t, scratch) == 96, "layout");
 int32_t state_qwen_block_delta(const state_qwen_block_delta_t* d, void* queue);
+
+/* The same, but what the heads make of a row goes to the card that keeps the row's streams, beside what the three others put there */
+typedef struct state_qwen_block_inner_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t rows; /* 256..=4096 */
+  int32_t stripe; /* 64..=1024 */
+  int32_t keep; /* 1..=1 */
+  const void* projected; /* read: half [rows][12352 / cards], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [32 / cards], at a multiple of 16 */
+  const void* bias; /* read: half [32 / cards], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* past; /* read: half [3][8192 / cards], at a multiple of 16 */
+  const void* before; /* read: f32 [32 / cards][128][128], at a multiple of 4 */
+  void* history; /* written: half [keep][3][8192 / cards], at a multiple of 16 */
+  void* matrices; /* written: f32 [keep][32 / cards][128][128], at a multiple of 4 */
+  void* inner0; /* read and written: half [stripe][4096], at a multiple of 16 */
+  void* inner1; /* read and written: half [stripe][4096], at a multiple of 16 */
+  void* inner2; /* read and written: half [stripe][4096], at a multiple of 16 */
+  void* inner3; /* read and written: half [stripe][4096], at a multiple of 16 */
+  void* scratch; /* work space: f32 [rows][8192 / cards], at a multiple of 16 */
+} state_qwen_block_inner_t;
+DOORS_CHECK(sizeof(state_qwen_block_inner_t) == 136, "layout");
+DOORS_CHECK(offsetof(state_qwen_block_inner_t, scratch) == 128, "layout");
+int32_t state_qwen_block_inner(const state_qwen_block_inner_t* d, void* queue);
+
+/* Put a local mixer's rows in the full hidden matrix of all four cards */
+typedef struct state_qwen_gather_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 17..=4096 */
+  int32_t stripe; /* 5..=1024 */
+  int32_t owned; /* 2..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [768], at a multiple of 16 */
+  const void* local; /* read: half [owned][2048], at a multiple of 16 */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  void* peer0; /* written: half [owned][2048], at a multiple of 16 */
+  void* peer1; /* written: half [owned][2048], at a multiple of 16 */
+  void* peer2; /* written: half [owned][2048], at a multiple of 16 */
+} state_qwen_gather_t;
+DOORS_CHECK(sizeof(state_qwen_gather_t) == 96, "layout");
+DOORS_CHECK(offsetof(state_qwen_gather_t, peer2) == 88, "layout");
+int32_t state_qwen_gather(const state_qwen_gather_t* d, void* queue);
+
+/* Add the first experts and project the local rows, leaving normalized halves in place of the shares */
+typedef struct state_qwen_ngram_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 17..=4096 */
+  int32_t stripe; /* 5..=1024 */
+  int32_t owned; /* 2..=1024 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [768], at a multiple of 16 */
+  void* share; /* read and written: half [4][stripe][2048], at a multiple of 16 */
+  const void* gains; /* read: f32 [owned][4], at a multiple of 16 */
+  float scale;
+  const void* features; /* read: u8 [owned][2048], at a multiple of 16 */
+  const void* key; /* read: half [8192][2048], at a multiple of 16 */
+  const void* value; /* read: half [2048][2048], at a multiple of 16 */
+  const void* nk; /* read: half [4][2048], at a multiple of 16 */
+  const void* nq; /* read: half [4][2048], at a multiple of 16 */
+  const void* nc; /* read: half [4][2048], at a multiple of 16 */
+  void* wide; /* read and written: f32 [owned][4][2048], at a multiple of 16 */
+  void* gated; /* written: f32 [owned][4][2048], at a multiple of 16 */
+  void* scratch; /* work space: f32 [owned][12288], at a multiple of 16 */
+} state_qwen_ngram_t;
+DOORS_CHECK(sizeof(state_qwen_ngram_t) == 152, "layout");
+DOORS_CHECK(offsetof(state_qwen_ngram_t, scratch) == 144, "layout");
+int32_t state_qwen_ngram(const state_qwen_ngram_t* d, void* queue);
+
+/* Convolve this chat's local rows and keep its last nine normalized rows on each card */
+typedef struct state_qwen_convolve_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 17..=4096 */
+  int32_t stripe; /* 5..=1024 */
+  int32_t owned; /* 2..=1024 */
+  const void* state; /* read: u8 [256], at a multiple of 16 */
+  int32_t start; /* 0..=4095 */
+  int32_t count; /* 1..=4096 */
+  int32_t keep; /* 1..=8 */
+  const void* share0; /* read: half [stripe][8192], at a multiple of 16 */
+  const void* share1; /* read: half [stripe][8192], at a multiple of 16 */
+  const void* share2; /* read: half [stripe][8192], at a multiple of 16 */
+  const void* share3; /* read: half [stripe][8192], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* past; /* read: half [9][8192], at a multiple of 16 */
+  void* history; /* written: half [keep][9][8192], at a multiple of 16 */
+  const void* gated; /* read: f32 [owned][8192], at a multiple of 16 */
+  void* wide; /* read and written: f32 [owned][8192], at a multiple of 16 */
+} state_qwen_convolve_t;
+DOORS_CHECK(sizeof(state_qwen_convolve_t) == 112, "layout");
+DOORS_CHECK(offsetof(state_qwen_convolve_t, wide) == 104, "layout");
+int32_t state_qwen_convolve(const state_qwen_convolve_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

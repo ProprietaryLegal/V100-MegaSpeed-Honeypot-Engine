@@ -21,7 +21,7 @@ import numpy as np
 KERNELS = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KERNELS / p) for p in ("test", "links/tests", "experts/test")]
 from card import Card, Kind, Room  # noqa: E402
-from head_sift import encode, in_full  # noqa: E402
+from head_guess import encode, in_full  # noqa: E402
 from qwen_letters import CARDS, FLOAT, HALF, HIDDEN, MOST, ROWS, mixed, same  # noqa: E402
 from qwen_moe import Pack, mixer, record  # noqa: E402
 

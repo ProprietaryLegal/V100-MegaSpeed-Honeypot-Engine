@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "qwen_out.cuh"
-#include "../common/lines.cuh"
+#include "../common/tiles.cuh"
 #include "../experts/qwen.cuh"
 #include "../round/mixer.cuh"
 
@@ -212,4 +212,6 @@ int32_t links_qwen_share_experts(const links_qwen_share_experts_t* d, void* queu
   return stripes::post(of, queue, name);
 }
 
-int32_t links_qwen_long_mix(const links_qwen_long_mix_t* d, void* queue) { return stripes::mix(*d, queue); }
+int32_t links_qwen_own_heads(const links_qwen_own_heads_t* d, void* queue) { return stripes::own(*d, queue, "links_qwen_own_heads"); }
+int32_t links_qwen_first_mix(const links_qwen_first_mix_t* d, void* queue) { return stripes::mix(*d, d->wide, queue, "links_qwen_first_mix"); }
+int32_t links_qwen_long_mix(const links_qwen_long_mix_t* d, void* queue) { return stripes::mix(*d, nullptr, queue, "links_qwen_long_mix"); }

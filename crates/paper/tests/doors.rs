@@ -156,6 +156,7 @@ fn panels(rows: i32) -> (Card, multiply::Plain, multiply::Split, multiply::Silu)
         scale: [1., 2., 3., 4.],
         codes: l.take(8192),
         scales: l.take(1024),
+        bases: None,
         input: l.take(rows as u64 * 256),
         q: l.take(rows as u64 * 64),
         gate: l.take(rows as u64 * 64),
@@ -179,6 +180,7 @@ fn panels(rows: i32) -> (Card, multiply::Plain, multiply::Split, multiply::Silu)
         scale: 1.,
         codes: d.codes,
         scales: d.scales,
+        bases: None,
         input: d.input,
         output: d.q,
     };
@@ -192,6 +194,7 @@ fn panels(rows: i32) -> (Card, multiply::Plain, multiply::Split, multiply::Silu)
         scale: [1., 1.],
         codes: d.codes,
         scales: d.scales,
+        bases: None,
         input: d.input,
         output: d.q,
     };

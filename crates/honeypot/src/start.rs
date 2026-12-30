@@ -5,6 +5,7 @@
 use crate::options::Options;
 use crate::time;
 use card::{At, Done, Fault, Machine, peers};
+use desk::Phrases;
 use doors::Kernels;
 use engine::{Teams, Teller};
 use model::{Family, Part};
@@ -12,7 +13,7 @@ use pack::Pack;
 use runner::{Archive, Bare, Errand, PageErrand, PageLayout, Stages};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use talk::{Engine, Facts};
@@ -26,14 +27,16 @@ const START: Duration = Duration::from_secs(900);
 struct Given<P> {
     part: P,
     pack: Arc<Pack>,
-    warm: Sender<()>,
+    /// What a store on the host has for this card.
+    store: Option<PageLayout>,
+    warm: Sender<Stages>,
     trial: Option<Receiver<time::Run>>,
     serve: Receiver<(Queue, Teller)>,
 }
 
 enum Queue {
     Plain(Receiver<Errand>),
-    Stored(Receiver<PageErrand>, PageLayout, Option<Arc<Archive>>),
+    Stored(Receiver<PageErrand>, Option<Arc<Archive>>),
 }
 
 /// The engine, and the threads that end with it.
@@ -71,8 +74,8 @@ impl<M> Schedule<M> {
     }
 }
 
-/// The rest of a start: everything goes onto the cards, and it returns when the model can be asked.
-pub type Load<'a> = Box<dyn FnOnce() -> Result<Started, String> + 'a>;
+/// The rest of a start: everything goes onto the cards, and it returns when the model can be asked. It wants to know what the model's form always writes in the same words.
+pub type Load<'a> = Box<dyn FnOnce(Phrases) -> Result<Started, String> + 'a>;
 
 /// Returns when all cards are open. A fault on any card ends the program, then and later. The cards are named team by team.
 pub fn start<'a, F: Family + 'a>(family: F, packs: Vec<Pack>, options: &'a Options) -> Result<Load<'a>, String> {
@@ -139,26 +142,20 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
                         let bare = Bare::new(card, me, kernels)?.with_relay(relay);
                         // the main thread waits for both of these, or has ended with the program
                         let _ = tell_room.send(bare.room()?);
-                        let Ok(Given { part, pack, warm, trial, serve }) = given.recv() else { return Ok(()) };
-                        let runner = bare.lay_and(part, &pack, port, ordinal, |runner, meanwhile| {
-                            warm.send(()).map_err(|_| Fault::refused("team ended during warm-up"))?;
-                            let Some(trial) = trial else { return Ok(()) };
-                            let run = loop {
-                                match trial.recv_timeout(Duration::from_millis(1)) {
-                                    Ok(run) => break run,
-                                    Err(RecvTimeoutError::Timeout) => meanwhile()?, // the team's other cards are not so far yet
-                                    Err(RecvTimeoutError::Disconnected) => return Err(Fault::refused("team ended before timing")),
-                                }
-                            };
-                            let laps = runner.measure(run.end, |put| run.play(put), meanwhile).at(|| format!("timing rounds on {bus}"))?;
+                        let Ok(Given { part, pack, store, warm, trial, serve }) = given.recv() else { return Ok(()) };
+                        let bare = if let Some(layout) = store { bare.with_store(layout)? } else { bare };
+                        let mut runner = bare.lay_with(part, &pack, port, ordinal)?;
+                        warm.send(runner.stages).map_err(|_| Fault::refused("team ended during warm-up"))?;
+                        if let Some(trial) = trial {
+                            let run = trial.recv().map_err(|_| Fault::refused("team ended before timing"))?;
+                            let laps = runner.measure(run.end, |put| run.play(put)).at(|| format!("timing rounds on {bus}"))?;
                             run.choose(&laps)?;
-                            run.finished()
-                        })?;
-                        let stages = runner.stages;
+                            run.finished()?;
+                        }
                         let Ok((errands, teller)) = serve.recv() else { return Ok(()) };
                         let ready = || -> Done {
                             mine.memory(me, card)?;
-                            let _ = tell_ready.send(stages);
+                            let _ = tell_ready.send(());
                             Ok(())
                         };
                         let tell = |receipt| teller.report(receipt);
@@ -167,8 +164,8 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
                                 ready()?;
                                 runner.serve(&rx, tell)
                             }
-                            Queue::Stored(rx, layout, disk) => {
-                                let mut runner = runner.with_store(layout)?;
+                            Queue::Stored(rx, disk) => {
+                                let mut runner = runner.stored()?;
                                 if let Some(disk) = disk { runner = runner.with_archive(disk)?; }
                                 ready()?;
                                 runner.work(&rx, tell, |piece, rank| teller.copied(piece, rank))
@@ -188,7 +185,7 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
     // a card that meets a fault ends the program: nobody is left waiting here
     let room = rooms.iter().take(all).min().expect("a pack has a card");
     let open = Instant::now();
-    Ok(Box::new(move || {
+    Ok(Box::new(move |phrases| {
         let laid = watches.iter().zip(waiting).enumerate().map(|(team, (watch, givers))| {
             let mut fit = options.of(room).and_then(|room| family.fit(room, &options.wishes))?;
             fit.parts.iter_mut().try_for_each(|part| part.bind(&options.pack))?;
@@ -202,6 +199,8 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
                 None => u64::from(fit.settings.slots) * u64::from(fit.settings.longest.0),
             };
             let store = crate::store::plan(options, (team, teams), &fit, &packs, &libraries)?;
+            let (store, layouts) = store.map(|store| ((store.plan, store.archive), store.layouts)).unzip();
+            let mut layouts = layouts.into_iter().flatten();
             let rules = schedule(fit.batching, &fit.parts[0], fit.settings.longest)?;
             let (warm, warmed) = channel();
             let (mut starts, mut service) = (Vec::new(), Vec::new());
@@ -214,21 +213,22 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
                 });
                 let (open, serve) = channel();
                 service.push(open);
-                give.send(Given { part, pack: pack.clone(), warm: warm.clone(), trial, serve })
+                give.send(Given { part, pack: pack.clone(), store: layouts.next(), warm: warm.clone(), trial, serve })
                     .map_err(|_| format!("a card with {bytes} bytes to take is gone"))?;
             }
             drop(warm);
             let names = &options.cards[team * cards..(team + 1) * cards];
             Ok(move || {
-                if warmed.iter().take(cards).count() != cards { return Err("a card did not warm up".to_string()) }
+                let stages: Vec<_> = warmed.iter().take(cards).collect();
+                if stages.len() != cards { return Err("a card did not warm up".to_string()) }
                 let rules = rules.finish(names, starts)?;
                 let ((running, teller, work), takers) = match store {
-                    Some(s) => {
-                        let (send, take): (Vec<_>, Vec<_>) = s.layouts.into_iter().map(|layout| {
+                    Some((plan, archive)) => {
+                        let (send, take): (Vec<_>, Vec<_>) = (0..cards).map(|_| {
                             let (tx, rx) = channel();
-                            (tx, Queue::Stored(rx, layout, s.archive.clone()))
+                            (tx, Queue::Stored(rx, archive.clone()))
                         }).unzip();
-                        (engine::open_stored(facts, rules, fit.settings, send, watch.clone(), s.plan, s.archive)?, take)
+                        (engine::open_stored(facts, rules, fit.settings, send, watch.clone(), plan, archive)?, take)
                     }
                     None => {
                         let (send, take): (Vec<_>, Vec<_>) = (0..cards).map(|_| {
@@ -241,7 +241,7 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
                 for (send, errands) in service.into_iter().zip(takers) {
                     send.send((errands, teller.clone())).map_err(|_| "a card left before serving".to_string())?;
                 }
-                Ok(((running, port), work, capacity))
+                Ok(((running, port), work, capacity, stages))
             })
         });
         let stop = |_: &String| watches.iter().for_each(|watch| drop(watch.end()));
@@ -251,14 +251,15 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
             let threads: Vec<_> = teams_ready.into_iter().map(|open| scope.spawn(open)).collect();
             threads.into_iter().map(|t| t.join().expect("the watch ends on panic")).collect::<Result<Vec<_>, _>>()
         }).inspect_err(stop)?;
-        let stages: Vec<Stages> = ready.iter().take(all).collect();
-        if stages.len() < all {
+        if ready.iter().take(all).count() < all {
             return Err("a card did not get ready".into());
         }
-        let (mut running, mut words) = (vec![], 0);
-        for (team, (engine, work, capacity)) in laid.into_iter().enumerate() {
+        let (mut running, mut words, mut stages) = (vec![], 0, vec![]);
+        for (team, (engine, work, capacity, mut its)) in laid.into_iter().enumerate() {
             running.push(engine);
             words += capacity;
+            stages.append(&mut its);
+            let work = work.with_phrases(phrases.clone());
             threads.push(thread(format!("desk {team}"), move || work.run())?);
         }
         // A team is well once its cards have done a first round; a question before that would be refused.

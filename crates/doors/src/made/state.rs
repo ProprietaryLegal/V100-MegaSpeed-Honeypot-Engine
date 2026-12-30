@@ -55,6 +55,10 @@ pub struct State {
     qwen_turn_delta: unsafe extern "C" fn(*const RawQwenTurnDelta, Handle) -> i32,
     qwen_turn_lexical: unsafe extern "C" fn(*const RawQwenTurnLexical, Handle) -> i32,
     qwen_block_delta: unsafe extern "C" fn(*const RawQwenBlockDelta, Handle) -> i32,
+    qwen_block_inner: unsafe extern "C" fn(*const RawQwenBlockInner, Handle) -> i32,
+    qwen_gather: unsafe extern "C" fn(*const RawQwenGather, Handle) -> i32,
+    qwen_ngram: unsafe extern "C" fn(*const RawQwenNgram, Handle) -> i32,
+    qwen_convolve: unsafe extern "C" fn(*const RawQwenConvolve, Handle) -> i32,
 }
 
 impl State {
@@ -62,7 +66,7 @@ impl State {
         let library = Library::own(&file(folder, "state")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("state", library.entry::<unsafe extern "C" fn() -> u64>("state_doors")?(), 0xb88342793d372ed2)?;
+            fits("state", library.entry::<unsafe extern "C" fn() -> u64>("state_doors")?(), 0x50767b15ba233dde)?;
             Ok(Self {
                 why: library.entry("state_why")?,
                 ready: library.entry("state_open")?,
@@ -113,6 +117,10 @@ impl State {
                 qwen_turn_delta: library.entry("state_qwen_turn_delta")?,
                 qwen_turn_lexical: library.entry("state_qwen_turn_lexical")?,
                 qwen_block_delta: library.entry("state_qwen_block_delta")?,
+                qwen_block_inner: library.entry("state_qwen_block_inner")?,
+                qwen_gather: library.entry("state_qwen_gather")?,
+                qwen_ngram: library.entry("state_qwen_ngram")?,
+                qwen_convolve: library.entry("state_qwen_convolve")?,
             })
         }
     }
@@ -3704,7 +3712,7 @@ pub struct QwenMixer {
     pub hidden: Spot,
     /// read and written: f32 [rows][4], at a multiple of 4
     pub gains: Spot,
-    /// read and written: f32 [73920], at a multiple of 16
+    /// read and written: f32 [147664], at a multiple of 16
     pub work: Spot,
 }
 
@@ -3806,7 +3814,7 @@ impl QwenMixer {
 
     /// So many bytes `work` has; none if the numbers make no size.
     pub fn work_bytes() -> Option<u64> {
-        bytes(32, &[whole(73920)])
+        bytes(32, &[whole(147664)])
     }
 
     /// Whether numbers and places are what the door takes.
@@ -3946,7 +3954,7 @@ pub struct QwenDelta {
     pub mixed: Option<Spot>,
     /// read and written: f32 [rows][4], at a multiple of 4
     pub gains: Spot,
-    /// read and written: f32 [73920], at a multiple of 16
+    /// read and written: f32 [147664], at a multiple of 16
     pub mix_work: Spot,
     /// read and written: u32 [123456], at a multiple of 16
     pub work: Spot,
@@ -4108,7 +4116,7 @@ impl QwenDelta {
 
     /// So many bytes `mix_work` has; none if the numbers make no size.
     pub fn mix_work_bytes() -> Option<u64> {
-        bytes(32, &[whole(73920)])
+        bytes(32, &[whole(147664)])
     }
 
     /// So many bytes `work` has; none if the numbers make no size.
@@ -6868,5 +6876,810 @@ impl QwenBlockDelta {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_block_delta)(&raw, queue) }, of.why)
+    }
+}
+
+/// The same, but what the heads make of a row goes to the card that keeps the row's streams, beside what the three others put there
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenBlockInner {
+    /// 0..=3
+    pub rank: i32,
+    /// 4..=4
+    pub cards: i32,
+    /// 256..=4096
+    pub rows: i32,
+    /// 64..=1024
+    pub stripe: i32,
+    /// 1..=1
+    pub keep: i32,
+    /// read: half [rows][12352 / cards], at a multiple of 16
+    pub projected: Spot,
+    /// read: half [8192][4], at a multiple of 16
+    pub conv: Spot,
+    /// read: half [32 / cards], at a multiple of 16
+    pub decay: Spot,
+    /// read: half [32 / cards], at a multiple of 16
+    pub bias: Spot,
+    /// read: half [128], at a multiple of 16
+    pub norm: Spot,
+    /// read: half [3][8192 / cards], at a multiple of 16
+    pub past: Spot,
+    /// read: f32 [32 / cards][128][128], at a multiple of 4
+    pub before: Spot,
+    /// written: half [keep][3][8192 / cards], at a multiple of 16
+    pub history: Spot,
+    /// written: f32 [keep][32 / cards][128][128], at a multiple of 4
+    pub matrices: Spot,
+    /// read and written: half [stripe][4096], at a multiple of 16
+    pub inner0: Spot,
+    /// read and written: half [stripe][4096], at a multiple of 16
+    pub inner1: Spot,
+    /// read and written: half [stripe][4096], at a multiple of 16
+    pub inner2: Spot,
+    /// read and written: half [stripe][4096], at a multiple of 16
+    pub inner3: Spot,
+    /// work space: f32 [rows][8192 / cards], at a multiple of 16
+    pub scratch: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenBlockInner {
+    rank: i32,
+    cards: i32,
+    rows: i32,
+    stripe: i32,
+    keep: i32,
+    projected: u64,
+    conv: u64,
+    decay: u64,
+    bias: u64,
+    norm: u64,
+    past: u64,
+    before: u64,
+    history: u64,
+    matrices: u64,
+    inner0: u64,
+    inner1: u64,
+    inner2: u64,
+    inner3: u64,
+    scratch: u64,
+}
+const _: () = assert!(size_of::<RawQwenBlockInner>() == 136 && std::mem::offset_of!(RawQwenBlockInner, scratch) == 128);
+
+impl QwenBlockInner {
+    pub const NAME: &'static str = "state_qwen_block_inner";
+
+    /// So many bytes `projected` has; none if the numbers make no size.
+    pub fn projected_bytes(rows: i32, cards: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), over(whole(12352), whole(cards))])
+    }
+
+    /// So many bytes `conv` has; none if the numbers make no size.
+    pub fn conv_bytes() -> Option<u64> {
+        bytes(16, &[whole(8192), whole(4)])
+    }
+
+    /// So many bytes `decay` has; none if the numbers make no size.
+    pub fn decay_bytes(cards: i32) -> Option<u64> {
+        bytes(16, &[over(whole(32), whole(cards))])
+    }
+
+    /// So many bytes `bias` has; none if the numbers make no size.
+    pub fn bias_bytes(cards: i32) -> Option<u64> {
+        bytes(16, &[over(whole(32), whole(cards))])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes(cards: i32) -> Option<u64> {
+        bytes(16, &[whole(3), over(whole(8192), whole(cards))])
+    }
+
+    /// So many bytes `before` has; none if the numbers make no size.
+    pub fn before_bytes(cards: i32) -> Option<u64> {
+        bytes(32, &[over(whole(32), whole(cards)), whole(128), whole(128)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(keep: i32, cards: i32) -> Option<u64> {
+        bytes(16, &[whole(keep), whole(3), over(whole(8192), whole(cards))])
+    }
+
+    /// So many bytes `matrices` has; none if the numbers make no size.
+    pub fn matrices_bytes(keep: i32, cards: i32) -> Option<u64> {
+        bytes(32, &[whole(keep), over(whole(32), whole(cards)), whole(128), whole(128)])
+    }
+
+    /// So many bytes `inner0` has; none if the numbers make no size.
+    pub fn inner0_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(4096)])
+    }
+
+    /// So many bytes `inner1` has; none if the numbers make no size.
+    pub fn inner1_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(4096)])
+    }
+
+    /// So many bytes `inner2` has; none if the numbers make no size.
+    pub fn inner2_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(4096)])
+    }
+
+    /// So many bytes `inner3` has; none if the numbers make no size.
+    pub fn inner3_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(4096)])
+    }
+
+    /// So many bytes `scratch` has; none if the numbers make no size.
+    pub fn scratch_bytes(rows: i32, cards: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), over(whole(8192), whole(cards))])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("cards", &[self.cards], 4..=4)?;
+        range("rows", &[self.rows], 256..=4096)?;
+        range("stripe", &[self.stripe], 64..=1024)?;
+        range("keep", &[self.keep], 1..=1)?;
+        self.projected.takes("projected", Self::projected_bytes(self.rows, self.cards), 16)?;
+        self.conv.takes("conv", Self::conv_bytes(), 16)?;
+        self.decay.takes("decay", Self::decay_bytes(self.cards), 16)?;
+        self.bias.takes("bias", Self::bias_bytes(self.cards), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.past.takes("past", Self::past_bytes(self.cards), 16)?;
+        self.before.takes("before", Self::before_bytes(self.cards), 4)?;
+        self.history.takes("history", Self::history_bytes(self.keep, self.cards), 16)?;
+        self.matrices.takes("matrices", Self::matrices_bytes(self.keep, self.cards), 4)?;
+        self.inner0.takes("inner0", Self::inner0_bytes(self.stripe), 16)?;
+        self.inner1.takes("inner1", Self::inner1_bytes(self.stripe), 16)?;
+        self.inner2.takes("inner2", Self::inner2_bytes(self.stripe), 16)?;
+        self.inner3.takes("inner3", Self::inner3_bytes(self.stripe), 16)?;
+        self.scratch.takes("scratch", Self::scratch_bytes(self.rows, self.cards), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "projected", self.projected.first(Self::projected_bytes(self.rows, self.cards))),
+            (Use::In, "conv", self.conv.first(Self::conv_bytes())),
+            (Use::In, "decay", self.decay.first(Self::decay_bytes(self.cards))),
+            (Use::In, "bias", self.bias.first(Self::bias_bytes(self.cards))),
+            (Use::In, "norm", self.norm.first(Self::norm_bytes())),
+            (Use::In, "past", self.past.first(Self::past_bytes(self.cards))),
+            (Use::In, "before", self.before.first(Self::before_bytes(self.cards))),
+            (Use::Out, "history", self.history.first(Self::history_bytes(self.keep, self.cards))),
+            (Use::Out, "matrices", self.matrices.first(Self::matrices_bytes(self.keep, self.cards))),
+            (Use::InOut, "inner0", self.inner0.first(Self::inner0_bytes(self.stripe))),
+            (Use::InOut, "inner1", self.inner1.first(Self::inner1_bytes(self.stripe))),
+            (Use::InOut, "inner2", self.inner2.first(Self::inner2_bytes(self.stripe))),
+            (Use::InOut, "inner3", self.inner3.first(Self::inner3_bytes(self.stripe))),
+            (Use::Work, "scratch", self.scratch.first(Self::scratch_bytes(self.rows, self.cards))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenBlockInner> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenBlockInner {
+            rank: self.rank,
+            cards: self.cards,
+            rows: self.rows,
+            stripe: self.stripe,
+            keep: self.keep,
+            projected: ground.address(self.projected)?,
+            conv: ground.address(self.conv)?,
+            decay: ground.address(self.decay)?,
+            bias: ground.address(self.bias)?,
+            norm: ground.address(self.norm)?,
+            past: ground.address(self.past)?,
+            before: ground.address(self.before)?,
+            history: ground.address(self.history)?,
+            matrices: ground.address(self.matrices)?,
+            inner0: ground.address(self.inner0)?,
+            inner1: ground.address(self.inner1)?,
+            inner2: ground.address(self.inner2)?,
+            inner3: ground.address(self.inner3)?,
+            scratch: ground.address(self.scratch)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &State, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_block_inner)(&raw, queue) }, of.why)
+    }
+}
+
+/// Put a local mixer's rows in the full hidden matrix of all four cards
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenGather {
+    /// 0..=3
+    pub rank: i32,
+    /// 17..=4096
+    pub rows: i32,
+    /// 5..=1024
+    pub stripe: i32,
+    /// 2..=1024
+    pub owned: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail0: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail1: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail2: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail3: Spot,
+    /// read: half [owned][2048], at a multiple of 16
+    pub local: Spot,
+    /// written: half [rows][2048], at a multiple of 16
+    pub hidden: Spot,
+    /// written: half [owned][2048], at a multiple of 16
+    pub peer0: Spot,
+    /// written: half [owned][2048], at a multiple of 16
+    pub peer1: Spot,
+    /// written: half [owned][2048], at a multiple of 16
+    pub peer2: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenGather {
+    rank: i32,
+    rows: i32,
+    stripe: i32,
+    owned: i32,
+    state: u64,
+    mail0: u64,
+    mail1: u64,
+    mail2: u64,
+    mail3: u64,
+    local: u64,
+    hidden: u64,
+    peer0: u64,
+    peer1: u64,
+    peer2: u64,
+}
+const _: () = assert!(size_of::<RawQwenGather>() == 96 && std::mem::offset_of!(RawQwenGather, peer2) == 88);
+
+impl QwenGather {
+    pub const NAME: &'static str = "state_qwen_gather";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `mail0` has; none if the numbers make no size.
+    pub fn mail0_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `mail1` has; none if the numbers make no size.
+    pub fn mail1_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `mail2` has; none if the numbers make no size.
+    pub fn mail2_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `mail3` has; none if the numbers make no size.
+    pub fn mail3_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `local` has; none if the numbers make no size.
+    pub fn local_bytes(owned: i32) -> Option<u64> {
+        bytes(16, &[whole(owned), whole(2048)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `peer0` has; none if the numbers make no size.
+    pub fn peer0_bytes(owned: i32) -> Option<u64> {
+        bytes(16, &[whole(owned), whole(2048)])
+    }
+
+    /// So many bytes `peer1` has; none if the numbers make no size.
+    pub fn peer1_bytes(owned: i32) -> Option<u64> {
+        bytes(16, &[whole(owned), whole(2048)])
+    }
+
+    /// So many bytes `peer2` has; none if the numbers make no size.
+    pub fn peer2_bytes(owned: i32) -> Option<u64> {
+        bytes(16, &[whole(owned), whole(2048)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 17..=4096)?;
+        range("stripe", &[self.stripe], 5..=1024)?;
+        range("owned", &[self.owned], 2..=1024)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.mail0.takes("mail0", Self::mail0_bytes(), 16)?;
+        self.mail1.takes("mail1", Self::mail1_bytes(), 16)?;
+        self.mail2.takes("mail2", Self::mail2_bytes(), 16)?;
+        self.mail3.takes("mail3", Self::mail3_bytes(), 16)?;
+        self.local.takes("local", Self::local_bytes(self.owned), 16)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.peer0.takes("peer0", Self::peer0_bytes(self.owned), 16)?;
+        self.peer1.takes("peer1", Self::peer1_bytes(self.owned), 16)?;
+        self.peer2.takes("peer2", Self::peer2_bytes(self.owned), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "state", self.state.first(Self::state_bytes())),
+            (Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes())),
+            (Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes())),
+            (Use::InOut, "mail2", self.mail2.first(Self::mail2_bytes())),
+            (Use::InOut, "mail3", self.mail3.first(Self::mail3_bytes())),
+            (Use::In, "local", self.local.first(Self::local_bytes(self.owned))),
+            (Use::Out, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+            (Use::Out, "peer0", self.peer0.first(Self::peer0_bytes(self.owned))),
+            (Use::Out, "peer1", self.peer1.first(Self::peer1_bytes(self.owned))),
+            (Use::Out, "peer2", self.peer2.first(Self::peer2_bytes(self.owned))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenGather> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenGather {
+            rank: self.rank,
+            rows: self.rows,
+            stripe: self.stripe,
+            owned: self.owned,
+            state: ground.address(self.state)?,
+            mail0: ground.address(self.mail0)?,
+            mail1: ground.address(self.mail1)?,
+            mail2: ground.address(self.mail2)?,
+            mail3: ground.address(self.mail3)?,
+            local: ground.address(self.local)?,
+            hidden: ground.address(self.hidden)?,
+            peer0: ground.address(self.peer0)?,
+            peer1: ground.address(self.peer1)?,
+            peer2: ground.address(self.peer2)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &State, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_gather)(&raw, queue) }, of.why)
+    }
+}
+
+/// Add the first experts and project the local rows, leaving normalized halves in place of the shares
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenNgram {
+    /// 0..=3
+    pub rank: i32,
+    /// 17..=4096
+    pub rows: i32,
+    /// 5..=1024
+    pub stripe: i32,
+    /// 2..=1024
+    pub owned: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail0: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail1: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail2: Spot,
+    /// read and written: u8 [768], at a multiple of 16
+    pub mail3: Spot,
+    /// read and written: half [4][stripe][2048], at a multiple of 16
+    pub share: Spot,
+    /// read: f32 [owned][4], at a multiple of 16
+    pub gains: Spot,
+    pub scale: f32,
+    /// read: u8 [owned][2048], at a multiple of 16
+    pub features: Spot,
+    /// read: half [8192][2048], at a multiple of 16
+    pub key: Spot,
+    /// read: half [2048][2048], at a multiple of 16
+    pub value: Spot,
+    /// read: half [4][2048], at a multiple of 16
+    pub nk: Spot,
+    /// read: half [4][2048], at a multiple of 16
+    pub nq: Spot,
+    /// read: half [4][2048], at a multiple of 16
+    pub nc: Spot,
+    /// read and written: f32 [owned][4][2048], at a multiple of 16
+    pub wide: Spot,
+    /// written: f32 [owned][4][2048], at a multiple of 16
+    pub gated: Spot,
+    /// work space: f32 [owned][12288], at a multiple of 16
+    pub scratch: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenNgram {
+    rank: i32,
+    rows: i32,
+    stripe: i32,
+    owned: i32,
+    state: u64,
+    mail0: u64,
+    mail1: u64,
+    mail2: u64,
+    mail3: u64,
+    share: u64,
+    gains: u64,
+    scale: f32,
+    features: u64,
+    key: u64,
+    value: u64,
+    nk: u64,
+    nq: u64,
+    nc: u64,
+    wide: u64,
+    gated: u64,
+    scratch: u64,
+}
+const _: () = assert!(size_of::<RawQwenNgram>() == 152 && std::mem::offset_of!(RawQwenNgram, scratch) == 144);
+
+impl QwenNgram {
+    pub const NAME: &'static str = "state_qwen_ngram";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `mail0` has; none if the numbers make no size.
+    pub fn mail0_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `mail1` has; none if the numbers make no size.
+    pub fn mail1_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `mail2` has; none if the numbers make no size.
+    pub fn mail2_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `mail3` has; none if the numbers make no size.
+    pub fn mail3_bytes() -> Option<u64> {
+        bytes(8, &[whole(768)])
+    }
+
+    /// So many bytes `share` has; none if the numbers make no size.
+    pub fn share_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(4), whole(stripe), whole(2048)])
+    }
+
+    /// So many bytes `gains` has; none if the numbers make no size.
+    pub fn gains_bytes(owned: i32) -> Option<u64> {
+        bytes(32, &[whole(owned), whole(4)])
+    }
+
+    /// So many bytes `features` has; none if the numbers make no size.
+    pub fn features_bytes(owned: i32) -> Option<u64> {
+        bytes(8, &[whole(owned), whole(2048)])
+    }
+
+    /// So many bytes `key` has; none if the numbers make no size.
+    pub fn key_bytes() -> Option<u64> {
+        bytes(16, &[whole(8192), whole(2048)])
+    }
+
+    /// So many bytes `value` has; none if the numbers make no size.
+    pub fn value_bytes() -> Option<u64> {
+        bytes(16, &[whole(2048), whole(2048)])
+    }
+
+    /// So many bytes `nk` has; none if the numbers make no size.
+    pub fn nk_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(2048)])
+    }
+
+    /// So many bytes `nq` has; none if the numbers make no size.
+    pub fn nq_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(2048)])
+    }
+
+    /// So many bytes `nc` has; none if the numbers make no size.
+    pub fn nc_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(2048)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes(owned: i32) -> Option<u64> {
+        bytes(32, &[whole(owned), whole(4), whole(2048)])
+    }
+
+    /// So many bytes `gated` has; none if the numbers make no size.
+    pub fn gated_bytes(owned: i32) -> Option<u64> {
+        bytes(32, &[whole(owned), whole(4), whole(2048)])
+    }
+
+    /// So many bytes `scratch` has; none if the numbers make no size.
+    pub fn scratch_bytes(owned: i32) -> Option<u64> {
+        bytes(32, &[whole(owned), whole(12288)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 17..=4096)?;
+        range("stripe", &[self.stripe], 5..=1024)?;
+        range("owned", &[self.owned], 2..=1024)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.mail0.takes("mail0", Self::mail0_bytes(), 16)?;
+        self.mail1.takes("mail1", Self::mail1_bytes(), 16)?;
+        self.mail2.takes("mail2", Self::mail2_bytes(), 16)?;
+        self.mail3.takes("mail3", Self::mail3_bytes(), 16)?;
+        self.share.takes("share", Self::share_bytes(self.stripe), 16)?;
+        self.gains.takes("gains", Self::gains_bytes(self.owned), 16)?;
+        self.features.takes("features", Self::features_bytes(self.owned), 16)?;
+        self.key.takes("key", Self::key_bytes(), 16)?;
+        self.value.takes("value", Self::value_bytes(), 16)?;
+        self.nk.takes("nk", Self::nk_bytes(), 16)?;
+        self.nq.takes("nq", Self::nq_bytes(), 16)?;
+        self.nc.takes("nc", Self::nc_bytes(), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(self.owned), 16)?;
+        self.gated.takes("gated", Self::gated_bytes(self.owned), 16)?;
+        self.scratch.takes("scratch", Self::scratch_bytes(self.owned), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "state", self.state.first(Self::state_bytes())),
+            (Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes())),
+            (Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes())),
+            (Use::InOut, "mail2", self.mail2.first(Self::mail2_bytes())),
+            (Use::InOut, "mail3", self.mail3.first(Self::mail3_bytes())),
+            (Use::InOut, "share", self.share.first(Self::share_bytes(self.stripe))),
+            (Use::In, "gains", self.gains.first(Self::gains_bytes(self.owned))),
+            (Use::In, "features", self.features.first(Self::features_bytes(self.owned))),
+            (Use::In, "key", self.key.first(Self::key_bytes())),
+            (Use::In, "value", self.value.first(Self::value_bytes())),
+            (Use::In, "nk", self.nk.first(Self::nk_bytes())),
+            (Use::In, "nq", self.nq.first(Self::nq_bytes())),
+            (Use::In, "nc", self.nc.first(Self::nc_bytes())),
+            (Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.owned))),
+            (Use::Out, "gated", self.gated.first(Self::gated_bytes(self.owned))),
+            (Use::Work, "scratch", self.scratch.first(Self::scratch_bytes(self.owned))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenNgram> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenNgram {
+            rank: self.rank,
+            rows: self.rows,
+            stripe: self.stripe,
+            owned: self.owned,
+            state: ground.address(self.state)?,
+            mail0: ground.address(self.mail0)?,
+            mail1: ground.address(self.mail1)?,
+            mail2: ground.address(self.mail2)?,
+            mail3: ground.address(self.mail3)?,
+            share: ground.address(self.share)?,
+            gains: ground.address(self.gains)?,
+            scale: self.scale,
+            features: ground.address(self.features)?,
+            key: ground.address(self.key)?,
+            value: ground.address(self.value)?,
+            nk: ground.address(self.nk)?,
+            nq: ground.address(self.nq)?,
+            nc: ground.address(self.nc)?,
+            wide: ground.address(self.wide)?,
+            gated: ground.address(self.gated)?,
+            scratch: ground.address(self.scratch)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &State, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_ngram)(&raw, queue) }, of.why)
+    }
+}
+
+/// Convolve this chat's local rows and keep its last nine normalized rows on each card
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenConvolve {
+    /// 0..=3
+    pub rank: i32,
+    /// 17..=4096
+    pub rows: i32,
+    /// 5..=1024
+    pub stripe: i32,
+    /// 2..=1024
+    pub owned: i32,
+    /// read: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// 0..=4095
+    pub start: i32,
+    /// 1..=4096
+    pub count: i32,
+    /// 1..=8
+    pub keep: i32,
+    /// read: half [stripe][8192], at a multiple of 16
+    pub share0: Spot,
+    /// read: half [stripe][8192], at a multiple of 16
+    pub share1: Spot,
+    /// read: half [stripe][8192], at a multiple of 16
+    pub share2: Spot,
+    /// read: half [stripe][8192], at a multiple of 16
+    pub share3: Spot,
+    /// read: half [8192][4], at a multiple of 16
+    pub conv: Spot,
+    /// read: half [9][8192], at a multiple of 16
+    pub past: Spot,
+    /// written: half [keep][9][8192], at a multiple of 16
+    pub history: Spot,
+    /// read: f32 [owned][8192], at a multiple of 16
+    pub gated: Spot,
+    /// read and written: f32 [owned][8192], at a multiple of 16
+    pub wide: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenConvolve {
+    rank: i32,
+    rows: i32,
+    stripe: i32,
+    owned: i32,
+    state: u64,
+    start: i32,
+    count: i32,
+    keep: i32,
+    share0: u64,
+    share1: u64,
+    share2: u64,
+    share3: u64,
+    conv: u64,
+    past: u64,
+    history: u64,
+    gated: u64,
+    wide: u64,
+}
+const _: () = assert!(size_of::<RawQwenConvolve>() == 112 && std::mem::offset_of!(RawQwenConvolve, wide) == 104);
+
+impl QwenConvolve {
+    pub const NAME: &'static str = "state_qwen_convolve";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `share0` has; none if the numbers make no size.
+    pub fn share0_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(8192)])
+    }
+
+    /// So many bytes `share1` has; none if the numbers make no size.
+    pub fn share1_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(8192)])
+    }
+
+    /// So many bytes `share2` has; none if the numbers make no size.
+    pub fn share2_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(8192)])
+    }
+
+    /// So many bytes `share3` has; none if the numbers make no size.
+    pub fn share3_bytes(stripe: i32) -> Option<u64> {
+        bytes(16, &[whole(stripe), whole(8192)])
+    }
+
+    /// So many bytes `conv` has; none if the numbers make no size.
+    pub fn conv_bytes() -> Option<u64> {
+        bytes(16, &[whole(8192), whole(4)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes() -> Option<u64> {
+        bytes(16, &[whole(9), whole(8192)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(keep: i32) -> Option<u64> {
+        bytes(16, &[whole(keep), whole(9), whole(8192)])
+    }
+
+    /// So many bytes `gated` has; none if the numbers make no size.
+    pub fn gated_bytes(owned: i32) -> Option<u64> {
+        bytes(32, &[whole(owned), whole(8192)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes(owned: i32) -> Option<u64> {
+        bytes(32, &[whole(owned), whole(8192)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 17..=4096)?;
+        range("stripe", &[self.stripe], 5..=1024)?;
+        range("owned", &[self.owned], 2..=1024)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        range("start", &[self.start], 0..=4095)?;
+        range("count", &[self.count], 1..=4096)?;
+        range("keep", &[self.keep], 1..=8)?;
+        self.share0.takes("share0", Self::share0_bytes(self.stripe), 16)?;
+        self.share1.takes("share1", Self::share1_bytes(self.stripe), 16)?;
+        self.share2.takes("share2", Self::share2_bytes(self.stripe), 16)?;
+        self.share3.takes("share3", Self::share3_bytes(self.stripe), 16)?;
+        self.conv.takes("conv", Self::conv_bytes(), 16)?;
+        self.past.takes("past", Self::past_bytes(), 16)?;
+        self.history.takes("history", Self::history_bytes(self.keep), 16)?;
+        self.gated.takes("gated", Self::gated_bytes(self.owned), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(self.owned), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "state", self.state.first(Self::state_bytes())),
+            (Use::In, "share0", self.share0.first(Self::share0_bytes(self.stripe))),
+            (Use::In, "share1", self.share1.first(Self::share1_bytes(self.stripe))),
+            (Use::In, "share2", self.share2.first(Self::share2_bytes(self.stripe))),
+            (Use::In, "share3", self.share3.first(Self::share3_bytes(self.stripe))),
+            (Use::In, "conv", self.conv.first(Self::conv_bytes())),
+            (Use::In, "past", self.past.first(Self::past_bytes())),
+            (Use::Out, "history", self.history.first(Self::history_bytes(self.keep))),
+            (Use::In, "gated", self.gated.first(Self::gated_bytes(self.owned))),
+            (Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.owned))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenConvolve> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenConvolve {
+            rank: self.rank,
+            rows: self.rows,
+            stripe: self.stripe,
+            owned: self.owned,
+            state: ground.address(self.state)?,
+            start: self.start,
+            count: self.count,
+            keep: self.keep,
+            share0: ground.address(self.share0)?,
+            share1: ground.address(self.share1)?,
+            share2: ground.address(self.share2)?,
+            share3: ground.address(self.share3)?,
+            conv: ground.address(self.conv)?,
+            past: ground.address(self.past)?,
+            history: ground.address(self.history)?,
+            gated: ground.address(self.gated)?,
+            wide: ground.address(self.wide)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &State, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_convolve)(&raw, queue) }, of.why)
     }
 }

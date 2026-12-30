@@ -42,7 +42,7 @@ fn a_missing_receipt_is_timed_from_the_local_tick() {
     away(&mut state);
     state.observe(4, 1, || panic!("restarted the clock")).unwrap();
     let fault = state.ready(PieceNo(4), |_| panic!()).unwrap_err().to_string();
-    assert!(fault.contains("card 5 and card 9") && fault.contains("99 ms"), "{fault}");
+    assert!(fault.contains("card 5 and card 9") && fault.contains("4999 ms"), "{fault}");
     assert_eq!(mail.state.load(Ordering::Acquire), 0);
 }
 
@@ -64,7 +64,7 @@ fn a_receipt_that_came_while_the_thread_was_away_counts() {
 /// For as long as a receipt may take.
 fn away(state: &mut State) {
     let State::Waiting { since, .. } = state else { panic!("no clock runs") };
-    *since -= Duration::from_millis(99);
+    *since -= Duration::from_millis(4_999);
 }
 
 #[test]

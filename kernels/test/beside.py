@@ -153,6 +153,20 @@ def matrix(seed: int, columns: int, width: int) -> tuple[np.ndarray, np.ndarray]
     return random.integers(0, 256, (columns, width // 2), np.uint8), random.integers(0x10, 0x68, (columns, width // 16), np.uint8)
 
 
+MIX = (0x9E3779B1, 0x85EBCA77, 0xC2B2AE3D, 0x27D4EB2F, 0x165667B1, 0xD6E8FEB9, 0xA0761D65, 0xE7037ED1)
+
+
+def told(seed: int, columns: int, width: int, low: int = 0x10, high: int = 0x68) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A matrix whose scales, `low` up to `high`, can be told from its codes, and its bases (docs/formats.md, "Bases")."""
+    random = np.random.default_rng(seed)
+    codes = random.integers(0, 256, (columns, width // 2), np.uint8)
+    words = codes.view(np.uint32).reshape(columns // 32, width // 64, 4, 32, 2)  # of four groups, each lane's two
+    mix = (words * np.array(MIX, np.uint32).reshape(4, 1, 2)).sum((2, 4), np.uint32)
+    bases = random.integers(low, high - 15, (columns // 32, 32), np.uint8)
+    scales = np.stack([mix >> 28 - 4 * group & 15 for group in range(4)], 2) + bases[:, None, None]
+    return codes, scales.astype(np.uint8).reshape(columns, width // 16), bases.reshape(columns)
+
+
 class Rooms:
     """Memory of one case, given back at its end."""
 

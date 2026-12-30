@@ -519,6 +519,7 @@ fn transform(source: &std::path::Path, output: &std::path::Path, extent: Extent,
         config,
         checkpoint: Checkpoint::open(source)?,
         config_name: "params.json",
+        bases: Default::default(),
     };
     let mut plans = Vec::new();
     for i in 0..cards {

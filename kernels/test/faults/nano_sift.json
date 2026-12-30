@@ -1,0 +1,165 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "head",
+  "nano_sift.cu",
+  "nano.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "no-rest",
+   "file": "../../head/nano_sift.cu",
+   "what": "a word is left out as if its codes were the word",
+   "where": "card",
+   "old": "strip < many ? at.x + off.x : -CUDART_INF_F, room",
+   "new": "strip < many ? at.x : -CUDART_INF_F, room"
+  },
+  {
+   "name": "too-sure",
+   "file": "../../head/nano_sift.cu",
+   "what": "a block says of a word's codes what only the word could say",
+   "where": "card",
+   "old": "fmaxf(sure[e].x, at.x - off.x)",
+   "new": "fmaxf(sure[e].x, at.x)"
+  },
+  {
+   "name": "part-missing",
+   "file": "../../head/nano_sift.cu",
+   "what": "a strip is added up without one warp's part",
+   "where": "card",
+   "old": "for (int i = 0; i < Warps; ++i) {\n        const float2 part",
+   "new": "for (int i = 1; i < Warps; ++i) {\n        const float2 part"
+  },
+  {
+   "name": "half-a-length",
+   "file": "../../head/nano_sift.cu",
+   "what": "a row's length without half of its places",
+   "where": "card",
+   "old": "    square += __shfl_xor_sync(~0u, square, 8);\n",
+   "new": ""
+  },
+  {
+   "name": "rows-twice",
+   "file": "../../head/nano_sift.cu",
+   "what": "the second eight rows are the first eight again",
+   "where": "card",
+   "old": "const int row = e * Rows + seat.line, from",
+   "new": "const int row = seat.line, from"
+  },
+  {
+   "name": "words-in-order",
+   "file": "../../head/nano_sift.cu",
+   "what": "the words in full are those beside each other in the matrix",
+   "where": "card",
+   "old": "return int(unsigned(place) * 40503u % unsigned(head::Columns));",
+   "new": "return place;"
+  },
+  {
+   "name": "neighbours-scale",
+   "file": "../../head/nano_sift.cu",
+   "what": "every word has its neighbour's scale and rest",
+   "where": "card",
+   "old": "__ldg(scales + strip * 8 + mine.column)",
+   "new": "__ldg(scales + strip * 8 + (mine.column ^ 1))"
+  },
+  {
+   "name": "last-strip",
+   "file": "../../head/nano_sift.cu",
+   "what": "the last strip of a block is not looked at, for every second pair of rows",
+   "where": "card",
+   "old": "room.tops[e * Rows + mine.row][own] = strip < many ?",
+   "new": "room.tops[e * Rows + mine.row][own] = strip < many - 1 ?"
+  },
+  {
+   "name": "a-strip-late",
+   "file": "../../head/nano_sift.cu",
+   "what": "a warp asks for the codes of the strip behind the one that it wants",
+   "where": "card",
+   "old": "from + at + r + Ahead, k)",
+   "new": "from + at + r + Ahead + 1, k)"
+  },
+  {
+   "name": "first-rows-bar",
+   "file": "../../head/nano_sift.cu",
+   "what": "all rows are held against the bar of the first one",
+   "where": "card",
+   "old": "< after.bars[at / Own])) todo",
+   "new": "< after.bars[0])) todo"
+  },
+  {
+   "name": "left-as-number",
+   "file": "../../head/nano_sift.cu",
+   "what": "a word whose score is no number is left out",
+   "where": "card",
+   "old": "if (!(reinterpret_cast<const float*>(room.tops)[at] < after.bars[at / Own]))",
+   "new": "if (reinterpret_cast<const float*>(room.tops)[at] >= after.bars[at / Own])"
+  },
+  {
+   "name": "no-number",
+   "file": "../../head/nano_sift.cu",
+   "what": "a row with something in it that is no number gets a word",
+   "where": "card",
+   "old": "best.id == Nobody ? -1 : int(best.id);",
+   "new": "best.id == Nobody ? 0 : int(best.id);"
+  },
+  {
+   "name": "row-of-first",
+   "file": "../../head/nano_sift.cu",
+   "what": "every row is multiplied in full with the first one's inputs",
+   "where": "card",
+   "old": "size_t(static_cast<const int*>(d.ask)[row]) * Full",
+   "new": "size_t(static_cast<const int*>(d.ask)[0]) * Full"
+  },
+  {
+   "name": "a-warp-forgotten",
+   "file": "../../head/nano_sift.cu",
+   "what": "what the last warp found is left out",
+   "where": "card",
+   "old": "for (int i = 1; i < Warps; ++i) best = better(best, after.best[i][row]);",
+   "new": "for (int i = 1; i < Warps - 1; ++i) best = better(best, after.best[i][row]);"
+  },
+  {
+   "name": "page-left",
+   "file": "../../head/nano_sift.cu",
+   "what": "half of the page of the launch before is not emptied",
+   "where": "card",
+   "old": "i < sizeof(Page) / 16; i += Blocks * Threads",
+   "new": "i < sizeof(Page) / 32; i += Blocks * Threads"
+  },
+  {
+   "name": "higher-wins",
+   "file": "../../head/codes.cuh",
+   "what": "of equal scores the higher word wins",
+   "where": "card",
+   "old": "(y.score == x.score && y.id < x.id)",
+   "new": "(y.score == x.score && y.id > x.id)"
+  },
+  {
+   "name": "low-bits",
+   "file": "../../head/codes.cuh",
+   "what": "the two low bits of the codes go to the wrong inputs",
+   "where": "card",
+   "old": "(two >> (2 * at) & 0x00030003u)",
+   "new": "(two >> (6 - 2 * at) & 0x00030003u)"
+  },
+  {
+   "name": "other-order",
+   "file": "../../head/codes.cuh",
+   "what": "a word in full is added up from its last products to its first ones",
+   "where": "card",
+   "old": "sum[k] = fmaf(float(x[i]), float(w[k][i]), sum[k]);",
+   "new": "sum[k] = fmaf(float(x[Each - 1 - i]), float(w[k][Each - 1 - i]), sum[k]);"
+  }
+ ]
+}

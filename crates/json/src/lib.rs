@@ -19,10 +19,9 @@ mod read;
 mod write;
 
 pub use read::{Broken, parse};
-pub use write::write_text;
+pub use write::{write_list, write_text};
 
 use std::fmt;
-use std::io::Write;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -72,6 +71,15 @@ impl Number {
         let Some(room) = short.get_mut(..text.len()) else { return Self(Digits::Long(text.into())) };
         room.copy_from_slice(text.as_bytes());
         Self(Digits::Short { length: text.len() as u8, text: short })
+    }
+    fn whole(below_zero: bool, size: u64) -> Self {
+        let mut room = [0; 20];
+        let digits = write::digits(size, &mut room);
+        let first = usize::from(below_zero);
+        let mut text = [0; Self::SHORT];
+        text[0] = b'-';
+        text[first..first + digits.len()].copy_from_slice(digits);
+        Self(Digits::Short { length: (first + digits.len()) as u8, text })
     }
     pub fn as_written(&self) -> &str {
         match &self.0 {
@@ -184,18 +192,24 @@ impl<T: Into<Value>> From<Vec<T>> for Value {
         Value::List(value.into_iter().map(Into::into).collect())
     }
 }
+impl From<u64> for Value {
+    fn from(value: u64) -> Self {
+        Value::Number(Number::whole(false, value))
+    }
+}
+impl From<i64> for Value {
+    fn from(value: i64) -> Self {
+        Value::Number(Number::whole(value < 0, value.unsigned_abs()))
+    }
+}
 macro_rules! whole {
-    ($($kind:ty)*) => {$(impl From<$kind> for Value {
+    ($($kind:ty => $wide:ty),*) => {$(impl From<$kind> for Value {
         fn from(value: $kind) -> Self {
-            let mut text = [0; Number::SHORT];
-            let mut room = &mut text[..];
-            write!(room, "{value}").expect("at most twenty signs");
-            let length = (Number::SHORT - room.len()) as u8;
-            Value::Number(Number(Digits::Short { length, text }))
+            Value::from(value as $wide)
         }
     })*};
 }
-whole!(u8 u16 u32 u64 usize i32 i64);
+whole!(u8 => u64, u16 => u64, u32 => u64, usize => u64, i32 => i64);
 impl From<f64> for Value {
     /// JSON has no word for what is not a number, nor for the endless.
     fn from(value: f64) -> Self {

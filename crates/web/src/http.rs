@@ -280,11 +280,11 @@ impl Wire {
             429 | 503 | 529 => "Retry-After: 1\r\n",
             _ => "",
         };
-        self.response(problem.status, "application/json", extra, &problem.body(self.messages).to_string())
+        self.response(problem.status, "application/json", extra, &problem.body(self.messages).written())
     }
 
     pub fn json(&mut self, status: u16, value: Value) -> io::Result<()> {
-        self.send(status, "application/json", &value.to_string())
+        self.send(status, "application/json", &value.written())
     }
 
     pub fn send(&mut self, status: u16, mime: &str, body: &str) -> io::Result<()> {
@@ -293,7 +293,7 @@ impl Wire {
 
     pub fn wrong_method(&mut self, method: &str) -> io::Result<()> {
         let body = Problem::new(405, format!("use {method} for this path")).body(self.messages);
-        self.response(405, "application/json", &format!("Allow: {method}\r\n"), &body.to_string())
+        self.response(405, "application/json", &format!("Allow: {method}\r\n"), &body.written())
     }
 
     fn response(&mut self, status: u16, mime: &str, extra: &str, body: &str) -> io::Result<()> {

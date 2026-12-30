@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::Share;
-use layers::codes::{Bits, encode};
+use doors::head::NanoSift;
+use layers::codes::{Bits, encode, encode_in_order};
 use model::{Lay, Spot};
 use pack::Pack;
 use std::fs::{self, File};
@@ -21,7 +22,7 @@ pub(crate) enum Words {
     Full,
     /// There is room for the codes, and `bind` brings them.
     Planned(Coded),
-    /// Codes say which words cannot win: `head_sift`.
+    /// Codes say which words cannot win: `head_nano_sift`.
     Coded(Coded),
 }
 
@@ -29,21 +30,25 @@ pub(crate) enum Words {
 pub(crate) struct Coded {
     pub codes: Spot,
     pub scales: Spot,
-    pub bars: Spot,
-    pub met: Spot,
+    /// What the cards tell each other of a row's best words.
+    pub post: Spot,
 }
 
 impl Coded {
-    /// `head_sift` and `head_guess` leave so many offers of a row.
-    pub const OFFERS: i32 = 128;
+    /// So many rows are looked for in one launch.
+    pub const ROWS: i32 = 16;
 
-    pub fn new(lay: &mut Lay, rows: u64) -> Self {
+    pub fn new(lay: &mut Lay) -> Self {
         Self {
-            codes: lay.take(Bits::Six.bytes(WORDS, FULL) as u64),
-            scales: lay.take(WORDS as u64 * 8),
-            bars: lay.take(rows.min(128) * 80 * 4),
-            met: lay.take(4),
+            codes: lay.fit(NanoSift::codes_bytes()),
+            scales: lay.fit(NanoSift::scales_bytes()),
+            post: lay.fit(NanoSift::post0_bytes()),
         }
+    }
+
+    /// The card's word in a place of the codes, as in `kernels/head/nano_sift.cu`: words beside each other are far apart there.
+    fn word_at(place: usize) -> usize {
+        place * 40503 % WORDS
     }
 }
 
@@ -64,6 +69,9 @@ pub(crate) struct Reduced {
 }
 
 impl Reduced {
+    /// `head_guess` leaves so many offers of a row.
+    pub const OFFERS: i32 = 128;
+
     pub fn new(lay: &mut Lay) -> Self {
         Self {
             projection: lay.take(PROJECTION as u64),
@@ -125,7 +133,7 @@ impl Share {
         File::open(&file)
             .and_then(|f| f.read_exact_at(&mut matrix, pack.data_offset() as u64 + head.at))
             .map_err(|e| format!("{}: {e}", file.display()))?;
-        let made = encode(&matrix, FULL, Bits::Six).map_err(|e| format!("{}: {e}", file.display()))?;
+        let made = encode_in_order(&matrix, FULL, Bits::Six, Coded::word_at).map_err(|e| format!("{}: {e}", file.display()))?;
         self.plan.fixed.extend([(coded.codes, made.codes), (coded.scales, made.scales)]);
         self.words = Words::Coded(coded);
 
@@ -213,9 +221,10 @@ mod tests {
                         .count()
                 };
                 assert_eq!(calls("head_guess"), if projected { 3 } else { 0 });
-                assert_eq!(calls("head_sift"), if projected { 1 } else { 4 });
+                let searches = if projected { 1 } else { 4 };
+                assert_eq!(calls("head_nano_sift"), searches * (n as usize * 4).div_ceil(16));
                 assert_eq!(calls("head_shortlist"), 0);
-                assert_eq!(calls("head_winner"), 4);
+                assert_eq!(calls("head_winner"), 4 - searches);
                 assert_eq!(calls("attention_index_keys"), 8);
                 // 24 chains of four already run through the separate TP4 prompt search.
                 assert_eq!(calls("attention_sparse_mqa"), if n == 24 { 0 } else { 8 });

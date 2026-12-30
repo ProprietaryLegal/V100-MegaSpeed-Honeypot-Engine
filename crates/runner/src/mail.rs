@@ -12,7 +12,8 @@ use units::PieceNo;
 const EMPTY: u32 = 0;
 const READY: u32 = 1;
 const BROKEN: u32 = 2;
-const LIMIT: Duration = Duration::from_millis(99);
+/// A millisecond less than a card waits for another one (kernels/common/patience.cuh).
+const LIMIT: Duration = Duration::from_millis(4_999);
 pub(super) const REPORT: usize = 56;
 
 // kernels/links/stage.cu, reply. The card owns the data while Empty.

@@ -10,7 +10,7 @@ use std::io::{self, Result};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::rc::{Rc, Weak};
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 pub(crate) const DIRECT: i32 = 0o40000; // Linux O_DIRECT on x86-64
 pub const PAGE: usize = 4096;
@@ -125,6 +125,19 @@ impl Pack {
         Ok(())
     }
 
+    /// The bytes of one weight. Every block that holds some of them is checked whole.
+    pub fn weight(&self, name: &str) -> Result<Vec<u8>> {
+        let weight = self.head.weight(name)?;
+        let (from, end) = (weight.offset, weight.offset + weight.bytes);
+        let (mut bytes, mut block) = (Vec::with_capacity(weight.bytes), vec![0; BLOCK]);
+        for index in from / BLOCK..end.div_ceil(BLOCK) {
+            let at = index * BLOCK;
+            self.read(index, &mut block)?;
+            bytes.extend_from_slice(&block[from.saturating_sub(at)..BLOCK.min(end - at)]);
+        }
+        Ok(bytes)
+    }
+
     /// Bytes of the image from `offset` on, wherever they lie. Their checksums are not looked at.
     pub(crate) fn read_at(&self, offset: usize, target: &mut [u8]) -> Result<()> {
         self.file.read_exact_at(target, (self.start + offset) as u64)
@@ -193,38 +206,11 @@ pub struct Blocks<'a> {
     bytes: usize,
 }
 
-impl<'a> Blocks<'a> {
+impl Blocks<'_> {
     /// Stop readers before outstanding blocks are dropped. A failed transfer may still be reading them.
     pub fn cancel(&mut self) {
         self.slots.clear();
         self.next = self.bytes.div_ceil(BLOCK);
-    }
-
-    /// The next block if it is read by now, and its buffer had come back for that. None also behind the last one.
-    pub fn ready(&mut self) -> Option<Result<Block<'a>>> {
-        let slot = self.slot()?;
-        if Rc::weak_count(&slot.back) != 0 {
-            return None;
-        }
-        let read = match slot.ready.try_recv() {
-            Err(TryRecvError::Empty) => return None,
-            read => read.map_err(wrong),
-        };
-        Some(self.hand_out(read))
-    }
-
-    fn slot(&self) -> Option<&Slot<'a>> {
-        (self.next < self.bytes.div_ceil(BLOCK)).then(|| &self.slots[self.next % self.slots.len()])
-    }
-
-    fn hand_out(&mut self, read: Result<Result<&'a mut [u8]>>) -> Result<Block<'a>> {
-        let storage = read.and_then(|result| result).inspect_err(|_| self.cancel())?;
-        let (index, total) = (self.next, self.bytes.div_ceil(BLOCK));
-        let back = &self.slots[index % self.slots.len()].back;
-        let back = if index + self.slots.len() < total { Rc::downgrade(back) } else { Weak::new() };
-        let offset = index * BLOCK;
-        self.next += 1;
-        Ok(Block { offset, storage, length: BLOCK.min(self.bytes - offset), back })
     }
 }
 
@@ -255,64 +241,36 @@ impl Drop for Block<'_> {
 impl<'a> Iterator for Blocks<'a> {
     type Item = Result<Block<'a>>;
     fn next(&mut self) -> Option<Self::Item> {
-        let slot = self.slot()?;
+        let total = self.bytes.div_ceil(BLOCK);
+        let index = self.next;
+        if index >= total {
+            return None;
+        }
+        let slot = &self.slots[index % self.slots.len()];
         if Rc::weak_count(&slot.back) != 0 {
-            let (index, previous) = (self.next, self.next - self.slots.len());
+            let previous = index - self.slots.len();
             self.cancel();
             return Some(Err(invalid(format!(
                 "release block {previous} before requesting block {index}"
             ))));
         }
-        let read = slot.ready.recv().map_err(wrong);
-        Some(self.hand_out(read))
+        let storage = match slot.ready.recv().map_err(wrong).and_then(|result| result) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.cancel();
+                return Some(Err(error));
+            }
+        };
+        self.next = index + 1;
+        let offset = index * BLOCK;
+        let back = if index + self.slots.len() < total { Rc::downgrade(&slot.back) } else { Weak::new() };
+        Some(Ok(Block { offset, storage, length: BLOCK.min(self.bytes - offset), back }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Five blocks and a half, each filled with its own number.
-    #[test]
-    fn a_thread_that_looks_now_and_then_gets_every_block_once_and_in_order() {
-        let path = std::env::temp_dir().join(format!("honeypot-blocks-{}", std::process::id()));
-        let data: Vec<u8> = (0..11 * BLOCK / 2).map(|i| (i / BLOCK) as u8).collect();
-        std::fs::write(&path, &data).unwrap();
-        let (file, crc) = (File::open(&path).unwrap(), Crc32c::new().unwrap());
-        std::fs::remove_file(&path).unwrap();
-        let none = || String::new();
-        let head = Head {
-            family: none(), sizes: Default::default(), rank: crate::Rank::new(0, 1).unwrap(), drafter: None, pictures: false, tokenizer: none(), chat_form: none(),
-            fingerprint: none(), tensors: vec![], data_bytes: data.len(), crc32c: data.chunks(BLOCK).map(|block| crc.checksum(block)).collect(),
-        };
-        let pack = Pack { file, head, start: 0, crc };
-        let mut storage = [(); 3].map(|_| vec![0u8; BLOCK + PAGE]);
-        let mut buffers = storage.iter_mut().map(|s| aligned(s, BLOCK)).collect::<Result<Vec<_>>>().unwrap();
-        pack.with_blocks(2, &mut buffers, |blocks| {
-            fn look<'a>(blocks: &mut Blocks<'a>) -> Result<Block<'a>> {
-                loop {
-                    if let Some(block) = blocks.ready() { break block }
-                }
-            }
-            let right = |block: &Block, index: usize| {
-                let bytes = if index == 5 { BLOCK / 2 } else { BLOCK };
-                assert_eq!((block.offset, block.bytes()), (index * BLOCK, &vec![index as u8; bytes][..]));
-            };
-            let first = look(blocks)?;
-            right(&first, 0);
-            (1..3).for_each(|index| right(&look(blocks).unwrap(), index));
-            // The fourth goes where the first still lies: nothing is ready, however long one looks.
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            assert!(blocks.ready().is_none());
-            right(&first, 0);
-            drop(first);
-            (3..5).for_each(|index| right(&look(blocks).unwrap(), index));
-            // Whoever then waits gets the rest.
-            right(&blocks.next().unwrap()?, 5);
-            assert!(blocks.ready().is_none() && blocks.next().is_none());
-            Ok(())
-        }).unwrap();
-    }
 
     #[test]
     fn castagnoli_check_values() {

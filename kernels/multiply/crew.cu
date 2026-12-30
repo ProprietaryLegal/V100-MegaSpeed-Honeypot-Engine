@@ -49,6 +49,7 @@ struct List<Silu, std::tuple<Form...>> {
   static Kernels kernels() { return Kernels(multiply_rows<Form, Silu>...); }
 };
 const Kernels plain_ones = List<false, crew::Forms>::kernels(), silu_ones = List<true, crew::Forms>::kernels();
+const Kernels plain_bases = List<false, crew::FormsWithBases>::kernels(), silu_bases = List<true, crew::FormsWithBases>::kernels();
 
 struct Gathering {
   gather::Task task;
@@ -107,7 +108,7 @@ const Gatherers<true, G<4, 3, 1, 8, 1>, G<4, 4, 1, 8, 1>, G<2, 5, 2, 4, 1>, G<2,
 
 template <bool Silu, class Door>
 int32_t go(const char* door, const Door& d, int columns, const Parts& to, float up, void* queue) {
-  Program a{{matrix(d.codes, d.scales, d.width), static_cast<const half*>(d.input), static_cast<uint4*>(d.sums), static_cast<uint32_t*>(d.met), d.rows,
+  Program a{{matrix(d.codes, d.scales, d.width, d.bases), static_cast<const half*>(d.input), static_cast<uint4*>(d.sums), static_cast<uint32_t*>(d.met), d.rows,
              columns / Panel, d.parts},
             to, up};
   if (d.rows > 16 && d.rows <= 64 && d.parts <= d.width / 64) {
@@ -121,6 +122,8 @@ int32_t go(const char* door, const Door& d, int columns, const Parts& to, float 
   }
   const crew::Shape shape = shape_of(a.task, Silu);
   if (shape.wrong) return refuse(door, shape.wrong);
+  if (d.bases && shape.form < int(std::tuple_size_v<crew::FormsWithBases>))
+    return launch(door, List<Silu, crew::FormsWithBases>::Programs[shape.form], shape.blocks, shape.threads, a, queue);
   return launch(door, List<Silu, crew::Forms>::Programs[shape.form], shape.blocks, shape.threads, a, queue);
 }
 

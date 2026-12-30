@@ -4,7 +4,7 @@ Two servers with the same model on the same cards differ in what their own progr
 
 | Command | What it tells | Needs |
 |---|---|---|
-| `measure.py run URL --out FILE` | processor time (idle, 1, 4, 16 and 64 writers, a long read), first words of short and long known conversations, 200 open lines, a slow reader, one who hangs up, five minutes of mixed load, memory | the server on this machine |
+| `measure.py run URL --out FILE` | processor time (idle, 1, 4, 16 and 64 writers, a long read), first words of a short question beside a long read and of short and long known conversations, 200 open lines, a slow reader, one who hangs up, five minutes of mixed load, memory | the server on this machine |
 | `measure.py start --out FILE --url URL [--cold PATH ...] -- COMMAND` | command to first answered word, signal to free cards | the same; `--cold` makes the system forget the weights first |
 | `rounds.py URL --out FILE` | what lies between two rounds of 1, 4 and 16 writers, words a round, the driver's calls, what the next turn of a known conversation costs before the first launch | root, `bpftrace` |
 | `rounds.py URL --out FILE --cards LINES` | the same by the cards' own clocks, a long read too | the server started with `cards.so` |

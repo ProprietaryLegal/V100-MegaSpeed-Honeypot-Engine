@@ -33,3 +33,10 @@ door nano_draft "The drafter's launches of a Nano round: the keys of its rows an
   rows       i32 8..=32       # which program, as for nano
   list       in  u8 [steps][192] @16
   counts     inout u32 [256] @16
+
+door qwen_layers "Half layers of a written round of Qwen4 that follow each other, state layers and experts by turns, for one or two companies of chats, on one of four cards, joined by round_qwen_layers_list"
+  steps      i32 2..=256      # two a half layer
+  second     i32 0..=254      # the step with which the second company begins; 0: there is one
+  rows       i32 8..=16       # which program: as round_qwen_layers_list says it, 8 or 16
+  list       in  u8 [steps][192] @16
+  counts     inout u32 [256] @16

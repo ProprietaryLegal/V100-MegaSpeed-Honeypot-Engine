@@ -112,6 +112,9 @@ impl Form for ChatForm {
     fn ends(&self) -> &[Word] {
         &self.ends
     }
+    fn phrases(&self) -> Vec<Vec<Word>> {
+        if self.dialect == Dialect::Muse { muse::PHRASES.iter().map(|text| self.tokenizer.encode(text)).collect() } else { vec![] }
+    }
     fn reader(&self, chat: &Conversation, stops: &[String]) -> Box<dyn Reader> {
         crate::reader::open(
             self.tokenizer.clone(),

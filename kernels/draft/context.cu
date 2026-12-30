@@ -119,10 +119,6 @@ const Kernels kernels(tap<draft_tap_t>, tap<draft_sized_tap_t>, follow, shift, f
 using namespace honeypot;
 using namespace honeypot::drafting;
 
-uint64_t draft_doors(void) { return DRAFT_DOORS; }
-int32_t draft_open(void*) { return Kernels::bring("draft_open"); }
-const char* draft_why(void) { return why; }
-
 int32_t draft_tap(const draft_tap_t* d, void* queue) {
   if (!pass_rows(d->rows) || d->tap < 0 || d->tap >= 5) return refuse("draft_tap", "expected 1 to 8192 rows and a tap from 0 to 4");
   return launch("draft_tap", tap<draft_tap_t>, (d->rows * (H / 8) + 255) / 256, 256, *d, queue);

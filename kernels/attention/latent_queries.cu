@@ -18,6 +18,7 @@
 // finished this launch.
 #include "../common/door.hpp"
 #include "../common/five.cuh"
+#include "../common/patience.cuh"
 #include "../common/tensor.cuh"
 #include "../include/attention_doors.h"
 #include "latent_sums.cuh"
@@ -210,7 +211,7 @@ __device__ __forceinline__ void collect(const Args& a, Taking& s, Held& kept, in
   uint4 words[4]{};
   unsigned pending = 0;
   uint4* const mail = a.box[a.rank] + row * Slots;
-  const auto until_ns = now() + 100'000'000;
+  const auto until_ns = now() + honeypot::links::Patience;
 #pragma unroll
   for (int i = 0; i < 4; ++i)
     if (there(i)) words[i] = get(mail + place(i));

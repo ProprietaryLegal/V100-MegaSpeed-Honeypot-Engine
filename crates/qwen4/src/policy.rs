@@ -4,6 +4,7 @@ use desk::{Batching, Cut, Drafts, Model, Reading, Record, Sizes, Start};
 use std::sync::Arc;
 use units::{Pos, Rows, Word};
 
+#[derive(Clone)]
 pub struct Policy(pub Batching);
 
 impl Model for Policy {

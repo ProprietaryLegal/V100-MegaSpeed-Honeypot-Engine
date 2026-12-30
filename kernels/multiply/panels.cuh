@@ -17,18 +17,20 @@ constexpr int Panel = 32;  // columns
 struct Matrix {
   const uint2* codes;     // [panel][stride / 16][32]: sixteen codes each
   const uint8_t* scales;  // [panel][stride / 16][32]
+  const uint8_t* bases;   // [panel][32], or null. With them the scales can be told from the codes: docs/formats.md, "Bases"
   int width;              // so many values of each column
   int stride;             // from one column to the next: more than the width if only a share of a whole matrix is meant
 
   Matrix() = default;
-  __host__ __device__ Matrix(const void* codes, const void* scales, int width)
-      : codes(static_cast<const uint2*>(codes)), scales(static_cast<const uint8_t*>(scales)), width(width), stride(width) {}
+  __host__ __device__ Matrix(const void* codes, const void* scales, int width, const void* bases = nullptr)
+      : codes(static_cast<const uint2*>(codes)), scales(static_cast<const uint8_t*>(scales)), bases(static_cast<const uint8_t*>(bases)), width(width), stride(width) {}
 
   // The same from this panel on.
   __host__ __device__ Matrix from(int panel) const {
     Matrix m = *this;
     m.codes += size_t(panel) * (stride >> 4) * Panel;
     m.scales += size_t(panel) * (stride >> 4) * Panel;
+    if (bases) m.bases += size_t(panel) * Panel;
     return m;
   }
 };
@@ -65,7 +67,7 @@ inline const char* wrong(int width, int columns, int more_columns = 0) {
   return nullptr;
 }
 
-inline Matrix matrix(const void* codes, const void* scales, int width) { return {codes, scales, width}; }
+inline Matrix matrix(const void* codes, const void* scales, int width, const void* bases = nullptr) { return {codes, scales, width, bases}; }
 
 template <class Door>
 Parts parts_of(const Door& d) {

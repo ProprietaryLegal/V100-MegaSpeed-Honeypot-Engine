@@ -86,7 +86,7 @@ __device__ __forceinline__ uint2 now(const unsigned* at) {
   return v;
 }
 
-constexpr Epoch Patience = 100000000, Unease = 50000;  // ns
+constexpr Epoch Unease = 50000;  // ns
 
 // A number that only this card's blocks write.
 __device__ __forceinline__ unsigned now_here(const unsigned* at) {
@@ -108,7 +108,7 @@ __device__ __forceinline__ uint32_t total(const Of& of) {
   return as_bits(__floats2half2_rn(sum.x, sum.y));
 }
 
-// Looks for the words of every card until all are there, at most 100 ms; then the box says who was missing, and what comes out is of no use
+// Looks for the words of every card until all are there, and no longer than `Patience`; then the box says who was missing, and what comes out is of no use
 // to anybody. Whoever is missing is looked for again at once, all of them together: one look takes as long as eight.
 template <int Cards, class Look, class There>
 __device__ __forceinline__ void wait_for_all(const Mail& m, const Look& look, const There& there) {

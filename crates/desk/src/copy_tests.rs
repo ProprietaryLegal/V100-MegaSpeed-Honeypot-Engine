@@ -126,3 +126,41 @@ fn index_cost() {
     println!("260000 words, {bytes} index bytes, 240000 prompt words in {build:?}, 20000 additions and lookups at {ns} ns/round");
     assert!(bytes <= 6 * words.len());
 }
+
+/// A chat of 300 words that repeat after 150 reads and writes, with and without `tidy` while the cards work: what every order checks.
+fn orders(tidies: bool) -> Vec<Vec<Word>> {
+    use crate::*;
+    let plan = Batching {
+        common: 64, window: Window::None, drafts: vec![Rows(7)], read: vec![Pass::new(256, 10)], write: vec![Pass::new(16, 1)], max_wait: Time(100), mixed: false, company: vec![],
+    };
+    let mut desk = Desk::new(plan, Settings { slots: 1, longest: Pos(1000), company_us: 0 });
+    let prompt: Vec<Word> = block(1, 150).into_iter().chain(block(1, 150)).collect();
+    desk.arrive(Ask { question: Question { prompt: prompt.into(), most: Rows(60), ends: [].into(), draw: Draw::Greedy, more: None }, alone: false, every_row: false }, Time(0)).unwrap();
+    let (mut checked, mut next) = (vec![], 1);
+    while let Some(order) = desk.next(Time(0)) {
+        if tidies { desk.tidy() }
+        let learned = desk.books.as_ref().unwrap().copies[&ChatNo(1)].older.len() + KEY - 1;
+        let round = match &order {
+            // 256 words, then 44, and with these the first word is drawn. A prompt that goes on is learned when its rows are through.
+            Order::Read { chunks, .. } => { assert_eq!(learned, match chunks[0] { Chunk::Read(Prompt { last: None, .. }) => KEY - 1, _ if tidies => 300, _ => 256 }); vec![] }
+            Order::Write { rounds, .. } => rounds[0].words.to_vec(),
+            other => panic!("{other:?}"),
+        };
+        // The answer says the first words once more.
+        let right = round.iter().skip(1).zip(next..).take_while(|(word, at)| word.0 == *at).count() as u32;
+        let words = if order.answers().is_empty() { vec![] } else { block(next, right + 1) };
+        next += words.len() as u32;
+        checked.push(round);
+        let said = if words.is_empty() { vec![] } else { vec![Said { words, logs: None, drafts: Drafts { words: block(900, 7), parents: vec![], chances: vec![] } }] };
+        desk.done(order.piece(), said);
+    }
+    checked
+}
+
+#[test]
+fn a_long_prompt_is_learned_while_the_cards_read_its_end() {
+    let orders = [false, true].map(orders);
+    assert_eq!(orders[0], orders[1]);
+    // Copies were found: the last order checks no word that the card guessed.
+    assert!(orders[1].last().unwrap()[1..].iter().all(|word| word.0 < 900) && orders[1].len() < 20, "{:?}", orders[1]);
+}

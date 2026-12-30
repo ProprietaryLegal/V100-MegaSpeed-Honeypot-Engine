@@ -93,6 +93,7 @@ door sandwich "O or down over all cards; post norm, add to past, next norm"
   factor     f32
   codes      in u4 [columns][width]
   scales     in u8 [columns][width / 16]
+  bases      maybe in u8 [columns]    # as in multiply's plain
   input      in half [rows][width]
   post_eps   f32
   next_eps   f32
@@ -111,6 +112,7 @@ door sandwich "O or down over all cards; post norm, add to past, next norm"
   next_scale   f32 x4
   next_codes   maybe in u4 [next_columns][columns]
   next_scales  maybe in u8 [next_columns][columns / 16]
+  next_bases   maybe in u8 [next_columns]
   q            maybe out half [rows][more_columns]
   gate         maybe out half [rows][more_columns]
   k            maybe out half [rows][kv_columns]
@@ -217,6 +219,7 @@ door inlet "The filter's matrix over all cards, its first side, then the matrix 
   next_scale   f32 x4
   next_codes   maybe in u4 [next_columns][6656]
   next_scales  maybe in u8 [next_columns][6656 / 16]
+  next_bases   maybe in u8 [next_columns]
   q            maybe out half [chats*block][more_columns]
   gate         maybe out half [chats*block][more_columns]
   k            maybe out half [chats*block][kv_columns]
@@ -242,6 +245,7 @@ door outlet "O or down of the drafter over all cards, the filter's second side, 
   factor     f32
   codes      in u4 [columns][width]
   scales     in u8 [columns][width / 16]
+  bases      maybe in u8 [columns]
   input      in half [chats*block][width]
   delta      in half [chats*block][1664]
   base       in half [2][2][6656]
@@ -729,8 +733,8 @@ door qwen_long_reduce "Sum each owned stripe in rank order after all senders fin
 door qwen_share_heads "Hand every row's card this card's share of an output projection, as halves"
   rank i32 0..=3
   cards i32 4..=4
-  rows i32 512..=4096
-  stripe i32 128..=1024
+  rows i32 64..=4096
+  stripe i32 16..=1024
   state inout u8 [256]
   share0 inout half [cards][stripe][2048] @16
   share1 inout half [cards][stripe][2048] @16
@@ -739,11 +743,26 @@ door qwen_share_heads "Hand every row's card this card's share of an output proj
   input in half [rows][4096/cards] @16
   matrix in half [2048][4096] @16
 
+door qwen_own_heads "Multiply this card's rows of what four cards' heads made, all of it, with the whole output projection"
+  rank i32 0..=3
+  cards i32 4..=4
+  rows i32 2048..=4096
+  stripe i32 512..=1024
+  owned i32 509..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768]
+  mail1 inout u8 [768]
+  mail2 inout u8 [768]
+  mail3 inout u8 [768]
+  inner in half [stripe][4096] @16
+  matrix in half [2048][4096] @16
+  share out half [owned][2048] @16
+
 door qwen_share_experts "Hand every row's card this card's share of the experts, the shared one with it, as halves"
   rank i32 0..=3
   cards i32 4..=4
-  rows i32 512..=4096
-  stripe i32 128..=1024
+  rows i32 64..=4096
+  stripe i32 16..=1024
   state inout u8 [256]
   share0 inout half [cards][stripe][2048] @16
   share1 inout half [cards][stripe][2048] @16
@@ -754,23 +773,50 @@ door qwen_share_experts "Hand every row's card this card's share of the experts,
   gain in f32 [rows]
   down in half [2048][512] @16
 
-door qwen_long_mix "Add the four cards' shares to a card's own rows, read their four streams and hand the finished rows to all cards"
+door qwen_long_mix "Add the four cards' shares, or the one that is the whole, to a card's own rows, read their four streams and hand the finished rows to all cards"
   rank i32 0..=3
   cards i32 4..=4
-  rows i32 512..=4096
-  stripe i32 128..=1024
-  owned i32 125..=1024
+  given i32 1..=4
+  rows i32 64..=4096
+  stripe i32 16..=1024
+  owned i32 14..=1024
   state inout u8 [256]
   mail0 inout u8 [768]
   mail1 inout u8 [768]
   mail2 inout u8 [768]
   mail3 inout u8 [768]
-  share in half [cards][stripe][2048] @16
-  wide inout f32 [owned][4][2048] @16
+  share in half [given][stripe][2048] @16
+  slim inout half [owned][4][2048] @16   # a sixteenth of the streams
   norm in half [4][2048] @16
   down in half [256][8192] @16
   up in half [8192][256] @16
   block maybe in half [4][8192] @16
+  gains inout f32 [owned][4]
+  scratch work f32 [owned][8192+256] @16
+  hidden out half [owned][2048] @16
+  peer0 out half [owned][2048] @16
+  peer1 out half [owned][2048] @16
+  peer2 out half [owned][2048] @16
+
+door qwen_first_mix "The same beside the first layer, whose programs work on the streams in FP32"
+  rank i32 0..=3
+  cards i32 4..=4
+  given i32 1..=4
+  rows i32 64..=4096
+  stripe i32 16..=1024
+  owned i32 14..=1024
+  state inout u8 [256]
+  mail0 inout u8 [768]
+  mail1 inout u8 [768]
+  mail2 inout u8 [768]
+  mail3 inout u8 [768]
+  share in half [given][stripe][2048] @16
+  wide inout f32 [owned][4][2048] @16
+  slim out half [owned][4][2048] @16     # a sixteenth of the streams, for qwen_long_mix
+  norm in half [4][2048] @16
+  down in half [256][8192] @16
+  up in half [8192][256] @16
+  block in half [4][8192] @16
   gains inout f32 [owned][4]
   scratch work f32 [owned][8192+256] @16
   hidden out half [owned][2048] @16

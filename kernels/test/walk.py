@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A walk beside its launches one by one: every byte that either writes must be the same.
+"""A walk beside its launches one by one: every byte that either writes must be the same. The walk goes twice as it is, then twice with the bases of its matrices, from which it tells
+their scales (docs/formats.md, "Bases"); the launches alone read the scales.
 
   walk.py NEW [--round OTHER] [--card N] [--rows 1,2,3,4,5,6,7,8] [--chats 4+4,1+7,...] [--cards 1,2,4] [--layers 5] [--times]
 
@@ -19,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from beside import HALF, HEAD, NORM_EPS, POST_EPS, SCORE_SCALE, WIDTH, WORD, Rooms, angles, halves
+from beside import HALF, HEAD, NORM_EPS, POST_EPS, SCORE_SCALE, WIDTH, WORD, Rooms, angles, halves, told
 from card import Card, Gate, Kind, Room
 from replay import SMALL
 
@@ -56,12 +57,29 @@ class Engine:
         self.kinds = {name: Kind(card, walks if walks and name == "round" else folder, name) for name in ("multiply", "attention", "norm", "draft", "links", "round")}
         self.make = self.kinds["round"].lib.round_list
         self.make.restype, self.make.argtypes = Made, [C.c_void_p, C.c_int32, C.c_void_p, C.c_int32]
+        self.bases: dict[int, int] = {}  # where those of a matrix lie, by where its codes do
+
+    def place(self, room: Rooms, made: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]) -> dict[str, tuple[Room | Place, Room | Place]]:
+        """Matrices with bases, brought to the card."""
+        placed = {name: tuple(room(plane) for plane in planes) for name, planes in made.items()}
+        self.bases |= {codes.at: bases.at for codes, _, bases in placed.values()}
+        return {name: (codes, scales) for name, (codes, scales, _) in placed.items()}
+
+    def with_bases(self, launches: list[tuple[int, C.Structure]]) -> list[tuple[int, C.Structure]]:
+        """The same launches, told of the bases of every matrix they have."""
+        again = [(kind, type(given).from_buffer_copy(given)) for kind, given in launches]
+        for _, given in again:
+            for before in ("", "next_"):
+                if hasattr(given, before + "bases") and (codes := getattr(given, before + "codes")):
+                    setattr(given, before + "bases", self.bases[codes])
+        return again
 
     def given(self, kind: int, **fields: object) -> tuple[int, C.Structure]:
         """The door's struct, as a runner fills it."""
         library, door = FORMS[kind]
         form = self.kinds[library].forms[f"{library}_{door}"]
-        fields = dict.fromkeys({name for name, _ in form._fields_} & {"sums", "met"}) | fields if kind == SHARED else fields  # for more rows than a walk has
+        names = {name for name, _ in form._fields_}
+        fields = dict.fromkeys(names & {"bases", "next_bases"} | (names & {"sums", "met"} if kind == SHARED else set())) | fields  # sums and met: for more rows than a walk has
         assert {name for name, _ in form._fields_} == set(fields), (door, {name for name, _ in form._fields_} ^ set(fields))
         if isinstance(sums := fields.get("sums"), Room) and "parts" in fields:  # as doors.def of the multiply says
             columns = 2 * (fields["columns"] + fields["kv_columns"]) if kind == SPLIT else 2 * fields["columns"] if kind == SILU else fields["columns"]
@@ -185,6 +203,11 @@ class Layers:
         return ", ".join(what)
 
 
+def spread(laps: list[float]) -> str:
+    """The middle of some laps, the fastest and the slowest."""
+    return f"{statistics.median(laps):.1f} ({min(laps):.1f} to {max(laps):.1f})"
+
+
 def rounds_of(rows: str, chats: str) -> Iterator[tuple[str, int, int, str]]:
     """What the rounds that were asked for are called, how many rows each has and how many are before them, and whose they are."""
     for n in filter(None, rows.split(",")):
@@ -200,10 +223,9 @@ def shapes_of(cards: int) -> dict[str, tuple[int, int]]:
     return {"split": (2 * (q + kv), WIDTH), "o": (WIDTH, q), "gate_up": (2 * middle, WIDTH), "down": (WIDTH, middle)}
 
 
-def made_up(seed: int, cards: int) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Codes and scales for all of them."""
-    random = np.random.default_rng(seed)
-    return {name: (random.integers(0, 256, (columns, width // 2), np.uint8), random.integers(0x10, 0x48, (columns, width // 16), np.uint8)) for name, (columns, width) in shapes_of(cards).items()}
+def made_up(seed: int, shapes: dict[str, tuple[int, int]]) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Codes, scales and bases for matrices of so many columns and such a width: bases on both sides of 0x40, as real ones are, so that each of their bits says something."""
+    return {name: told(100 * seed + i, columns, width, 0x10, 0x60) for i, (name, (columns, width)) in enumerate(shapes.items())}
 
 
 def main() -> int:
@@ -228,7 +250,7 @@ def main() -> int:
 
     for cards in map(int, said.cards.split(",")):
         with Rooms(card) as outer:
-            weights = {name: (outer(codes), outer(scales)) for name, (codes, scales) in made_up(cards, cards).items()}
+            weights = engine.place(outer, made_up(cards, shapes_of(cards)))
             for name, rows, before, chats in rounds_of(said.rows, said.chats):
                 with Rooms(card) as room:
                     case = f"{cards} cards, {name}"
@@ -238,6 +260,9 @@ def main() -> int:
                         judge(case, f"the list ends after {made.launches} of {len(one.launches)} launches, {made.heads} heads: {why}")
                         continue
                     walk = engine.kinds["round"].door("walk", steps=made.steps, heads=made.heads, cards=made.cards, several=made.several, rows=made.rows, list=room(table), counts=one.zeros["counts"])
+                    also, other, _ = engine.list(engine.with_bases(one.launches))
+                    assert bytes(also) == bytes(made) and not np.array_equal(other, table)
+                    based = engine.kinds["round"].door("walk", steps=made.steps, heads=made.heads, cards=made.cards, several=made.several, rows=made.rows, list=room(other), counts=one.zeros["counts"])
 
                     def alone() -> None:
                         for kind, given in one.launches:
@@ -245,16 +270,16 @@ def main() -> int:
 
                     one.start(), alone(), card.wait()
                     expected = one.end()
-                    for lap in ("", ", once more"):
+                    for lap, work in (("", walk), (", once more", walk), (", with bases", based), (", with bases once more", based)):
                         one.start()
-                        judge(case + lap, "" if gate.lets(walk) else "the launch waited for the card")
+                        judge(case + lap, "" if gate.lets(work) else "the launch waited for the card")
                         judge(case + lap, one.judge(one.end(), expected))
                     if said.times and before == 2500:
-                        laps: dict[str, list[float]] = {"alone": [], "walk": []}
-                        for lap in range(5):
-                            for name, work in (("alone", alone), ("walk", walk))[:: 1 if lap % 2 else -1]:
+                        laps: dict[str, list[float]] = {"alone": [], "walk": [], "based": []}
+                        for lap in range(9):
+                            for name, work in (("alone", alone), ("walk", walk), ("based", based))[:: 1 if lap % 2 else -1]:
                                 laps[name].append(card.microseconds(work, 4) / said.layers)
-                        print(f"time  {case}: {statistics.median(laps['alone']):.1f} us a layer alone, {statistics.median(laps['walk']):.1f} in a walk", flush=True)
+                        print(f"time  {case}: {statistics.median(laps['alone']):.1f} us a layer alone, in a walk {spread(laps['walk'])}, with bases {spread(laps['based'])}", flush=True)
 
     with Rooms(card) as room:  # where a walk ends; nothing of this is launched
         some = {name: (1 << 20, 2 << 20) for name in shapes_of(1)}

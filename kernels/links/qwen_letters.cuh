@@ -6,13 +6,15 @@
 // a word makes it 0 again.
 //
 // There are three pages, taken in turn by the mixers of a round. A page is cleared at the latest in the turn after its own: no card can write
-// into it before it has had this card's words of the turn between, and by then the launch that cleared it is over.
+// into it before it has had this card's words of the turn between, and by then the launch that cleared it is over. In a program that goes through
+// several turns (qwen_walk.cuh) every block waits for that before it begins with one.
 #pragma once
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <cstdint>
 
+#include "../common/patience.cuh"
 #include "../common/warp.cuh"
 
 namespace honeypot::qwen {
@@ -20,11 +22,14 @@ namespace honeypot::qwen {
 constexpr int Cards = 4, Hidden = 2048;
 constexpr int Rows = 8, Most = 16;  // the rows of a tile of the tensor cores; those of a launch, which takes one eight or two
 
-struct Letter {  // from one card
-  half sums[Most][Hidden];            // what a half layer adds to the streams: this card's share
-  half hidden[Most][Hidden / Cards];  // what the mixer gives: its quarter
-  half inner[Most][256 / Cards];      // the mixer's narrow side: its quarter
-  float gains[Most];                  // for the next sums: one stream
+// From one card. A block has some places of all rows at a time. So these stand together, the rows one behind the other, and it tells them with one store: what
+// crosses the links in pieces of 64 bytes and less, a row each, takes several times as long.
+constexpr int Told = 32;  // places of the sums that a side of a block has
+struct Letter {
+  half sums[Hidden / Told][Most][Told];     // what a half layer adds to the streams: this card's share
+  half hidden[Hidden / Cards / 8][Most][8];  // what the mixer gives: its quarter
+  half inner[Most][256 / Cards];             // the mixer's narrow side: its quarter
+  float gains[Most];                         // for the next sums: one stream
   unsigned spare[48];
 };
 static_assert(sizeof(Letter) == 84224 && sizeof(Letter) % 256 == 0);
@@ -34,9 +39,8 @@ struct Page {
 };
 
 struct Post {
-  unsigned page;            // which one is this turn's; all cards count the same
-  unsigned through, ready;  // counts of this card's own blocks, 0 between two launches
-  unsigned spare[61];
+  unsigned page;  // which one is this turn's; all cards count the same
+  unsigned spare[63];
   Page pages[3];
 };
 static_assert(sizeof(Post) == 1010944);
@@ -79,7 +83,7 @@ __device__ __forceinline__ void tell(void* at, uint4 v) {
 
 // The warp looks until all its threads have what they want, and rests between two looks: MEASURED, 2026-12-29, four V100s, 64 blocks of eight
 // warps that want the same 4 KB from all cards have it after 9.7 us if they ask without a rest and after 2.1 with one, for the words that
-// come over the links wait behind the questions. A card that was in trouble keeps the others waiting: after a tenth of a second
+// come over the links wait behind the questions. A card that was in trouble keeps the others waiting: after `Patience`
 // this card says so in its state, and once that is said no later wait is a long one, so that a round comes to its end. What it brings is
 // then of no use to anybody.
 constexpr unsigned Silence = 41;
@@ -92,7 +96,7 @@ __device__ __forceinline__ void await(const Look& all_there, void* state) {
     uint64_t now;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
     if (!begun) begun = now;
-    if (__all_sync(~0u, now - begun < 100'000'000 && !look(state))) continue;  // as one: whoever gave up alone would be waited for
+    if (__all_sync(~0u, now - begun < links::Patience && !look(state))) continue;  // as one: whoever gave up alone would be waited for
     atomicCAS(static_cast<unsigned*>(state), 0u, Silence);
     return;
   }

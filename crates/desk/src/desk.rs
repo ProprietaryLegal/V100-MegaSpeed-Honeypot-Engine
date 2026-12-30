@@ -3,10 +3,12 @@
 
 use crate::batching::Window;
 use crate::chat::*;
+use crate::copies::Text;
 use crate::lanes::Lanes;
 use crate::model::Model;
 use crate::order::*;
 use crate::pages::{Books, Need};
+use crate::phrases::Phrases;
 use crate::policy::{Enter, Entry, Reader, Stretch, Turn};
 use ::units::*;
 
@@ -110,6 +112,7 @@ pub struct Desk<M: Model> {
     /// See `Desk::crowd`.
     pub(crate) crowd: Vec<ChatNo>,
     pub(crate) given: Given,
+    phrases: Phrases,
 }
 
 /// What a question would meet at this desk. Asked before it is given to one of several.
@@ -161,7 +164,12 @@ impl<M: Model> Desk<M> {
             chunks_in_a_row: 0,
             crowd: vec![],
             given: Given::default(),
+            phrases: Phrases::default(),
         }
+    }
+
+    pub fn with_phrases(self, phrases: Phrases) -> Self {
+        Self { phrases, ..self }
     }
 
     // -- what happened ------------------------------------------------------------------
@@ -330,16 +338,28 @@ impl<M: Model> Desk<M> {
             assert!(items.iter().map(|l| l.drawn.word).eq(words.iter().copied()));
         }
         let mut drafts = said.drafts.into();
-        if self.model.batching().is_some_and(crate::Batching::knows_times)
-            && let crate::Proposed::Here(d) = &mut drafts
-            && d.chances.is_empty()
-        {
-            // The family does not say how sure its guesses are: what became of this chat's last ones tells it.
-            assert!(d.parents.is_empty(), "a tree of guesses, and not how sure each is");
-            if !copied {
-                r.chat.luck.round(asked as usize - 1, words.len() - 1);
+        if let crate::Proposed::Here(d) = &mut drafts {
+            let luck = &mut r.chat.luck;
+            let by_luck = d.chances.is_empty() && self.model.batching().is_some_and(crate::Batching::knows_times);
+            if by_luck {
+                // The family does not say how sure its guesses are: what became of this chat's last ones tells it.
+                assert!(d.parents.is_empty(), "a tree of guesses, and not how sure each is");
+                if copied {
+                    luck.set_aside();
+                }
+                luck.round(asked as usize - 1, words.len() - 1);
+                d.chances = luck.chances(d.words.len());
             }
-            d.chances = r.chat.luck.chances(d.words.len());
+            if finish.is_none()
+                && let rest @ [_, ..] = self.phrases.rest(Text(&question.prompt, &answer))
+                && let known = Drafts::known(rest)
+                && known.promises() >= d.promises()
+            {
+                *d = known;
+                if by_luck {
+                    luck.set_aside();
+                }
+            }
         }
         if let Some(history) = &mut r.chat.history {
             history.accept(question, &words);
@@ -376,8 +396,13 @@ impl<M: Model> Desk<M> {
 
     /// What need not be done before the cards can go on. Changes no answer. To be called while they work.
     pub fn tidy(&mut self) {
-        if let Some(books) = &mut self.books {
-            books.tidy();
+        let Some(books) = &mut self.books else { return };
+        books.tidy();
+        // To learn where the words of a long prompt stand takes milliseconds, and the first word of the answer would wait for it.
+        for r in self.running.iter().filter(|r| r.doing == Doing::FirstWord) {
+            if let Some(index) = books.copies.get_mut(&r.chat.no) {
+                index.learn(Text(&r.chat.ask.question.prompt, &[]));
+            }
         }
     }
 
@@ -431,7 +456,7 @@ impl<M: Model> Desk<M> {
                 } else {
                     self.reader_was_last = true;
                 }
-                Order::Write { piece, rounds: vec![self.round(chat, piece, Rows(u32::MAX))] }
+                Order::Write { piece, rounds: vec![self.round(chat, piece, Rows(u32::MAX), false)] }
             }
             Turn::Whole(reader) => {
                 self.chunks_in_a_row = (self.chunks_in_a_row + 1).min(2);
@@ -501,7 +526,7 @@ impl<M: Model> Desk<M> {
         rows
     }
 
-    pub(crate) fn round(&mut self, chat: ChatNo, piece: PieceNo, limit: Rows) -> Round {
+    pub(crate) fn round(&mut self, chat: ChatNo, piece: PieceNo, limit: Rows, copies_on: bool) -> Round {
         let beside_prompt = !self.lanes.is_empty();
         let r = self.running.iter_mut().find(|r| r.chat.no == chat).expect("a round for a chat that is not here");
         let end = self.books.as_ref().map_or(self.settings.longest.0 - 1, |b| b.end(chat).0);
@@ -522,7 +547,7 @@ impl<M: Model> Desk<M> {
         *round = RoundNo(round.0 + 1);
         let pages = self.books.as_mut().map_or_else(Tables::default, |b| b.issue(chat, r.done.plus(rows)));
         let scores = r.chat.history.as_ref().map_or_else(Vec::new, |h| h.rows(&r.chat.ask.question, &words, &parents));
-        let order = Round { scores, no: *round, chat, slot: r.slot, from: r.done, rows, draw: r.chat.ask.question.draw, pages, words, parents, beside_prompt };
+        let order = Round { scores, no: *round, chat, slot: r.slot, from: r.done, rows, draw: r.chat.ask.question.draw, pages, words, parents, beside_prompt, copies_on };
         r.done = r.done.plus(rows);
         r.last = piece;
         self.model.ordered(&mut self.slots[r.slot.0 as usize].memory, r.done, &r.chat.ask.question.prompt);
@@ -535,11 +560,12 @@ impl<M: Model> Desk<M> {
     }
 
     pub(crate) fn read_rows(&mut self, reader: Reader, piece: PieceNo, limit: Rows) -> (Prompt, Vec<u8>) {
-        let (chat, start) = match reader {
-            Reader::Here(chat) => (chat, None),
-            Reader::New(entry) => (entry.chat, Some(self.let_in(entry))),
+        let chat = match reader {
+            Reader::Here(chat) => chat,
+            Reader::New(entry) => self.let_in(entry),
         };
         let r = self.running.iter_mut().find(|r| r.chat.no == chat).expect("a chunk for a chat that is not here");
+        let start = r.is_new().then_some(r.start);
         let limit = self.books.as_ref().map_or(limit, |b| limit.min(b.pass(chat)));
         let mut cut = self.model.next_chunk(&r.reading());
         assert!(cut.rows.0 > 0 && cut.rows <= r.left(), "bad prompt cut");
@@ -563,7 +589,7 @@ impl<M: Model> Desk<M> {
         (Prompt { pictures, scores, no: ChunkNo(self.given.chunks), chat, slot: r.slot, start, from, rows: cut.rows, depth: cut.depth, last, save: cut.save, pages, words: r.chat.ask.question.prompt.clone() }, cut.parts)
     }
 
-    pub(crate) fn let_in(&mut self, Entry { chat, slot, start }: Entry) -> Start {
+    pub(crate) fn let_in(&mut self, Entry { chat, slot, start }: Entry) -> ChatNo {
         let at = self.waiting.iter().position(|w| w.chat.no == chat).expect("a chat comes in that does not wait");
         let Waiting { mut chat, offer, .. } = self.waiting.remove(at);
         if chat.history.is_none() {
@@ -585,9 +611,9 @@ impl<M: Model> Desk<M> {
         assert!(place.is_free(), "{slot:?} is taken");
         place.holds = Holds::Chat(chat.no);
         self.model.begin(&mut place.memory, start, offer.map(|offer| offer.memory));
-        let at = start.at();
-        self.running.push(Running { chat, slot, start, done: at, last: PieceNo(0), doing: Doing::Reading });
-        start
+        let no = chat.no;
+        self.running.push(Running { chat, slot, start, done: start.at(), last: PieceNo(0), doing: Doing::Reading });
+        no
     }
 
     // -- the end of a chat ----------------------------------------------------------------

@@ -5,8 +5,8 @@
 //! The driver honours a wanted address only at a multiple of 32 MiB and in whole steps of 32 MiB (MEASURED 2026-12-25, RTX 3090, driver 595: a smaller
 //! or crooked wish lands elsewhere without an error). So whole steps are reserved, and the memory is laid inside.
 
-use crate::driver::{Access, Driver, Kind};
-use crate::fault::{At, Done, Fault, What};
+use crate::driver::{Access, Context, Driver, Kind};
+use crate::fault::{At, Done, Fault, HERE, What};
 use crate::{Brand, Card};
 use std::collections::BTreeMap;
 use std::ffi::{c_int, c_void};
@@ -15,9 +15,11 @@ use std::marker::PhantomData;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::ptr;
+use std::thread::JoinHandle;
 
 unsafe extern "C" {
     fn mmap(at: *mut c_void, bytes: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
+    fn madvise(at: *mut c_void, bytes: usize, what: c_int) -> c_int;
 }
 
 /// Address space is reserved in whole steps of so many bytes.
@@ -152,7 +154,7 @@ impl<'id> Space<'id> {
         if got as u64 != at {
             return Err(Fault::refused(std::io::Error::last_os_error().to_string())).at(place);
         }
-        pin(self.driver, at, bytes).at(place)?;
+        pin(self.driver, at, bytes, Reach::EveryCard).at(place)?;
         self.laid.insert(at, (at + bytes, Sort::Host));
         Ok(())
     }
@@ -175,16 +177,66 @@ impl<'id> Space<'id> {
 
 const ON_A_CARD: c_int = 1;
 
+/// Which cards reach pinned memory. The driver lays its pages out for each of them, one after the other.
+#[derive(Clone, Copy)]
+enum Reach {
+    ThisCard = 2,
+    EveryCard = 3,
+}
+
 /// Makes the host's pages at `at` pinned and seen by the cards at the same address.
-fn pin(driver: &Driver, at: u64, bytes: u64) -> Done {
-    const FOR_EVERY_CONTEXT_AND_CARD: u32 = 3;
+fn pin(driver: &Driver, at: u64, bytes: u64, reach: Reach) -> Done {
     let (host, mut seen) = (at as *mut c_void, 0);
     // SAFETY: pages of our own.
     unsafe {
-        driver.register(host, bytes as usize, FOR_EVERY_CONTEXT_AND_CARD)?;
+        driver.register(host, bytes as usize, reach as u32)?;
         driver.seen_as(&mut seen, host, 0)?;
     }
     if seen == at { Ok(()) } else { Err(Fault::refused(format!("the card sees host memory {at:#x} at {seen:#x}"))) }
+}
+
+const PAGE: usize = 4096;
+/// The page table has a piece of its own for so many bytes: no two threads work on one.
+const PIECE: usize = 2 << 20;
+/// A thread is worth its start for so many bytes of pages.
+const BIG: usize = 64 << 20;
+
+/// Does the work on so many bytes with up to sixteen threads, each on a part of its own.
+fn by_many(bytes: usize, work: impl Fn(Range<usize>) -> std::io::Result<()> + Sync) -> Done {
+    let failed = |e| Fault::refused(format!("{bytes} bytes of host memory: {e}"));
+    let processors = std::thread::available_parallelism().map_err(failed)?.get();
+    let part = bytes.div_ceil((bytes / BIG).clamp(1, processors.min(16))).next_multiple_of(PIECE);
+    let work = &work;
+    std::thread::scope(|scope| {
+        let start = |from| std::thread::Builder::new().name("pages".into()).spawn_scoped(scope, move || work(from..bytes.min(from + part)));
+        let threads = (0..bytes).step_by(part).map(start).collect::<std::io::Result<Vec<_>>>()?;
+        threads.into_iter().try_for_each(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    }).map_err(failed)
+}
+
+/// The pages of a big fresh block are there before the driver asks for them: it would take them one after the other, with one thread. MEASURED, 2026-12-30, 12 GiB:
+/// 6.8 s by the driver alone, 2.4 s with this. Large pages come and go faster where the system has free ones. Where it first had to move other pages together, a start with 24 GB
+/// took 15 to 18 s and not 9 to 14, though a fifth of the memory was free.
+fn take_pages(host: *mut c_void, bytes: usize) -> Done {
+    let first = host as usize;
+    by_many(bytes, |part| {
+        // SAFETY: pages of a mapping of our own that nobody else knows yet. They hold zeros and get one.
+        part.step_by(PAGE).for_each(|at| unsafe { ((first + at) as *mut u8).write_volatile(0) });
+        Ok(())
+    })
+}
+
+/// The pages of a big block go back to the system. It holds zeros afterwards.
+///
+/// # Safety
+/// Nobody uses what stands there any more.
+unsafe fn return_pages(host: *mut c_void, bytes: usize) -> Done {
+    const NOT_NEEDED: c_int = 4; // MADV_DONTNEED
+    let first = host as usize;
+    by_many(bytes, |part| {
+        // SAFETY: whole pages of a mapping of our own.
+        if unsafe { madvise((first + part.start) as *mut c_void, part.len(), NOT_NEEDED) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    })
 }
 
 /// Pinned host memory of our own, wherever the system puts it, for the life of the program.
@@ -192,7 +244,23 @@ pub struct HostBlock<'id> {
     place: Place<'id>,
 }
 
+/// A host block that a thread of its own takes and pins.
+pub struct Coming<'id> {
+    thread: JoinHandle<Done<(u64, u64)>>,
+    brand: Brand<'id>,
+}
+
+impl<'id> Coming<'id> {
+    /// Waits until it is there.
+    pub fn there(self) -> Done<HostBlock<'id>> {
+        self.thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)).map(HostBlock::new)
+    }
+}
+
 impl<'id> HostBlock<'id> {
+    fn new((at, bytes): (u64, u64)) -> Self {
+        Self { place: Place::new(at, bytes, Sort::Host) }
+    }
     pub fn place(&self) -> Place<'id> {
         self.place
     }
@@ -271,31 +339,71 @@ impl<'id> Card<'id> {
         self.pinned(bytes, None)
     }
 
-    /// Bind only this mapping, before CUDA faults in the pages. Changing
-    /// the calling thread's policy would also move later model allocations.
-    pub(crate) fn pinned(&self, bytes: usize, node: Option<u32>) -> Done<HostBlock<'id>> {
-        let bytes = bytes.checked_next_multiple_of(4096).filter(|&n| n > 0 && n <= isize::MAX as usize)
-            .ok_or_else(|| Fault::refused("invalid pinned extent"))?;
-        // SAFETY: a fresh mapping.
-        let host = unsafe { mmap(ptr::null_mut(), bytes, READ_WRITE, PRIVATE_EMPTY, -1, 0) };
-        if host as isize == -1 {
-            return Err(Fault::refused(format!("no {bytes} bytes of host memory: {}", std::io::Error::last_os_error())));
-        }
-        if let Some(node) = node {
-            // Linux x86-64, the same ABI as the driver bindings.
-            const MBIND: i64 = 237;
-            const MPOL_BIND: i32 = 2;
-            unsafe extern "C" { fn syscall(number: i64, ...) -> i64; }
-            let mask = 1u64.checked_shl(node).ok_or_else(|| Fault::refused("NUMA node exceeds one mask"))?;
-            // SAFETY: anonymous mapping above, whole pages and one readable
-            // 64-bit nodemask. No access to this memory before binding.
-            if unsafe { syscall(MBIND, host, bytes, MPOL_BIND, &mask, 64u64, 0u32) } != 0 {
-                return Err(Fault::refused(format!("bind {bytes} bytes to NUMA {node}: {}", std::io::Error::last_os_error())));
-            }
-        }
-        pin(self.driver, host as u64, bytes as u64)?;
-        Ok(HostBlock { place: Place::new(host as u64, bytes as u64, Sort::Host) })
+    /// The same for this card alone, from a thread of its own while this one goes on: a store of many GB is pinned while the model's weights come.
+    pub fn host_block_meanwhile(&self, bytes: usize) -> Done<Coming<'id>> {
+        struct Shared(Context);
+        // SAFETY: a context belongs to no thread. Any number of them may have it current.
+        unsafe impl Send for Shared {}
+        let (driver, card, context) = (self.driver, HERE.get(), Shared(self.context));
+        let take = move || {
+            let Shared(context) = { context };
+            HERE.set(card);
+            // SAFETY: the context of this card, which lives as long as the program.
+            unsafe { driver.set_current(context) }?;
+            pinned(driver, bytes, None, Reach::ThisCard)
+        };
+        let thread = std::thread::Builder::new().name("host memory".into()).spawn(take).map_err(|e| Fault::refused(format!("a thread that takes host memory: {e}")))?;
+        Ok(Coming { thread, brand: PhantomData })
     }
+
+    /// A block goes back to the system before the program ends. MEASURED, 2026-12-30, 24 GB on four V100s: left to the end of the program it took five seconds, for there one
+    /// thread returns page after page, and only then are the cards free.
+    ///
+    /// # Safety
+    /// No card has work that touches it, under way or in line, and nobody uses a place in it afterwards.
+    pub unsafe fn give_back(&self, block: HostBlock<'id>) -> Done {
+        let host = block.place.at as *mut c_void;
+        // SAFETY: pinned here once, and the caller's word that it is free.
+        unsafe {
+            self.driver.unregister(host)?;
+            return_pages(host, block.place.bytes as usize)
+        }
+    }
+
+    pub(crate) fn pinned(&self, bytes: usize, node: Option<u32>) -> Done<HostBlock<'id>> {
+        pinned(self.driver, bytes, node, Reach::EveryCard).map(HostBlock::new)
+    }
+}
+
+/// Where the fresh pinned pages lie, and how many bytes.
+///
+/// Bind only this mapping, before CUDA faults in the pages. Changing
+/// the calling thread's policy would also move later model allocations.
+fn pinned(driver: &Driver, bytes: usize, node: Option<u32>, reach: Reach) -> Done<(u64, u64)> {
+    let bytes = bytes.checked_next_multiple_of(PAGE).filter(|&n| n > 0 && n <= isize::MAX as usize)
+        .ok_or_else(|| Fault::refused("invalid pinned extent"))?;
+    // SAFETY: a fresh mapping.
+    let host = unsafe { mmap(ptr::null_mut(), bytes, READ_WRITE, PRIVATE_EMPTY, -1, 0) };
+    if host as isize == -1 {
+        return Err(Fault::refused(format!("no {bytes} bytes of host memory: {}", std::io::Error::last_os_error())));
+    }
+    if let Some(node) = node {
+        // Linux x86-64, the same ABI as the driver bindings.
+        const MBIND: i64 = 237;
+        const MPOL_BIND: i32 = 2;
+        unsafe extern "C" { fn syscall(number: i64, ...) -> i64; }
+        let mask = 1u64.checked_shl(node).ok_or_else(|| Fault::refused("NUMA node exceeds one mask"))?;
+        // SAFETY: anonymous mapping above, whole pages and one readable
+        // 64-bit nodemask. No access to this memory before binding.
+        if unsafe { syscall(MBIND, host, bytes, MPOL_BIND, &mask, 64u64, 0u32) } != 0 {
+            return Err(Fault::refused(format!("bind {bytes} bytes to NUMA {node}: {}", std::io::Error::last_os_error())));
+        }
+    }
+    if bytes >= BIG {
+        take_pages(host, bytes)?;
+    }
+    pin(driver, host as u64, bytes as u64, reach)?;
+    Ok((host as u64, bytes as u64))
 }
 
 /// What this process has at a place it cannot get, in the system's own words.
@@ -315,6 +423,32 @@ fn who_is_there(wanted: &Range<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_block_has_all_its_pages_before_the_driver_asks_for_them_and_gives_them_all_back() {
+        unsafe extern "C" {
+            fn mincore(at: *mut c_void, bytes: usize, there: *mut u8) -> c_int;
+        }
+        // three threads with parts of unequal length, and behind them a page that nobody may touch
+        let bytes = (200 << 20) + 4096;
+        // SAFETY: a fresh mapping, and one over its last page.
+        let host = unsafe { mmap(ptr::null_mut(), bytes + 4096, READ_WRITE, PRIVATE_EMPTY, -1, 0) };
+        assert_ne!(host as isize, -1);
+        // SAFETY: as above.
+        assert_ne!(unsafe { mmap(host.byte_add(bytes), 4096, 0, PRIVATE_EMPTY | OVER_WHAT_IS_THERE, -1, 0) } as isize, -1);
+        let there = || {
+            let mut there = vec![2; bytes / 4096];
+            // SAFETY: the mapping above, and a byte for each of its pages.
+            assert_eq!(unsafe { mincore(host, bytes, there.as_mut_ptr()) }, 0);
+            there.iter().filter(|&&n| n & 1 == 1).count()
+        };
+        assert_eq!(there(), 0);
+        take_pages(host, bytes).unwrap();
+        assert_eq!(there(), 51_201);
+        // SAFETY: nobody uses it.
+        unsafe { return_pages(host, bytes) }.unwrap();
+        assert_eq!(there(), 0);
+    }
 
     // Addresses of a real PyTorch process on an RTX 3090, 2026-12-25: a card piece of 33 MiB ends in the step in which pinned memory begins.
     #[test]

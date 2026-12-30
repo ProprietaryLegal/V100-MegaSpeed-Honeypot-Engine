@@ -2,6 +2,7 @@
 #pragma once
 #include "../round/half_rows.cuh"
 #ifndef HONEYPOT_QWEN_WALK
+#include "../common/tiles.cuh"
 #include "../multiply/half_tiles.cuh"
 #endif
 
@@ -85,15 +86,33 @@ __device__ __forceinline__ void project_step(Here& here, P p) {
 }
 
 #ifndef HONEYPOT_QWEN_WALK
+// A long prompt's rows: common/tiles.cuh. Each of them has the same bits in every prompt of so many rows or more.
+constexpr int LongPrompt = 512;
+template <class P>
+struct Long : P {
+  __device__ __forceinline__ const half* row(int r) const { return static_cast<const half*>(this->hidden) + size_t(r) * P::width; }
+  __device__ __forceinline__ const half* column(int c) const { return static_cast<const half*>(this->matrix) + size_t(this->source(c)) * P::width; }
+  __device__ __forceinline__ void store(int r, int c, const lines::Eight& v) const {
+    *reinterpret_cast<uint4*>(static_cast<half*>(this->projected) + size_t(r) * P::columns + c) = lines::close(v);
+  }
+};
+
+template <class P>
+__global__ __launch_bounds__(128, 2) void project_long(Long<P> p) {
+  tiles::multiply(p, 128 * blockIdx.y, 128 * blockIdx.x);
+}
+
 template <class P>
 Kernels projections() {
-  return Kernels(project_heads<P>, dense::few<P, 16>, dense::many<P, 16>);
+  return Kernels(project_heads<P>, dense::few<P, 16>, dense::many<P, 16>, project_long<P>);
 }
 
 template <class P>
 int project_rows(const char* name, P p, void* queue) {
   if (p.rows <= 8) return launch(name, project_heads<P>, P::columns / 8, 128, p, queue);
-  return dense::run<16>(name, p, queue);
+  if (p.rows < LongPrompt) return dense::run<16>(name, p, queue);
+  if (uintptr_t(p.projected) % 16) return refuse(name, "a long prompt's results start at a multiple of sixteen bytes");
+  return launch(name, project_long<P>, dim3((P::columns + 127) / 128, (p.rows + 127) / 128), 128, Long<P>{p}, queue);
 }
 
 template <bool Indexed, class Door>

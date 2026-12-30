@@ -162,6 +162,7 @@ class Kind:
     def door(self, name: str, **fields: object) -> Callable[[], None]:
         """A launch of `<kind>_<name>` with these fields, to be called as often as one likes."""
         form = self.forms[f"{self.name}_{name}"]
+        fields = dict.fromkeys({field for field, _ in form._fields_} & {"bases", "next_bases"}) | fields  # a matrix need not have any
         missing = {field for field, _ in form._fields_} ^ set(fields)
         assert not missing, f"{self.name}_{name}: {missing}"
         given = form()

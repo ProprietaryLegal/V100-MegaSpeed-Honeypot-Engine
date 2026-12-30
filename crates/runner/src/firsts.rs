@@ -20,9 +20,30 @@ pub fn firsts<S>(rounds: impl IntoIterator<Item = S>, kernels: impl Fn(&S) -> BT
     firsts
 }
 
+/// For a card that waits for no other: of each round only the steps whose kernel none before them had. What the steps between them would have written is not there, but at the start
+/// nothing is. The kernels of a pass of 4,096 rows are through in a tenth of a second then, and the whole pass takes a V100 more than one.
+pub fn steps<S, T>(rounds: impl IntoIterator<Item = S>, steps: impl Fn(&S) -> Vec<T>, kernel: impl Fn(&T) -> &'static str) -> Vec<(S, Vec<T>)> {
+    let mut known = BTreeSet::new();
+    let new = rounds.into_iter().map(|round| {
+        let new = steps(&round).into_iter().filter(|step| known.insert(kernel(step))).collect::<Vec<_>>();
+        (round, new)
+    });
+    new.filter(|(_, new)| !new.is_empty()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two layers of three kernels and an end, and a long round that multiplies in another way.
+    #[test]
+    fn a_card_alone_runs_each_kernel_once_and_nothing_twice() {
+        let of = |rows: &u32| {
+            let product = if *rows > 64 { ("many", *rows) } else { ("few", *rows) };
+            [("attention", *rows), product, ("norm", *rows), ("attention", *rows), product, ("norm", *rows), ("head", 1)].to_vec()
+        };
+        assert_eq!(steps([1, 8, 4096, 2048], of, |step| step.0), [(1, vec![("attention", 1), ("few", 1), ("norm", 1), ("head", 1)]), (4096, vec![("many", 4096)])]);
+    }
 
     /// A round here is its rows; more than 64 are a pass, and more than 256 are multiplied by another kernel.
     fn kernels(rows: &u32) -> BTreeSet<&'static str> {

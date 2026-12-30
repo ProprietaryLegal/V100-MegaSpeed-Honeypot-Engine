@@ -11,6 +11,8 @@ struct Body<'id> {
     layers: Round<'id>,
     after: Option<Round<'id>>,
     reply: Option<doors::links::Receipt>,
+    /// Its walks' lists, if it was recorded while the server runs.
+    lists: Vec<Arc<[u8]>>,
 }
 
 pub struct Graphs<'id, S> {
@@ -18,8 +20,6 @@ pub struct Graphs<'id, S> {
     draws: HashMap<u32, Round<'id>>,
     shelf: Shelf<S>,
     lists: Lists,
-    /// So much of the lists' room is taken by rounds that were recorded at the start.
-    begun: u64,
     passing: Passing<S>,
 }
 
@@ -87,10 +87,12 @@ impl<S: Eq + std::hash::Hash + Clone> Shelf<S> {
             }
             self.most = self.used.len();
         }
-        Ok(match self.used.iter().min_by_key(|(_, used)| **used) {
-            Some((shape, used)) if self.turns - used > RESTED => Place::Instead(shape.clone()),
-            _ => Place::No,
-        })
+        Ok(self.rested().map_or(Place::No, Place::Instead))
+    }
+
+    /// The one that was not asked for the longest, if it has rested long enough to go.
+    fn rested(&self) -> Option<S> {
+        self.used.iter().min_by_key(|(_, used)| **used).filter(|(_, used)| self.turns - **used > RESTED).map(|(shape, _)| shape.clone())
     }
 
     fn keep(&mut self, shape: &S) {
@@ -98,9 +100,8 @@ impl<S: Eq + std::hash::Hash + Clone> Shelf<S> {
         self.used.insert(shape.clone(), self.turns);
     }
 
-    /// All that are there, which all go.
-    fn all(&mut self) -> Vec<S> {
-        self.used.drain().map(|(shape, _)| shape).collect()
+    fn gone(&mut self, shape: &S) {
+        self.used.remove(shape).expect("a round that was recorded later");
     }
 }
 /// Room on the card for the lists of rounds that are recorded while the server runs. One has 40 to 80 KB.
@@ -143,59 +144,90 @@ pub struct Joined<S> {
 /// A walk's list, and where it is to lie on the card.
 type New = Vec<(Spot, Arc<[u8]>)>;
 
-/// The lists of walks, one behind the other in a part of the card; one that several rounds have is there once. In front the numbers that the blocks of a walk meet at:
-/// one walk after the other goes through the queue, and each leaves them zero.
+/// The lists of walks in a part of the card. One that several rounds have is there once, and its place is free again when the last of them has gone. In front the numbers that the
+/// blocks of a walk meet at: one walk after the other goes through the queue, and each leaves them zero.
 struct Lists {
     at: u64,
     room: u64,
-    /// Up to here, the numbers in front among them.
-    taken: u64,
-    known: HashMap<Arc<[u8]>, Spot>,
+    /// Where nothing lies, from `at` on: first byte and the one behind the last. In order, and none touches the next.
+    holes: Vec<(u64, u64)>,
+    /// And how many walks have it.
+    known: HashMap<Arc<[u8]>, (Spot, u32)>,
 }
 
 const COUNTS: u64 = 1024;
 
 impl Lists {
     fn new(at: u64, room: u64) -> Self {
-        Lists { at, room, taken: COUNTS, known: HashMap::new() }
+        Lists { at, room, holes: if room > COUNTS { vec![(COUNTS, room)] } else { vec![] }, known: HashMap::new() }
     }
 
     fn counts(&self) -> Spot {
         Spot { on: On::Here, at: self.at, bytes: COUNTS }
     }
 
-    /// Takes room for those of these lists that are not there yet, and says where each is to lie. None if there is too little, and then nothing is taken.
+    /// The last hole ends here from now on.
+    fn end_at(&mut self, room: u64) {
+        self.room = room;
+        self.holes.last_mut().expect("room without an end").1 = room;
+    }
+
+    /// Up to where lists lie, as long as none has gone.
+    fn taken(&self) -> u64 {
+        self.holes.last().expect("room without an end").0
+    }
+
+    /// Finds a place for those of these lists that are not there yet, and says where each is to lie. None if there is too little room, and then nothing is taken.
     fn take<'a>(&mut self, lists: impl Iterator<Item = &'a Arc<[u8]>>) -> Option<New> {
-        let (mut taken, mut new) = (self.taken, New::new());
+        let (mut mine, mut new) = (vec![], New::new());
         for list in lists {
-            if !self.known.contains_key(list) && !new.iter().any(|(_, other)| other == list) {
+            if let Some((_, walks)) = self.known.get_mut(list) {
+                *walks += 1;
+            } else {
                 let bytes = list.len() as u64;
-                new.push((Spot { on: On::Here, at: self.at + taken, bytes }, list.clone()));
-                taken += bytes;
+                let Some(hole) = self.holes.iter_mut().find(|(from, to)| to - from >= bytes) else {
+                    self.give(mine);
+                    return None;
+                };
+                let spot = Spot { on: On::Here, at: self.at + hole.0, bytes };
+                hole.0 += bytes;
+                self.known.insert(list.clone(), (spot, 1));
+                new.push((spot, list.clone()));
+            }
+            mine.push(list);
+        }
+        self.holes.retain(|(from, to)| from < to);
+        Some(new)
+    }
+
+    /// The walks that had these lists have gone.
+    fn give<'a>(&mut self, lists: impl IntoIterator<Item = &'a Arc<[u8]>>) {
+        for list in lists {
+            let (spot, walks) = self.known.get_mut(list).expect("a list that lies here");
+            *walks -= 1;
+            if *walks == 0 {
+                let from = spot.at - self.at;
+                let hole = (from, from + spot.bytes);
+                self.known.remove(list);
+                let k = self.holes.partition_point(|other| other.0 < hole.0);
+                self.holes.insert(k, hole);
             }
         }
-        if !new.is_empty() && taken > self.room {
-            return None;
-        }
-        self.taken = taken;
-        self.known.extend(new.iter().map(|(spot, list)| (list.clone(), *spot)));
-        Some(new)
+        self.holes.dedup_by(|next, hole| {
+            let touch = hole.1 == next.0;
+            if touch { hole.1 = next.1 }
+            touch
+        });
     }
 
     /// The steps with every walk's list in its place, and the lists that have to be brought there first. None if there is no room for them.
     fn place(&mut self, pieces: &[Piece]) -> Option<(Vec<Step>, New)> {
-        let new = self.take(pieces.iter().filter_map(|piece| if let Piece::Walk(_, list) = piece { Some(list) } else { None }))?;
+        let new = self.take(lists(pieces))?;
         let steps = pieces.iter().map(|piece| match piece {
             Piece::Step(step) => *step,
-            Piece::Walk(joined, list) => joined.launch(self.known[list], self.counts()).into(),
+            Piece::Walk(joined, list) => joined.launch(self.known[list].0, self.counts()).into(),
         });
         Some((steps.collect(), new))
-    }
-
-    /// Forgets what lies behind this place.
-    fn back_to(&mut self, taken: u64) {
-        self.taken = taken;
-        self.known.retain(|_, spot| spot.at < self.at + taken);
     }
 }
 
@@ -206,6 +238,10 @@ enum Piece {
     Step(Step),
     /// And its list.
     Walk(doors::Joined, Arc<[u8]>),
+}
+
+fn lists(pieces: &[Piece]) -> impl Iterator<Item = &Arc<[u8]>> {
+    pieces.iter().filter_map(|piece| if let Piece::Walk(_, list) = piece { Some(list) } else { None })
 }
 
 /// The steps with launches that follow each other joined to walks where the kernels know how.
@@ -261,8 +297,8 @@ impl<S> Joined<S> {
 
     /// So many bytes the card must have at the place that was named, with room for the rounds that come later; 0 if nothing was joined.
     pub fn room(&mut self) -> u64 {
-        let room = if self.new.is_empty() { 0 } else { (self.lists.taken + LEARNED + LOOSE).next_multiple_of(card::Sort::Card.page()) };
-        self.lists.room = room.saturating_sub(LOOSE);
+        let room = if self.new.is_empty() { 0 } else { (self.lists.taken() + LEARNED + LOOSE).next_multiple_of(card::Sort::Card.page()) };
+        self.lists.end_at(room.saturating_sub(LOOSE));
         room
     }
 }
@@ -293,7 +329,7 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
             }
             let layers = record(&layers)?;
             let after = if after.is_empty() { None } else { Some(record(&after)?) };
-            bodies.insert(shape, Body { layers, after, reply });
+            bodies.insert(shape, Body { layers, after, reply, lists: vec![] });
         }
         for shape in part.others() {
             if let Some((key, Some(index))) = part.drawing(&shape) {
@@ -301,7 +337,7 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
                 draws.insert(index, record(&part.draw_steps(&shape))?);
             }
         }
-        Ok(Self { bodies, draws, shelf: Shelf::new(), begun: lists.taken, lists, passing: Passing { lists: passing, rounds: HashMap::new() } })
+        Ok(Self { bodies, draws, shelf: Shelf::new(), lists, passing: Passing { lists: passing, rounds: HashMap::new() } })
     }
 
     /// Called with the letter of a round of several rows, before it goes: whatever a round of this shape needs on the card is there or travels with it.
@@ -321,7 +357,7 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
             Some(placed) => placed,
             None => {
                 rounds.clear();
-                lists.back_to(COUNTS);
+                *lists = Lists::new(lists.at, lists.room);
                 lists.place(&pieces).ok_or_else(|| Fault::refused("the lists of one round need more room than all have"))?
             }
         };
@@ -338,35 +374,37 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
         if part.comes_again(shape) && self.shelf.came(shape, often) { self.keep(card, queue, kernels, ground, shape) } else { Ok(()) }
     }
 
-    /// Records this shape now, if it has no recording and there is room. `ready` has been called for it, and its lists are on their way to the card.
+    /// Records this shape now, if it has no recording and there is room. `ready` has been called for it, and its lists are on their way to the card. One that has rested may give way
+    /// for it, and if that is not enough the next order takes another: the driver needs some milliseconds for each, and all orders wait while a hundred go.
     pub fn keep(&mut self, card: &Card<'id>, queue: &Queue<'id>, kernels: &Kernels, ground: &Ground<'id>, shape: &S) -> Done {
         let Some((pieces, _)) = self.passing.rounds.get(shape) else { return Ok(()) };
-        let mut place = self.shelf.place(|| Ok(card.room()?.0))?;
-        if place == Place::No {
-            return Ok(());
-        }
-        let (mut steps, new) = match self.lists.place(pieces) {
-            Some(placed) => placed,
-            None => {
-                // The lists lie one behind the other, so their room comes back only as a whole: all rounds that were recorded since the start give way.
-                for shape in self.shelf.all() {
-                    card.forget(self.bodies.remove(&shape).expect("a round that was recorded later").layers)?;
+        let mut placed = self.lists.place(pieces);
+        let goes = if placed.is_none() {
+            self.shelf.rested()
+        } else {
+            match self.shelf.place(|| Ok(card.room()?.0))? {
+                Place::Free => None,
+                Place::Instead(rested) => Some(rested),
+                Place::No => {
+                    self.lists.give(lists(pieces));
+                    return Ok(());
                 }
-                self.lists.back_to(self.begun);
-                place = Place::Free;
-                self.lists.place(pieces).ok_or_else(|| Fault::refused("the lists of one round need more room than all have"))?
             }
         };
-        for (to, list) in new {
-            queue.copy(ground.place(to)?, ground.place(self.passing.lists.known[&list])?)?;
+        if let Some(rested) = goes {
+            let body = self.bodies.remove(&rested).expect("a round that was recorded later");
+            self.shelf.gone(&rested);
+            self.lists.give(&body.lists);
+            card.forget(body.layers)?;
+            placed = placed.or_else(|| self.lists.place(pieces));
         }
-        if let Place::Instead(rested) = place {
-            self.shelf.used.remove(&rested);
-            card.forget(self.bodies.remove(&rested).expect("a round that was recorded later").layers)?;
+        let Some((mut steps, new)) = placed else { return Ok(()) };
+        for (to, list) in new {
+            queue.copy(ground.place(to)?, ground.place(self.passing.lists.known[&list].0)?)?;
         }
         let reply = split_reply(&mut steps);
         let layers = card.record(0, |lane| steps.iter().try_for_each(|s| put(kernels, ground, &lane, s)))?;
-        self.bodies.insert(shape.clone(), Body { layers, after: None, reply });
+        self.bodies.insert(shape.clone(), Body { layers, after: None, reply, lists: lists(pieces).cloned().collect() });
         self.shelf.keep(shape);
         self.passing.rounds.remove(shape);
         Ok(())
@@ -489,26 +527,63 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(place(&mut shelf, LEFT - 1).unwrap(), Place::No);
         }
-        // All are forgotten: as many as were there have room again.
-        assert_eq!(shelf.all(), [0]);
+        // It is forgotten: as many as were there have room again.
+        shelf.gone(&0);
         assert_eq!(place(&mut shelf, LEFT).unwrap(), Place::Free);
         assert_eq!(asked, 3);
     }
 
     /// Room for the 1,024 bytes in front and 300 more, from byte 4,096 on.
     #[test]
-    fn a_list_lies_there_once_and_the_room_comes_back_as_a_whole() {
+    fn a_list_lies_there_once_and_its_place_is_free_when_the_last_round_with_it_has_gone() {
         let list = |byte: u8, bytes: usize| -> Arc<[u8]> { vec![byte; bytes].into() };
         let places = |new: Option<New>| new.map(|new| new.iter().map(|(spot, list)| (spot.at, spot.bytes, list[0])).collect::<Vec<_>>());
         let mut lists = Lists::new(4096, 1024 + 300);
-        assert_eq!(places(lists.take([list(1, 100), list(2, 80), list(1, 100)].iter())), Some(vec![(5120, 100, 1), (5220, 80, 2)]));
-        assert_eq!(places(lists.take([list(2, 80)].iter())), Some(vec![]), "it is there");
+        let first = [list(1, 100), list(2, 80), list(1, 100)];
+        assert_eq!(places(lists.take(first.iter())), Some(vec![(5120, 100, 1), (5220, 80, 2)]));
+        let second = [list(2, 80)];
+        assert_eq!(places(lists.take(second.iter())), Some(vec![]), "it is there");
         // Byte 180 to 300 is free: not enough for one of 121, and what stood before it in the same round is not taken either.
         assert_eq!(places(lists.take([list(3, 20), list(4, 121)].iter())), None);
         assert_eq!(places(lists.take([list(3, 20), list(4, 100)].iter())), Some(vec![(5300, 20, 3), (5320, 100, 4)]));
-        lists.back_to(1024 + 100);
-        assert_eq!(places(lists.take([list(1, 100), list(2, 80)].iter())), Some(vec![(5220, 80, 2)]), "only the first stayed");
+        // The first round goes. The second still has list 2, so only the 100 bytes in front of that are free.
+        lists.give(&first);
+        assert_eq!(places(lists.take([list(5, 101)].iter())), None);
+        assert_eq!(places(lists.take([list(5, 60)].iter())), Some(vec![(5120, 60, 5)]));
+        // With the second one 40 and 80 bytes beside each other are free, room for one list of 120.
+        lists.give(&second);
+        assert_eq!(places(lists.take([list(6, 121)].iter())), None);
+        assert_eq!(places(lists.take([list(6, 120)].iter())), Some(vec![(5180, 120, 6)]));
         assert_eq!(places(Lists::new(0, 0).take([].iter())), Some(vec![]), "a round without a walk needs no room");
+    }
+
+    #[test]
+    fn whatever_comes_and_goes_no_two_lists_lie_on_each_other() {
+        const ROOM: u64 = 5000;
+        let mut lists = Lists::new(0, COUNTS + ROOM);
+        let mut rounds: Vec<Vec<Arc<[u8]>>> = vec![];
+        let mut seed = 7u32;
+        let mut dice = move |n: u32| { seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (seed >> 12) % n };
+        let (mut refused, mut kept) = (0, 0);
+        for _ in 0..4000 {
+            if dice(3) == 0 && !rounds.is_empty() {
+                let k = dice(rounds.len() as u32) as usize;
+                lists.give(&rounds.swap_remove(k));
+            } else {
+                let round: Vec<Arc<[u8]>> = (0..1 + dice(3)).map(|_| { let kind = 1 + dice(30) as u8; vec![kind; 40 + 17 * usize::from(kind)].into() }).collect();
+                if lists.take(round.iter()).is_some() { rounds.push(round); kept += 1 } else { refused += 1 }
+            }
+            // Every byte is some list's or in a hole, and none is both or in two.
+            let mut all: Vec<_> = lists.known.values().map(|(spot, _)| (spot.at, spot.at + spot.bytes)).chain(lists.holes.iter().copied()).filter(|(from, to)| from < to).collect();
+            all.sort_unstable();
+            assert_eq!((all[0].0, all[all.len() - 1].1), (COUNTS, COUNTS + ROOM));
+            assert!(all.windows(2).all(|two| two[0].1 == two[1].0));
+            assert!(lists.holes.windows(2).all(|two| two[0].1 < two[1].0), "two holes beside each other");
+            assert!(rounds.iter().flatten().all(|list| lists.known.contains_key(list)));
+        }
+        assert!(refused > 100 && kept > 1000, "{refused} {kept}");
+        rounds.iter().for_each(|round| lists.give(round));
+        assert_eq!((lists.known.len(), &lists.holes[..]), (0, &[(COUNTS, COUNTS + ROOM)][..]));
     }
 
     #[test]

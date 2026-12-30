@@ -137,6 +137,7 @@ pub enum Launch {
     AttentionLatentPromptWeights(attention::LatentPromptWeights),
     AttentionLatentPromptClock(attention::LatentPromptClock),
     AttentionQwenLongIndex(attention::QwenLongIndex),
+    AttentionQwenLongInner(attention::QwenLongInner),
     DraftTap(draft::Tap),
     DraftFollow(draft::Follow),
     DraftShift(draft::Shift),
@@ -192,6 +193,7 @@ pub enum Launch {
     DraftDenseJoin(draft::DenseJoin),
     DraftDenseKeep(draft::DenseKeep),
     DraftCausal(draft::Causal),
+    DraftQwenBlock(draft::QwenBlock),
     DraftQwenRings(draft::QwenRings),
     DraftChain(draft::Chain),
     DraftSparkStamp(draft::SparkStamp),
@@ -242,13 +244,14 @@ pub enum Launch {
     ExpertsFlashChoose(experts::FlashChoose),
     ExpertsQwenLongRoute(experts::QwenLongRoute),
     ExpertsQwenRows(experts::QwenRows),
+    ExpertsQwenShortGate(experts::QwenShortGate),
     HeadCapped(head::Capped),
     HeadGreedyHalf(head::GreedyHalf),
     HeadShortlist(head::Shortlist),
-    HeadSift(head::Sift),
     HeadGuess(head::Guess),
     HeadWinner(head::Winner),
     HeadScan(head::Scan),
+    HeadNanoSift(head::NanoSift),
     HeadQwenSift(head::QwenSift),
     LinksAttend(links::Attend),
     LinksSum(links::Sum),
@@ -290,8 +293,10 @@ pub enum Launch {
     LinksQwenLongGather(links::QwenLongGather),
     LinksQwenLongReduce(links::QwenLongReduce),
     LinksQwenShareHeads(links::QwenShareHeads),
+    LinksQwenOwnHeads(links::QwenOwnHeads),
     LinksQwenShareExperts(links::QwenShareExperts),
     LinksQwenLongMix(links::QwenLongMix),
+    LinksQwenFirstMix(links::QwenFirstMix),
     LinksQwenDelta(links::QwenDelta),
     LinksQwenIndexed(links::QwenIndexed),
     LinksQwenPackedOut(links::QwenPackedOut),
@@ -320,6 +325,7 @@ pub enum Launch {
     RoundQwenCards(round::QwenCards),
     RoundNano(round::Nano),
     RoundNanoDraft(round::NanoDraft),
+    RoundQwenLayers(round::QwenLayers),
     StateExpand(state::Expand),
     StateMix(state::Mix),
     StateInject(state::Inject),
@@ -367,6 +373,10 @@ pub enum Launch {
     StateQwenTurnDelta(state::QwenTurnDelta),
     StateQwenTurnLexical(state::QwenTurnLexical),
     StateQwenBlockDelta(state::QwenBlockDelta),
+    StateQwenBlockInner(state::QwenBlockInner),
+    StateQwenGather(state::QwenGather),
+    StateQwenNgram(state::QwenNgram),
+    StateQwenConvolve(state::QwenConvolve),
     VisionPatch(vision::Patch),
     VisionDense(vision::Dense),
     VisionStart(vision::Start),
@@ -898,6 +908,11 @@ impl From<attention::QwenLongIndex> for Launch {
         Launch::AttentionQwenLongIndex(door)
     }
 }
+impl From<attention::QwenLongInner> for Launch {
+    fn from(door: attention::QwenLongInner) -> Self {
+        Launch::AttentionQwenLongInner(door)
+    }
+}
 impl From<draft::Tap> for Launch {
     fn from(door: draft::Tap) -> Self {
         Launch::DraftTap(door)
@@ -1173,6 +1188,11 @@ impl From<draft::Causal> for Launch {
         Launch::DraftCausal(door)
     }
 }
+impl From<draft::QwenBlock> for Launch {
+    fn from(door: draft::QwenBlock) -> Self {
+        Launch::DraftQwenBlock(door)
+    }
+}
 impl From<draft::QwenRings> for Launch {
     fn from(door: draft::QwenRings) -> Self {
         Launch::DraftQwenRings(door)
@@ -1423,6 +1443,11 @@ impl From<experts::QwenRows> for Launch {
         Launch::ExpertsQwenRows(door)
     }
 }
+impl From<experts::QwenShortGate> for Launch {
+    fn from(door: experts::QwenShortGate) -> Self {
+        Launch::ExpertsQwenShortGate(door)
+    }
+}
 impl From<head::Capped> for Launch {
     fn from(door: head::Capped) -> Self {
         Launch::HeadCapped(door)
@@ -1438,11 +1463,6 @@ impl From<head::Shortlist> for Launch {
         Launch::HeadShortlist(door)
     }
 }
-impl From<head::Sift> for Launch {
-    fn from(door: head::Sift) -> Self {
-        Launch::HeadSift(door)
-    }
-}
 impl From<head::Guess> for Launch {
     fn from(door: head::Guess) -> Self {
         Launch::HeadGuess(door)
@@ -1456,6 +1476,11 @@ impl From<head::Winner> for Launch {
 impl From<head::Scan> for Launch {
     fn from(door: head::Scan) -> Self {
         Launch::HeadScan(door)
+    }
+}
+impl From<head::NanoSift> for Launch {
+    fn from(door: head::NanoSift) -> Self {
+        Launch::HeadNanoSift(door)
     }
 }
 impl From<head::QwenSift> for Launch {
@@ -1663,6 +1688,11 @@ impl From<links::QwenShareHeads> for Launch {
         Launch::LinksQwenShareHeads(door)
     }
 }
+impl From<links::QwenOwnHeads> for Launch {
+    fn from(door: links::QwenOwnHeads) -> Self {
+        Launch::LinksQwenOwnHeads(door)
+    }
+}
 impl From<links::QwenShareExperts> for Launch {
     fn from(door: links::QwenShareExperts) -> Self {
         Launch::LinksQwenShareExperts(door)
@@ -1671,6 +1701,11 @@ impl From<links::QwenShareExperts> for Launch {
 impl From<links::QwenLongMix> for Launch {
     fn from(door: links::QwenLongMix) -> Self {
         Launch::LinksQwenLongMix(door)
+    }
+}
+impl From<links::QwenFirstMix> for Launch {
+    fn from(door: links::QwenFirstMix) -> Self {
+        Launch::LinksQwenFirstMix(door)
     }
 }
 impl From<links::QwenDelta> for Launch {
@@ -1811,6 +1846,11 @@ impl From<round::Nano> for Launch {
 impl From<round::NanoDraft> for Launch {
     fn from(door: round::NanoDraft) -> Self {
         Launch::RoundNanoDraft(door)
+    }
+}
+impl From<round::QwenLayers> for Launch {
+    fn from(door: round::QwenLayers) -> Self {
+        Launch::RoundQwenLayers(door)
     }
 }
 impl From<state::Expand> for Launch {
@@ -2048,6 +2088,26 @@ impl From<state::QwenBlockDelta> for Launch {
         Launch::StateQwenBlockDelta(door)
     }
 }
+impl From<state::QwenBlockInner> for Launch {
+    fn from(door: state::QwenBlockInner) -> Self {
+        Launch::StateQwenBlockInner(door)
+    }
+}
+impl From<state::QwenGather> for Launch {
+    fn from(door: state::QwenGather) -> Self {
+        Launch::StateQwenGather(door)
+    }
+}
+impl From<state::QwenNgram> for Launch {
+    fn from(door: state::QwenNgram) -> Self {
+        Launch::StateQwenNgram(door)
+    }
+}
+impl From<state::QwenConvolve> for Launch {
+    fn from(door: state::QwenConvolve) -> Self {
+        Launch::StateQwenConvolve(door)
+    }
+}
 impl From<vision::Patch> for Launch {
     fn from(door: vision::Patch) -> Self {
         Launch::VisionPatch(door)
@@ -2240,6 +2300,7 @@ impl Kernels {
             Launch::AttentionLatentPromptWeights(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentPromptClock(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionQwenLongIndex(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionQwenLongInner(door) => door.go(&self.attention, ground, on.handle()),
             Launch::DraftTap(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftFollow(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftShift(door) => door.go(&self.draft, ground, on.handle()),
@@ -2295,6 +2356,7 @@ impl Kernels {
             Launch::DraftDenseJoin(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftDenseKeep(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftCausal(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftQwenBlock(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftQwenRings(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftChain(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkStamp(door) => door.go(&self.draft, ground, on.handle()),
@@ -2345,13 +2407,14 @@ impl Kernels {
             Launch::ExpertsFlashChoose(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsQwenLongRoute(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsQwenRows(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsQwenShortGate(door) => door.go(&self.experts, ground, on.handle()),
             Launch::HeadCapped(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadGreedyHalf(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadShortlist(door) => door.go(&self.head, ground, on.handle()),
-            Launch::HeadSift(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadGuess(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadWinner(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadScan(door) => door.go(&self.head, ground, on.handle()),
+            Launch::HeadNanoSift(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadQwenSift(door) => door.go(&self.head, ground, on.handle()),
             Launch::LinksAttend(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksSum(door) => door.go(&self.links, ground, on.handle()),
@@ -2393,8 +2456,10 @@ impl Kernels {
             Launch::LinksQwenLongGather(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenLongReduce(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenShareHeads(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenOwnHeads(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenShareExperts(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenLongMix(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksQwenFirstMix(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenDelta(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenIndexed(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenPackedOut(door) => door.go(&self.links, ground, on.handle()),
@@ -2423,6 +2488,7 @@ impl Kernels {
             Launch::RoundQwenCards(door) => door.go(&self.round, ground, on.handle()),
             Launch::RoundNano(door) => door.go(&self.round, ground, on.handle()),
             Launch::RoundNanoDraft(door) => door.go(&self.round, ground, on.handle()),
+            Launch::RoundQwenLayers(door) => door.go(&self.round, ground, on.handle()),
             Launch::StateExpand(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateMix(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateInject(door) => door.go(&self.state, ground, on.handle()),
@@ -2470,6 +2536,10 @@ impl Kernels {
             Launch::StateQwenTurnDelta(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateQwenTurnLexical(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateQwenBlockDelta(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenBlockInner(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenGather(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenNgram(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenConvolve(door) => door.go(&self.state, ground, on.handle()),
             Launch::VisionPatch(door) => door.go(&self.vision, ground, on.handle()),
             Launch::VisionDense(door) => door.go(&self.vision, ground, on.handle()),
             Launch::VisionStart(door) => door.go(&self.vision, ground, on.handle()),
@@ -2591,6 +2661,7 @@ impl Launch {
             Launch::AttentionLatentPromptWeights(_) => attention::LatentPromptWeights::NAME,
             Launch::AttentionLatentPromptClock(_) => attention::LatentPromptClock::NAME,
             Launch::AttentionQwenLongIndex(_) => attention::QwenLongIndex::NAME,
+            Launch::AttentionQwenLongInner(_) => attention::QwenLongInner::NAME,
             Launch::DraftTap(_) => draft::Tap::NAME,
             Launch::DraftFollow(_) => draft::Follow::NAME,
             Launch::DraftShift(_) => draft::Shift::NAME,
@@ -2646,6 +2717,7 @@ impl Launch {
             Launch::DraftDenseJoin(_) => draft::DenseJoin::NAME,
             Launch::DraftDenseKeep(_) => draft::DenseKeep::NAME,
             Launch::DraftCausal(_) => draft::Causal::NAME,
+            Launch::DraftQwenBlock(_) => draft::QwenBlock::NAME,
             Launch::DraftQwenRings(_) => draft::QwenRings::NAME,
             Launch::DraftChain(_) => draft::Chain::NAME,
             Launch::DraftSparkStamp(_) => draft::SparkStamp::NAME,
@@ -2696,13 +2768,14 @@ impl Launch {
             Launch::ExpertsFlashChoose(_) => experts::FlashChoose::NAME,
             Launch::ExpertsQwenLongRoute(_) => experts::QwenLongRoute::NAME,
             Launch::ExpertsQwenRows(_) => experts::QwenRows::NAME,
+            Launch::ExpertsQwenShortGate(_) => experts::QwenShortGate::NAME,
             Launch::HeadCapped(_) => head::Capped::NAME,
             Launch::HeadGreedyHalf(_) => head::GreedyHalf::NAME,
             Launch::HeadShortlist(_) => head::Shortlist::NAME,
-            Launch::HeadSift(_) => head::Sift::NAME,
             Launch::HeadGuess(_) => head::Guess::NAME,
             Launch::HeadWinner(_) => head::Winner::NAME,
             Launch::HeadScan(_) => head::Scan::NAME,
+            Launch::HeadNanoSift(_) => head::NanoSift::NAME,
             Launch::HeadQwenSift(_) => head::QwenSift::NAME,
             Launch::LinksAttend(_) => links::Attend::NAME,
             Launch::LinksSum(_) => links::Sum::NAME,
@@ -2744,8 +2817,10 @@ impl Launch {
             Launch::LinksQwenLongGather(_) => links::QwenLongGather::NAME,
             Launch::LinksQwenLongReduce(_) => links::QwenLongReduce::NAME,
             Launch::LinksQwenShareHeads(_) => links::QwenShareHeads::NAME,
+            Launch::LinksQwenOwnHeads(_) => links::QwenOwnHeads::NAME,
             Launch::LinksQwenShareExperts(_) => links::QwenShareExperts::NAME,
             Launch::LinksQwenLongMix(_) => links::QwenLongMix::NAME,
+            Launch::LinksQwenFirstMix(_) => links::QwenFirstMix::NAME,
             Launch::LinksQwenDelta(_) => links::QwenDelta::NAME,
             Launch::LinksQwenIndexed(_) => links::QwenIndexed::NAME,
             Launch::LinksQwenPackedOut(_) => links::QwenPackedOut::NAME,
@@ -2774,6 +2849,7 @@ impl Launch {
             Launch::RoundQwenCards(_) => round::QwenCards::NAME,
             Launch::RoundNano(_) => round::Nano::NAME,
             Launch::RoundNanoDraft(_) => round::NanoDraft::NAME,
+            Launch::RoundQwenLayers(_) => round::QwenLayers::NAME,
             Launch::StateExpand(_) => state::Expand::NAME,
             Launch::StateMix(_) => state::Mix::NAME,
             Launch::StateInject(_) => state::Inject::NAME,
@@ -2821,6 +2897,10 @@ impl Launch {
             Launch::StateQwenTurnDelta(_) => state::QwenTurnDelta::NAME,
             Launch::StateQwenTurnLexical(_) => state::QwenTurnLexical::NAME,
             Launch::StateQwenBlockDelta(_) => state::QwenBlockDelta::NAME,
+            Launch::StateQwenBlockInner(_) => state::QwenBlockInner::NAME,
+            Launch::StateQwenGather(_) => state::QwenGather::NAME,
+            Launch::StateQwenNgram(_) => state::QwenNgram::NAME,
+            Launch::StateQwenConvolve(_) => state::QwenConvolve::NAME,
             Launch::VisionPatch(_) => vision::Patch::NAME,
             Launch::VisionDense(_) => vision::Dense::NAME,
             Launch::VisionStart(_) => vision::Start::NAME,
@@ -2939,6 +3019,7 @@ impl Launch {
             Launch::AttentionLatentPromptWeights(door) => door.check(),
             Launch::AttentionLatentPromptClock(door) => door.check(),
             Launch::AttentionQwenLongIndex(door) => door.check(),
+            Launch::AttentionQwenLongInner(door) => door.check(),
             Launch::DraftTap(door) => door.check(),
             Launch::DraftFollow(door) => door.check(),
             Launch::DraftShift(door) => door.check(),
@@ -2994,6 +3075,7 @@ impl Launch {
             Launch::DraftDenseJoin(door) => door.check(),
             Launch::DraftDenseKeep(door) => door.check(),
             Launch::DraftCausal(door) => door.check(),
+            Launch::DraftQwenBlock(door) => door.check(),
             Launch::DraftQwenRings(door) => door.check(),
             Launch::DraftChain(door) => door.check(),
             Launch::DraftSparkStamp(door) => door.check(),
@@ -3044,13 +3126,14 @@ impl Launch {
             Launch::ExpertsFlashChoose(door) => door.check(),
             Launch::ExpertsQwenLongRoute(door) => door.check(),
             Launch::ExpertsQwenRows(door) => door.check(),
+            Launch::ExpertsQwenShortGate(door) => door.check(),
             Launch::HeadCapped(door) => door.check(),
             Launch::HeadGreedyHalf(door) => door.check(),
             Launch::HeadShortlist(door) => door.check(),
-            Launch::HeadSift(door) => door.check(),
             Launch::HeadGuess(door) => door.check(),
             Launch::HeadWinner(door) => door.check(),
             Launch::HeadScan(door) => door.check(),
+            Launch::HeadNanoSift(door) => door.check(),
             Launch::HeadQwenSift(door) => door.check(),
             Launch::LinksAttend(door) => door.check(),
             Launch::LinksSum(door) => door.check(),
@@ -3092,8 +3175,10 @@ impl Launch {
             Launch::LinksQwenLongGather(door) => door.check(),
             Launch::LinksQwenLongReduce(door) => door.check(),
             Launch::LinksQwenShareHeads(door) => door.check(),
+            Launch::LinksQwenOwnHeads(door) => door.check(),
             Launch::LinksQwenShareExperts(door) => door.check(),
             Launch::LinksQwenLongMix(door) => door.check(),
+            Launch::LinksQwenFirstMix(door) => door.check(),
             Launch::LinksQwenDelta(door) => door.check(),
             Launch::LinksQwenIndexed(door) => door.check(),
             Launch::LinksQwenPackedOut(door) => door.check(),
@@ -3122,6 +3207,7 @@ impl Launch {
             Launch::RoundQwenCards(door) => door.check(),
             Launch::RoundNano(door) => door.check(),
             Launch::RoundNanoDraft(door) => door.check(),
+            Launch::RoundQwenLayers(door) => door.check(),
             Launch::StateExpand(door) => door.check(),
             Launch::StateMix(door) => door.check(),
             Launch::StateInject(door) => door.check(),
@@ -3169,6 +3255,10 @@ impl Launch {
             Launch::StateQwenTurnDelta(door) => door.check(),
             Launch::StateQwenTurnLexical(door) => door.check(),
             Launch::StateQwenBlockDelta(door) => door.check(),
+            Launch::StateQwenBlockInner(door) => door.check(),
+            Launch::StateQwenGather(door) => door.check(),
+            Launch::StateQwenNgram(door) => door.check(),
+            Launch::StateQwenConvolve(door) => door.check(),
             Launch::VisionPatch(door) => door.check(),
             Launch::VisionDense(door) => door.check(),
             Launch::VisionStart(door) => door.check(),
@@ -3287,6 +3377,7 @@ impl Launch {
             Launch::AttentionLatentPromptWeights(door) => door.touches(),
             Launch::AttentionLatentPromptClock(door) => door.touches(),
             Launch::AttentionQwenLongIndex(door) => door.touches(),
+            Launch::AttentionQwenLongInner(door) => door.touches(),
             Launch::DraftTap(door) => door.touches(),
             Launch::DraftFollow(door) => door.touches(),
             Launch::DraftShift(door) => door.touches(),
@@ -3342,6 +3433,7 @@ impl Launch {
             Launch::DraftDenseJoin(door) => door.touches(),
             Launch::DraftDenseKeep(door) => door.touches(),
             Launch::DraftCausal(door) => door.touches(),
+            Launch::DraftQwenBlock(door) => door.touches(),
             Launch::DraftQwenRings(door) => door.touches(),
             Launch::DraftChain(door) => door.touches(),
             Launch::DraftSparkStamp(door) => door.touches(),
@@ -3392,13 +3484,14 @@ impl Launch {
             Launch::ExpertsFlashChoose(door) => door.touches(),
             Launch::ExpertsQwenLongRoute(door) => door.touches(),
             Launch::ExpertsQwenRows(door) => door.touches(),
+            Launch::ExpertsQwenShortGate(door) => door.touches(),
             Launch::HeadCapped(door) => door.touches(),
             Launch::HeadGreedyHalf(door) => door.touches(),
             Launch::HeadShortlist(door) => door.touches(),
-            Launch::HeadSift(door) => door.touches(),
             Launch::HeadGuess(door) => door.touches(),
             Launch::HeadWinner(door) => door.touches(),
             Launch::HeadScan(door) => door.touches(),
+            Launch::HeadNanoSift(door) => door.touches(),
             Launch::HeadQwenSift(door) => door.touches(),
             Launch::LinksAttend(door) => door.touches(),
             Launch::LinksSum(door) => door.touches(),
@@ -3440,8 +3533,10 @@ impl Launch {
             Launch::LinksQwenLongGather(door) => door.touches(),
             Launch::LinksQwenLongReduce(door) => door.touches(),
             Launch::LinksQwenShareHeads(door) => door.touches(),
+            Launch::LinksQwenOwnHeads(door) => door.touches(),
             Launch::LinksQwenShareExperts(door) => door.touches(),
             Launch::LinksQwenLongMix(door) => door.touches(),
+            Launch::LinksQwenFirstMix(door) => door.touches(),
             Launch::LinksQwenDelta(door) => door.touches(),
             Launch::LinksQwenIndexed(door) => door.touches(),
             Launch::LinksQwenPackedOut(door) => door.touches(),
@@ -3470,6 +3565,7 @@ impl Launch {
             Launch::RoundQwenCards(door) => door.touches(),
             Launch::RoundNano(door) => door.touches(),
             Launch::RoundNanoDraft(door) => door.touches(),
+            Launch::RoundQwenLayers(door) => door.touches(),
             Launch::StateExpand(door) => door.touches(),
             Launch::StateMix(door) => door.touches(),
             Launch::StateInject(door) => door.touches(),
@@ -3517,6 +3613,10 @@ impl Launch {
             Launch::StateQwenTurnDelta(door) => door.touches(),
             Launch::StateQwenTurnLexical(door) => door.touches(),
             Launch::StateQwenBlockDelta(door) => door.touches(),
+            Launch::StateQwenBlockInner(door) => door.touches(),
+            Launch::StateQwenGather(door) => door.touches(),
+            Launch::StateQwenNgram(door) => door.touches(),
+            Launch::StateQwenConvolve(door) => door.touches(),
             Launch::VisionPatch(door) => door.touches(),
             Launch::VisionDense(door) => door.touches(),
             Launch::VisionStart(door) => door.touches(),

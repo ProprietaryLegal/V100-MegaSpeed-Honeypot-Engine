@@ -11,7 +11,7 @@ use std::thread::Builder;
 use talk::Facts;
 use watch::Watch;
 
-pub fn start<F: Family>(family: F, packs: Vec<Pack>, options: &Options) -> Result<Started, String> {
+pub fn start<F: Family>(family: F, packs: Vec<Pack>, options: &Options, phrases: desk::Phrases) -> Result<Started, String> {
     let [pack] = <[Pack; 1]>::try_from(packs).map_err(|packs| format!("a pack for {} cards; paper stands in for a single one", packs.len()))?;
     let mut fit = family.fit(options.without_a_card(), &options.wishes)?;
     let mut part = fit.parts.pop().expect("a model has a card");
@@ -28,6 +28,7 @@ pub fn start<F: Family>(family: F, packs: Vec<Pack>, options: &Options) -> Resul
         }
     };
     let card = Builder::new().name("card 0".into()).spawn(serving).map_err(|why| why.to_string())?;
+    let work = work.with_phrases(phrases);
     let desk = Builder::new().name("desk".into()).spawn(move || work.run()).map_err(|why| why.to_string())?;
     Ok(Started { engine: Arc::new(engine::Teams::new(vec![running])), threads: vec![card, desk] })
 }

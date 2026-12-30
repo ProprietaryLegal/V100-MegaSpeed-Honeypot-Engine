@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::draw::{Choice, LOG_BYTES, group_at};
 use crate::family::{D, Draft, IndexCache, VOCAB};
-use crate::proposal::{Coded, Proposal, Words};
+use crate::proposal::{Coded, Proposal, Reduced, Words};
 use crate::{Feed, Mixer, Shape, Share};
 use doors::{attention, draft, draw, experts, head, links, multiply, norm, state};
 use model::{Spot, Step};
@@ -422,48 +422,59 @@ impl Share {
     }
 
     fn vocab(&self, steps: &mut Vec<Step>, rows: i32, asks: i32, indices: Spot, winners: Spot) {
-        let cards = self.rank.count() as i32;
-        let columns = VOCAB / cards;
-        for first in (0..asks).step_by(128) {
-            let n = (asks - first).min(128);
-            let range = |spot: Spot| spot.part(first as u64 * 4, n as u64 * 4);
-            let (first, ask, matrix) = (columns * self.rank.index() as i32, range(indices), self.weights["output.weight"]);
-            steps.push(if let Words::Coded(c) = self.words {
-                head::Sift {
+        let (rank, matrix) = (self.rank.index() as i32, self.weights["output.weight"]);
+        let each = |most: i32| {
+            (0..asks).step_by(most as usize).map(move |first| {
+                let n = (asks - first).min(most);
+                let range = |spot: Spot| spot.part(first as u64 * 4, n as u64 * 4);
+                (n, range(indices), range(winners))
+            })
+        };
+        if let Words::Coded(c) = &self.words {
+            let post = |card| Spot { on: self.peer(card).on, ..c.post };
+            steps.extend(each(Coded::ROWS).map(|(n, ask, best)| -> Step {
+                head::NanoSift {
+                    rank,
                     rows: n,
                     count: rows,
-                    first,
+                    state: self.mailbox.part(0, 256),
+                    post0: post(0),
+                    post1: post(1),
+                    post2: post(2),
+                    post3: post(3),
                     ask,
                     input: self.input,
                     codes: c.codes,
                     scales: c.scales,
                     matrix,
-                    bars: c.bars,
-                    met: c.met,
-                    offers: self.offers,
+                    best,
                 }
                 .into()
-            } else {
+            }));
+            return;
+        }
+        let columns = VOCAB / self.rank.count() as i32;
+        for (n, ask, best) in each(128) {
+            steps.push(
                 head::Shortlist {
                     rows: n,
                     count: rows,
                     columns,
-                    first,
+                    first: columns * rank,
                     ask,
                     input: self.input,
                     matrix,
                     offers: self.offers,
                 }
-                .into()
-            });
-            self.finish_vocab(steps, n, range(winners));
+                .into(),
+            );
+            self.finish_vocab(steps, n, columns, best);
         }
     }
 
-    fn finish_vocab(&self, steps: &mut Vec<Step>, n: i32, best: Spot) {
+    /// The best of all cards' offers. `columns`: so many words of a card they stand for, 64 each.
+    fn finish_vocab(&self, steps: &mut Vec<Step>, n: i32, columns: i32, best: Spot) {
         let cards = self.rank.count() as i32;
-        // The exchange counts offers by the words that they stand for in the full search, 64 each.
-        let columns = if let Words::Coded(_) = self.words { 64 * Coded::OFFERS } else { VOCAB / cards };
         steps.push(exchange!(
             self,
             Tiles {
@@ -779,7 +790,7 @@ impl Share {
                     }
                     .into(),
                 );
-                self.finish_vocab(steps, rows, prediction);
+                self.finish_vocab(steps, rows, 64 * Reduced::OFFERS, prediction);
             } else {
                 self.vocab(steps, rows, rows, m.order, prediction);
             }

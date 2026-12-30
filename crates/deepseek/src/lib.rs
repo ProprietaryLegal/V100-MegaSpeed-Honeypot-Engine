@@ -12,6 +12,7 @@ mod read;
 mod round;
 mod share;
 mod shelf;
+mod sight;
 #[cfg(test)]
 mod strangers;
 pub use attend::{KEYS, LATENT, OUT, compress, plane_queries, plane_read, quick, raw, search};
@@ -23,3 +24,4 @@ pub use policy::{Policy, verify};
 pub use read::{ReadPiece, ReadingStep};
 pub use share::{Shape, Share, plain};
 pub use shelf::Wanted;
+pub use sight::{PICTURE, text};

@@ -30,6 +30,7 @@ struct Input<'a> {
     draw: Draw,
     scores: &'a [Scores],
     end: End,
+    copies_on: bool,
 }
 
 fn inputs(order: &Order) -> Vec<Input<'_>> {
@@ -51,6 +52,7 @@ fn inputs(order: &Order) -> Vec<Input<'_>> {
                     draw: p.last.unwrap_or(Draw::Greedy),
                     scores: p.scores.as_slice(),
                     end: End::Prompt { last: p.last.is_some(), save: p.save.is_some() },
+                    copies_on: false,
                 }
             })
             .collect(),
@@ -69,6 +71,7 @@ fn inputs(order: &Order) -> Vec<Input<'_>> {
                     draw: r.draw,
                     scores: &r.scores,
                     end: End::Verify,
+                    copies_on: r.copies_on,
                 }
             })
             .collect(),
@@ -130,7 +133,7 @@ impl Part for Share {
                 self.memory.reply_bytes * shape.slot as u64
                     + if shape.logs > 0 {
                         Memory::LOG_OFFSET + shape.logs as u64 * 168
-                    } else if self.memory.draft.is_some() && shape.asking() != 0 {
+                    } else if self.memory.draft.is_some() && shape.asking() != 0 && !shape.rests {
                         crate::draft::REPLY
                     } else {
                         (shape.asking() as u64 * 4).max(4)
@@ -140,7 +143,7 @@ impl Part for Share {
             .expect("nonempty order")
     }
     fn recorded(&self) -> Vec<Batch> {
-        Shape::all().into_iter().map(|s| Batch(vec![s])).collect()
+        Shape::all().into_iter().chain(self.memory.draft.is_some().then(Shape::copying)).map(|s| Batch(vec![s])).collect()
     }
     fn comes_again(&self, batch: &Batch) -> bool {
         // The preset graphs cover slot zero with a greedy head. The
@@ -237,6 +240,7 @@ impl Share {
     fn put(&mut self, row: Input<'_>, letter: &mut Letter) -> Shape {
         let mut shape = Shape::new(row.words.len(), row.end);
         shape.slot = row.slot;
+        shape.rests = row.copies_on && self.memory.draft.is_some();
         let table = self.lexicon.as_ref().expect("bind Qwen4 host table before sending orders");
         let fork = match row.start {
             Some(Start::Fork { from, at }) => {
@@ -384,8 +388,8 @@ impl Share {
             }
         }
         let drafts = match &self.memory.draft {
-            Some(draft) => draft.reply(answer, *words.last().ok_or("missing Qwen4 target root")?)?,
-            None => Default::default(),
+            Some(draft) if !rows.copies_on => draft.reply(answer, *words.last().ok_or("missing Qwen4 target root")?)?,
+            _ => Default::default(),
         };
         Ok(vec![Said { words, logs, drafts }])
     }

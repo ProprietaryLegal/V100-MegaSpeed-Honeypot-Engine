@@ -38,6 +38,7 @@ pub struct Experts {
     flash_choose: unsafe extern "C" fn(*const RawFlashChoose, Handle) -> i32,
     qwen_long_route: unsafe extern "C" fn(*const RawQwenLongRoute, Handle) -> i32,
     qwen_rows: unsafe extern "C" fn(*const RawQwenRows, Handle) -> i32,
+    qwen_short_gate: unsafe extern "C" fn(*const RawQwenShortGate, Handle) -> i32,
 }
 
 impl Experts {
@@ -45,7 +46,7 @@ impl Experts {
         let library = Library::own(&file(folder, "experts")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("experts", library.entry::<unsafe extern "C" fn() -> u64>("experts_doors")?(), 0xd35db334b45964ea)?;
+            fits("experts", library.entry::<unsafe extern "C" fn() -> u64>("experts_doors")?(), 0x0947ebc6a723266a)?;
             Ok(Self {
                 why: library.entry("experts_why")?,
                 ready: library.entry("experts_open")?,
@@ -79,6 +80,7 @@ impl Experts {
                 flash_choose: library.entry("experts_flash_choose")?,
                 qwen_long_route: library.entry("experts_qwen_long_route")?,
                 qwen_rows: library.entry("experts_qwen_rows")?,
+                qwen_short_gate: library.entry("experts_qwen_short_gate")?,
             })
         }
     }
@@ -1991,6 +1993,10 @@ pub struct RankSlots {
     pub ids: Spot,
     /// written: i32 [(rows * picks) + 1], at a multiple of 4
     pub offsets: Spot,
+    /// read: u8 [rows], at a multiple of 1; may be missing. 1: a picture's row, chosen with picture_bias; without it all rows are words
+    pub kinds: Option<Spot>,
+    /// read: f32 [count], at a multiple of 4; may be missing
+    pub picture_bias: Option<Spot>,
 }
 
 #[repr(C)]
@@ -2005,8 +2011,10 @@ pub(crate) struct RawRankSlots {
     perm: u64,
     ids: u64,
     offsets: u64,
+    kinds: u64,
+    picture_bias: u64,
 }
-const _: () = assert!(size_of::<RawRankSlots>() == 72 && std::mem::offset_of!(RawRankSlots, offsets) == 64);
+const _: () = assert!(size_of::<RawRankSlots>() == 88 && std::mem::offset_of!(RawRankSlots, picture_bias) == 80);
 
 impl RankSlots {
     pub const NAME: &'static str = "experts_rank_slots";
@@ -2046,6 +2054,16 @@ impl RankSlots {
         bytes(32, &[plus(times(whole(rows), whole(picks)), whole(1))])
     }
 
+    /// So many bytes `kinds` has; none if the numbers make no size.
+    pub fn kinds_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[whole(rows)])
+    }
+
+    /// So many bytes `picture_bias` has; none if the numbers make no size.
+    pub fn picture_bias_bytes(count: i32) -> Option<u64> {
+        bytes(32, &[whole(count)])
+    }
+
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rows", &[self.rows], 1..=4092)?;
@@ -2058,20 +2076,24 @@ impl RankSlots {
         self.perm.takes("perm", Self::perm_bytes(self.rows, self.picks), 4)?;
         self.ids.takes("ids", Self::ids_bytes(self.rows, self.picks), 4)?;
         self.offsets.takes("offsets", Self::offsets_bytes(self.rows, self.picks), 4)?;
+        self.kinds.map_or(Ok(()), |spot| spot.takes("kinds", Self::kinds_bytes(self.rows), 1))?;
+        self.picture_bias.map_or(Ok(()), |spot| spot.takes("picture_bias", Self::picture_bias_bytes(self.count), 4))?;
         Ok(())
     }
 
     /// What it reads and what it writes, as much as it really touches.
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
-        vec![
-            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
-            (Use::In, "router", self.router.first(Self::router_bytes(self.count))),
-            (Use::In, "bias", self.bias.first(Self::bias_bytes(self.count))),
-            (Use::Out, "gains", self.gains.first(Self::gains_bytes(self.rows, self.picks))),
-            (Use::Out, "perm", self.perm.first(Self::perm_bytes(self.rows, self.picks))),
-            (Use::Out, "ids", self.ids.first(Self::ids_bytes(self.rows, self.picks))),
-            (Use::Out, "offsets", self.offsets.first(Self::offsets_bytes(self.rows, self.picks))),
-        ]
+        [
+            Some((Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "router", self.router.first(Self::router_bytes(self.count)))),
+            Some((Use::In, "bias", self.bias.first(Self::bias_bytes(self.count)))),
+            Some((Use::Out, "gains", self.gains.first(Self::gains_bytes(self.rows, self.picks)))),
+            Some((Use::Out, "perm", self.perm.first(Self::perm_bytes(self.rows, self.picks)))),
+            Some((Use::Out, "ids", self.ids.first(Self::ids_bytes(self.rows, self.picks)))),
+            Some((Use::Out, "offsets", self.offsets.first(Self::offsets_bytes(self.rows, self.picks)))),
+            self.kinds.map(|spot| (Use::In, "kinds", spot.first(Self::kinds_bytes(self.rows)))),
+            self.picture_bias.map(|spot| (Use::In, "picture_bias", spot.first(Self::picture_bias_bytes(self.count)))),
+        ].into_iter().flatten().collect()
     }
 
     /// What the library is given.
@@ -2088,6 +2110,8 @@ impl RankSlots {
             perm: ground.address(self.perm)?,
             ids: ground.address(self.ids)?,
             offsets: ground.address(self.offsets)?,
+            kinds: self.kinds.map_or(Ok(0), |spot| ground.address(spot))?,
+            picture_bias: self.picture_bias.map_or(Ok(0), |spot| ground.address(spot))?,
         })
     }
 
@@ -3669,6 +3693,8 @@ pub struct QwenMoe {
     pub jobs: Spot,
     /// written: half [129][16][16][8], at a multiple of 16. what gate and up let through, in the jobs' order: eight places of all rows lie together
     pub middle: Spot,
+    /// read and written: u32 [64][16][32][2], at a multiple of 16. what sixteen experts hand on to the next ones: 32 columns of a row, each with how many sixteens it has; zero before and after
+    pub sums: Spot,
     /// read and written: u32 [352], at a multiple of 16. zero before and after
     pub work: Spot,
     /// read and written: f32 [rows][4][2048], at a multiple of 16. from here on the mixer behind the experts, as state's qwen_mixer has it
@@ -3685,7 +3711,7 @@ pub struct QwenMoe {
     pub mix_up: Spot,
     /// read: half [4][8192], at a multiple of 16; may be missing
     pub mix_block: Option<Spot>,
-    /// read and written: f32 [73920], at a multiple of 16
+    /// read and written: f32 [147664], at a multiple of 16
     pub mix_work: Spot,
 }
 
@@ -3713,6 +3739,7 @@ pub(crate) struct RawQwenMoe {
     scores: u64,
     jobs: u64,
     middle: u64,
+    sums: u64,
     work: u64,
     wide: u64,
     gains: u64,
@@ -3723,7 +3750,7 @@ pub(crate) struct RawQwenMoe {
     mix_block: u64,
     mix_work: u64,
 }
-const _: () = assert!(size_of::<RawQwenMoe>() == 240 && std::mem::offset_of!(RawQwenMoe, mix_work) == 232);
+const _: () = assert!(size_of::<RawQwenMoe>() == 248 && std::mem::offset_of!(RawQwenMoe, mix_work) == 240);
 
 impl QwenMoe {
     pub const NAME: &'static str = "experts_qwen_moe";
@@ -3828,6 +3855,11 @@ impl QwenMoe {
         bytes(16, &[whole(129), whole(16), whole(16), whole(8)])
     }
 
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes() -> Option<u64> {
+        bytes(32, &[whole(64), whole(16), whole(32), whole(2)])
+    }
+
     /// So many bytes `work` has; none if the numbers make no size.
     pub fn work_bytes() -> Option<u64> {
         bytes(32, &[whole(352)])
@@ -3870,7 +3902,7 @@ impl QwenMoe {
 
     /// So many bytes `mix_work` has; none if the numbers make no size.
     pub fn mix_work_bytes() -> Option<u64> {
-        bytes(32, &[whole(73920)])
+        bytes(32, &[whole(147664)])
     }
 
     /// Whether numbers and places are what the door takes.
@@ -3897,6 +3929,7 @@ impl QwenMoe {
         self.scores.takes("scores", Self::scores_bytes(), 16)?;
         self.jobs.takes("jobs", Self::jobs_bytes(), 16)?;
         self.middle.takes("middle", Self::middle_bytes(), 16)?;
+        self.sums.takes("sums", Self::sums_bytes(), 16)?;
         self.work.takes("work", Self::work_bytes(), 16)?;
         self.wide.takes("wide", Self::wide_bytes(self.rows), 16)?;
         self.gains.takes("gains", Self::gains_bytes(self.rows), 4)?;
@@ -3932,6 +3965,7 @@ impl QwenMoe {
             Some((Use::Out, "scores", self.scores.first(Self::scores_bytes()))),
             Some((Use::Out, "jobs", self.jobs.first(Self::jobs_bytes()))),
             Some((Use::Out, "middle", self.middle.first(Self::middle_bytes()))),
+            Some((Use::InOut, "sums", self.sums.first(Self::sums_bytes()))),
             Some((Use::InOut, "work", self.work.first(Self::work_bytes()))),
             Some((Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.rows)))),
             Some((Use::InOut, "gains", self.gains.first(Self::gains_bytes(self.rows)))),
@@ -3970,6 +4004,7 @@ impl QwenMoe {
             scores: ground.address(self.scores)?,
             jobs: ground.address(self.jobs)?,
             middle: ground.address(self.middle)?,
+            sums: ground.address(self.sums)?,
             work: ground.address(self.work)?,
             wide: ground.address(self.wide)?,
             gains: ground.address(self.gains)?,
@@ -4089,6 +4124,10 @@ pub struct FlashChoose {
     pub dst2: Spot,
     /// read and written: u8 [rows][48], at a multiple of 16
     pub dst3: Spot,
+    /// read: u8 [rows], at a multiple of 1; may be missing. as in rank_slots
+    pub kinds: Option<Spot>,
+    /// read: f32 [384], at a multiple of 16; may be missing
+    pub picture_bias: Option<Spot>,
 }
 
 #[repr(C)]
@@ -4101,8 +4140,10 @@ pub(crate) struct RawFlashChoose {
     dst1: u64,
     dst2: u64,
     dst3: u64,
+    kinds: u64,
+    picture_bias: u64,
 }
-const _: () = assert!(size_of::<RawFlashChoose>() == 56 && std::mem::offset_of!(RawFlashChoose, dst3) == 48);
+const _: () = assert!(size_of::<RawFlashChoose>() == 72 && std::mem::offset_of!(RawFlashChoose, picture_bias) == 64);
 
 impl FlashChoose {
     pub const NAME: &'static str = "experts_flash_choose";
@@ -4137,6 +4178,16 @@ impl FlashChoose {
         bytes(8, &[whole(rows), whole(48)])
     }
 
+    /// So many bytes `kinds` has; none if the numbers make no size.
+    pub fn kinds_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[whole(rows)])
+    }
+
+    /// So many bytes `picture_bias` has; none if the numbers make no size.
+    pub fn picture_bias_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rows", &[self.rows], 7..=4092)?;
@@ -4147,19 +4198,23 @@ impl FlashChoose {
         self.dst1.takes("dst1", Self::dst1_bytes(self.rows), 16)?;
         self.dst2.takes("dst2", Self::dst2_bytes(self.rows), 16)?;
         self.dst3.takes("dst3", Self::dst3_bytes(self.rows), 16)?;
+        self.kinds.map_or(Ok(()), |spot| spot.takes("kinds", Self::kinds_bytes(self.rows), 1))?;
+        self.picture_bias.map_or(Ok(()), |spot| spot.takes("picture_bias", Self::picture_bias_bytes(), 16))?;
         Ok(())
     }
 
     /// What it reads and what it writes, as much as it really touches.
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
-        vec![
-            (Use::In, "logits", self.logits.first(Self::logits_bytes(self.rows))),
-            (Use::In, "bias", self.bias.first(Self::bias_bytes())),
-            (Use::InOut, "dst0", self.dst0.first(Self::dst0_bytes(self.rows))),
-            (Use::InOut, "dst1", self.dst1.first(Self::dst1_bytes(self.rows))),
-            (Use::InOut, "dst2", self.dst2.first(Self::dst2_bytes(self.rows))),
-            (Use::InOut, "dst3", self.dst3.first(Self::dst3_bytes(self.rows))),
-        ]
+        [
+            Some((Use::In, "logits", self.logits.first(Self::logits_bytes(self.rows)))),
+            Some((Use::In, "bias", self.bias.first(Self::bias_bytes()))),
+            Some((Use::InOut, "dst0", self.dst0.first(Self::dst0_bytes(self.rows)))),
+            Some((Use::InOut, "dst1", self.dst1.first(Self::dst1_bytes(self.rows)))),
+            Some((Use::InOut, "dst2", self.dst2.first(Self::dst2_bytes(self.rows)))),
+            Some((Use::InOut, "dst3", self.dst3.first(Self::dst3_bytes(self.rows)))),
+            self.kinds.map(|spot| (Use::In, "kinds", spot.first(Self::kinds_bytes(self.rows)))),
+            self.picture_bias.map(|spot| (Use::In, "picture_bias", spot.first(Self::picture_bias_bytes()))),
+        ].into_iter().flatten().collect()
     }
 
     /// What the library is given.
@@ -4174,6 +4229,8 @@ impl FlashChoose {
             dst1: ground.address(self.dst1)?,
             dst2: ground.address(self.dst2)?,
             dst3: ground.address(self.dst3)?,
+            kinds: self.kinds.map_or(Ok(0), |spot| ground.address(spot))?,
+            picture_bias: self.picture_bias.map_or(Ok(0), |spot| ground.address(spot))?,
         })
     }
 
@@ -4457,10 +4514,10 @@ impl QwenLongRoute {
     }
 }
 
-/// The eight routed experts of every row of a long prompt on one of four cards: what each of them adds to the row, as halves
+/// The eight routed experts of every row of a prompt on one of four cards: what each of them adds to the row, as halves
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QwenRows {
-    /// 512..=4096
+    /// 64..=4096
     pub rows: i32,
     /// read: half [rows][2048], at a multiple of 16
     pub hidden: Spot,
@@ -4579,7 +4636,7 @@ impl QwenRows {
 
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
-        range("rows", &[self.rows], 512..=4096)?;
+        range("rows", &[self.rows], 64..=4096)?;
         self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
         self.weights.takes("weights", Self::weights_bytes(self.rows), 4)?;
         self.perm.takes("perm", Self::perm_bytes(self.rows), 4)?;
@@ -4640,5 +4697,114 @@ impl QwenRows {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_rows)(&raw, queue) }, of.why)
+    }
+}
+
+/// Shared expert middle and bypass gain for one quarter of Qwen4 columns
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenShortGate {
+    /// 65..=511
+    pub rows: i32,
+    /// read: half [rows][2048], at a multiple of 16
+    pub hidden: Spot,
+    /// read: half [128][2048], at a multiple of 16
+    pub gate: Spot,
+    /// read: half [128][2048], at a multiple of 16
+    pub up: Spot,
+    /// read: half [2048], at a multiple of 16
+    pub bypass: Spot,
+    /// written: half [rows][128], at a multiple of 16
+    pub middle: Spot,
+    /// written: f32 [rows], at a multiple of 4
+    pub gain: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenShortGate {
+    rows: i32,
+    hidden: u64,
+    gate: u64,
+    up: u64,
+    bypass: u64,
+    middle: u64,
+    gain: u64,
+}
+const _: () = assert!(size_of::<RawQwenShortGate>() == 56 && std::mem::offset_of!(RawQwenShortGate, gain) == 48);
+
+impl QwenShortGate {
+    pub const NAME: &'static str = "experts_qwen_short_gate";
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `gate` has; none if the numbers make no size.
+    pub fn gate_bytes() -> Option<u64> {
+        bytes(16, &[whole(128), whole(2048)])
+    }
+
+    /// So many bytes `up` has; none if the numbers make no size.
+    pub fn up_bytes() -> Option<u64> {
+        bytes(16, &[whole(128), whole(2048)])
+    }
+
+    /// So many bytes `bypass` has; none if the numbers make no size.
+    pub fn bypass_bytes() -> Option<u64> {
+        bytes(16, &[whole(2048)])
+    }
+
+    /// So many bytes `middle` has; none if the numbers make no size.
+    pub fn middle_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(128)])
+    }
+
+    /// So many bytes `gain` has; none if the numbers make no size.
+    pub fn gain_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 65..=511)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.gate.takes("gate", Self::gate_bytes(), 16)?;
+        self.up.takes("up", Self::up_bytes(), 16)?;
+        self.bypass.takes("bypass", Self::bypass_bytes(), 16)?;
+        self.middle.takes("middle", Self::middle_bytes(self.rows), 16)?;
+        self.gain.takes("gain", Self::gain_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+            (Use::In, "gate", self.gate.first(Self::gate_bytes())),
+            (Use::In, "up", self.up.first(Self::up_bytes())),
+            (Use::In, "bypass", self.bypass.first(Self::bypass_bytes())),
+            (Use::Out, "middle", self.middle.first(Self::middle_bytes(self.rows))),
+            (Use::Out, "gain", self.gain.first(Self::gain_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenShortGate> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenShortGate {
+            rows: self.rows,
+            hidden: ground.address(self.hidden)?,
+            gate: ground.address(self.gate)?,
+            up: ground.address(self.up)?,
+            bypass: ground.address(self.bypass)?,
+            middle: ground.address(self.middle)?,
+            gain: ground.address(self.gain)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_short_gate)(&raw, queue) }, of.why)
     }
 }

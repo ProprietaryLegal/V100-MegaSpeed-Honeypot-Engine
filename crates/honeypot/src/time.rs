@@ -318,7 +318,7 @@ fn breakdown(steps: stream::Times) -> [Duration; 4] {
             "draft_branch" => stage = 2,
             "multiply_half_rows" | "multiply_nano_panel"
                 if stage == 2 && matches!(steps.peek(), Some(("head_guess", _))) => stage = 3,
-            "head_shortlist" | "head_sift" | "head_guess" if stage == 2 => stage = 3,
+            "head_shortlist" | "head_nano_sift" | "head_guess" if stage == 2 => stage = 3,
             "draft_follow" | "draft_shift" | "draft_features" | "draft_remember" => stage = 1,
             "draft_begin" => stage = 2,
             _ => (),
@@ -465,7 +465,7 @@ fn write(before: Pos, chats: u32, width: u32, draw: Draw) -> Order {
         rows: Rows(width),
         draw,
         pages: Tables::default(),
-        beside_prompt: false,
+        beside_prompt: false, copies_on: false,
     };
     Order::Write { piece: PieceNo(1), rounds: (0..chats).map(round).collect() }
 }
@@ -617,11 +617,11 @@ mod tests {
     fn charge_projected_proposals_to_the_selector() {
         for product in ["multiply_half_rows", "multiply_nano_panel"] {
             let doors = [
-                "head_sift", "head_winner", "copy", "draft_prior", "draft_pair", "draft_nano_keys",
+                "head_nano_sift", "copy", "draft_prior", "draft_pair", "draft_nano_keys",
                 "draft_branch", "links_nano_wide", "norm_rms", product, "head_guess", "links_tiles", "head_winner",
             ];
             let stages = breakdown(doors.into_iter().map(|door| (door, Duration::from_nanos(1))).collect());
-            assert_eq!(stages.map(|t| t.as_nanos()), [2, 4, 3, 4]);
+            assert_eq!(stages.map(|t| t.as_nanos()), [1, 4, 3, 4]);
         }
     }
 

@@ -1,0 +1,44 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "state",
+  "qwen_long_delta.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "another-cards-place",
+   "file": "../../common/inner.cuh",
+   "what": "a card's numbers lie where its neighbour's belong",
+   "where": "card",
+   "old": "return at + size_t(r - card * stripe) * pitch + first;",
+   "new": "return at + size_t(r - card * stripe) * pitch + (pitch == 4096 ? first ^ 1024 : first);"
+  },
+  {
+   "name": "rows-from-behind",
+   "file": "../../common/inner.cuh",
+   "what": "a card's rows stand in the wrong order",
+   "where": "card",
+   "old": "return at + size_t(r - card * stripe) * pitch + first;",
+   "new": "return at + size_t(pitch == 4096 ? stripe - 1 - (r - card * stripe) : r - card * stripe) * pitch + first;"
+  },
+  {
+   "name": "the-cards-by-twos",
+   "file": "../../common/inner.cuh",
+   "what": "a row goes to its card's neighbour",
+   "where": "card",
+   "old": "half* const at = card < 2 ? (card == 0 ? zero : one) : (card == 2 ? two : three);",
+   "new": "const int to = pitch == 4096 ? card ^ 1 : card;\n    half* const at = to < 2 ? (to == 0 ? zero : one) : (to == 2 ? two : three);"
+  }
+ ]
+}

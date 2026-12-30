@@ -60,6 +60,50 @@ Copy the original group scale to byte i of the scale plane. Write the 16 code ni
 
 For example, original nibbles 0 through F give bytes `20 64 31 75 A8 EC B9 FD` in hex. The first eight physical lanes take rows 0, 1, 2, 3, 8, 9, 10, 11. Each fused group stores all its code planes back to back, then all its scale planes in the same order. Each projection retains its name and global scale.
 
+**Bases.** A quant can be rounded so that the scales of a matrix need not be read: its codes and one byte a row, the row's base, tell them. Take four neighbouring groups of a row, from a multiple of four on. In a panel their codes are eight little-endian words of 32 bits, w0 to w7, two a group. Then
+
+```text
+m = w0*0x9e3779b1 + w1*0x85ebca77 + w2*0xc2b2ae3d + w3*0x27d4eb2f
+  + w4*0x165667b1 + w5*0xd6e8feb9 + w6*0xa0761d65 + w7*0xe7037ed1    modulo 2^32
+
+scale of group g of the four = base + (m >> (28 - 4*g)) % 16
+```
+
+A group of sixteen codes of 0 may have any scale. A base is at least 0x08 and at most 0x6f, so what it tells is always a lawful scale. Such a quant is an ordinary NVFP4 file: `X.weight_scale` stands in it, and whoever does not know the bases reads that and gets the same numbers.
+
+`pack build` looks at every matrix of Muse. Where all matrices of a fused group keep this promise in every row, and the card's columns begin and end at multiples of 64, the group's planes are followed by one entry of the layout `qpn2_bases`, named after its first matrix: `X.weight_bases`, shape [n], one byte for each of the n rows of all its matrices together, panel after panel in the order of the code planes, by lane. Rows of codes of 0 have 0x08. Where one row breaks the promise there is no such entry, and nothing else differs. `pack check` proves the promise from the packed bytes. The programs for rounds of up to sixteen rows (`round/planes.cuh`, `multiply/crew.cuh`) read the bases in place of the scales, 8 bytes a group where it was 9; all others read the scales. The weights as Meta published them do not keep the promise, so a pack of them has no bases.
+
+## Twelve-bit weights
+
+`fp12` holds a matrix that was published in BF16 in three quarters of FP16's bytes. No pack has it yet: `pack build` does not write it and no model's kernels read it. `kernels/common/twelve.cuh` opens it on a card, `kernels/test/twelve.py` makes it with NumPy, and `kernels/test/test_twelve.py` fetches every weight by the sums on this page. A reader needs two numbers beside the bytes: the exponent `by` and the number of `parts`.
+
+**One weight.** `by` is the smallest integer from 0 on for which every |w| is below 2^(by-2). The code is the FP16 number h = 2^(3-by) w, rounded to one whose last three bits are zero, ties to even. Its second highest bit is then zero too. The other twelve bits are kept: the sign, four of the exponent, seven behind the point. A sum over h is 2^(3-by) times too large.
+
+A BF16 weight of at least 2^(by-17) comes back exactly. A smaller one comes back as the nearest multiple of 2^(by-24). A matrix for which that does not hold was no BF16 matrix and stays FP16.
+
+MEASURED on all 4.5 GB of Qwen4-35B-A3B's matrices outside its experts, one `by` a matrix: 99.82 to 99.95 % of a kind's weights come back exactly. The error of the others is at least 126 dB below the weights, 113 in the worst single matrix; as FP16, which the packs hold, 99.98 % do.
+
+**Eight weights** whose inputs follow each other fill three little-endian 32-bit words. Let A = h0 + 65536 h1, B = h2 + 65536 h3, C = h4 + 65536 h5 and D = h6 + 65536 h7. `rol` turns a word to the left.
+
+```text
+word 0 = (A & a7e0a7e0) | rol(B & 1f581f58, 8)
+word 1 = (C & a7e0a7e0) | rol(D & 1f581f58, 8)
+word 2 = (A & 18181818) | (B & a0a0a0a0) | rol(C & 18181818, 30) | rol(D & a0a0a0a0, 1)
+```
+
+For 1, -2, 0.5, 0.75, -0.125, 3, 2^-10, -1.5 the exponent `by` is 4, h is `3800 BC00 3400 3600 AC00 3E00 1000 BA00` in hex and the words are `A4142016 2610A41A 7E003A01`.
+
+**The order.** N outputs of K inputs: N is a multiple of 8, `parts` of 4, and S = K / parts of 32. Word j of the three that hold input k of output n begins at byte `at`. All divisions are of integers.
+
+```text
+strip = n / 8          part  = k / S          inside = k % S
+phase = part / 4       unit  = inside / 32    w      = 3*(inside % 32 / 8) + j
+lane  = n % 4 + 4*(part % 4) + 16*(n % 8 / 4)
+at    = 16*(32*(3*(S/32*(parts/4*strip + phase) + unit) + w/4) + lane) + 4*(w % 4)
+```
+
+So a unit is 1,536 bytes: three loads of 16 bytes for each of a warp's 32 threads, and each thread gets the 32 inputs of its output and its part that a tensor step takes from it. A strip of eight outputs lies in one piece of 12K bytes. `parts` belongs to the order in which the products are added up and so to a sum's last bits. Nano has 16 for 3072, 1024 and 6144 inputs, 8 for 768 and 12 for 384.
+
 ## Qwen4 panel profile
 
 `pack build CHECKPOINT NEW_DIR CARDS THREADS [DRAFTER] --qwen-panels` sets

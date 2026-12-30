@@ -131,6 +131,8 @@ pub struct Round {
     pub pages: Tables,
     /// A prompt is read in parts between the rounds. The time from one round to the next is mostly theirs, so one more row costs little of it.
     pub beside_prompt: bool,
+    /// The chat copies its own text and most likely goes on with it: what the cards would guess behind this round nobody would check. A family may leave its guesses out.
+    pub copies_on: bool,
 }
 
 /// How likely a draft is taken, in parts of 65,535.
@@ -265,7 +267,7 @@ impl Order {
     }
 
     /// No stage has more than one part to do in it, about 30 ms of work (`Cut::parts`). A round may stand in line right behind such an order: its cards wait for one
-    /// another a tenth of a second at most.
+    /// another, and not for ever.
     pub fn is_short(&self) -> bool {
         let parts = |work: &[Option<Work>]| work.iter().flatten().map(|w| u32::from(w.end - w.first)).sum::<u32>();
         match self {

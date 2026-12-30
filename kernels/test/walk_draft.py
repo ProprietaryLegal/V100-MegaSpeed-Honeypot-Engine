@@ -20,7 +20,7 @@ import numpy as np
 from beside import HALF, HEAD, WIDTH, WORD, Rooms, angles, halves
 from card import Room
 from replay import SMALL
-from walk import BACK, BEFORE, COUNTS, INLET, OUTLET, PLAIN, Engine, Layers, Place
+from walk import BACK, BEFORE, COUNTS, INLET, OUTLET, PLAIN, Engine, Layers, Place, made_up, spread
 from walk_shared import MOST, WORDS, Shared, Side, Trial, in_a_block, mail_bytes, together, took
 
 DELTAS, MORE = 1664, 7  # columns of the filters' matrix; guesses of the round before that a block may stand behind
@@ -33,11 +33,6 @@ def shapes_of(cards: int) -> dict[str, tuple[int, int]]:
     """Columns and width of the matrices of a layer that a card has."""
     q, kv, middle = 4096 // cards, 1024 // cards, 19968 // cards
     return {"split": (q + 2 * kv, WIDTH), "o": (WIDTH, q), "gate_up": (2 * middle, WIDTH), "down": (WIDTH, middle)}
-
-
-def made_up(seed: int, cards: int) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    random = np.random.default_rng(seed)
-    return {name: (random.integers(0, 256, (columns, width // 2), np.uint8), random.integers(0x10, 0x48, (columns, width // 16), np.uint8)) for name, (columns, width) in shapes_of(cards).items()}
 
 
 class Drafter(Layers):
@@ -101,7 +96,7 @@ class DraftSide(Side):
 
     def __init__(self, number: int, rank: int, cards: int, folder: Path, walks: Path | None) -> None:
         super().__init__(number, rank, cards, folder, walks)
-        self.drafter = {name: (self.outer(codes), self.outer(scales)) for name, (codes, scales) in made_up(9 * cards + rank, cards).items()} | {"head": self.weights["head"]}
+        self.drafter = self.engine.place(self.outer, made_up(9 * cards + rank, shapes_of(cards))) | {"head": self.weights["head"]}
         self.filters = self.outer(np.zeros(mail_bytes(cards, DELTAS), np.uint8))
 
 
@@ -110,7 +105,7 @@ class DraftTrial(Trial):
 
     def __init__(self, sides: list[DraftSide], befores: list[int], block: int, layers: int, gone: Room | None = None, filters_gone: Room | None = None) -> None:
         self.sides, self.rows, self.layers, self.rooms = sides, len(befores) * block, layers, [Rooms(side.card) for side in sides]
-        self.ones, self.walks, self.wrong = [], [], ""
+        self.ones, self.walks, self.based, self.wrong = [], [], [], ""
         for side, room in zip(sides, self.rooms):
             side.select()
             one = Drafter(side.engine, room, side.drafter, side.cards, befores, block, layers, side.fields(sides, gone), side.fields(sides, filters_gone, "filters", DELTAS))
@@ -119,8 +114,7 @@ class DraftTrial(Trial):
                 self.wrong = f"the walk takes {made.launches} of {len(one.launches)} launches, for {made.rows} rows on {made.cards} cards: {why}"
                 return
             self.ones.append(one)
-            self.walks.append(side.engine.kinds["round"].door("walk", steps=made.steps, heads=made.heads, cards=made.cards, several=made.several, rows=made.rows, list=room(table),
-                                                              counts=one.zeros["counts"]))
+            self.walk(side, room, one, made, table)
 
 
 def main() -> int:
@@ -164,7 +158,8 @@ def main() -> int:
                 expected = one.go(one.alone())
                 judge(f"{case}, one by one", one.judge(expected, expected))
                 sent += each
-                for lap, work, late in (("", one.walks, None), (", once more", one.walks, (rows + befores[0]) % cards), (", one by one behind walks", one.alone(), None), (", a last time", one.walks, None)):
+                for lap, work, late in (("", one.walks, None), (", once more", one.walks, (rows + befores[0]) % cards), (", with bases", one.based, None), (", one by one behind walks", one.alone(), None),
+                                        (", a last time", one.walks, None), (", with bases once more", one.based, (rows + befores[0]) % cards)):
                     judge(case + lap, one.judge(one.go(work, late), expected))
                     sent += each
                 for side in sides:
@@ -172,13 +167,13 @@ def main() -> int:
                     for which in ("mail", "filters"):
                         judge(f"{case}, card {side.rank}'s counts of the {which}", side.miscounted(sent, which))
                 if said.times and befores[0] == 2500:
-                    laps: dict[str, list[float]] = {"alone": [], "walk": []}
-                    for lap in range(7):
-                        for what, work in (("alone", one.alone()), ("walk", one.walks))[:: 1 if lap % 2 else -1]:
+                    laps: dict[str, list[float]] = {"alone": [], "walk": [], "based": []}
+                    for lap in range(9):
+                        for what, work in (("alone", one.alone()), ("walk", one.walks), ("based", one.based))[:: 1 if lap % 2 else -1]:
                             together(sides, work)
                             sent += each
                             laps[what].append(took(sides) / said.layers)
-                    print(f"time  {case}: {statistics.median(laps['alone']):.1f} us a layer one by one, {statistics.median(laps['walk']):.1f} in a walk", flush=True)
+                    print(f"time  {case}: {statistics.median(laps['alone']):.1f} us a layer one by one, in a walk {spread(laps['walk'])}, with bases {spread(laps['based'])}", flush=True)
                 one.free()
         # One card never comes, by the first mail or by the second: every other one says so in time, and every program ends.
         sides[0].select()

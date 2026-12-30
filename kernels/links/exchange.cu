@@ -45,7 +45,7 @@ __global__ void announce(Notice a) {
     wanted.y = a.meta[2];
     wanted.z = a.meta[3];
   }
-  meet(a.group, wanted, 0, 1, a.meta ? 99000000ull : 100000000ull);
+  meet(a.group, wanted, 0, 1, a.meta ? Patience - 1000000 : Patience);
 }
 
 struct Sum {

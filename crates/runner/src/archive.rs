@@ -314,13 +314,15 @@ impl<P: Part> StoredRunner<'_, '_, P> {
         Ok(self)
     }
 
-    pub(super) fn checkpoint(&self) -> Done {
+    /// The work is done: what the store holds goes to its file, if it has one, and its memory back to the system.
+    pub(super) fn end(self) -> Done {
         if let Some(disk) = &self.archive {
             // SAFETY: dispatch has ended and all three queues have passed their ticks.
             let bytes = unsafe { self.pinned.bytes() };
             disk.write(self.runner.me.0, &self.layout, bytes).map_err(|e| Fault::refused(e.to_string()))?;
         }
-        Ok(())
+        // SAFETY: the same, and this was the last use of it.
+        unsafe { self.runner.card.give_back(self.pinned) }
     }
 }
 

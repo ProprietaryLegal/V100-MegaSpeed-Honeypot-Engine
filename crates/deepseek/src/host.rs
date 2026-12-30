@@ -2,6 +2,7 @@
 //! One read-only Engram table pair per process. Only requested rows enter a letter.
 use crate::held::Held;
 use crate::shelf::{Bell, Shelf, Wanted};
+use crate::sight::{self, FILLER};
 use pack::{
     Crc32c,
     deepseek::{TABLES, VOCAB},
@@ -119,7 +120,7 @@ struct Place {
 enum Rows {
     /// A checkpoint's own files, for checks on the processor: a row takes as long as the drive likes.
     Files(Checkpoint),
-    /// Both shards in the machine's memory for good. A round asks for 288 rows from anywhere in them while the next board already waits, 99 ms at most: a row
+    /// Both shards in the machine's memory for good. A round asks for 288 rows from anywhere in them while the next board already waits, a few seconds at most: a row
     /// that the system has pushed out waits for the drive.
     Memory { shards: [Held; 2], places: [Place; 2] },
 }
@@ -196,29 +197,14 @@ impl Lexicon {
     }
     /// Oldest to newest, pad missing rows with token 2.
     pub fn hashes(&self, table: Table, words: [Word; 4]) -> [usize; 24] {
-        let l = table.index();
-        let mut hash = 0;
-        let mut offset = 0;
-        let mut out = [0; 24];
-        for (j, w) in words.iter().rev().enumerate() {
-            hash ^= u64::from(self.map[w.0 as usize]) * MUL[l][j];
-            if j > 0 {
-                for h in 0..8 {
-                    let k = (j - 1) * 8 + h;
-                    let p = PRIMES[l][k];
-                    out[k] = offset + (hash % p as u64) as usize;
-                    offset += p;
-                }
-            }
-        }
-        out
+        hashes(&self.map, table, words)
     }
-    /// The 24 rows of each word, `past` being the three words in front of the first.
-    /// The rows for a round's words, behind the three words `past`.
+    /// The 24 rows of each word, `past` being the three words in front of the first. A picture's row gets zeros, and the words behind it do not look back over it.
     pub fn gather(&self, table: Table, past: [Word; 3], words: &[Word], into: &mut [u8]) -> io::Result<()> {
-        if into.len() != words.len() * 24 * ROW || past.iter().chain(words).any(|w| w.0 >= VOCAB as u32 || w.0 == 129264) {
+        if into.len() != words.len() * 24 * ROW || !past.iter().chain(words).all(|&w| sight::text(w) || sight::row(w)) {
             return Err(bad("bad Engram letter length or text id"));
         }
+        let mut past = past.map(said);
         match &self.rows {
             Rows::Memory { shards, places } => {
                 let Place { shard, codes, scales } = places[table.index()];
@@ -226,14 +212,16 @@ impl Lexicon {
                 self.take(table, past, words, into, [&whole[codes..], &whole[scales..]]);
             }
             Rows::Files(weights) => {
-                let mut past = past;
                 for (&word, to) in words.iter().zip(into.chunks_mut(24 * ROW)) {
-                    for (k, to) in self.hashes(table, [past[0], past[1], past[2], word]).into_iter().zip(to.chunks_mut(ROW)) {
+                    let Some(keys) = needs(&self.map, table, &mut past, word) else {
+                        to.fill(0);
+                        continue;
+                    };
+                    for (k, to) in keys.into_iter().zip(to.chunks_mut(ROW)) {
                         let (codes, scales) = to.split_at_mut(CODES);
                         weights.get(&table.name("weight"))?.read_at(k * CODES, codes)?;
                         weights.get(&table.name("scale"))?.read_at(k * SCALES, scales)?;
                     }
-                    past = following(past, &[word]);
                 }
             }
         }
@@ -257,19 +245,24 @@ impl Lexicon {
     /// The rows lie anywhere in 100 GB, so each is a wait for the memory, and for the page's own place before it. Asked for `TOGETHER`, the waits pass beside each other.
     fn take(&self, table: Table, mut past: [Word; 3], words: &[Word], into: &mut [u8], [codes, scales]: [&[u8]; 2]) {
         for (words, into) in words.chunks(TOGETHER).zip(into.chunks_mut(TOGETHER * 24 * ROW)) {
-            let mut keys = [[0; 24]; TOGETHER];
+            let mut keys = [None; TOGETHER];
             for (&word, keys) in words.iter().zip(&mut keys) {
-                *keys = self.hashes(table, [past[0], past[1], past[2], word]);
-                past = following(past, &[word]);
-                for &k in keys.iter() {
+                *keys = needs(&self.map, table, &mut past, word);
+                for &k in keys.iter().flatten() {
                     ask(&codes[k * CODES..][..CODES]);
                     ask(&scales[k * SCALES..][..SCALES]);
                 }
             }
-            for (to, &k) in into.chunks_mut(ROW).zip(keys.as_flattened()) {
-                let (own, scale) = to.split_at_mut(CODES);
-                own.copy_from_slice(&codes[k * CODES..][..CODES]);
-                scale.copy_from_slice(&scales[k * SCALES..][..SCALES]);
+            for (to, keys) in into.chunks_mut(24 * ROW).zip(&keys) {
+                let Some(keys) = keys else {
+                    to.fill(0);
+                    continue;
+                };
+                for (to, &k) in to.chunks_mut(ROW).zip(keys) {
+                    let (own, scale) = to.split_at_mut(CODES);
+                    own.copy_from_slice(&codes[k * CODES..][..CODES]);
+                    scale.copy_from_slice(&scales[k * SCALES..][..SCALES]);
+                }
             }
         }
     }
@@ -280,9 +273,36 @@ const TOGETHER: usize = 4;
 /// Threads that gather a prompt's rows, beside those of the four cards that wait for them.
 const HELPERS: usize = 8;
 
-/// The three words in front of what comes behind `words`.
-fn following(past: [Word; 3], words: &[Word]) -> [Word; 3] {
-    words.iter().fold(past, |[_, b, c], &word| [b, c, word])
+/// The rows of a table for the last of four words, oldest first.
+fn hashes(map: &[u32], table: Table, words: [Word; 4]) -> [usize; 24] {
+    let l = table.index();
+    let mut hash = 0;
+    let mut offset = 0;
+    let mut out = [0; 24];
+    for (j, w) in words.iter().rev().enumerate() {
+        hash ^= u64::from(map[w.0 as usize]) * MUL[l][j];
+        if j > 0 {
+            for h in 0..8 {
+                let k = (j - 1) * 8 + h;
+                let p = PRIMES[l][k];
+                out[k] = offset + (hash % p as u64) as usize;
+                offset += p;
+            }
+        }
+    }
+    out
+}
+
+/// What a word is to those behind it that look back.
+fn said(word: Word) -> Word {
+    if sight::row(word) { FILLER } else { word }
+}
+
+/// The rows of a table that a word needs, none for a picture's row. `past`, the three words in front of it as they are said, goes on by one.
+fn needs(map: &[u32], table: Table, past: &mut [Word; 3], word: Word) -> Option<[usize; 24]> {
+    let [a, b, c] = *past;
+    *past = [b, c, said(word)];
+    (!sight::row(word)).then(|| hashes(map, table, [a, b, c, word]))
 }
 
 /// Brings bytes near the processor without waiting for them.
@@ -325,6 +345,40 @@ mod tests {
         write(47, b"123456789123456788");
         assert_eq!(said(&[NINE, NINE, NINE, 0x527D_5351]), Err("Engram shard 47 CRC mismatch at 9".into()));
         fs::remove_dir_all(&host).unwrap();
+    }
+
+    /// What the maker's own code takes from the tables around a picture: tests/look_back.py has printed it, with the same vocabulary as here.
+    #[test]
+    fn no_text_looks_back_over_a_picture() {
+        use desk::pictures::{Id, Saved};
+        let map: Vec<u32> = (0..VOCAB as u32).map(|i| i % 99092).collect();
+        // three words, a picture of four rows, five words
+        let picture = (0..4).map(|row| Saved::Cell(Id([7; 32]), row).word().unwrap());
+        let words: Vec<_> = [2581, 270, 9637].map(Word).into_iter().chain(picture).chain([201, 5891, 344, 270, 8].map(Word)).collect();
+        // of the eight keys behind one, two and three words back the first, in both tables
+        let taken = [
+            (0, [[1985858, 138812037, 271185807], [9601049, 141697162, 264566028]]),
+            (1, [[6221333, 130788307, 262409842], [9448872, 128172097, 268697201]]),
+            (2, [[3326535, 143429287, 259380839], [5004911, 143432528, 268046275]]),
+            (7, [[695683, 133423227, 264366389], [6858830, 136953476, 265501084]]),
+            (8, [[12873386, 131132692, 269045991], [3417850, 137995135, 265321010]]),
+            (9, [[11304102, 131113409, 269805422], [14962252, 136091966, 271891833]]),
+            (10, [[5194922, 140218377, 267257596], [14790008, 141911164, 270470103]]),
+            (11, [[8818993, 139719489, 258525881], [8249568, 134206090, 271125472]]),
+        ];
+        for (n, table) in [Table::BeforeOne, Table::BeforeFourteen].into_iter().enumerate() {
+            // read in one piece, and in two: cut in the picture, right behind it and behind the first word after it
+            for cut in [12, 5, 7, 8] {
+                let mut found = vec![];
+                for part in [0..cut, cut..12] {
+                    let of = Wanted { table, words: words.clone().into(), from: part.start, rows: part.len() };
+                    let mut past = of.past(part.start).map(said);
+                    found.extend(words[part].iter().map(|&word| needs(&map, table, &mut past, word)));
+                }
+                let first: Vec<_> = found.iter().enumerate().filter_map(|(at, keys)| keys.map(|k| (at, [k[0], k[8], k[16]]))).collect();
+                assert_eq!(first, taken.map(|(at, both)| (at, both[n])), "{table:?}, cut at {cut}");
+            }
+        }
     }
 
     /// On a pack's own tables (HONEYPOT_PACK) and a text that reaches all over them: the bytes are those of one row after the other, with one word, with a few, with a prompt's, and it says how

@@ -51,7 +51,7 @@ def check(card, gate, blas, handle, data, n, tie=False, prior: Kind | None = Non
         length = min(n-start, part)
         base = dict(rows=n, rank=rank, logits=logits)
         solve = gate.door("flash_logits", hidden=x, router=weight, **base)
-        select = gate.door("flash_choose", bias=b, **base, **{f"dst{i}": v for i, v in enumerate(outputs)})
+        select = gate.door("flash_choose", bias=b, kinds=None, picture_bias=None, **base, **{f"dst{i}": v for i, v in enumerate(outputs)})
         solve()
         select()
         card.wait()

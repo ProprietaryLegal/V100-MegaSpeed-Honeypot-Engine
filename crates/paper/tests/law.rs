@@ -35,7 +35,7 @@ fn same_dice() -> Result<(), String> {
     let mut order = Order::Write { piece: PieceNo(1), rounds: vec![Round {
         words: vec![Word(4), Word(0)], parents: vec![], no: RoundNo(1), chat: ChatNo(1),
         slot: SlotNo(0), from: Pos(40), rows: Rows(2), draw: Draw::Greedy,
-        scores: vec![], pages: Default::default(), beside_prompt: false,
+        scores: vec![], pages: Default::default(), beside_prompt: false, copies_on: false,
     }] };
     // Two target rows verify and continue. A third proposes with different scores.
     let mut lay = Lay::default();

@@ -3,6 +3,7 @@
 //! independently. Only a successful completion publishes rows on that path.
 use std::collections::{BTreeMap, VecDeque};
 
+use crate::batching::Turns;
 use crate::chat::Running;
 use crate::*;
 
@@ -237,7 +238,7 @@ pub(crate) struct Books {
     back: u32,
     pass_pages: usize,
     paired: bool,
-    pub(crate) newcomer_due: bool,
+    pub(crate) turns: Turns,
     active: BTreeMap<ChatNo, Book>,
 }
 
@@ -253,7 +254,7 @@ impl Books {
             back,
             pass_pages: (plan.max_read().0 / PAGE) as usize,
             paired: plan.relay().is_some(),
-            newcomer_due: true,
+            turns: Turns::FIRST,
             active: BTreeMap::new(),
         }
     }

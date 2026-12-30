@@ -230,6 +230,7 @@ impl Door {
             let serial = self.metrics.requests.fetch_add(1, Relaxed);
             match self.route(request, serial) {
                 Ok(Work::Json(body)) => wire.json(200, body)?,
+                Ok(Work::Words(name, words, longest)) => wire.send(200, "application/json", &input::listed(name, &words, longest))?,
                 Ok(Work::WrongMethod(method)) => {
                     self.metrics.errors.fetch_add(1, Relaxed);
                     wire.wrong_method(method)?;

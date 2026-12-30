@@ -372,10 +372,7 @@ impl Share {
         let local = (count * 8).min(128) * (VOCAB as u64 / cards / 64) * 8;
         let offers = lay.take(local);
         let joined = lay.take(local * cards);
-        let words = if cards == 4 { Words::Planned(Coded::new(&mut lay, count * 8)) } else { Words::Full };
-        if let Words::Planned(coded) = &words {
-            kept.push(coded.met);
-        }
+        let words = if cards == 4 { Words::Planned(Coded::new(&mut lay)) } else { Words::Full };
         let drawing = Drawing::new(&mut lay, count, cards);
         kept.extend(drawing.inputs());
         let letter = letter + drawing.inputs().iter().map(|s| s.bytes).sum::<u64>() + count * 5 * 16;
@@ -492,8 +489,9 @@ impl Share {
         };
         let boxes = (0..rank.count()).map(|i| part.peer(i)).collect::<Vec<_>>();
         part.plan.kept.extend(boxes);
+        let post = if let Words::Planned(coded) = &part.words { Some(coded.post) } else { None };
         for i in 0..rank.count() {
-            for plane in [wide_mail, latent_mail] {
+            for plane in [wide_mail, latent_mail].into_iter().chain(post) {
                 part.plan.kept.push(Spot {
                     on: part.peer(i).on,
                     ..plane

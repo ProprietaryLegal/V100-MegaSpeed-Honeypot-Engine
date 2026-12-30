@@ -1,27 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 // PLI Labs. From Nano's prefix screen and stable radix pool at af10bae5.
-// Qwen ranks groups of four on one contiguous stripe. Only original
-// FP32 scores and logical positions decide membership in the top 512.
+// Qwen ranks groups of four. Only original FP32 scores and logical
+// positions decide membership in the top 512. The cards take the bands of 32
+// rows by turns: a later row has more groups to rank, and behind a short text
+// the last quarter of the rows had nearly all of that work.
 #pragma once
 namespace screen {
 constexpr int K = 512, Group = 32, Warps = 6, Blocks = 128;
 constexpr int Capacity = 4096 - K;
 
 // Keep the row's index queries intact. Between them and the local heads
-// there is room for the stripe position, group maxima and 512 survivors.
-static_assert(position + 1 + Blocks * Warps <= 4096 - K);
+// there is room for the group maxima and 512 survivors.
+constexpr int Norms = 2048;
+static_assert(Norms + Blocks * Warps <= 4096 - K);
 struct Search {
-  Picks picks;
+  A all;
+  Peers peers;
   int blocks;
-  __device__ float* norms(int r) const {
-    return f(picks.part.sums) + (r / Group * Group) * stride + position + 1;
+  // This card's bands and rows, and the row of the pass that one of them is.
+  __host__ __device__ int bands() const {
+    const auto& g = peers.group;
+    return ((all.rows + Group - 1) / Group - g.rank + g.cards - 1) / g.cards;
   }
-  __device__ half* sheet(int r) const {
-    // The work row holds slots/4 floats. Even with both ends rounded
-    // up to 16 bytes the half scores fit whenever selection is needed.
-    const A& a = picks.part;
-    const auto base = uintptr_t(f(a.scores) + r * (a.slots / 4));
-    return reinterpret_cast<half*>((base + 15) & ~uintptr_t(15));
+  __host__ __device__ int row(int own) const {
+    return (own / Group * peers.group.cards + peers.group.rank) * Group + own % Group;
+  }
+  __host__ __device__ int rows() const {
+    const int full = bands() * Group;
+    return full - max(0, row(full - 1) + 1 - all.rows);
+  }
+  __device__ float* norms(int r) const { return f(all.sums) + (r / Group * Group) * stride + Norms; }
+  // Half scores, a row behind the other. There is room for a quarter of the
+  // rows as floats: enough for the 31 more that the last band may bring, as
+  // no fewer than 128 rows a card and 513 groups are ever ranked.
+  __device__ half* sheet(int own) const {
+    const auto base = (uintptr_t(all.scores) + 15) & ~uintptr_t(15);
+    return reinterpret_cast<half*>(base) + size_t(own) * ((all.slots / 4 + 7) & ~7);
   }
 };
 
@@ -49,8 +63,8 @@ __device__ __forceinline__ float combine(const float* dots) {
 
 __global__ __launch_bounds__(Warps * 32, 2) void score(Search a) {
   __shared__ Queries query;
-  const A& d = a.picks.part;
-  const int t = threadIdx.x, w = t / 32, l = lane(), first = blockIdx.y * Group;
+  const A& d = a.all;
+  const int t = threadIdx.x, w = t / 32, l = lane(), own = blockIdx.y * Group, first = a.row(own);
   const int r = first + l;
   const int length = r < d.rows && ints(d.places)[r] != -2 ? (*ints(d.first) + r + 1) / 4 : 0;
   const int count = int(warp_max(float(length)));
@@ -110,7 +124,7 @@ __global__ __launch_bounds__(Warps * 32, 2) void score(Search a) {
         int r = tile + 2 * i + pair, pos = start + (key & ~1);
         int end = query.length[r];
         if (end > K && pos < ((end + 7) & ~7))
-          reinterpret_cast<half2*>(a.sheet(first + r))[pos / 2] =
+          reinterpret_cast<half2*>(a.sheet(own + r))[pos / 2] =
               __floats2half2_rn(combine(sums[i]), combine(sums[i] + 2));
       }
     }
@@ -285,7 +299,7 @@ union Work {
   Pool pool;
 };
 
-__device__ __forceinline__ unsigned threshold(Search a, Work& work, int local, int count,
+__device__ __forceinline__ unsigned threshold(Search a, Work& work, int r, int count,
                                                const half* scores) {
   const int t = threadIdx.x;
   // Expand 256 of the original 4096 bins to single half values near
@@ -335,7 +349,7 @@ __device__ __forceinline__ unsigned threshold(Search a, Work& work, int local, i
   // signs cancel. 2*(32*6 + 32) < 512 units of 2^-23. The 32
   // include the reduction tree, both final scores and norm rounding.
   float peak = 0;
-  for (int i = t; i < a.blocks * Warps; i += Threads) peak = fmaxf(peak, a.norms(local)[i]);
+  for (int i = t; i < a.blocks * Warps; i += Threads) peak = fmaxf(peak, a.norms(r)[i]);
   peak = warp_max(peak);
   if (!lane()) work.bins[t / 32] = __float_as_uint(peak);
   __syncthreads();
@@ -348,7 +362,7 @@ __device__ __forceinline__ unsigned threshold(Search a, Work& work, int local, i
     float sq = 0, residual = 0;
 #pragma unroll
     for (int k = 0; k < 128; k += 32) {
-      float x = f(a.picks.part.sums)[local * stride + 4096 + j * 128 + k + lane()];
+      float x = f(a.all.sums)[r * stride + 4096 + j * 128 + k + lane()];
       float e = x - float(__float2half_rn(x));
       sq += x * x;
       residual += e * e;
@@ -367,13 +381,12 @@ __device__ __forceinline__ unsigned threshold(Search a, Work& work, int local, i
 __global__ __launch_bounds__(Threads) void finish(Search a) {
   __shared__ Work work;
   __shared__ int total;
-  const Picks& d = a.picks;
-  const A& part = d.part;
-  const int r = blockIdx.x, t = threadIdx.x, count = (*ints(part.first) + r + 1) / 4;
-  if (count <= K || ints(part.places)[r] == -2) return;
-  int* dest = ints(part.chosen) + r * K;
-  float* saved = f(part.sums) + r * stride + 4096 - K;
-  const half* scores = a.sheet(r);
+  const A& d = a.all;
+  const int r = a.row(blockIdx.x), t = threadIdx.x, count = (*ints(d.first) + r + 1) / 4;
+  if (count <= K || ints(d.places)[r] == -2) return;
+  int* dest = ints(d.chosen) + r * K;
+  float* saved = f(d.sums) + r * stride + 4096 - K;
+  const half* scores = a.sheet(blockIdx.x);
   unsigned limit = threshold(a, work, r, count, scores);
   int* candidates = work.pool.candidates;
   int have = 0, kept = 0;
@@ -401,20 +414,20 @@ __global__ __launch_bounds__(Threads) void finish(Search a) {
         candidates[offset++] = first + __ffs(live) - 1;
       __syncthreads();
       if (have < Capacity && base + Threads * Span < count) break;
-      reduce(part, work.pool, r, kept, kept + min(have, Capacity), dest, saved);
+      reduce(d, work.pool, r, kept, kept + min(have, Capacity), dest, saved);
       kept = K;
       have = max(0, have - Capacity);
       if (!have) break;
       offset -= Capacity;
     }
   }
-  if (!d.peers.state->fault && t < 128) {
+  if (!a.peers.state->fault && t < 128) {
     const uint4 choices = reinterpret_cast<const uint4*>(dest)[t];
-    const int i = (r + d.start) * 128 + t;
-    d.peers.one[i] = choices;
-    if (d.peers.group.cards == 4) {
-      d.peers.two[i] = choices;
-      d.peers.three[i] = choices;
+    const int i = r * 128 + t;
+    a.peers.one[i] = choices;
+    if (a.peers.group.cards == 4) {
+      a.peers.two[i] = choices;
+      a.peers.three[i] = choices;
     }
   }
 }

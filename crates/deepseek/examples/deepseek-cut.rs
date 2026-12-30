@@ -331,6 +331,8 @@ impl Gpu<'_, '_> {
                 perm,
                 ids: active,
                 offsets,
+                kinds: None,
+                picture_bias: None,
             })?;
             let chosen: Vec<_> = model::numbers(&self.get(active.part(0, n * 24))?)
                 .take_while(|&i| i >= 0)

@@ -14,7 +14,6 @@ using links::Box;
 constexpr int Rows = 6, Cards = 4, Threads = 256;
 constexpr int Quarter = 6400 / 8, Packs = Rows * Quarter;  // a card's part of a row and of six, in 16 bytes
 constexpr unsigned Empty = 0x7f7f7f7fu;
-constexpr unsigned long long Patience = 100'000'000;       // ns, for another card's packet
 
 struct alignas(16) Mail {
   unsigned turn[64];
@@ -59,7 +58,7 @@ __global__ void gather(const __grid_constant__ Take a) {
       if (r != a.rank) send(&a.mail[r]->data[bank][a.rank][index], value);
     uint4* out = a.out + index / Quarter * (Cards * Quarter) + index % Quarter;
     out[a.rank * Quarter] = own;
-    const unsigned long long until = now() + Patience;
+    const unsigned long long until = now() + links::Patience;
 #pragma unroll
     for (int r = 0; r < Cards; ++r) {
       if (r == a.rank) continue;

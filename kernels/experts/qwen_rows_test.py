@@ -98,7 +98,8 @@ def rounded_once(name: str, got: np.ndarray, want: np.ndarray, single: np.ndarra
 def prompts(layer: Layer, rows: list[int]) -> list[tuple[str, np.ndarray]]:
     chance = np.random.default_rng(7)
     few = lambda n: np.where(chance.random(n) < .6, chance.integers(0, 3, n), chance.integers(0, layer.count, n))
-    return [(f"{n} rows", np.arange(n) % layer.count) for n in rows] + [("4096 times one row", np.zeros(4096, int)), ("3001 rows, most of them three", few(3001))]
+    return [(f"{n} rows", np.arange(n) % layer.count) for n in rows] + [("4096 times one row", np.zeros(4096, int)), ("3001 rows, most of them three", few(3001)),
+                                                                    ("130 times one row", np.zeros(130, int)), ("201 rows, most of them three", few(201))]
 
 
 def grouped(layer: Layer, take: np.ndarray) -> dict[str, np.ndarray]:
@@ -115,7 +116,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("lib", type=Path)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--rows", default="512,513,900,1023,1024,1025,4095,4096")
+    parser.add_argument("--rows", default="512,513,900,1023,1024,1025,4095,4096,64,65,115,129,255,256,511")
     parser.add_argument("--times", action="store_true")
     given = parser.parse_args()
     layer, card = Layer(given.root), Card(0)

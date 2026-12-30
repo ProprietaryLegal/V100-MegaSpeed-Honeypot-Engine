@@ -19,6 +19,7 @@
 #include "apart.cuh"
 #include "balance.cuh"
 #include "door.hpp"
+#include "patience.cuh"
 #include "warp.cuh"
 
 namespace honeypot::settle {
@@ -27,7 +28,6 @@ constexpr int Hidden = streams::Hidden, Strips = streams::Strips, Strip = stream
 constexpr int Cards = 4, Pairs = Strip / 2;               // a lane has two columns
 constexpr int F = 4, Groups = 6, Teams = 2, Products = 24;  // products a thread; warps for all 24; and those twice, for every other row
 constexpr unsigned Empty = 0x7f7f7f7fu, Sign = 0x80000000u;
-constexpr unsigned long long Patience = 100'000'000;      // ns, for another card's word
 static_assert(F * Groups == Products && Products < Sums);
 
 struct Take {
@@ -73,7 +73,7 @@ __device__ __forceinline__ void tell(const Take& a, unsigned bank, int at, const
 template <class Way, int N>
 __device__ __forceinline__ void hear(const Take& a, unsigned bank, int at, const unsigned (&mine)[N], unsigned (&w)[Cards][N]) {
   unsigned* const slot = a.mail[a.rank] + bank * Cards * Way::Slot + at;
-  const unsigned long long until = now() + Patience;
+  const unsigned long long until = now() + links::Patience;
   while (true) {
     unsigned missing = 0;
 #pragma unroll
@@ -108,7 +108,7 @@ struct Told {
     unsigned v[N];
 #pragma unroll
     for (int i = 0; i < N; ++i) v[i] = sign;
-    const unsigned long long until = now() + Patience;
+    const unsigned long long until = now() + links::Patience;
     while (true) {
       ask(v);
       unsigned old = 0;

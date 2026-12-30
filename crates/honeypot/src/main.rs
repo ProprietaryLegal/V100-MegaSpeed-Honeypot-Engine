@@ -12,6 +12,7 @@ mod words;
 #[path = "../../engine/tests/relay/small.rs"]
 mod relay_pair;
 
+use desk::Phrases;
 use model::Family;
 use options::{Command, Options};
 use pack::{Head, Pack};
@@ -80,7 +81,7 @@ fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
             match options.command {
                 Command::Check => check_stages(&heads, options),
                 Command::Words | Command::Serve if !options.on_paper() => {
-                    let family = deepseek::DeepSeek::read(&heads)?;
+                    let family = deepseek::DeepSeek::read(&heads)?.with_pictures(&options.pack, heads[0])?;
                     if options.cards.is_empty() || !options.cards.len().is_multiple_of(packs.len()) {
                         return Err(format!("expected a multiple of {} cards", packs.len()));
                     }
@@ -92,7 +93,7 @@ fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
                     if options.command == Command::Serve {
                         return serve(options, head, start);
                     }
-                    let started = start()?()?;
+                    let started = start()?(Phrases::default())?;
                     let result = words::run(&*started.engine, options.together, deepseek_request);
                     started.end();
                     result
@@ -151,7 +152,7 @@ fn with<F: Family>(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
         },
         Command::Time => time::run(&family, &packs, options),
         Command::Words => {
-            let started = begin(family, packs, options)?()?;
+            let started = begin(family, packs, options)?(Phrases::default())?;
             let told = words::run(&*started.engine, options.together, |_| Ok(()));
             started.end();
             told
@@ -167,7 +168,7 @@ fn deepseek_request(q: &talk::Question) -> Result<(), String> {
     if q.more.is_some() {
         return Err("DeepSeek does not support score edits, constraints, pictures or log probabilities".into());
     }
-    if q.prompt.iter().any(|w| w.0 >= 129280 || w.0 == 129264) {
+    if !q.prompt.iter().copied().all(deepseek::text) {
         return Err("DeepSeek 1214 takes text tokens only".into());
     }
     Ok(())
@@ -192,7 +193,7 @@ fn serve<'a>(options: &Options, head: Head, start: impl FnOnce() -> Result<Load<
         (start(), form.join().expect("no form panics"))
     });
     let form = form?;
-    let started = load?()?;
+    let started = load?(Phrases::new(form.phrases()))?;
     let engine: Arc<dyn Engine> = started.engine.clone();
     signals::at_end(move |sender| {
         web::shutdown::begin();
@@ -212,7 +213,7 @@ fn serve<'a>(options: &Options, head: Head, start: impl FnOnce() -> Result<Load<
 }
 
 fn begin<'a, F: Family + 'a>(family: F, packs: Vec<Pack>, options: &'a Options) -> Result<Load<'a>, String> {
-    if options.on_paper() { Ok(Box::new(|| on_paper::start(family, packs, options))) } else { start::start(family, packs, options) }
+    if options.on_paper() { Ok(Box::new(|phrases| on_paper::start(family, packs, options, phrases))) } else { start::start(family, packs, options) }
 }
 
 /// Everything that can be known without a card: does the pack fit, and is every round it would run in order?
@@ -255,6 +256,8 @@ fn audit<P: model::Part, S: desk::Model>(fit: &model::Fit<P, S>, options: &Optio
 
 fn check_stages(heads: &[&Head], options: &Options) -> Result<(), String> {
     let family = deepseek::DeepSeek::read(heads)?;
+    // A pack that is to be written may get its pictures later, so the plan has room for them.
+    let family = if options.plan.is_some() { family.planning_pictures() } else { family.with_pictures(&options.pack, heads[0])? };
     host_weights(heads[0])?;
     let active = family.host_bytes();
     println!("host stage buffers {active} bytes, {} pinned", active.next_multiple_of(4096));

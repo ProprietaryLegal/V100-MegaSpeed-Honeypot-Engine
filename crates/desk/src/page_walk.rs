@@ -415,6 +415,9 @@ fn every_small_batch() {
         };
         walk(&[ask(1, 15, 4), ask(25, 15, 4), ask(45, 1, 1)], pressure(2), Rows(1), &mut seen);
         walk(&[ask(1, 15, 4), ask(25, 47, 1)], pressure(4), Rows(1), &mut seen);
+        // The first writes across the end of its second page while the second is still read.
+        let roomy = Batching { window: Window::Paged { pages: 8, rows: Rows(8) }, ..pressure(5) };
+        walk(&[ask(1, 29, 6), ask(60, 47, 1)], roomy, Rows(1), &mut seen);
         walk(&[ask(1, 31, 4), ask(1, 31, 4)], pressure(3), Rows(1), &mut seen);
         cast(&[ask(1, 17, 3), ask(1, 18, 3)], 3, mixed, &mut seen);
         cast(&[ask(2, 15, 3), ask(24, 16, 3)], 4, mixed, &mut seen);

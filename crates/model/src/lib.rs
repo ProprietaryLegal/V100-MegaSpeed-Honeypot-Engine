@@ -45,7 +45,7 @@ impl<L: Into<Launch>> From<L> for Step {
 pub trait Family<S = Batching>: Sized + Send + Sync {
     type Part: Part;
     /// Desk rules for the state carried by a chat.
-    type Policy: desk::Model<Proposal = desk::Drafts, Memory: Send> + Send + 'static;
+    type Policy: desk::Model<Proposal = desk::Drafts, Memory: Send> + Clone + Send + 'static;
     fn policy(batching: S) -> Self::Policy;
     /// `heads`: one a card, in the order of the cards.
     fn read(heads: &[&Head]) -> Result<Self, String>;
@@ -116,8 +116,6 @@ pub trait Part: Send + 'static {
     fn begin(&self) -> Vec<Step> {
         Vec::new()
     }
-    /// Whether a round takes as long whatever the weights hold, so that rounds can be timed while they are still on their way to the card. Not where rows choose experts.
-    fn timed_without_weights(&self) -> bool { false }
     /// Every layer indexed by the desk's page numbers, in stable order.
     fn page_pools(&self) -> Option<PagePools> { None }
     /// The family may verify more copied words than it proposes itself.

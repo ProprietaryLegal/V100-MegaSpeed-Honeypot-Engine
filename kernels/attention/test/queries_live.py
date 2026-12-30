@@ -6,6 +6,7 @@ from the corresponding pack. On one card the other three ranks send first.
 Check every byte against latent_split and latent_query. Both timing graphs
 restore the same incoming mail, so no link time is inferred from the result.
 --peers also exercises layer 15 in pairs on two linked devices.
+Some packets never come: build with MORE=-DPATIENCE=100000000ull (common/patience.cuh).
 """
 from __future__ import annotations
 

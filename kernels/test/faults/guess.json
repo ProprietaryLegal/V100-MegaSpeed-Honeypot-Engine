@@ -1,0 +1,93 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "head",
+  "guess.cu",
+  "nano.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "one-look",
+   "file": "../../head/guess.cu",
+   "what": "only one word of each part is multiplied in full",
+   "where": "card",
+   "old": "two = look(room, half, one);",
+   "new": "two = look(room, half, -1);"
+  },
+  {
+   "name": "neighbours-scale",
+   "file": "../../head/guess.cu",
+   "what": "every second word has its neighbour's scale",
+   "where": "card",
+   "old": "(i ? all.v5 : all.v1) * two.z;\n      room.looks[seat.row + 2]",
+   "new": "(i ? all.v5 : all.v1) * two.x;\n      room.looks[seat.row + 2]"
+  },
+  {
+   "name": "wrong-rows",
+   "file": "../../head/guess.cu",
+   "what": "four rows have what the codes say for the four others",
+   "where": "card",
+   "old": "(i ? all.v6 : all.v2) * two.x",
+   "new": "(i ? all.v4 : all.v0) * two.x"
+  },
+  {
+   "name": "last-strip",
+   "file": "../../head/guess.cu",
+   "what": "the last strip of a block is not looked at",
+   "where": "card",
+   "old": "upto(threadIdx.x >> 8 ? share.many * 8 :",
+   "new": "upto(threadIdx.x >> 8 ? share.many * 8 - 8 :"
+  },
+  {
+   "name": "first-eight",
+   "file": "../../head/guess.cu",
+   "what": "behind the first eight rows come the same again",
+   "where": "card",
+   "old": "bring(room, h(a.projected), from, a.rows);",
+   "new": "bring(room, h(a.projected), 0, a.rows);"
+  },
+  {
+   "name": "row-of-first",
+   "file": "../../head/guess.cu",
+   "what": "every row is multiplied in full with the first one's inputs",
+   "where": "card",
+   "old": "h(a.input) + size_t(row) * Full",
+   "new": "h(a.input) + size_t(from) * Full"
+  },
+  {
+   "name": "half-forgotten",
+   "file": "../../head/guess.cu",
+   "what": "what the second half of a block found is left out",
+   "where": "card",
+   "old": "return better(room.best[0][half.row], room.best[1][half.row]);",
+   "new": "return room.best[0][half.row];"
+  },
+  {
+   "name": "turned-codes",
+   "file": "../../head/codes.cuh",
+   "what": "of eight codes the first and the second pair change places",
+   "where": "card",
+   "old": "pair(fours[j], twos[j], 0), pair(fours[j], twos[j], 1)",
+   "new": "pair(fours[j], twos[j], 1), pair(fours[j], twos[j], 0)"
+  },
+  {
+   "name": "a-step-short",
+   "file": "../../head/codes.cuh",
+   "what": "the last 512 inputs of a word are left out in full",
+   "where": "card",
+   "old": "for (int at = lane; at < Width; at += Each * 32)",
+   "new": "for (int at = lane; at < Width - Each * 32; at += Each * 32)"
+  }
+ ]
+}

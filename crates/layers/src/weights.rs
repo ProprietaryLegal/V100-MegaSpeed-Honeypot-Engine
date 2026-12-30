@@ -9,6 +9,8 @@ use pack::{Head, Layout, Weight};
 pub struct Matrix<const N: usize> {
     pub codes: Spot,
     pub scales: Spot,
+    /// A byte a column from which, with the codes, its scales can be told (docs/formats.md, "Bases"). Not every quant has them.
+    pub bases: Option<Spot>,
     /// The global scale of each.
     pub scale: [f32; N],
 }
@@ -58,12 +60,13 @@ impl<'a> Weights<'a> {
         let Layout::Nvfp4Rows { global_scale } = codes.layout else {
             return Err(format!("{name} is stored as {:?}, NVFP4 row after row is wanted", codes.layout));
         };
-        Ok(Matrix { codes: self.spot(codes), scales: self.spot(self.scales(name, rows, width)?), scale: [global_scale] })
+        Ok(Matrix { codes: self.spot(codes), scales: self.spot(self.scales(name, rows, width)?), bases: None, scale: [global_scale] })
     }
 
     /// Matrices for the multiplies, in panels: name and columns of each. Several must lie behind each other without a gap.
     pub fn panels<const N: usize>(&self, matrices: [(&str, i32); N], width: i32) -> Result<Matrix<N>, String> {
-        let (mut codes, mut scales, mut scale): (Option<Spot>, Option<Spot>, _) = (None, None, [0.0; N]);
+        let (mut codes, mut scales, mut bases, mut scale): (Option<Spot>, Option<Spot>, Option<Spot>, _) = (None, None, None, [0.0; N]);
+        let all = matrices.iter().all(|(name, _)| self.head.bases(name).is_some());
         for ((name, columns), scale) in matrices.into_iter().zip(&mut scale) {
             let weight = self.weight(name, &[columns, width])?;
             let Layout::Qpn2 { global_scale } = weight.layout else {
@@ -72,8 +75,11 @@ impl<'a> Weights<'a> {
             *scale = global_scale;
             join(&mut codes, self.spot(weight), name)?;
             join(&mut scales, self.spot(self.scales(name, columns, width)?), name)?;
+            if let Some(place) = self.head.bases(name).filter(|_| all) {
+                join(&mut bases, self.all.part(place.start as u64, place.len() as u64), name)?;
+            }
         }
-        Ok(Matrix { codes: codes.expect("no matrix"), scales: scales.expect("no matrix"), scale })
+        Ok(Matrix { codes: codes.expect("no matrix"), scales: scales.expect("no matrix"), bases, scale })
     }
 
     fn scales(&self, name: &str, rows: i32, width: i32) -> Result<&'a Weight, String> {

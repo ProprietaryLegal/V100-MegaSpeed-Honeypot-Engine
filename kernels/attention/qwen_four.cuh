@@ -1,179 +1,385 @@
 // SPDX-License-Identifier: Apache-2.0
-// Four local queries share one K/V head on a four-card prompt pass.
-// Keep the dot and value reductions of read_indexed in the same order.
+// Four heads per row, eight rows per block. After selection the four
+// normalized queries are the only part of each sums row still in use.
 #pragma once
 
-struct FourQueries {
-  int offset[513];
-  float high[4][8], mass[4][8];
-  union {
-    float4 scores[2052];  // Four heads together at each visible position.
-    float partial[4][8][256];  // Reuse that space after the last value read.
-  };
+// Defined in qwen_screen.cuh after the peer layout.
+namespace screen {
+__device__ unsigned before(unsigned n);
+__device__ __forceinline__ void mma(float* v, unsigned a, unsigned b, unsigned c, unsigned d);
+}
+
+namespace band {
+constexpr int Rows = 8, Warps = Rows / 2;
+constexpr int Collectors = Rows * 64;
+constexpr int Entries = 640, Partial = 2400, Words = 1024 + 8;
+
+struct Reading {
+  A layer;
+  Inner to;  // where the 1,024 numbers of a row go
 };
 
-// A score stripe with more than 512 rows has 512 bytes per slot
-// plus room for alignment. After selection, transpose live keys there.
-// Generation still sees the original page layout.
-__device__ __forceinline__ uint4* packed_keys(A a) {
-  return reinterpret_cast<uint4*>((uintptr_t(a.scores) + 15) & ~uintptr_t(15));
+// Two words per group. Four bits per row say which positions it sees.
+// Even a band ending after just one row has room for all its groups.
+struct List {
+  unsigned* base;
+  __device__ List(A a, int start)
+      : base(static_cast<unsigned*>(a.sums) + start * stride + 1024) {}
+  __device__ unsigned& size() const { return base[0]; }
+  __device__ unsigned* entry(int i) const {
+    return base + (i / Entries) * stride + 1 + (i % Entries) * 2;
+  }
+};
+static_assert(Entries >= 512 + 1 && 1024 + 1 + 2 * Entries <= Partial);
+
+__global__ void collect(A a) {
+  constexpr int Span = 8192, Run = Span / Collectors;
+  __shared__ unsigned seen[Span], total;
+  const int t = threadIdx.x, start = blockIdx.x * Rows;
+  const int row = t / 64, r = start + row;
+  const int first = *ints(a.first);
+  const int end = r < a.rows && ints(a.places)[r] != -2 ? first + r + 1 : 0;
+  const int last = (first + min(start + Rows, a.rows) + 3) / 4;
+  const List list(a, start);
+  // Consecutive runs of sixteen start in different banks.
+  const auto slot = [](int i) { return i ^ ((i / Run) & (Run - 1)); };
+  int count = 0;
+  for (int base = 0; base < last; base += Span) {
+#pragma unroll
+    for (int j = 0; j < Run; ++j) seen[t + j * Collectors] = 0;
+    __syncthreads();
+    const int groups = end / 4;
+    for (int i = t % 64; i < min(groups, 512) + int(end % 4 != 0); i += 64) {
+      const bool tail = i == min(groups, 512);
+      const int g = tail ? groups : groups <= 512 ? i : ints(a.chosen)[512 * r + i];
+      const unsigned bits = tail ? (1u << (end % 4)) - 1 : 15;
+      if (unsigned(g - base) < Span) atomicOr(seen + slot(g - base), bits << (4 * row));
+    }
+    __syncthreads();
+    unsigned live = 0;
+#pragma unroll
+    for (int j = 0; j < Run; ++j)
+      if (seen[slot(t * Run + j)]) live |= 1u << j;
+    int pos = count + screen::before(__popc(live));
+    if (t == Collectors - 1) total = pos + __popc(live);
+    for (; live; live &= live - 1) {
+      const int local = t * Run + __ffs(live) - 1;
+      const int g = base + local;
+      unsigned* entry = list.entry(pos++);
+      entry[0] = ints(a.table)[g / 4] * 16 + (g % 4) * 4;
+      entry[1] = seen[slot(local)];
+    }
+    __syncthreads();
+    count = total;
+  }
+  if (!t) list.size() = count;
 }
 
-__global__ void arrange_keys(A a) {
-  const int first = *ints(a.first), end = first + a.rows;
-  const int l = threadIdx.x % 16;
-  for (int i = blockIdx.x * 16 + threadIdx.x / 16; i < end; i += gridDim.x * 16) {
-    if (i >= first && ints(a.places)[i - first] == -2) continue;
-    const int where = ints(a.table)[i / 16] * 16 + i % 16;
-    const half* src = h(a.keys) + where * 256 + l;
+// Four warps of a block multiply: each owns two text rows, and its four independent tensor products each take a quarter of the head. Two more do nothing but bring
+// keys and values, with two steps under way, so that the others never wait for the card's memory. A step is four groups, sixteen positions; the next one is laid beside
+// it while it is multiplied. MEASURED on recorded layers of 4,096 rows behind 53,248 and 86,016, V100 at 185 W: 2,552 and 3,662 us where every warp brought its own,
+// 2,221 and 3,315 so; 1,024 rows with two blocks a band 647 and 583.
+constexpr int Groups = 4, Porters = 2, Each = Groups / Porters, Ahead = 2, Threads = (Warps + Porters) * 32;
+
+struct Step {
+  uint4 key[4 * Groups][32], value[4 * Groups][32];
+  unsigned mask[Groups];
+};
+struct Window {
+  Step step[2];
+  int first;  // of the band's rows. It lies here because no thread has a register left for it
+};
+
+// Two groups on their way. Never read an unfilled slot of the final
+// group, even with a zero weight (the unused value can be a NaN).
+struct Fetch {
+  uint4 k[Each][4], v[Each][4];
+  unsigned mask[Each];
+
+  __device__ __forceinline__ void get(const A& a, List list, int first, int count) {
 #pragma unroll
-    for (int side = 0; side < 2; ++side) {
-      unsigned v[4];
+    for (int e = 0; e < Each; ++e) {
+      const int g = first + e;
+      const unsigned* entry = list.entry(min(g, count - 1));
+      const int start = entry[0];
+      mask[e] = g < count ? entry[1] : 0;
 #pragma unroll
-      for (int j = 0; j < 4; ++j) {
-        const int c = side * 128 + j * 32;
-        v[j] = honeypot::as_bits(__halves2half2(src[c], src[c + 16]));
+      for (int p = 0; p < 4; ++p) {
+        const int slot = start + ((mask[e] & (0x11111111u << p)) ? p : 0);
+        const int offset = slot * 32 + lane();
+        k[e][p] = static_cast<const uint4*>(a.keys)[offset];
+        v[e][p] = static_cast<const uint4*>(a.values)[offset];
       }
-      packed_keys(a)[i * 32 + side * 16 + l] = make_uint4(v[0], v[1], v[2], v[3]);
+    }
+  }
+
+  __device__ __forceinline__ void put(Step& s, int own) const {
+#pragma unroll
+    for (int e = 0; e < Each; ++e) {
+      const int g = own * Each + e;
+      if (!lane()) s.mask[g] = mask[e];
+#pragma unroll
+      for (int p = 0; p < 4; ++p) {
+        // Eight adjacent lanes read four positions of two products.
+        const int col = lane() ^ (p * 2);
+        s.key[4 * g + p][col] = k[e][p];
+        s.value[4 * g + p][col] = v[e][p];
+      }
+    }
+  }
+};
+
+// Of a shorter grid's two blocks a band one takes the even steps of the list and one the odd ones.
+template<int Parts>
+struct Steps {
+  int part, count;  // of the groups
+  __device__ __forceinline__ int size() const { return ((count + Groups - 1) / Groups - part + Parts - 1) / Parts; }
+  __device__ __forceinline__ int first(int step) const { return (step * Parts + part) * Groups; }
+};
+
+template<int Parts>
+__device__ __forceinline__ void carry(const A& a, List list, Window& s, int own, Steps<Parts> steps) {
+  const int size = steps.size();
+  Fetch next[Ahead];
+  const auto get = [&](int j, int step) { if (step < size) next[j].get(a, list, steps.first(step) + own * Each, steps.count); };
+#pragma unroll
+  for (int j = 0; j < Ahead; ++j) get(j, j);
+  if (size) next[0].put(s.step[0], own);
+  get(0, Ahead);
+  __syncthreads();
+  // One turn a step, each with registers of its own: they are never copied.
+#pragma unroll 1
+  for (int step = 1;;) {
+#pragma unroll
+    for (int j = 1; j <= Ahead; ++j, ++step) {
+      if (step > size) return;
+      if (step < size) next[j % Ahead].put(s.step[j % 2], own);
+      get(j % Ahead, step + Ahead);
+      __syncthreads();
     }
   }
 }
+static_assert(Ahead % 2 == 0);
 
-template <bool Packed>
-__global__ __launch_bounds__(256) void read_four(A a) {
-  __shared__ FourQueries window;
-  __shared__ int logical[Packed ? 513 : 1];
-  const int r = blockIdx.y, t = threadIdx.x, warp = t / 32;
-  half* out = h(a.output) + r * 1024;
-  if (ints(a.places)[r] == -2) {
+__device__ __forceinline__ uint2 lo(uint4 v) { return make_uint2(v.x, v.y); }
+__device__ __forceinline__ uint2 hi(uint4 v) { return make_uint2(v.z, v.w); }
+
+// Fold the four partial scores and leave each product its eight positions.
+template<int Step>
+__device__ __forceinline__ float fold(float x, float y) {
+  const bool upper = lane() & Step;
+  return (upper ? y : x) + __shfl_xor_sync(~0u, upper ? x : y, Step);
+}
+
+__device__ __forceinline__ float e_to(float x) {
+  float y;
+  asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x * 1.44269504f));
+  return y;
+}
+
+// The query as halves: what that leaves out is no more than what the keys, halves too, have left out before.
+struct Query {
+  uint4 q[8];
+  __device__ __forceinline__ void load(const A& a, int r, Seat seat, bool live) {
 #pragma unroll
-    for (int j = 0; j < 4; ++j) out[256 * j + t] = __float2half(0.f);
+    for (int i = 0; i < 8; ++i) {
+      q[i] = uint4{};
+      if (!live) continue;
+      const float4* p = reinterpret_cast<const float4*>(f(a.sums) + r * stride + (seat.line & 3) * 256 + seat.group * 8 + i * 32);
+      const float4 u = p[0], v = p[1];
+      const auto two = [](float x, float y) { return as_bits(__floats2half2_rn(x, y)); };
+      q[i] = make_uint4(two(u.x, u.y), two(u.z, u.w), two(v.x, v.y), two(v.z, v.w));
+    }
+  }
+
+  // Each lane ends with two positions of two heads.
+  __device__ __forceinline__ void scores(const Step& s, Seat seat, float (&score)[4]) const {
+    float dots[2][8]{};
+    const int col = seat.group ^ ((lane() & 3) * 2);
+    const uint4* const at[2] = {s.key[seat.line] + col, s.key[seat.line] + (col ^ 4)};
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const uint4 k0 = at[i & 1][i / 2 * 8], k1 = at[i & 1][8 * 32 + i / 2 * 8];
+      screen::mma(dots[0], q[i].x, q[i].y, k0.x, k0.y);
+      screen::mma(dots[1], q[i].x, q[i].y, k1.x, k1.y);
+      screen::mma(dots[0], q[i].z, q[i].w, k0.z, k0.w);
+      screen::mma(dots[1], q[i].z, q[i].w, k1.z, k1.w);
+    }
+    const unsigned mask = s.mask[seat.group] >> (threadIdx.x / 16 * 4 + (lane() & 2));
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const float dot = fold<4>(fold<8>(dots[0][i], dots[1][i]), fold<8>(dots[0][i + 4], dots[1][i + 4]));
+      score[i] = mask & (1u << (i & 1)) ? dot * (1.f / 16) : -CUDART_INF_F;
+    }
+  }
+};
+
+// Two independent, unnormalized softmax results fit after the list.
+// A shorter grid gets twice as many blocks without rereading a key.
+static_assert(Partial + 2 * Words <= stride);
+__device__ __forceinline__ float* partial(const A& a, int r, int part) {
+  return f(a.sums) + r * stride + Partial + part * Words;
+}
+
+// A lane owns two heads in one row of the text. The same heads are
+// distributed over eight lanes, by position for QK and by column for PV.
+struct Result {
+  Tile values[8]{};
+  float high[2] = {-1.e30f, -1.e30f}, sum[2]{};
+
+  __device__ __forceinline__ void update(const Step& s, Seat seat, const float (&score)[4]) {
+    float top[2], p[4];
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      top[h] = fmaxf(score[2 * h], score[2 * h + 1]);
+#pragma unroll
+      for (int d = 2; d <= 8; d *= 2) top[h] = fmaxf(top[h], __shfl_xor_sync(~0u, top[h], d));
+      top[h] = fmaxf(top[h], high[h]);
+    }
+    // The sums are scaled only when one of the warp's rows has found a larger score.
+    if (__any_sync(~0u, top[0] > high[0] || top[1] > high[1])) {
+      const float x = e_to(high[0] - top[0]), y = e_to(high[1] - top[1]);
+#pragma unroll
+      for (int j = 0; j < 8; ++j) values[j].scale(x, y);
+      sum[0] *= x, sum[1] *= y;
+      high[0] = top[0], high[1] = top[1];
+    }
+#pragma unroll
+    for (int i = 0; i < 4; ++i) p[i] = e_to(score[i] - high[i / 2]);
+    sum[0] += p[0] + p[1];
+    sum[1] += p[2] + p[3];
+
+    // Swap half of each lane's scores for the other half of its own
+    // head, then broadcast the four weights to all the column tiles.
+    const bool upper = lane() & 2;
+    const unsigned x = as_bits(__floats2half2_rn(p[0], p[1])), y = as_bits(__floats2half2_rn(p[2], p[3]));
+    const unsigned z = __shfl_xor_sync(~0u, upper ? x : y, 2);
+    const uint2 pair = upper ? make_uint2(z, y) : make_uint2(x, z);
+    const uint4* const at = s.value[lane() & 3] + ((seat.group + (lane() >> 4) * 4) ^ ((lane() & 3) * 2));
+#pragma unroll
+    for (int g = 0; g < Groups; ++g) {
+      const int from = (lane() & 19) + g * 4;
+      const uint2 weights = make_uint2(__shfl_sync(~0u, pair.x, from), __shfl_sync(~0u, pair.y, from));
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        const uint4 v = at[g * 4 * 32 + i * 8];
+        values[i * 2].add_row_row(weights, lo(v));
+        values[i * 2 + 1].add_row_row(weights, hi(v));
+      }
+    }
+  }
+
+  // A whole row leaves in lines of the memory, which may be another card's: so it is laid together where the last window was.
+  template<int Parts>
+  __device__ __forceinline__ void store(const Reading& d, Window& s, Seat seat) {
+    constexpr int Lanes = Warps * 32;
+    static_assert(offsetof(Step, mask) == size_t(Rows) * 1024 * sizeof(half) && Lanes * sizeof(uint4) == 1024 * sizeof(half));
+    const A& a = d.layer;
+    half* const room = reinterpret_cast<half*>(&s.step[0]);
+    const int own = threadIdx.x / 16, first = s.first, r = first + own;
+    const bool live = r < a.rows && ints(a.places)[r] != -2;
+    float inv[2];
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      float mass = sum[h];
+#pragma unroll
+      for (int d = 2; d <= 8; d *= 2) mass += __shfl_xor_sync(~0u, mass, d);
+      if constexpr (Parts == 1) {
+        inv[h] = live ? 1.f / mass : 0.f;
+      } else if (r < a.rows && !(lane() & 14)) {
+        float* stats = partial(a, r, blockIdx.y) + 1024 + 2 * ((lane() & 1) + 2 * h);
+        stats[0] = high[h];
+        stats[1] = mass;
+      }
+    }
+    const auto save = [&](int head, int col, float x, float y) {
+      const int j = (lane() & 1) + head * 2;
+      if constexpr (Parts == 2) {
+        float* p = partial(a, r, blockIdx.y) + j * 256 + col;
+        *reinterpret_cast<float2*>(p) = make_float2(x, y);
+      } else {
+        half2 result = __float2half2_rn(0.f);
+        if (live) {
+          const half* gate = h(a.projected) + r * Layout<4>::columns + j * 512 + 256 + col;
+          result = __halves2half2(gated_value(x, inv[head], float(gate[0])),
+                                  gated_value(y, inv[head], float(gate[1])));
+        }
+        *reinterpret_cast<half2*>(room + own * 1024 + j * 256 + col) = result;
+      }
+    };
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      if (r >= a.rows) break;
+      const int c = (i / 2) * 64 + seat.column + (i & 1) * 4;
+      const Tile& v = values[i];
+      save(0, c, v.v0, v.v1);
+      save(1, c, v.v2, v.v3);
+      save(0, c + 32, v.v4, v.v5);
+      save(1, c + 32, v.v6, v.v7);
+    }
+    if constexpr (Parts == 1) {
+      __syncthreads();
+#pragma unroll
+      for (int i = 0; i < Rows; ++i)
+        if (first + i < a.rows) reinterpret_cast<uint4*>(d.to.row(first + i))[threadIdx.x] = reinterpret_cast<const uint4*>(room)[i * Lanes + threadIdx.x];
+    }
+  }
+};
+
+template<int Parts>
+__global__ __launch_bounds__(Threads, 2) void read(Reading d) {
+  static_assert(Parts == 1 || Parts == 2);
+  __shared__ Window s;
+  const A& a = d.layer;
+  // Before selection starts the earliest rows have the shortest lists.
+  // Start the longer bands first on full grids.
+  const int band = Parts == 1 && *ints(a.first) < 2048 ? gridDim.x - 1 - blockIdx.x : blockIdx.x;
+  const int start = band * Rows, r = start + threadIdx.x / 16, porter = threadIdx.x / 32 - Warps;
+  if (!threadIdx.x) s.first = start;
+  const List list(a, start);
+  const Steps<Parts> steps{Parts == 1 ? 0 : int(blockIdx.y), int(list.size())};
+  if (porter >= 0) {
+    carry(a, list, s, porter, steps);
+    if (Parts == 1) __syncthreads();
+    __syncthreads();
     return;
   }
-
-  // The incomplete last group is always visible, even after selection.
-  const int end = *ints(a.first) + r + 1, groups = end / 4;
-  const int length = min(groups, 512) * 4 + end % 4;
-  for (int i = t; 4 * i < length; i += 256) {
-    const int g = groups <= 512 ? i : i == 512 ? groups : ints(a.chosen)[512 * r + i];
-    const int page = ints(a.table)[g / 4];
-    if constexpr (Packed) logical[i] = g * 128;
-    window.offset[i] = (page * 16 + (g % 4) * 4) * 256;
-  }
-  const auto offset = [&](int i) { return window.offset[i / 4] + (i % 4) * 256; };
-
-  // One position per half warp. Fold lanes 16 apart before the four
-  // remaining levels of the original dot-product tree.
-  const int l = lane() % 16;
-  float q[4][16], peak[4];
-#pragma unroll
-  for (int j = 0; j < 4; ++j) {
-    peak[j] = -CUDART_INF_F;
-#pragma unroll
-    for (int k = 0; k < 16; ++k)
-      q[j][k] = f(a.sums)[r * stride + j * 256 + l + k * 16];
-  }
+  const Seat seat(lane());
+  Query query;
+  query.load(a, r, seat, r < a.rows && ints(a.places)[r] != -2);
+  Result result;
   __syncthreads();
-  const unsigned group = lane() < 16 ? 0xffffu : 0xffff0000u;
-#pragma unroll 2
-  for (int i = t / 16; i < length; i += 16) {
-    float dots[4][2]{};
-    if constexpr (Packed) {
-      const uint4* keys = packed_keys(a) + logical[i / 4] + i % 4 * 32 + l;
-#pragma unroll
-      for (int side = 0; side < 2; ++side) {
-        const uint4 x = __ldg(keys + side * 16);
-        const float2 pairs[] = {honeypot::as_floats(x.x), honeypot::as_floats(x.y),
-                                honeypot::as_floats(x.z), honeypot::as_floats(x.w)};
-#pragma unroll
-        for (int k = 0; k < 4; ++k) {
-#pragma unroll
-          for (int j = 0; j < 4; ++j) {
-            dots[j][0] = fmaf(q[j][side * 8 + 2 * k], pairs[k].x, dots[j][0]);
-            dots[j][1] = fmaf(q[j][side * 8 + 2 * k + 1], pairs[k].y, dots[j][1]);
-          }
-        }
-      }
-    } else {
-      const half* key = h(a.keys) + offset(i) + l;
-#pragma unroll
-      for (int k = 0; k < 16; ++k) {
-        const float x = float(key[k * 16]);
-#pragma unroll
-        for (int j = 0; j < 4; ++j) dots[j][k % 2] = fmaf(q[j][k], x, dots[j][k % 2]);
-      }
-    }
+  int now = 0;
+#pragma unroll 1
+  for (int left = steps.size(); left > 0; --left) {
     float score[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-      float v = dots[j][0] + dots[j][1];
-#pragma unroll
-      for (int d = 8; d; d >>= 1) v += __shfl_xor_sync(group, v, d, 16);
-      score[j] = v * (1.f / 16);
-      peak[j] = fmaxf(peak[j], score[j]);
-    }
-    if (!l) window.scores[i] = make_float4(score[0], score[1], score[2], score[3]);
-  }
-#pragma unroll
-  for (int j = 0; j < 4; ++j) {
-    const float best = fmaxf(peak[j], __shfl_xor_sync(~0u, peak[j], 16));
-    if (!lane()) window.high[j][warp] = best;
+    query.scores(s.step[now], seat, score);
+    result.update(s.step[now], seat, score);
+    __syncthreads();
+    now ^= 1;
   }
   __syncthreads();
+  result.store<Parts>(d, s, seat);
+}
 
-  // Each thread visits its positions once for all four denominators.
-  float top[4], local[4]{};
+__global__ void combine(A a) {
+  const int r = blockIdx.x, j = threadIdx.x / 64, col = threadIdx.x % 64 * 4;
+  const int off = j * 256 + col;
+  const bool live = ints(a.places)[r] != -2;
+  const float* x = partial(a, r, 0);
+  const float* y = partial(a, r, 1);
+  const int stat = 1024 + j * 2;
+  const float high = fmaxf(x[stat], y[stat]);
+  const float u = __expf(x[stat] - high), v = __expf(y[stat] - high);
+  const float inv = live ? 1.f / (x[stat + 1] * u + y[stat + 1] * v) : 0.f;
 #pragma unroll
-  for (int j = 0; j < 4; ++j) top[j] = honeypot::warp_max(window.high[j][t % 8]);
-  for (int i = t; i < length; i += 256) {
-    const float4 v = window.scores[i];
-    const float score[] = {v.x, v.y, v.z, v.w};
-    float e[4];
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-      e[j] = expf(score[j] - top[j]);
-      local[j] += e[j];
+  for (int i = 0; i < 4; ++i) {
+    half z = __float2half_rn(0.f);
+    if (live) {
+      const half gate = h(a.projected)[r * Layout<4>::columns + j * 512 + 256 + col + i];
+      z = gated_value(x[off + i] * u + y[off + i] * v, inv, float(gate));
     }
-    window.scores[i] = make_float4(e[0], e[1], e[2], e[3]);
-  }
-#pragma unroll
-  for (int j = 0; j < 4; ++j) {
-    const float part = honeypot::warp_sum(local[j]);
-    if (!lane()) window.mass[j][warp] = part;
-  }
-  __syncthreads();
-
-  // All lanes of the warp use the same float4 for a value row.
-  float sums[4][8]{};
-#pragma unroll 4
-  for (int i = warp; i < length; i += 8) {
-    const uint4 x = *reinterpret_cast<const uint4*>(h(a.values) + offset(i) + lane() * 8);
-    const float2 pairs[] = {honeypot::as_floats(x.x), honeypot::as_floats(x.y),
-                            honeypot::as_floats(x.z), honeypot::as_floats(x.w)};
-    const float4 v = window.scores[i];
-    const float p[] = {v.x, v.y, v.z, v.w};
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-#pragma unroll
-      for (int k = 0; k < 4; ++k) {
-        sums[j][2 * k] += p[j] * pairs[k].x;
-        sums[j][2 * k + 1] += p[j] * pairs[k].y;
-      }
-    }
-  }
-  __syncthreads();
-#pragma unroll
-  for (int j = 0; j < 4; ++j)
-#pragma unroll
-    for (int k = 0; k < 8; ++k) window.partial[j][warp][k * 32 + lane()] = sums[j][k];
-  __syncthreads();
-#pragma unroll
-  for (int j = 0; j < 4; ++j) {
-    float value = 0;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) value += window.partial[j][i][(t % 8) * 32 + t / 8];
-    const float scale = 1.f / honeypot::warp_sum(lane() < 8 ? window.mass[j][lane()] : 0.f);
-    const float gate = float(h(a.projected)[r * Layout<4>::columns + j * 512 + 256 + t]);
-    out[j * 256 + t] = gated_value(value, scale, gate);
+    h(a.output)[r * 1024 + off + i] = z;
   }
 }
+}  // namespace band

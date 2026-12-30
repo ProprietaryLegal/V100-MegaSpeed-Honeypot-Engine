@@ -2,6 +2,7 @@
 // Device trial. 12 means separate X,Y,P boards. 2 means four X streams
 // on the first device, four Y and four P streams on the second. All three
 // keep separate letters, boxes, kernels, arrays and transfer lifetimes.
+// The missing partners need libraries built with a short wait: MORE=-DPATIENCE=100000000ull kernels/build.sh OUT
 #include "../../include/links_doors.h"
 #include <cuda_runtime.h>
 #include <nmmintrin.h>

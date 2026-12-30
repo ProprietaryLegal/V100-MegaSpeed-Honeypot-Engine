@@ -284,11 +284,12 @@ impl Round<'_> {
 
     /// One matrix; `rows` counts for both places.
     fn multiply(&mut self, rows: i32, matrix: Matrix<1>, more: f32, (width, input): (i32, Spot), (columns, output): (i32, Spot)) {
-        let (scale, codes, scales) = (matrix.scale[0] * more, matrix.codes, matrix.scales);
+        let Matrix { codes, scales, bases, scale: [scale] } = matrix;
+        let scale = scale * more;
         if rows <= FEW {
             let parts = Pieces::best(width, columns);
             let (sums, met) = self.memory.pieces.places(parts);
-            self.put(multiply::Plain { rows, width, columns, parts, scale, codes, scales, input, sums, met, output });
+            self.put(multiply::Plain { rows, width, columns, parts, scale, codes, scales, bases, input, sums, met, output });
         } else {
             self.put(multiply::TallPlain { rows, width, columns, scale, codes, scales, input, output });
         }
@@ -299,12 +300,12 @@ impl Round<'_> {
         let (sizes, memory, sheet) = (self.sizes, self.memory, self.sheet().clone());
         let work = &memory.work;
         let (rows, width, columns, kv_columns) = (all.count, sizes.width, sizes.q(), sizes.kv());
-        let Matrix { codes, scales, scale } = layer.qgkv;
+        let Matrix { codes, scales, bases, scale } = layer.qgkv;
         let (input, q, gate, k, v) = (all.of(work.hidden, width), work.q, work.gate, work.k, work.v);
         if rows <= FEW {
             let parts = Pieces::best(width, 2 * (columns + kv_columns));
             let (sums, met) = memory.pieces.places(parts);
-            self.put(multiply::Split { rows, width, columns, kv_columns, parts, scale, codes, scales, input, sums, met, q, gate, k, v });
+            self.put(multiply::Split { rows, width, columns, kv_columns, parts, scale, codes, scales, bases, input, sums, met, q, gate, k, v });
         } else {
             self.put(multiply::TallSplit { rows, width, columns, kv_columns, scale, codes, scales, input, q, gate, k, v });
         }
@@ -369,12 +370,12 @@ impl Round<'_> {
 
     fn mlp(&mut self, layer: &Layer, next: Option<&Layer>, on: Rows) {
         let (rows, width, columns, work) = (on.count, self.sizes.width, self.sizes.mlp, &self.memory.work);
-        let Matrix { codes, scales, scale } = layer.gate_up;
+        let Matrix { codes, scales, bases, scale } = layer.gate_up;
         let (input, output) = (on.of(work.hidden, width), on.of(work.mlp, columns));
         if rows <= FEW {
             let parts = Pieces::best(width, 2 * columns);
             let (sums, met) = self.memory.pieces.places(parts);
-            self.put(multiply::Silu { rows, width, columns, parts, scale, codes, scales, input, sums, met, output });
+            self.put(multiply::Silu { rows, width, columns, parts, scale, codes, scales, bases, input, sums, met, output });
         } else {
             self.put(multiply::TallSilu { rows, width, columns, scale, codes, scales, input, output });
         }

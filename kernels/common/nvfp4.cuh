@@ -48,6 +48,19 @@ __device__ __forceinline__ uint4 eight_of_panel(uint32_t codes, half2 scale) {
   return make_uint4(times(__byte_perm(even, 0u, 0x2404u)), times(__byte_perm(odd, 0u, 0x2404u)), times(even & 0xff00ff00u), times(odd & 0xff00ff00u));
 }
 
+// The scales of a matrix with bases can be told from its codes (docs/formats.md, "Bases"). This sum over the eight words that a lane has of four neighbouring groups ends in sixteen bits, its top
+// ones, that are four numbers from 0 to 15, the first group's on top. The byte of a group's scale is its number more than the base of its lane.
+__device__ __forceinline__ uint32_t mix_of_four(uint2 a, uint2 b, uint2 c, uint2 d) {
+  return a.x * 0x9e3779b1u + a.y * 0x85ebca77u + b.x * 0xc2b2ae3du + b.y * 0x27d4eb2fu + c.x * 0x165667b1u + c.y * 0xd6e8feb9u + d.x * 0xa0761d65u + d.y * 0xe7037ed1u;
+}
+// The base as the next one wants it, once for all groups of a lane.
+__device__ __forceinline__ uint32_t ready_base(uint32_t base) { return (base << 7) + 0x3c00u; }
+// What pack_scale_pair() makes of the scale of group g, 0 to 3, of the four.
+__device__ __forceinline__ half2 scale_of_mix(uint32_t mix, int g, uint32_t ready) {
+  const half value = __ushort_as_half(uint16_t((mix >> 21 - 4 * g & 0x780u) + ready));
+  return __halves2half2(value, value);
+}
+
 // One code as FP32, exact.
 __device__ __forceinline__ float value_of_code(uint32_t code) {
   const uint16_t small = uint16_t((code & 8u) << 12 | (code & 7u) << 9);

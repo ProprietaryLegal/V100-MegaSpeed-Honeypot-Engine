@@ -226,7 +226,7 @@ impl<'id> Rails<'id> {
     }
 
     /// The first number that a card's queue writes into the rail between two boards holds its thread for 31 to 49 ms, and the four cards of a board stand in line for
-    /// it (MEASURED, 2026-12-29, driver 580: the last of twelve threads came 148 ms late to its first pass, where a card waits 99 ms at most for another one). So each
+    /// it (MEASURED, 2026-12-29, driver 580: the last of twelve threads came 148 ms late to its first pass, where a card then waited a tenth of a second at most for another one). So each
     /// receiver marks its rail empty, which it is, before the first run.
     pub(crate) fn acquaint(&self, ground: &Ground<'id>, steps: &[Step]) -> Done {
         for step in steps {

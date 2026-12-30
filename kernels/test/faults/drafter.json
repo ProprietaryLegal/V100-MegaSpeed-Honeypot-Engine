@@ -110,6 +110,22 @@
    "where": "card",
    "old": "? Windows - (until - at) : at % Windows;",
    "new": "? at % Windows : at % Windows;"
+  },
+  {
+   "name": "base-to-0x3f",
+   "file": "../../common/nvfp4.cuh",
+   "what": "bases from 0x40 on lose their highest bit",
+   "where": "card",
+   "old": "return (base << 7) + 0x3c00u;",
+   "new": "return ((base & 0x3fu) << 7) + 0x3c00u;"
+  },
+  {
+   "name": "base-other-group",
+   "file": "../../round/planes.cuh",
+   "what": "with bases: the scale of the group beside it",
+   "where": "card",
+   "old": "scale_of_mix(mix, g % 4, base)",
+   "new": "scale_of_mix(mix, (g ^ 1) % 4, base)"
   }
  ]
 }

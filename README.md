@@ -37,7 +37,7 @@ Several chats of 32,768 tokens at once:
 | 4 | 998 | 566 | 12,807 | 10.2 s |
 | 8 | 999 | 567 | 12,737 | 20.6 s |
 
-Greedy, thinking off, prompts the server has never seen, over HTTP, 185 to 200 W a card. [Every figure](docs/deepseek-bench.md).
+Greedy, thinking off, prompts the server has never seen, over HTTP, 185 to 200 W a card; memory at 1,053 MHz on eight of the cards ([how](https://github.com/ProprietaryLegal/v100-memory-clock)), at the stock 877 MHz on four. [Every figure](docs/deepseek-bench.md).
 
 **Its answers, on public test sets:** HumanEval 98.2 %, HumanEval+ 93.3 %, MBPP 97.6 %, MBPP+ 83.3 %, GSM8K 96.2 %, MATH-500 97.0 %. Twelve cards, thinking on, temperature 0, eight questions at a time, December 29, 2026. [How it was tested](docs/deepseek-bench.md#public-test-sets).
 
@@ -49,7 +49,7 @@ Greedy, thinking off, prompts the server has never seen, over HTTP, 185 to 200 W
 | 2 | 2,607 | 2,462 | 2,339 | 250 | 164 | 943 (16 chats) | 0.52 s | 2,740,272 |
 | 4 | 5,029 | 4,865 | 4,600 | 403 | 281 | 1,505 (16 chats) | 0.27 s | 3,155,184 |
 
-Writing: one chat of about 1,000 tokens, temperature 0. Several chats: 4,000 tokens in each, prose, law, code and reasoning by turns, all together. Over HTTP, 185 W a card, December 29, 2026; the middle of two runs, on four cards one run. [`tools/bench`](tools/bench/README.md) repeats it.
+Writing: one chat of about 1,000 tokens, temperature 0. Several chats: 4,000 tokens in each, prose, law, code and reasoning by turns, all together. Over HTTP, 185 W a card, memory at the stock 877 MHz on one card and at 1,053 MHz on two and four, December 29, 2026; the middle of two runs, on four cards one run. [`tools/bench`](tools/bench/README.md) repeats it.
 
 ## Run it
 
@@ -70,6 +70,8 @@ A script builds the engine, fetches the makers' weights (19 GB for Muse, 510 GB 
 curl http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"Why is the sky blue? One sentence."}]}'
 ```
+
+**On a busy machine**, where other programs keep every processor at work, let the server's threads go first: type `sudo prlimit --pid $$ --rtprio=1:1` in the shell before you start it, or put `LimitRTPRIO=1` into the unit of a service. Beside 16 busy programs on 8 processors, four chats of Muse on four V100s together wrote 1,150 tokens a second with it and 520 without.
 
 The same step by step, for Muse:
 

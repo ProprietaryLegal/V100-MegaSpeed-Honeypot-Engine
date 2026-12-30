@@ -19,8 +19,9 @@ constexpr auto name = "experts_qwen_rows";
 using Work = experts_qwen_rows_t;
 constexpr int Slots = 64, Across = 256, Middle = 128, Width = 2048;
 
-// The slots of one expert that a block takes. Expert i begins at block i + offsets[i] / 64: room for all of its slots and at
-// most one block with none.
+// Give each expert the blocks from begin / 64 up to (but excluding) end / 64, then one at the end of the grid.
+// The first range holds every full block. It has an extra place if the remainder crosses a multiple of 64.
+// Use that place when the remainder fills at least half a block. Leave smaller jobs for the end of the launch.
 struct Group {
   int expert, count;
   const int* slots;
@@ -28,12 +29,23 @@ struct Group {
   __device__ __forceinline__ Group(const Work& a, int block) {
     const int t = threadIdx.x;
     const int* offsets = static_cast<const int*>(a.offsets);
-    const int group = __syncthreads_count(t + offsets[t] / Slots <= block) - 1;
-    const int begin = offsets[group], first = begin + Slots * (block - group - begin / Slots);
-    count = offsets[group + 1] - first;
+    const int boundary = a.rows * 8 / Slots;
+    const bool tail = block >= boundary;
+    const int ahead = __syncthreads_count(offsets[t] / Slots <= block) - 1;
+    const int group = tail ? block - boundary : ahead;
+    const int begin = offsets[group], end = offsets[group + 1];
+    const int left = (end - begin) % Slots;
+    const int first = tail ? end - left : begin + Slots * (block - begin / Slots);
+    const bool earlier = left >= Slots / 2 && end % Slots < begin % Slots;
+    count = tail ? (earlier ? 0 : left) : (end - first >= Slots / 2 ? end - first : 0);
     expert = static_cast<const int*>(a.ids)[group];
     slots = static_cast<const int*>(a.perm) + first;
   }
+};
+
+// Which of the thread's four results and which row of the block it belongs to.
+struct Output {
+  int index, row;
 };
 
 // 2,048 numbers of the row times 128 columns of the gate and 128 of the other one.
@@ -49,7 +61,8 @@ struct Inward {
   __device__ __forceinline__ int panel() const { return own.expert * 8; }
   __device__ __forceinline__ const void* codes() const { return a.w13; }
   __device__ __forceinline__ const void* scales() const { return a.s13; }
-  __device__ __forceinline__ void store(int slot, int, int c, const Eight& gate, const Eight& up) const {
+  __device__ __forceinline__ void store(Output to, int, int c, const Eight& gate, const Eight& up) const {
+    const int slot = own.slots[to.row];
     Eight v;
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
@@ -66,16 +79,27 @@ struct Outward {
   const Work& a;
   const Group& own;
   int half_of;
-  float scale;
+  int slots[4];
+  float gains[4];
 
   __device__ __forceinline__ Outward(const Work& a, const Group& own, int side)
-      : a(a), own(own), half_of(side), scale(static_cast<const float*>(a.g2)[own.expert] * Undone) {}
+      : a(a), own(own), half_of(side) {
+    // The four tiles go to the same slots. Look up their weights once. A missing row borrows the last slot and never stores.
+    const float scale = static_cast<const float*>(a.g2)[own.expert] * Undone;
+    const int first = threadIdx.x / 64 * 16 + Seat(threadIdx.x % 32).row;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      slots[i] = own.slots[min(first + 8 * (i / 2) + 2 * (i % 2), own.count - 1)];
+      gains[i] = scale * static_cast<const float*>(a.weights)[slots[i]];
+    }
+  }
   __device__ __forceinline__ const half* row(int slot) const { return static_cast<const half*>(a.middle) + slot * Middle; }
   __device__ __forceinline__ int panel() const { return own.expert * 64 + half_of * 32; }
   __device__ __forceinline__ const void* codes() const { return a.w2; }
   __device__ __forceinline__ const void* scales() const { return a.s2; }
-  __device__ __forceinline__ void store(int slot, int tile, int c, const Eight& left, const Eight& right) const {
-    const float by = scale * static_cast<const float*>(a.weights)[slot];
+  __device__ __forceinline__ void store(Output to, int tile, int c, const Eight& left, const Eight& right) const {
+    const int slot = slots[to.index];
+    const float by = gains[to.index];
     half* const out = static_cast<half*>(a.parts) + size_t(slot) * Width + (half_of * 4 + tile) * Across + c;
     const auto put = [&](int at, const Eight& x) {
       Eight v;
@@ -107,14 +131,14 @@ __device__ __forceinline__ void multiply(const Of& of, const Group& own) {
   const int line = (warp & 6) << 5 | (l & 16) << 1 | (warp & 1) << 4 | (l & 4) << 1 | (l & 8) >> 1 | (l & 3);
   int at = (of.panel() + warp) * (Of::depth / 16) * 32 + lane;
   const half* row = of.row(own.slots[min(t / 4, own.count - 1)]) + t % 4 * 8;
-  uint2 codes;
-  half2 scale;
+  uint2 codes[2];
+  half2 scale[2];
   uint4 numbers;
   int to = spot(line, 0);
   const int slot = Rows + spot(t / 4, t % 4);
   const auto fetch = [&](bool second) {
-    codes = __ldg(static_cast<const uint2*>(of.codes()) + at);
-    scale = as_halves(uint32_t(__ldg(static_cast<const uint8_t*>(of.scales()) + at)) * 0x00800080u);
+    codes[second] = __ldg(static_cast<const uint2*>(of.codes()) + at);
+    scale[second] = as_halves(uint32_t(__ldg(static_cast<const uint8_t*>(of.scales()) + at)) * 0x00800080u);
     at += 32;
     if (!Whole && !second) {
       numbers = eight(row);
@@ -122,9 +146,9 @@ __device__ __forceinline__ void multiply(const Of& of, const Group& own) {
     }
   };
   const auto lay = [&](bool second, int turn) {
-    const half2 by = __hmul2(scale, as_halves(0x78007800u));
-    room[to ^ 2 * second] = eight_of_panel(codes.x, by);
-    room[to ^ 2 * second ^ 1] = eight_of_panel(codes.y, by);
+    const half2 by = __hmul2(scale[second], as_halves(0x78007800u));
+    room[to ^ 2 * second] = eight_of_panel(codes[second].x, by);
+    room[to ^ 2 * second ^ 1] = eight_of_panel(codes[second].y, by);
     if (!Whole && !second) room[slot + turn * Turn] = numbers;
   };
   if constexpr (Whole) {
@@ -132,41 +156,58 @@ __device__ __forceinline__ void multiply(const Of& of, const Group& own) {
     for (int i = 0; i < Turns; ++i) room[slot + i * Turn] = eight(row + 32 * i);
   }
   fetch(false);
-  lay(false, 0);
   fetch(true);
+  lay(false, 0);
   lay(true, 0);
   Tile sum[2][4]{};
   const int left = Rows + spot(y + seat.line, 0);
   int right = spot(x + seat.group * 8 + seat.line, 0);
   __syncthreads();
-#pragma unroll 1
-  for (int step = 0; step < Of::tiles * Steps; ++step) {
-    const bool more = step + 1 < Of::tiles * Steps;
+  // Request both halves before the first multiply. The last step needs neither another panel nor a barrier.
+  const auto advance = [&](int step, auto next) {
+    constexpr bool more = decltype(next)::value;
     const int from = left + step % Turns * Turn;
     to ^= Matrix;
+    if (more) {
+      // Behind a column's last number come the panels of the next tile.
+      if (Whole && (step + 1) % Steps == 0) at += 7 * (Of::depth / 16) * 32;
+      fetch(false);
+      fetch(true);
+    }
+    if (live) {
 #pragma unroll
-    for (int half = 0; half < 2; ++half) {
-      if (more) {
-        // Behind a column's last number the panels of the next tile.
-        if (Whole && !half && (step + 1) % Steps == 0) at += 7 * (Of::depth / 16) * 32;
-        fetch(half);
-      }
-      if (live) {
-#pragma unroll
-        for (int k = 2 * half; k < 2 * half + 2; ++k) {
-          const uint4 u[2] = {room[from ^ k], room[(from ^ k ^ 2) + 32]};
+      for (int k = 0; k < 4; ++k) {
+        const uint4 u[2] = {room[from ^ k], room[(from ^ k ^ 2) + 32]};
+        const auto column = [&](int j) { return room[(right ^ k) + j % 2 * 128 + j / 2 * 512]; };
+        // Inward keeps all eight sums independent before returning to the first. Outward needs those
+        // registers for the slot weights, so take one column at a time. Each sum sees the same order.
+        if constexpr (Whole) {
 #pragma unroll
           for (int j = 0; j < 4; ++j) {
-            const uint4 v = room[(right ^ k) + j % 2 * 128 + j / 2 * 512];
+            const uint4 v = column(j);
 #pragma unroll
             for (int i = 0; i < 2; ++i) {
               sum[i][j].add_row_column(make_uint2(u[i].x, u[i].y), make_uint2(v.x, v.y));
               sum[i][j].add_row_column(make_uint2(u[i].z, u[i].w), make_uint2(v.z, v.w));
             }
           }
+        } else {
+          const uint4 v[4] = {column(0), column(1), column(2), column(3)};
+#pragma unroll
+          for (int h = 0; h < 2; ++h) {
+            const auto four = [&](uint4 a) { return h ? make_uint2(a.z, a.w) : make_uint2(a.x, a.y); };
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+#pragma unroll
+              for (int i = 0; i < 2; ++i) sum[i][j].add_row_column(four(u[i]), four(v[j]));
+            }
+          }
         }
       }
-      if (more) lay(half, (step + 1) % Turns);
+    }
+    if (more) {
+      lay(false, (step + 1) % Turns);
+      lay(true, (step + 1) % Turns);
     }
     right ^= Matrix;
     if (live && (step + 1) % Steps == 0) {
@@ -175,16 +216,19 @@ __device__ __forceinline__ void multiply(const Of& of, const Group& own) {
       for (int i = 0; i < 2; ++i) {
         const int r = y + 8 * i + seat.row;
         const Tile* const s = sum[i];
-        if (r < own.count) of.store(own.slots[r], step / Steps, c, upper(s[0], s[1]), upper(s[2], s[3]));
-        if (r + 2 < own.count) of.store(own.slots[r + 2], step / Steps, c, lower(s[0], s[1]), lower(s[2], s[3]));
+        if (r < own.count) of.store({2 * i, r}, step / Steps, c, upper(s[0], s[1]), upper(s[2], s[3]));
+        if (r + 2 < own.count) of.store({2 * i + 1, r + 2}, step / Steps, c, lower(s[0], s[1]), lower(s[2], s[3]));
       }
       if (more) {
 #pragma unroll
         for (int i = 0; i < 8; ++i) sum[i / 4][i % 4].clear();
       }
     }
-    __syncthreads();
-  }
+    if (more) __syncthreads();
+  };
+#pragma unroll 1
+  for (int step = 0; step < Of::tiles * Steps - 1; ++step) advance(step, std::true_type{});
+  advance(Of::tiles * Steps - 1, std::false_type{});
 }
 
 template <class Of>
@@ -196,9 +240,13 @@ __global__ __launch_bounds__(256, 2) void project(Work a) {
 Kernels programs(project<Inward>, project<Outward>);
 }  // namespace honeypot::experts::prompt
 
+#include "qwen_few.cuh"
+
 int32_t experts_qwen_rows(const experts_qwen_rows_t* d, void* queue) {
   using namespace honeypot;
   using namespace honeypot::experts::prompt;
+  // Below 256 rows an expert has fewer than eight slots on average.
+  if (d->rows < 256) return few::run(*d, queue);
   const int blocks = 256 + d->rows * 8 / Slots;
   if (int e = launch(name, project<Inward>, dim3(1, blocks), 256, *d, queue)) return e;
   return launch(name, project<Outward>, dim3(2, blocks), 256, *d, queue);

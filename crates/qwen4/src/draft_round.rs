@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The IncoAI block. The target head,
 // embeddings and the target's idle pass buffers are shared.
-use super::{Block, Draft, OFFSET, Planes, Sheet};
-use crate::{Batch, End, Shape, memory::Memory};
+use super::{Draft, OFFSET, Planes, Sheet, together::Together};
+use crate::{Batch, End, Shape, memory::Memory, mesh::Mesh};
 use doors::{On, draft as d, links, multiply::HalfRows, norm::Rms};
 use model::{Lay, Spot, Step};
-use pack::Rank;
+use pack::{Head, Rank};
 
 const H: i32 = 2048;
 const V: i32 = 248320;
@@ -22,16 +22,14 @@ const WARM: f32 = 0.468835;
 const DEEPER: f32 = 0.285616;
 const KV: u64 = super::SLOTS as u64 * 256 * 2;
 
-struct Work {
+pub(super) struct Work {
     weights: Planes,
+    layers: Layers,
     common: Spot,
     window: Spot,
-    past: Spot,
-    delta: Spot,
-    sums: Spot,
-    gate_up: Spot,
-    product: Spot,
-    restore: Spot,
+    projected: Spot,
+    /// The screen's short lists.
+    selected: Option<Spot>,
     partial: Spot,
     ids: Spot,
     scores: Spot,
@@ -39,12 +37,28 @@ struct Work {
     peers: Option<Peers>,
 }
 
+/// How the five layers run: in one launch, or step by step.
+enum Layers {
+    Together(Together),
+    Apart(Apart),
+}
+
+struct Apart {
+    past: Spot,
+    delta: Spot,
+    sums: Spot,
+    gate_up: Spot,
+    product: Spot,
+    restore: Spot,
+    /// Between several cards: a card's own part of a product, and for so many writers how all cards' parts are gathered.
+    local: Option<Spot>,
+    orders: Vec<Order>,
+}
+
 struct Peers {
     rank: Rank,
     boxes: Vec<Spot>,
-    local: Spot,
     stride: i32,
-    orders: Vec<Order>,
     before: Spot,
     after: Spot,
 }
@@ -82,90 +96,100 @@ pub(super) fn block(
     weights: Planes,
     lay: &mut Lay,
     kept: &mut Vec<Spot>,
-    rank: Rank,
+    head: &Head,
     steps: i32,
     chats: u8,
     fixed: &mut Vec<(Spot, Vec<u8>)>,
-) -> Result<Box<dyn Block>, String> {
+) -> Result<Work, String> {
+    let (rank, together) = (head.rank, Mesh::by_letters(head));
     let capacity = (steps + 1) * i32::from(chats);
-    let peers = if rank.count() == 1 {
-        None
-    } else {
-        let cards = rank.count() as i32;
-        let stride = capacity * 2 * M * 2;
+    let cards = rank.count() as i32;
+    let peers = (cards > 1).then(|| {
+        // The most that a card sends at once: its gates and ups for all rows, or, where these stay on their card, the codebook's rows for all candidates.
+        let stride = if together { (steps * 16 + 1) * i32::from(chats) * 512 } else { capacity * 2 * M * 2 };
         let slots = lay.fit(links::Table::box0_bytes(cards, stride));
         let boxes: Vec<_> =
             (0..rank.count()).map(|i| Spot { on: if i == rank.index() { On::Here } else { On::Peer(i as u8) }, ..slots }).collect();
         kept.extend(boxes.iter().copied());
-        // Each card wrote [row, side, stripe]. Gather [side, row, rank, stripe]
-        // so even the two halves of the MLP change hands in a single meeting.
-        let mut store = |ids: Vec<i32>| {
-            let spot = lay.take(4 * ids.len() as u64);
-            fixed.push((spot, ids.into_iter().flat_map(i32::to_le_bytes).collect()));
-            spot
-        };
-        let order = |rows: i32, sides: i32| {
-            let mut ids = Vec::with_capacity((rows * cards * sides) as usize);
-            for side in 0..sides {
-                for row in 0..rows {
-                    for card in 0..cards {
-                        ids.push((card * rows + row) * sides + side);
-                    }
-                }
-            }
-            ids
-        };
-        let orders = (1..=i32::from(chats))
-            .map(|n| {
-                let rows = (steps + 1) * n;
-                // Each local row holds K, V, then its Q stripes. Gather Q
-                // from every card, then take one copy of each replicated K,V.
-                let stripes = 8 / cards;
-                let at = |card, row| (card * rows + row) * (2 + stripes);
-                let mut kvq = Vec::with_capacity(10 * rows as usize);
-                for row in 0..rows {
-                    for stripe in 0..8 {
-                        kvq.push(at(stripe / stripes, row) + 2 + stripe % stripes);
-                    }
-                }
-                for side in 0..2 {
-                    for row in 0..rows {
-                        kvq.push(at(row % cards, row) + side);
-                    }
-                }
-                Order { single: store(order(rows, 1)), paired: store(order(rows, 2)), kvq: store(kvq) }
-            })
-            .collect();
-        Some(Peers {
-            rank,
-            boxes,
-            stride,
-            orders,
-            local: lay.take((stride / cards) as u64),
-            before: lay.take((capacity * 16 * 512) as u64),
-            after: lay.take((capacity * 16 * 512) as u64),
-        })
-    };
-    Ok(Box::new(Work {
-        weights,
-        peers,
-        common: lay.take(32),
-        window: lay.take(32),
-        past: lay.take(capacity as u64 * 2048 * 4),
-        delta: lay.take(capacity as u64 * 512 * 2),
-        sums: lay.fit(if chats == 1 {
+        Peers { rank, boxes, stride, before: lay.take((capacity * 16 * 512) as u64), after: lay.take((capacity * 16 * 512) as u64) }
+    });
+    let layers = if together {
+        let together = Together::new(&weights, lay, fixed)?;
+        kept.extend(together.kept(rank));
+        Layers::Together(together)
+    } else {
+        let sums = if chats == 1 {
             d::Causal::sums_bytes(steps + 1)
         } else {
             d::QwenRings::sums_bytes(i32::from(chats.min(RINGS)), steps + 1)
-        }),
-        gate_up: lay.take(capacity as u64 * 2 * M as u64 * 2),
-        product: lay.take(capacity as u64 * M as u64 * 2),
-        restore: lay.take(capacity as u64 * 4),
+        };
+        Layers::Apart(Apart {
+            local: peers.as_ref().map(|p| lay.take((p.stride / cards) as u64)),
+            orders: if peers.is_some() { orders(lay, fixed, cards, steps, chats) } else { Vec::new() },
+            past: lay.take(capacity as u64 * 2048 * 4),
+            delta: lay.take(capacity as u64 * 512 * 2),
+            sums: lay.fit(sums),
+            gate_up: lay.take(capacity as u64 * 2 * M as u64 * 2),
+            product: lay.take(capacity as u64 * M as u64 * 2),
+            restore: lay.take(capacity as u64 * 4),
+        })
+    };
+    Ok(Work {
+        weights,
+        layers,
+        peers,
+        common: lay.take(32),
+        window: lay.take(32),
+        projected: lay.take(capacity as u64 * 256 * 2),
+        selected: (rank.count() == 4).then(|| lay.fit(d::QwenScreen::selected_bytes(steps * i32::from(chats)))),
         partial: lay.fit(d::SizedLists::partial_bytes(7)),
         ids: lay.take((capacity * 16 * 4) as u64),
         scores: lay.take((capacity * 16 * 4) as u64),
         edges: lay.fit(d::SizedEdges::edges_bytes(1, steps)),
-    }))
+    })
+}
+
+/// For one writer, two, and so on: where in the boxes the parts of each product stand.
+fn orders(lay: &mut Lay, fixed: &mut Vec<(Spot, Vec<u8>)>, cards: i32, steps: i32, chats: u8) -> Vec<Order> {
+    // Each card wrote [row, side, stripe]. Gather [side, row, rank, stripe]
+    // so even the two halves of the MLP change hands in a single meeting.
+    let mut store = |ids: Vec<i32>| {
+        let spot = lay.take(4 * ids.len() as u64);
+        fixed.push((spot, ids.into_iter().flat_map(i32::to_le_bytes).collect()));
+        spot
+    };
+    let order = |rows: i32, sides: i32| {
+        let mut ids = Vec::with_capacity((rows * cards * sides) as usize);
+        for side in 0..sides {
+            for row in 0..rows {
+                for card in 0..cards {
+                    ids.push((card * rows + row) * sides + side);
+                }
+            }
+        }
+        ids
+    };
+    (1..=i32::from(chats))
+        .map(|n| {
+            let rows = (steps + 1) * n;
+            // Each local row holds K, V, then its Q stripes. Gather Q
+            // from every card, then take one copy of each replicated K,V.
+            let stripes = 8 / cards;
+            let at = |card, row| (card * rows + row) * (2 + stripes);
+            let mut kvq = Vec::with_capacity(10 * rows as usize);
+            for row in 0..rows {
+                for stripe in 0..8 {
+                    kvq.push(at(stripe / stripes, row) + 2 + stripe % stripes);
+                }
+            }
+            for side in 0..2 {
+                for row in 0..rows {
+                    kvq.push(at(row % cards, row) + side);
+                }
+            }
+            Order { single: store(order(rows, 1)), paired: store(order(rows, 2)), kvq: store(kvq) }
+        })
+        .collect()
 }
 
 fn matrix(list: &mut Vec<Step>, size: (i32, i32, i32), input: Spot, matrix: Spot, output: Spot) {
@@ -197,10 +221,10 @@ fn kv(ring: Spot, layer: usize) -> (Spot, Spot) {
     (ring.part(offset, KV), ring.part(offset + KV, KV))
 }
 
-struct Writer<'a> {
-    slot: usize,
+pub(super) struct Writer<'a> {
+    pub slot: usize,
     sheet: &'a Sheet,
-    picks: i32,
+    pub picks: i32,
     reply: Spot,
 }
 
@@ -287,8 +311,15 @@ impl Work {
     }
 }
 
-impl Block for Work {
-    fn run(&self, list: &mut Vec<Step>, m: &Memory, draft: &Draft, batch: &Batch) {
+impl Work {
+    pub fn together(&self) -> Option<&Together> {
+        match &self.layers {
+            Layers::Together(together) => Some(together),
+            Layers::Apart(_) => None,
+        }
+    }
+
+    pub fn run(&self, list: &mut Vec<Step>, m: &Memory, draft: &Draft, batch: &Batch) {
         let mut writers = Vec::new();
         for &shape in &batch.0 {
             let slot = shape.slot;
@@ -317,7 +348,7 @@ impl Block for Work {
                     .into(),
                 );
             }
-            if picks > 0 {
+            if picks > 0 && !shape.rests {
                 writers.push(Writer { slot, sheet, picks, reply });
             }
         }
@@ -340,11 +371,18 @@ impl Block for Work {
         if writers.is_empty() {
             return;
         }
+        match &self.layers {
+            Layers::Together(together) => list.extend(together.steps(m, draft, &writers, draft.steps + 1)),
+            Layers::Apart(apart) => self.apart(apart, list, m, draft, &writers),
+        }
+        self.head(list, m, draft, &writers, draft.steps);
+    }
+
+    fn apart(&self, apart: &Apart, list: &mut Vec<Step>, m: &Memory, draft: &Draft, writers: &[Writer<'_>]) {
         let w = &m.work;
         let weights = &self.weights;
         let chats = writers.len() as i32;
-        let steps = draft.steps;
-        let block = steps + 1;
+        let block = draft.steps + 1;
         let rows = block * chats;
         // On four cards seen holds only 1024 halves per row. The target
         // has finished with all four residual streams before we start.
@@ -352,6 +390,7 @@ impl Block for Work {
         let k = slice(w.wide, 8, rows, 512);
         let v = slice(w.wide, 9, rows, 512);
         let share = |list: &mut Vec<Step>, p: &Peers, (width, columns), (pieces, stripe, order), input, matrix, output| {
+            let local = apart.local.expect("several cards have a place for their own part");
             if rows <= 16 && draft.panels.is_none() {
                 list.push(
                     links::QwenProject {
@@ -370,20 +409,20 @@ impl Block for Work {
                         order,
                         input,
                         matrix,
-                        local: p.local,
+                        local,
                         output,
                     }
                     .into(),
                 );
             } else {
-                dense(list, draft, (rows, width, columns), input, matrix, p.local);
-                list.push(p.table(pieces, rows * columns / stripe, stripe, order, p.local, output));
+                dense(list, draft, (rows, width, columns), input, matrix, local);
+                list.push(p.table(pieces, rows * columns / stripe, stripe, order, local, output));
             }
         };
         let project = |list: &mut Vec<Step>, width, columns, input, weight, output| {
             if let Some(p) = &self.peers {
                 let cards = p.rank.count() as i32;
-                let order = p.orders[writers.len() - 1].single;
+                let order = apart.orders[writers.len() - 1].single;
                 share(list, p, (width, columns / cards), (rows * cards, columns / cards, order), input, weight, output);
             } else {
                 dense(list, draft, (rows, width, columns), input, weight, output);
@@ -396,7 +435,7 @@ impl Block for Work {
                     anchor: writer.anchor(),
                     table: m.embed,
                     weight: weights["layers.0.input_layernorm.weight"],
-                    past: slice(self.past, j, block, 8192),
+                    past: slice(apart.past, j, block, 8192),
                     output: slice(w.hidden, j, block, 4096),
                 }
                 .into(),
@@ -415,19 +454,19 @@ impl Block for Work {
                     hidden: H,
                     scale,
                     input: hidden,
-                    delta: self.delta,
+                    delta: apart.delta,
                     base,
                     restore: None,
                     output: temp,
                 };
-                dense(list, draft, (rows, H, 512), hidden, weight(&format!("{part}_conv.kernel_projection")), self.delta);
+                dense(list, draft, (rows, H, 512), hidden, weight(&format!("{part}_conv.kernel_projection")), apart.delta);
                 list.push(filter.into());
                 let (next, restore) = if part == "attention" {
                     if let Some(p) = &self.peers
                         && draft.panels.is_none()
                     {
                         let stripes = 2 + 8 / p.rank.count() as i32;
-                        let order = p.orders[writers.len() - 1].kvq;
+                        let order = apart.orders[writers.len() - 1].kvq;
                         share(list, p, (H, stripes * 256), (rows * 10, 256, order), temp, weight("self_attn.kvq"), w.wide);
                     } else {
                         project(list, H, H, temp, weight("self_attn.q_proj"), q);
@@ -472,7 +511,7 @@ impl Block for Work {
                                     q,
                                     k,
                                     v,
-                                    sums: self.sums,
+                                    sums: apart.sums,
                                     output,
                                 }
                                 .into(),
@@ -498,7 +537,7 @@ impl Block for Work {
                             .into(),
                         );
                         list.push(
-                            d::Causal { rows: block, first: writer.sheet.root, extra, keys, values, q, k, v, sums: self.sums, output }
+                            d::Causal { rows: block, first: writer.sheet.root, extra, keys, values, q, k, v, sums: apart.sums, output }
                                 .into(),
                         );
                     }
@@ -506,13 +545,13 @@ impl Block for Work {
                     (weight("post_attention_layernorm"), None)
                 } else {
                     let bytes = (rows * M * 2) as u64;
-                    let gate = self.gate_up.part(0, bytes);
-                    let up = self.gate_up.part(bytes, bytes);
+                    let gate = apart.gate_up.part(0, bytes);
+                    let up = apart.gate_up.part(bytes, bytes);
                     if let Some(p) = &self.peers
                         && draft.panels.is_none()
                     {
                         let cards = p.rank.count() as i32;
-                        let order = p.orders[writers.len() - 1].paired;
+                        let order = apart.orders[writers.len() - 1].paired;
                         share(
                             list,
                             p,
@@ -520,17 +559,17 @@ impl Block for Work {
                             (2 * rows * cards, M / cards, order),
                             temp,
                             weight("mlp.gate_up"),
-                            self.gate_up,
+                            apart.gate_up,
                         );
                     } else {
                         project(list, H, M, temp, weight("mlp.gate_proj"), gate);
                         project(list, H, M, temp, weight("mlp.up_proj"), up);
                     }
-                    list.push(d::Product { rows, columns: M, gate, up, output: self.product, restore: Some(self.restore) }.into());
-                    project(list, M, H, self.product, weight("mlp.down_proj"), hidden);
+                    list.push(d::Product { rows, columns: M, gate, up, output: apart.product, restore: Some(apart.restore) }.into());
+                    project(list, M, H, apart.product, weight("mlp.down_proj"), hidden);
                     let next =
                         if i == 4 { weights["norm.weight"] } else { weights[&format!("layers.{}.input_layernorm.weight", i + 1)] };
-                    (next, Some(self.restore))
+                    (next, Some(apart.restore))
                 };
                 // Never split a chat across two convolution windows.
                 let span = (32 / block) * block;
@@ -542,11 +581,11 @@ impl Block for Work {
                             rows: n,
                             block,
                             input: range(hidden, 4096),
-                            delta: range(self.delta, 1024),
+                            delta: range(apart.delta, 1024),
                             base,
                             restore: restore.map(|s| range(s, 4)),
                             weight: next,
-                            past: range(self.past, 8192),
+                            past: range(apart.past, 8192),
                             output: range(temp, 4096),
                         }
                         .into(),
@@ -554,7 +593,6 @@ impl Block for Work {
                 }
             }
         }
-        self.head(list, m, draft, &writers, steps);
     }
 }
 
@@ -573,7 +611,7 @@ impl Work {
             w.result
         };
         let project = self.weights["candidate_selector.hidden_projection.weight"];
-        matrix(list, (rows, H, 256), masks, project, self.delta);
+        matrix(list, (rows, H, 256), masks, project, self.projected);
         if let Some(scan) = m.scan {
             for j in 0..writers.len() {
                 let picks =
@@ -582,8 +620,7 @@ impl Work {
             }
         } else {
             let logits = w.logits;
-            if let Some(screen) = draft.screen {
-                // The last gate and up products are dead before the head.
+            if let (Some(screen), Some(selected)) = (draft.screen, self.selected) {
                 list.push(d::QwenScreen {
                     rank: m.rank.index() as i32,
                     rows,
@@ -591,7 +628,7 @@ impl Work {
                     matrix: m.head,
                     codes: screen.codes,
                     scales: screen.scales,
-                    selected: self.gate_up.part(0, d::QwenScreen::selected_bytes(rows).unwrap()),
+                    selected: selected.part(0, d::QwenScreen::selected_bytes(rows).unwrap()),
                     output: logits,
                 }.into());
             } else if (9..=16).contains(&rows) {
@@ -657,7 +694,7 @@ impl Work {
     fn select(&self, list: &mut Vec<Step>, m: &Memory, writer: &Writer<'_>, steps: i32, j: usize, rows: i32) {
         let ids = slice(self.ids, j, steps, 64);
         let scores = slice(self.scores, j, steps, 64);
-        let projected = slice(self.delta, j, steps, 512);
+        let projected = slice(self.projected, j, steps, 512);
         let s = writer.sheet;
         let target = &m.sheets[writer.slot];
         let reply = writer.reply;

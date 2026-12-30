@@ -477,8 +477,15 @@ __global__ __launch_bounds__(128, 1) void sweep(Job a) {
   }
 }
 
+struct Settled {
+  Job job;
+  honeypot::Inner to;
+};
+
 // A warp for a row of a head.
-__global__ void settle(Job a) {
+__global__ void settle(Settled s) {
+  __shared__ uint2 room[256];  // the row leaves in whole lines of the memory, which may be another card's
+  const Job& a = s.job;
   const Plan p(a);
   const int head = threadIdx.x / 32, l = lane(), row = blockIdx.x;
   const float* y = p.value(head, row / kRows, l / 16) + row % kRows * 16 + l % 16;
@@ -490,16 +497,17 @@ __global__ void settle(Job a) {
   }
   const float size = rsqrtf(honeypot::warp_sum(sum) / 128 + 1e-6f);
   const half* z = h(a.projected) + row * kProjected + 2048 + head * 128 + l;
-  half* to = h(a.output) + row * 1024 + head * 128 + l;
 #pragma unroll
   for (int j = 0; j < 4; ++j)
-    to[32 * j] = __float2half_rn(x[j] * size * float(h(a.norm)[32 * j + l]) * sigmoid(float(z[32 * j])));
+    reinterpret_cast<half*>(room)[head * 128 + 32 * j + l] = __float2half_rn(x[j] * size * float(h(a.norm)[32 * j + l]) * sigmoid(float(z[32 * j])));
+  __syncthreads();
+  reinterpret_cast<uint2*>(s.to.row(row))[threadIdx.x] = room[threadIdx.x];
 }
 
-inline int run(const Job& d, void* queue, const char* name) {
+inline int run(const Job& d, const honeypot::Inner& to, void* queue, const char* name) {
   const int blocks = (d.rows + kRows - 1) / kRows;
   if (int e = launch(name, prepare, dim3(8, blocks), 256, d, queue)) return e;
   if (int e = launch(name, sweep, 8 * kHeads, 128, d, queue)) return e;
-  return launch(name, settle, d.rows, 256, d, queue);
+  return launch(name, settle, d.rows, 256, Settled{d, to}, queue);
 }
 }  // namespace tensor

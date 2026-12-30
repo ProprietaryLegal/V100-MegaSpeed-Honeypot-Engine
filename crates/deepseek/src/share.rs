@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::family::{FEATURES, Memory, PASS};
+use crate::sight::{self, Eyes, FILLER};
 use crate::{Lexicon, Table, Wanted, verify};
 use desk::{Chance, Chunk, Depth, Drafts, Draw, Order, Overlap, Prompt, Save, Start};
 use model::{Letter, Part, Plan, Said, Step, numbers};
@@ -31,6 +32,8 @@ pub(crate) struct Run {
     pub job: Job,
     /// Of the rail to the next board: a pass has one of the banks 1 to 3, a round one of the two places in bank zero.
     pub bank: usize,
+    /// Some of its rows are a picture's.
+    pub seen: bool,
 }
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Job {
@@ -89,9 +92,10 @@ pub struct Share {
     tables: Binding,
     // Position tags stop a missing input from being treated as padding.
     recent: Vec<[Option<(u32, Word)>; 256]>,
+    eyes: Eyes,
 }
 
-fn prompt(order: &Order, board: usize) -> Option<(&Prompt, usize, usize, usize)> {
+pub(crate) fn prompt(order: &Order, board: usize) -> Option<(&Prompt, usize, usize, usize)> {
     match order {
         // A pack without the extra planes executes an entire X chunk
         // at its release, and the desk gives it whole turns alone.
@@ -110,6 +114,11 @@ fn prompt(order: &Order, board: usize) -> Option<(&Prompt, usize, usize, usize)>
         }
         Order::Write { .. } | Order::Guess { .. } => None,
     }
+}
+
+/// The words that a chunk reads.
+pub(crate) fn chunk(p: &Prompt) -> &[Word] {
+    &p.words[p.from.0 as usize..][..p.rows.0 as usize]
 }
 
 /// From so many words on the four cards share the work of gathering their rows.
@@ -186,7 +195,7 @@ pub fn plain(draw: &Draw) -> bool {
 }
 
 impl Share {
-    pub(crate) fn new(m: Memory, slots: u8, files: &Arc<HostFiles>) -> Self {
+    pub(crate) fn new(m: Memory, slots: u8, files: &Arc<HostFiles>, eyes: Eyes) -> Self {
         let tables = if m.stage.layers().start == 0 {
             Binding::Waiting(files.clone())
         } else {
@@ -196,6 +205,7 @@ impl Share {
             m,
             tables,
             recent: vec![[None; 256]; slots as usize],
+            eyes,
         }
     }
     /// Processor preflight only. A real pack must use Part::bind.
@@ -255,6 +265,7 @@ impl Share {
                 finish: true,
                 job: Job::Write,
                 bank: order.piece().0 as usize % 2,
+                seen: false,
             })
         } else {
             prompt(order, board).map(|(p, first, end, of)| {
@@ -265,10 +276,10 @@ impl Share {
                         && p.rows.0 > 0
                         && p.rows.0 <= PASS as u32
                 );
-                assert!(
-                    p.pictures.is_empty() && p.scores.is_none(),
-                    "expected plain text with unmodified scores"
-                );
+                assert!(p.scores.is_none(), "expected unmodified scores");
+                let seen = sight::any(chunk(p));
+                // A round's own programs read up to six rows, and they know words alone.
+                assert!(!seen || self.m.sight.is_some() && p.rows.0 > 6, "a picture's rows that nobody can place");
                 assert!(
                     matches!(p.save, None | Some(Save::Prompt))
                         && p.last.is_none_or(|d| plain(&d))
@@ -302,6 +313,7 @@ impl Share {
                     job,
                     // Bank zero must remain free while readers wait downstream.
                     bank: 1 + p.no.0 as usize % 3,
+                    seen,
                 }
             })
         };
@@ -320,7 +332,7 @@ impl Share {
     /// Board P's letter for that. `word` stands at `at`: the last of a round that nobody has checked yet.
     fn guess_on(&self, piece: PieceNo, at: Pos, slot: usize, word: Word, draw: Draw, letter: &mut Letter) {
         let Some(five) = self.m.onward else { return };
-        assert!(word.0 < 129280 && word.0 != 129264, "invalid 1214 text input");
+        assert!(sight::text(word), "invalid 1214 text input");
         let [lo, hi] = pair(piece.0);
         let numbers = [1, at.0 as i32, 0, 0, lo, hi, slot as i32, 5];
         letter.numbers(self.m.head, numbers.into_iter().chain(dice(draw, FREE)));
@@ -332,7 +344,7 @@ impl Share {
         letter.numbers(self.m.plan.answer, [lo, hi, 1].into_iter().chain([NONE; 6]).chain([UNWRITTEN; 5]));
     }
 
-    fn warm(&self, job: Job, n: i32, slot: usize, parity: usize) -> Shape {
+    fn warm(&self, job: Job, n: i32, slot: usize, parity: usize, seen: bool) -> Shape {
         let n = n.min(self.m.cap as i32);
         let mut layers = self.m.stage.layers();
         if job == Job::Short {
@@ -351,6 +363,7 @@ impl Share {
                 job,
                 // A pass leaves its packet as it was sent. Bank zero is the rounds', and the first of them would take it for its own.
                 bank: if job == Job::Write { parity } else { 1 },
+                seen,
             }),
             receipt: (job != Job::Short).then_some(parity),
         }
@@ -370,18 +383,19 @@ impl Share {
         for receipt in [None, Some(0), Some(1)] {
             audit(Shape { run: None, receipt, tick: None, onward: None })?;
         }
+        let seen = if self.m.sight.is_some() { &[false, true][..] } else { &[false] };
         for slot in 0..self.m.slots.len() {
             if self.m.onward.is_some() {
                 audit(Shape { run: None, receipt: None, tick: None, onward: Some(slot) })?;
             }
             if self.m.assist.is_some() {
-                for tick in crate::read::assist::Tick::check(self.m.cap, self.m.stage, slot) {
+                for tick in seen.iter().flat_map(|&seen| crate::read::assist::Tick::check(self.m.cap, self.m.stage, slot, seen)) {
                     audit(Shape { run: None, receipt: None, tick: Some(tick), onward: None })?;
                 }
             }
             for n in 1..=6.min(self.m.cap as i32) {
                 for parity in 0..2 {
-                    audit(self.warm(Job::Write, n, slot, parity))?;
+                    audit(self.warm(Job::Write, n, slot, parity, false))?;
                 }
             }
             for job in [
@@ -390,11 +404,11 @@ impl Share {
                 Job::Last { save: false },
                 Job::Last { save: true },
             ] {
-                for n in [1, 6, 7, PASS as i32] {
-                    if n > self.m.cap as i32 && n != PASS as i32 {
+                for (n, &seen) in [1, 6, 7, PASS as i32].into_iter().flat_map(|n| seen.iter().map(move |seen| (n, seen))) {
+                    if n > self.m.cap as i32 && n != PASS as i32 || seen && n <= 6 {
                         continue;
                     }
-                    let mut s = self.warm(job, n, slot, 0);
+                    let mut s = self.warm(job, n, slot, 0, seen);
                     for (bank, receipt) in [None, Some(0), Some(1)].into_iter().enumerate() {
                         s.receipt = receipt;
                         s.run.as_mut().unwrap().bank = bank + 1;
@@ -428,11 +442,7 @@ fn pair(n: u64) -> [i32; 2] {
     [n as i32, (n >> 32) as i32]
 }
 fn word(id: i32) -> Result<Word, String> {
-    if !(0..129280).contains(&id) || id == 129264 {
-        Err(format!("invalid text id {id}"))
-    } else {
-        Ok(Word(id as u32))
-    }
+    u32::try_from(id).ok().map(Word).filter(|&word| sight::text(word)).ok_or_else(|| format!("invalid text id {id}"))
 }
 
 impl Part for Share {
@@ -441,6 +451,11 @@ impl Part for Share {
         if let Some(borrow) = &self.m.borrow {
             borrow.bind(folder, &mut self.m.plan.fixed)?;
             self.m.borrow = None;
+        }
+        match (&self.m.sight, std::mem::replace(&mut self.eyes, Eyes::Planned)) {
+            (None, _) => {}
+            (Some(sight), Eyes::File(file)) => sight.read(&file, &mut self.m.plan.fixed)?,
+            (Some(_), _) => return Err("a plan with pictures, and no file of them, or one already bound".into()),
         }
         match &self.tables {
             Binding::OtherBoard => return Ok(()),
@@ -472,14 +487,14 @@ impl Part for Share {
         // The widest first. A round has as many rows as its guesses are worth.
         let slots = 0..self.m.slots.len();
         let all = slots.clone().flat_map(|slot| (0..2).map(move |parity| (slot, parity)));
-        let rounds = all.flat_map(|(slot, parity)| (1..=6).rev().map(move |rows| self.warm(Job::Write, rows, slot, parity)));
+        let rounds = all.flat_map(|(slot, parity)| (1..=6).rev().map(move |rows| self.warm(Job::Write, rows, slot, parity, false)));
         // As many on each board, though only the last one has anything to do: at the start all cards begin every round together.
         rounds.chain(slots.filter(|_| self.m.fast.is_some()).map(|slot| self.guess(slot))).collect()
     }
     fn others(&self) -> Vec<Shape> {
         vec![
-            self.warm(Job::Last { save: true }, 7, 0, 0),
-            self.warm(Job::Short, 7, 0, 0),
+            self.warm(Job::Last { save: true }, 7, 0, 0, false),
+            self.warm(Job::Short, 7, 0, 0, false),
         ]
     }
     fn steps(&self, s: &Shape) -> Vec<Step> {
@@ -520,9 +535,11 @@ impl Part for Share {
                     letter.copy(slot.history, slot.saved);
                 }
                 if let Some(w) = step.0[0].as_ref().filter(|w| w.first == 0 && w.end > 0) {
-                    let ids = &w.chunk.words[w.chunk.from.0 as usize..][..w.chunk.rows.0 as usize];
-                    assert!(ids.iter().all(|w| w.0 < 129280 && w.0 != 129264));
-                    letter.numbers(self.m.ids, ids.iter().map(|w| w.0 as i32));
+                    let ids = chunk(&w.chunk);
+                    letter.numbers(self.m.ids, sight::told(ids));
+                    if sight::any(ids) {
+                        sight::kinds(ids, letter.put(space.rows[w.chunk.no.0 as usize % 3].kinds));
+                    }
                 }
                 for (of, dest) in needed(&step).into_iter().zip(self.m.features) {
                     if let Some(of) = of {
@@ -543,7 +560,7 @@ impl Part for Share {
             return s;
         };
         let slot = &self.m.slots[r.slot];
-        let mut past = [Word(2); 3];
+        let mut past = [FILLER; 3];
         let mut text = None;
         let (from, no, ids, draw, row) = if let Some(w) = writing(order) {
             let at = w.from.0;
@@ -584,14 +601,11 @@ impl Part for Share {
         let [a, b] = pair(no);
         letter.numbers(self.m.head, [1, from as i32, a, b, lo, hi, r.slot as i32, r.rows].into_iter().chain(dice(draw, row)));
         if self.m.stage.layers().start == 0 || matches!(r.job, Job::Write | Job::Last { .. }) {
-            assert!(
-                ids.iter().all(|w| w.0 < 129280 && w.0 != 129264),
-                "invalid 1214 text input"
-            );
-            letter.numbers(
-                self.m.ids.part(0, ids.len() as u64 * 4),
-                ids.iter().map(|w| w.0 as i32),
-            );
+            letter.numbers(self.m.ids.part(0, ids.len() as u64 * 4), sight::told(ids));
+        }
+        // They lie there until this board is through with the chunk.
+        if r.begin && r.seen {
+            sight::kinds(ids, letter.put(self.m.read.kinds.part(0, r.rows as u64)));
         }
         for ((take, spot), table) in self
             .engram(r)
@@ -839,7 +853,7 @@ mod tests {
             draw: Draw::Greedy,
             scores: vec![],
             pages: Default::default(),
-            beside_prompt: false,
+            beside_prompt: false, copies_on: false,
         };
         let order = Order::Write { piece: PieceNo(42651), rounds: vec![round] };
         let text = broken(&order, 3, 0, &[17, -1, -1, -1, -1, -1, 129280, 4, -1, -1, -1]);

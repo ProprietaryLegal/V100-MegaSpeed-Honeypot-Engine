@@ -10,8 +10,8 @@
 mod teams;
 pub mod times;
 
-use desk::{Ask, Command, Desk, Drafts, Finish, Got, Look, Model, Order, Said, Settings};
-use runner::{Archive, Errand, PageErrand, Receipt};
+use desk::{Ask, Command, Desk, Drafts, Finish, Got, Look, Model, Order, Rehearsal, Said, Settings};
+use runner::{Archive, Errand, PageErrand, Receipt, Turn};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, channel, sync_channel};
@@ -36,8 +36,8 @@ enum Event {
     Look { question: Question, reply: SyncSender<Look> },
     Asked { question: Question, reply: SyncSender<Result<Answer, Refusal>> },
     Gone(ChatNo),
-    /// The next answer of the cards is near.
-    Soon,
+    /// The next answer of the cards is near. A card's thread said so then.
+    Soon(Instant),
     Said(PieceNo, Vec<Said>),
     Checked(PieceNo),
     /// Nobody can ask any more: the answers that are open are still given.
@@ -91,7 +91,7 @@ impl Teller {
 
     pub fn report(&self, receipt: Receipt) {
         let _ = self.0.send(match receipt {
-            Receipt::Soon => Event::Soon,
+            Receipt::Soon => Event::Soon(Instant::now()),
             Receipt::Answer(piece, said) => Event::Said(piece, said),
             Receipt::Checked(piece) => Event::Checked(piece),
         });
@@ -133,8 +133,11 @@ enum Heard {
 }
 
 /// The desk's thread, before it runs.
-pub struct Work<M: Model> {
+pub struct Work<M: Model<Proposal = Drafts>> {
     desk: Desk<M>,
+    rehearsal: Option<Rehearsal<M>>,
+    /// An answer is near, and nothing has been rehearsed for it yet.
+    rehearse: bool,
     longest: Pos,
     cards: Cards,
     watch: Watch,
@@ -147,6 +150,7 @@ pub struct Work<M: Model> {
     waiting: HashMap<PieceNo, Waiting>,
     /// So many answers are near: the cards that will give them look for the end of their rounds, and it is worth looking for the answers, too.
     near: usize,
+    turn: Turn,
     /// No question comes, or none is taken, any more.
     closed: bool,
     trace: Option<Trace>,
@@ -181,27 +185,35 @@ struct Open {
 }
 
 /// `cards`: where the errands for each card go.
-pub fn open<M: Model<Proposal = Drafts>>(facts: Facts, model: M, settings: Settings, cards: Vec<Sender<Errand>>, watch: Watch) -> (Running, Teller, Work<M>) {
-    begin(facts, Desk::new(model, settings), settings, Cards::Plain(cards), watch)
+pub fn open<M: Model<Proposal = Drafts> + Clone>(facts: Facts, model: M, settings: Settings, cards: Vec<Sender<Errand>>, watch: Watch) -> (Running, Teller, Work<M>) {
+    begin(facts, Rehearsal::new(model.clone(), settings), Desk::new(model, settings), settings, Cards::Plain(cards), watch)
 }
 
-pub fn open_stored<M: Model<Proposal = Drafts>>(
+pub fn open_stored<M: Model<Proposal = Drafts> + Clone>(
     facts: Facts, model: M, settings: Settings, cards: Vec<Sender<PageErrand>>, watch: Watch,
     plan: desk::StorePlan, archive: Option<Arc<Archive>>,
 ) -> Result<(Running, Teller, Work<M>), String> {
     assert_eq!(cards.len(), usize::from(plan.cards));
+    let rehearsal = Rehearsal::new(model.clone(), settings);
     let mut desk = Desk::new(model, settings).with_store(plan);
     if let Some(disk) = &archive {
         desk = desk.restore(disk.starts())?;
     }
-    Ok(begin(facts, desk, settings, Cards::Stored(cards, archive), watch))
+    Ok(begin(facts, rehearsal, desk, settings, Cards::Stored(cards, archive), watch))
 }
 
-fn begin<M: Model>(facts: Facts, desk: Desk<M>, settings: Settings, cards: Cards, watch: Watch) -> (Running, Teller, Work<M>) {
+fn begin<M: Model<Proposal = Drafts>>(facts: Facts, rehearsal: Option<Rehearsal<M>>, desk: Desk<M>, settings: Settings, cards: Cards, watch: Watch) -> (Running, Teller, Work<M>) {
     let (inbox, events) = channel();
     let running = Running { facts, inbox: inbox.clone(), watch: watch.clone() };
-    let work = Work { desk, longest: settings.longest, cards, watch, inbox: events, back: inbox.clone(), open: HashMap::new(), under_way: 0, waiting: HashMap::new(), near: 0, closed: false, trace: std::env::var_os("HONEYPOT_TRACE_LINE").map(|_| Default::default()) };
+    let work = Work { desk, rehearsal, rehearse: false, longest: settings.longest, cards, watch, inbox: events, back: inbox.clone(), open: HashMap::new(), under_way: 0, waiting: HashMap::new(), near: 0, turn: Turn::default(), closed: false, trace: std::env::var_os("HONEYPOT_TRACE_LINE").map(|_| Default::default()) };
     (running, Teller(inbox), work)
+}
+
+impl<M: Model<Proposal = Drafts>> Work<M> {
+    /// What this model writes word for word between the parts of an answer.
+    pub fn with_phrases(self, phrases: desk::Phrases) -> Self {
+        Self { desk: self.desk.with_phrases(phrases), ..self }
+    }
 }
 
 impl talk::Engine for Running {
@@ -233,6 +245,11 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
                 match self.inbox.try_recv() {
                     Ok(event) => event,
                     Err(TryRecvError::Empty) => {
+                        if std::mem::take(&mut self.rehearse)
+                            && let Some(rehearsal) = &mut self.rehearsal
+                        {
+                            rehearsal.round();
+                        }
                         std::hint::spin_loop();
                         continue;
                     }
@@ -289,7 +306,11 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
     /// What the clients are to hear of it, once the next orders have gone out.
     fn take(&mut self, event: Event, now: Time) -> Vec<Got> {
         match event {
-            Event::Soon => self.near += 1,
+            Event::Soon(then) => {
+                self.turn.woke(then);
+                self.near += 1;
+                self.rehearse = true;
+            }
             Event::Copied(piece, rank) => {
                 self.desk.copied(piece, rank);
                 self.under_way -= 1;
@@ -326,6 +347,9 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
         pending.checked += 1;
         if let Some(said) = said {
             self.near = self.near.saturating_sub(1); // cards played by a test say nothing beforehand
+            if let Some(rehearsal) = &mut self.rehearsal {
+                rehearsal.heard(&said);
+            }
             pending.heard = if pending.writes {
                 let answered = self.trace.is_some().then(runner::clock);
                 let gots = self.desk.done(piece, said);

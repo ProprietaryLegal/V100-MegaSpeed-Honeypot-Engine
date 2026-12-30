@@ -56,8 +56,8 @@ fn play(card: &Card<'_>, kernels: &Kernels, rank: usize, port: peers::Port) -> D
                 if rank == 0 && from == Pos(49306) {
                     assert_eq!(piece, 2018);
                     // The sender's checks can finish at very different times.
-                    // Hold one rank beyond the 100 ms in exchange.cuh::meet.
-                    std::thread::sleep(Duration::from_millis(160));
+                    // Hold one rank beyond the patience of exchange.cuh::meet.
+                    std::thread::sleep(Duration::from_millis(5_060));
                 }
                 let local = Spot { on: On::Here, at: 4096, bytes: u64::from(cut.0) * 6656 * 2 };
                 let spread = doors::links::Spread {

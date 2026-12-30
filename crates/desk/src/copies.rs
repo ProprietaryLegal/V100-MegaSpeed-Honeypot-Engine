@@ -17,11 +17,11 @@ const RECENT: usize = 8;
 pub(crate) struct Text<'a>(pub &'a [Word], pub &'a [Word]);
 
 impl Text<'_> {
-    fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         self.0.len() + self.1.len()
     }
 
-    fn word(self, i: usize) -> Word {
+    pub(crate) fn word(self, i: usize) -> Word {
         if i < self.0.len() { self.0[i] } else { self.1[i - self.0.len()] }
     }
 
@@ -82,14 +82,24 @@ impl Scores {
 pub struct Luck {
     right: u32,
     broken: u32,
+    /// What the next round checks is none of the card's guesses.
+    aside: bool,
 }
 
 impl Luck {
     const ONE: u32 = 1 << 10;
 
+    /// The next round checks words that do not come from the card. It says nothing of how the card's guesses fare.
+    pub(crate) fn set_aside(&mut self) {
+        self.aside = true;
+    }
+
     /// So many guesses were checked in this round, and so many were right before the first wrong one.
     pub(crate) fn round(&mut self, checked: usize, right: usize) {
         assert!(right <= checked);
+        if std::mem::take(&mut self.aside) {
+            return;
+        }
         self.right = self.right - self.right / 16 + right as u32 * Self::ONE;
         self.broken = self.broken - self.broken / 16 + u32::from(right < checked) * Self::ONE;
     }
@@ -303,6 +313,13 @@ impl Copies {
         let good = (right + ORDINARY) as f32;
         let each = good / (good + misses as f32 + 0.5);
         (1..=p.width as i32).map(|i| Chance::of(each.powi(i)).expect("a part of one")).collect()
+    }
+
+    /// Whether the chat most likely goes on with its copy behind these words, so that nobody needs other guesses for its next round. A round without them is shorter by the
+    /// guesser's time. Where the copy breaks off after all, the next round has one word to check and brings one, where the guesses would have brought one or two more. With a
+    /// guesser that takes a fifth of the round (MEASURED 2026-12-30, Qwen4 on four V100s: .95 of 5.1 ms, 2.7 words a round in code) it pays from three in four on.
+    pub(crate) fn goes_on(&self, p: Pick) -> bool {
+        self.chances(p).last().is_some_and(|all| 5 * all.parts() >= 4 * Chance::SURE.parts())
     }
 
     pub(crate) fn pays(&self, p: Pick, neural: usize, all_copy: bool) -> bool {

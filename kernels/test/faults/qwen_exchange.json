@@ -1,0 +1,188 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "links",
+  "qwen_long.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "own-columns-swapped",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "own heads: every column of the projection is its neighbour",
+   "where": "card",
+   "old": "column(int c) const { return matrix + size_t(c) * width; }",
+   "new": "column(int c) const { return matrix + size_t(c ^ 1) * width; }"
+  },
+  {
+   "name": "own-row-of-the-first",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "own heads: every row is the card's first",
+   "where": "card",
+   "old": "row(int r) const { return inner + size_t(r) * width; }",
+   "new": "row(int r) const { return inner + size_t(r) * 0; }"
+  },
+  {
+   "name": "another-cards-quarter",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "a card multiplies its heads by the columns of its neighbour's",
+   "where": "card",
+   "old": "column(int c) const { return matrix + size_t(c) * column_apart + shares.rank * width; }\n  __device__ __forceinline__ Eight whole(int, int, const Eight& v) const { return v; }",
+   "new": "column(int c) const { return matrix + size_t(c) * column_apart + (shares.rank ^ 1) * width; }\n  __device__ __forceinline__ Eight whole(int, int, const Eight& v) const { return v; }"
+  },
+  {
+   "name": "shared-expert-full",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "the shared expert is not weighed with its gain",
+   "where": "card",
+   "old": "sum[i] = g * v[i];",
+   "new": "sum[i] = v[i];"
+  },
+  {
+   "name": "four-of-eight-experts",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "only four of a row's eight experts are added",
+   "where": "card",
+   "old": "for (int k = 0; k < 8; k += 4) {\n      const uint4 four[]",
+   "new": "for (int k = 0; k < 4; k += 4) {\n      const uint4 four[]"
+  },
+  {
+   "name": "gain-of-the-first-row",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "every row is weighed with its card's first gain",
+   "where": "card",
+   "old": "const float g = gain[r];",
+   "new": "const float g = gain[0];"
+  },
+  {
+   "name": "inlet-one-share-less",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "a share is left out where there are four",
+   "where": "card",
+   "old": "for (int k = 0; k < Given; ++k) {\n      const Eight v = open(share[k]);",
+   "new": "for (int k = 0; k < max(1, Given - 1); ++k) {\n      const Eight v = open(share[k]);"
+  },
+  {
+   "name": "inlet-streams-too-large",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "the shares are not made small with the streams",
+   "where": "card",
+   "old": "now[j] = fmaf(own[0].gain * Low, now[j], before[j]);",
+   "new": "now[j] = fmaf(own[0].gain, now[j], before[j]);"
+  },
+  {
+   "name": "inlet-other-rows-gain",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "the gain of the thread's other row",
+   "where": "card",
+   "old": "now[j] = fmaf(own[0].gain * Low, now[j], before[j]);",
+   "new": "now[j] = fmaf(own[1].gain * Low, now[j], before[j]);"
+  },
+  {
+   "name": "inlet-norm-turned",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "the norm's weight is taken away, not added",
+   "where": "card",
+   "old": "now[j] *= 1.f + u[j];\n    const uint4 bits",
+   "new": "now[j] *= 1.f - u[j];\n    const uint4 bits"
+  },
+  {
+   "name": "inlet-square-forgotten",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "a row's sum of squares holds its last eight channels only",
+   "where": "card",
+   "old": "square[0] = fmaf(now[j], now[j], square[0]);",
+   "new": "square[0] = now[j] * now[j];"
+  },
+  {
+   "name": "inlet-votes-of-another-stream",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "the streams' votes change places by twos",
+   "where": "card",
+   "old": "ballots[c * 128 + (t ^ c)] = __ldg(",
+   "new": "ballots[(c ^ 1) * 128 + (t ^ c)] = __ldg("
+  },
+  {
+   "name": "middle-level-of-the-first",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "every stream is weighed with the first one's norm",
+   "where": "card",
+   "old": "y = fmaf(level, part, y);",
+   "new": "y = fmaf(p[Few], part, y);"
+  },
+  {
+   "name": "outlet-mask-turned",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "a mask is what it leaves out",
+   "where": "card",
+   "old": "asm(\"ex2.approx.ftz.f32 %0, %1;\" : \"=f\"(e) : \"f\"(x * -1.44269504f));",
+   "new": "asm(\"ex2.approx.ftz.f32 %0, %1;\" : \"=f\"(e) : \"f\"(x * 1.44269504f));"
+  },
+  {
+   "name": "outlet-first-streams-level",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "every stream leaves with the first one's norm",
+   "where": "card",
+   "old": "v[0] = fmaf(p.x * (1.f + g.x), level[s] * opened(mask[s].x), v[0]);",
+   "new": "v[0] = fmaf(p.x * (1.f + g.x), level[0] * opened(mask[s].x), v[0]);"
+  },
+  {
+   "name": "outlet-rows-two-up",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "the lower of two rows gets the upper one's streams",
+   "where": "card",
+   "old": "      weigh(r, up);\n      weigh(r + 2, low);",
+   "new": "      weigh(r, up);\n      weigh(r + 2, up);"
+  },
+  {
+   "name": "outlet-channels-in-line",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "the masks stand under other channels",
+   "where": "card",
+   "old": "const int channel = (line & 25) | (line & 2) << 1 | (line & 4) >> 1;",
+   "new": "const int channel = line & 31;"
+  },
+  {
+   "name": "outlet-piece-beside-its-place",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "a finished piece goes to the channels of its neighbour",
+   "where": "card",
+   "old": "    beside_gone = start;",
+   "new": "    beside_gone = start ^ 64;"
+  },
+  {
+   "name": "outlet-sixteen-rows-four-times",
+   "file": "../../links/qwen_stripes.cuh",
+   "what": "sixteen rows are sent four times",
+   "where": "card",
+   "old": "const uint4 v = done[t + k / 2 * 128];",
+   "new": "const uint4 v = done[t];"
+  },
+  {
+   "name": "short-share-forgotten",
+   "file": "../../links/qwen_short.cuh",
+   "what": "a short prompt: the last card's share is left out",
+   "where": "card",
+   "old": "for (int k = 0; k < Cards; ++k) {\n    const Eight v = open(part[k]);",
+   "new": "for (int k = 0; k < Cards - 1; ++k) {\n    const Eight v = open(part[k]);"
+  },
+  {
+   "name": "short-streams-too-large",
+   "file": "../../links/qwen_short.cuh",
+   "what": "a short prompt: the shares are not made small with the streams",
+   "where": "card",
+   "old": "x[s][i] = fmaf(wide ? g : g * Low, sum[i], x[s][i]);",
+   "new": "x[s][i] = fmaf(g, sum[i], x[s][i]);"
+  }
+ ]
+}

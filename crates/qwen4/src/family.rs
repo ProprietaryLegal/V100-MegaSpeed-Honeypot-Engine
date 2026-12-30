@@ -32,6 +32,21 @@ fn write_passes(cards: usize, slots: u8) -> Vec<Pass> {
         .collect()
 }
 
+/// Microseconds that one card takes for a pass over so many rows. ESTIMATE from the reference. For two cards it is too much.
+fn one_reads(rows: u32) -> u64 {
+    30_000 + u64::from(rows) * 770
+}
+
+/// Rows of a pass over four cards, and what the desk is told that it takes, in microseconds. Whoever makes a pass quicker changes it here and nowhere else: `honeypot time PACK
+/// --card ... --behind 30000`. MEASURED 2026-12-30 on four V100s at 185 W behind 30,000 words, where a pass takes longer; behind 1,000 words these take 7,645, 26,186,
+/// 33,150, 56,539, 101,039 and 181,572.
+const FOUR_READ: [(u32, u64); 6] = [(8, 8_787), (64, 28_389), (256, 39_605), (1024, 67_765), (2048, 120_541), (PASS, 218_856)];
+
+/// The time of the shortest pass in the table that is as long.
+fn four_reads(rows: u32) -> u64 {
+    FOUR_READ.iter().find(|&&(most, _)| most >= rows).expect("no pass is longer than the last").1
+}
+
 impl Family for Qwen4 {
     type Part = Share;
     type Policy = crate::Policy;
@@ -122,9 +137,10 @@ impl Family for Qwen4 {
             .into_iter()
             .filter(|&n| n < pass)
             .chain([pass])
-            .map(|n| {
-                let cost = 30_000 + u64::from(n) * 770;
-                Pass::new(n, if dual && n <= 256 { cost.min(165_000) } else { cost })
+            .map(|n| match self.heads.len() {
+                4 => Pass::new(n, four_reads(n)),
+                _ if dual && n <= 256 => Pass::new(n, one_reads(n).min(165_000)),
+                _ => Pass::new(n, one_reads(n)),
             })
             .collect();
         let write = write_passes(self.heads.len(), chats);

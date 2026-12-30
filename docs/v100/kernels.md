@@ -192,7 +192,7 @@ So let a queue or the processor wait for another card, never a program, whenever
 
 **MAKER** [Hoffman and Oh](sources/kernels/INDEX.md#ho). Repeat launch on pre-Ampere still takes O(nodes) CPU work. Do not budget the later constant-time result for V100.
 
-**MEASURED** [PLI, Other hardware]. The observed wait-ring stall at eight connections and the scratch collision were on RTX 3090. They explain the engine rules. No V100 timing is inferred. Prepare 32 connections before CUDA initialization, warm every kernel before waits and keep private scratch on one queue [DESIGN rules 1–6].
+**MEASURED** [PLI, Other hardware]. The observed wait-ring stall at eight connections and the scratch collision were on RTX 3090. They explain the engine rules. No V100 timing is inferred. Prepare at least as many connections as queues before CUDA initialization (that test had twelve cards' queues on one card), warm every kernel before waits and keep private scratch on one queue [DESIGN rules 1–6].
 
 ## Numerics
 
@@ -279,6 +279,14 @@ Use Systems for CPU gaps, copies and synchronization. Use Compute for achieved o
 - **21:38.** The six-row exchange after the experts, 1,053 MHz HBM. 22.0 → 16.7 µs. All 48 captures and 192 generated cases matched. The checker rejected five corrupted builds.
 - **21:52.** Twelve cards, 185 W, mixed clocks. The six-row attention joined with that exchange lost in isolation, 24.6 versus 21.4 µs. Server rounds off/on/on/off took 18.550 / 18.044 / 17.916 / 18.436 ms with matching digests.
 - **22:25.** Four dense launches took 51 µs alone, 72.7 in the layer. A preparatory launch recovered 19.6 but cost 74 µs. **ESTIMATE** 74 − 19.6 = 54.4 µs net loss.
+
+**MEASURED** PLI trial of NVFP4 in fewer bits, 2026-12-29 20:26 to 20:47 UTC, one V100-SXM2-32GB, 185 W, memory at 877 MHz, the four matrices of a Muse layer in one walk, 9 to 15 laps of six launches, all ways by turns. For up to eight rows a card waits for the matrix: the time follows the bytes, not the instructions. Codes and scales as published, 4.5 bits a weight and 492 instructions a window of eight groups, took 371 µs at one row and 402 at eight.
+
+- **The scale is told from the codes, only they are read:** 4.0 bits, 507 to 554 instructions, six ways of telling it. All alike, 10 to 11 % faster at one row, 11.5 to 13 % at eight, in every lap. Taken was one mix for four neighbouring groups, because it costs the rounding least: 331 and 355 µs. [Bases](../formats.md#layouts).
+- **Some of the scale's four bits are told, the others read:** 4.06 bits 8 to 9 % faster, 4.13 bits 7 to 8 %. All four read, 4.25 bits, 3 to 5 %. A second small stream costs more than its bytes.
+- **The same bytes in whole lines,** four scales to a load: no gain. Nor from asking for the whole window at once instead of half by half.
+
+In the engine (22:44 to 22:57 UTC, same card and clocks, scales → bases): a layer in a walk 391 → 348 µs at one row, 451 → 404 at eight. One card's share of four 208 → 187 and 223 → 201, sixteen rows 273 → 258. The drafter's layer 269 → 248. Programs for more rows still read the scales.
 
 ## Not known, and how to find out
 

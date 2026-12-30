@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Nano's head by codes of a few bits: head_sift gives the best word of each row and its score to the last bit as the full search does, head_guess the words that its rule names.
+"""The drafter's guesses by codes of four bits: head_guess gives the words that its rule names, with the scores of the full products. And the codes themselves, of four bits and of six, read back
+number by number; head/test/nano_sift.py and qwen_sift.py make theirs here too.
 
-  head_sift.py PRESENT [--card 0] [--pack PACK --recorded ROUNDS [--reduced M768]] [--time]
+  head_guess.py PRESENT [--card 0] [--pack PACK --recorded ROUNDS --reduced M768] [--time]
 
-The full search is worked out here in FP32, product for product in the order of the program, and for many rows taken from head_shortlist, which is held against that first. PACK: rank*.hpk of a
-pack for four cards; ROUNDS: recorded rounds of the drafter (eight numbers and three rows of 3,072 halves each); M768: its reduced basis.
+Scores in full are worked out here in FP32, product for product in the order of the program. PACK: rank*.hpk of a pack for four cards; ROUNDS: recorded rounds of the drafter (eight numbers and
+three rows of 3,072 halves each); M768: its reduced basis. There the guesses are counted that are not the word of the full search, head_shortlist.
 """
 from __future__ import annotations
 
@@ -20,7 +21,6 @@ from card import Card, Kind, Room
 
 WORDS, WIDTH, REDUCED, SLOTS, BLOCKS = 65536, 3072, 768, 128, 80
 NOBODY = 0xFFFFFFFF
-SILENT = 45678  # a word whose codes are all zero
 
 
 def encode(matrix: np.ndarray, bits: int, silent: tuple[int, ...] = ()) -> tuple[np.ndarray, np.ndarray]:
@@ -84,26 +84,18 @@ def best_of(offers: np.ndarray) -> np.ndarray:
 
 
 class Head:
-    def __init__(self, card: Card, folder: Path, matrix: np.ndarray, first: int, reduced: tuple[np.ndarray, np.ndarray] | None, silent: tuple[int, ...] = ()) -> None:
-        self.card, self.kind, self.first, self.matrix = card, Kind(card, folder, "head"), first, matrix
-        self.codes, self.scales = encode(matrix, 6, silent)
-        self.on = {"matrix": Room(card, matrix), "codes": Room(card, self.codes), "scales": Room(card, self.scales), "met": Room(card, np.zeros(1, np.uint32))}
-        self.reduced = reduced
-        if reduced:
-            self.small, self.small_scales = encode(reduced[1], 4)
-            self.on |= {"small": Room(card, self.small), "small_scales": Room(card, self.small_scales)}
+    def __init__(self, card: Card, folder: Path, matrix: np.ndarray, first: int, down: np.ndarray, table: np.ndarray) -> None:
+        self.card, self.kind, self.first, self.matrix, self.down = card, Kind(card, folder, "head"), first, matrix, down
+        self.small, self.small_scales = encode(table, 4)
+        self.on = {"matrix": Room(card, matrix), "small": Room(card, self.small), "small_scales": Room(card, self.small_scales)}
 
-    def rooms(self, rows: np.ndarray, ask: np.ndarray) -> dict[str, Room]:
-        n = len(ask)
-        return {"input": Room(self.card, rows), "ask": Room(self.card, ask.astype(np.int32)), "bars": Room(self.card, np.full((n, BLOCKS), np.nan, np.float32)),
+    def rooms(self, rows: np.ndarray) -> dict[str, Room]:
+        n = len(rows)
+        return {"input": Room(self.card, rows), "ask": Room(self.card, np.arange(n, dtype=np.int32)), "projected": Room(self.card, (rows.astype(np.float32) @ self.down.T).astype(np.float16)),
                 "offers": Room(self.card, np.full((n, SLOTS), 7, np.uint64)), "wide": Room(self.card, np.full((n, WORDS // 64), 7, np.uint64))}
 
-    def sift(self, a: dict[str, Room], n: int, count: int):
-        on = self.on
-        return self.kind.door("sift", rows=n, count=count, first=self.first, ask=a["ask"], input=a["input"], codes=on["codes"], scales=on["scales"], matrix=on["matrix"], bars=a["bars"], met=on["met"], offers=a["offers"])
-
-    def full(self, a: dict[str, Room], n: int, count: int):
-        return self.kind.door("shortlist", rows=n, count=count, columns=WORDS, first=self.first, ask=a["ask"], input=a["input"], matrix=self.on["matrix"], offers=a["wide"])
+    def full(self, a: dict[str, Room], n: int):
+        return self.kind.door("shortlist", rows=n, count=n, columns=WORDS, first=self.first, ask=a["ask"], input=a["input"], matrix=self.on["matrix"], offers=a["wide"])
 
     def guess(self, a: dict[str, Room], n: int):
         return self.kind.door("guess", rows=n, first=self.first, input=a["input"], projected=a["projected"], codes=self.on["small"], scales=self.on["small_scales"], matrix=self.on["matrix"], offers=a["offers"])
@@ -117,108 +109,34 @@ class Said:
         print(("good " if good else "FAIL ") + what + (f": {more}" if more else ""), flush=True)
 
 
-def made_up(random: np.random.Generator) -> tuple[np.ndarray, np.ndarray, dict[int, str]]:
-    """Words and rows with everything in them that a search by codes could get wrong."""
+def try_made_up(said: Said, card: Card, folder: Path) -> None:
+    """Words and rows as chance has them, with some that are easily guessed wrong: words like each other near a row's best, rows of zeros, of one large number and of very small ones."""
+    random = np.random.default_rng(3)
     matrix = (random.standard_normal((WORDS, WIDTH), np.float32) / np.sqrt(WIDTH)).astype(np.float16)
-    rows = random.standard_normal((40, WIDTH), np.float32).astype(np.float16)
-    names: dict[int, str] = {}
+    rows = random.standard_normal((25, WIDTH), np.float32).astype(np.float16)
 
     def towards(row: int, share: float) -> np.ndarray:
         way = rows[row].astype(np.float32)
         return (share * way / np.linalg.norm(way) + np.sqrt(1 - share * share) * random.standard_normal(WIDTH, np.float32) / np.sqrt(WIDTH)).astype(np.float16)
 
-    matrix[40000] = matrix[123] = matrix[65535] = towards(0, 0.4)
-    names[0] = "three equal words in three parts"
-    matrix[[9, 10, 11]] = towards(1, 0.4)
-    names[1] = "three equal words in a strip"
+    matrix[40000] = matrix[123] = matrix[65535] = towards(0, 0.4)  # equal words in three parts
+    matrix[[9, 10, 11]] = towards(1, 0.4)  # and in a strip
     near = towards(2, 0.4)
-    for i, word in enumerate((64000, 30001, 30002, 5)):
+    for i, word in enumerate((64000, 30001, 30002, 5)):  # a last bit apart
         matrix[word] = near
         matrix[word, 17 + i] = np.nextafter(near[17 + i], np.float16(np.inf if rows[2, 17 + i] > 0 else -np.inf), dtype=np.float16)
-    names[2] = "four words a last bit apart"
-    many = towards(3, 0.3)
-    matrix[20000:23000] = many
-    names[3] = "3,000 equal words"
-    matrix[0] = towards(4, 0.5)
-    names[4] = "the first word"
-    matrix[WORDS - 1] = matrix[65535] = towards(5, 0.5)
-    names[5] = "the last word"
-    rows[6] = 0
-    names[6] = "a row of zeros"
-    rows[7, 100] = np.nan
-    names[7] = "a row with a nan"
-    rows[8, 3071] = np.inf
-    names[8] = "a row with an infinity"
-    rows[9] = np.where(rows[9] > 0, np.float16(65504), np.float16(-65504))
-    names[9] = "a row of the largest halves"
-    rows[10] = (rows[10].astype(np.float32) * 1e-6).astype(np.float16)
-    names[10] = "a row of the smallest halves"
-    rows[11, 5] = 3000
-    names[11] = "a row with one input far above the others"
-    matrix[777] = 0
-    matrix[778] = 0
-    matrix[778, 5] = np.float16(1.5)
-    names[12] = "an ordinary row"
-    matrix[SILENT] = towards(13, 0.4)
-    names[13] = "the best word has codes that say nothing"
-    for row in range(14, 22):
+    matrix[20000:23000] = towards(3, 0.3)
+    matrix[0], matrix[WORDS - 1] = towards(4, 0.5), towards(5, 0.5)
+    for row in range(6, 14):
         near = np.stack([towards(row, 0.4)] * 64).astype(np.float32)
         near += 0.01 / np.sqrt(WIDTH) * random.standard_normal(near.shape, np.float32)
         step = np.abs(near).max(1, keepdims=True) / 31
         matrix[row * 3000 : row * 3000 + 64] = np.rint(near / step) * step
-        names[row] = "64 words much alike that their codes give exactly"
-    return matrix, rows, names
-
-
-def try_made_up(said: Said, card: Card, folder: Path) -> None:
-    random = np.random.default_rng(3)
-    matrix, rows, names = made_up(random)
+    rows[14] = 0
+    rows[15, 5] = 3000
+    rows[16] = (rows[16].astype(np.float32) * 1e-6).astype(np.float16)
     down = np.linalg.qr(random.standard_normal((WIDTH, REDUCED)))[0].T.astype(np.float32)
-    table = (matrix.astype(np.float32) @ down.T).astype(np.float16)
-    head = Head(card, folder, matrix, 65536, (down, table), (SILENT,))
-    n = len(names)
-    with np.errstate(all="ignore"):
-        exact = np.array([in_full(row, matrix) for row in rows[:n]])
-        want = np.zeros((n, 2), np.uint32)
-        for r, score in enumerate(exact):
-            want[r] = (np.float32(score.max() + 0.0).view(np.uint32), 65536 + np.flatnonzero(score == score.max())[0]) if np.isfinite(score).all() else (0, NOBODY)
-    a = head.rooms(rows, np.arange(n))
-    head.full(a, n, len(rows))()
-    head.sift(a, n, len(rows))()
-    card.wait()
-    known, found = best_of(a["wide"].get()), best_of(a["offers"].get())
-    said(np.array_equal(known, want), "the full search on the card is the one worked out here")
-    for r in names:
-        said(np.array_equal(found[r], want[r]), f"by codes, {names[r]}", f"word {want[r, 1]}, found {found[r, 1]}")
-    # Any number of rows, asked for in any order, some twice.
-    launches = 1
-    alone: dict[int, np.ndarray] = {}
-    for n in (1, 2, 3, 7, 8, 9, 16, 31, 96, 160):
-        ask = random.integers(0, len(rows), n)
-        a = head.rooms(rows, ask)
-        head.full(a, n, len(rows))()
-        head.sift(a, n, len(rows))()
-        card.wait()
-        launches += 1
-        offers = a["offers"].get()
-        said(np.array_equal(best_of(a["wide"].get()), best_of(offers)), f"{n} rows in any order: the same words and scores")
-        same = True
-        for i, r in enumerate(ask):
-            if int(r) not in alone:
-                one = head.rooms(rows, np.array([r]))
-                head.sift(one, 1, len(rows))()
-                card.wait()
-                launches += 1
-                alone[int(r)] = one["offers"].get()[0]
-            same &= np.array_equal(alone[int(r)], offers[i])
-        said(same, f"{n} rows: every offer of a row as if it were alone")
-    said(int(head.on["met"].get()[0]) == launches * 2048, "the count of the meetings goes on by 2,048 a launch")
-    head.on["met"].put(np.array([2**32 - 2048], np.uint32))
-    head.sift(a, 160, len(rows))()
-    head.sift(a, 9, len(rows))()
-    card.wait()
-    said(int(head.on["met"].get()[0]) == 2048 and np.array_equal(best_of(a["offers"].get()), best_of(a["wide"].get())), "the count runs over and nothing happens")
-    try_guess(said, head, rows[[0, 1, 2, 3, 4, 5, 6, 12, 13, 14, 15, 23, 24, 25, 26, 27, 28]], "made-up rows")
+    try_guess(said, Head(card, folder, matrix, 65536, down, (matrix.astype(np.float32) @ down.T).astype(np.float16)), rows, "made-up rows")
 
 
 def parts() -> list[tuple[int, int]]:
@@ -231,11 +149,10 @@ def parts() -> list[tuple[int, int]]:
     return out
 
 
-def try_guess(said: Said, head: Head, rows: np.ndarray, name: str) -> np.ndarray:
-    down, _ = head.reduced
-    small = (rows.astype(np.float32) @ down.T).astype(np.float16)
+def try_guess(said: Said, head: Head, rows: np.ndarray, name: str) -> None:
     n = len(rows)
-    a = head.rooms(rows, np.arange(n)) | {"projected": Room(head.card, small)}
+    a = head.rooms(rows)
+    small = a["projected"].get()
     head.guess(a, n)()
     head.card.wait()
     offers = a["offers"].get()
@@ -262,12 +179,11 @@ def try_guess(said: Said, head: Head, rows: np.ndarray, name: str) -> np.ndarray
     said(best, f"guesses, {name}: it offers the better of them")
     apart = True
     for r in range(min(n, 6)):
-        one = head.rooms(rows[r : r + 1], np.arange(1)) | {"projected": Room(head.card, small[r : r + 1])}
+        one = head.rooms(rows[r : r + 1])
         head.guess(one, 1)()
         head.card.wait()
         apart &= np.array_equal(one["offers"].get()[0], offers[r])
     said(apart, f"guesses, {name}: a row alone offers what it does beside others")
-    return best_of(offers)
 
 
 def decode(codes: np.ndarray, scales: np.ndarray, bits: int) -> np.ndarray:
@@ -319,40 +235,29 @@ class Pack:
         return np.fromfile(self.file, np.float16, size // 2, offset=at).reshape(WORDS, WIDTH)
 
 
-def try_recorded(said: Said, card: Card, folder: Path, pack: Path, recorded: Path, reduced: Path | None, timed: bool) -> None:
+def try_recorded(card: Card, folder: Path, pack: Path, recorded: Path, reduced: Path, timed: bool) -> None:
     rows = np.fromfile(recorded, np.uint8).reshape(-1, 32 + 6 * WIDTH)[:, 32:].copy().view(np.float16).reshape(-1, WIDTH)[:960]
-    small = None
-    full, codes, guesses = [], [], []
+    full, guesses = [], []
     for rank in range(4):
-        basis = None
-        if reduced:
-            raw = np.fromfile(reduced / f"rank{rank}.bin", np.uint8)
-            start = 16 + REDUCED * WIDTH * 2
-            basis = (raw[16:start].copy().view(np.float16).reshape(REDUCED, WIDTH).astype(np.float32), raw[start + WIDTH * 2 :].copy().view(np.float16).reshape(WORDS, REDUCED))
-            small = (rows.astype(np.float32) @ basis[0].T).astype(np.float16)
-        head = Head(card, folder, Pack(pack / f"rank{rank}.hpk").head(), rank * WORDS, basis)
-        parts_: tuple[list, list, list] = ([], [], [])
+        raw = np.fromfile(reduced / f"rank{rank}.bin", np.uint8)
+        start = 16 + REDUCED * WIDTH * 2
+        down, table = raw[16:start].copy().view(np.float16).reshape(REDUCED, WIDTH).astype(np.float32), raw[start + WIDTH * 2 :].copy().view(np.float16).reshape(WORDS, REDUCED)
+        head = Head(card, folder, Pack(pack / f"rank{rank}.hpk").head(), rank * WORDS, down, table)
+        found: tuple[list, list] = ([], [])
         for at in range(0, len(rows), 24):
             some = rows[at : at + 24]
-            a = head.rooms(some, np.arange(len(some)))
-            head.full(a, len(some), len(some))()
-            head.sift(a, len(some), len(some))()
+            a = head.rooms(some)
+            head.full(a, len(some))()
+            head.guess(a, len(some))()
             card.wait()
-            parts_[0].append(best_of(a["wide"].get()))
-            parts_[1].append(best_of(a["offers"].get()))
-            if small is not None:
-                a["projected"] = Room(card, small[at : at + 24])
-                head.guess(a, len(some))()
-                card.wait()
-                parts_[2].append(best_of(a["offers"].get()))
+            found[0].append(best_of(a["wide"].get()))
+            found[1].append(best_of(a["offers"].get()))
             for room in a.values():
                 room.free()
-        for to, part in zip((full, codes, guesses), parts_):
-            if part:
-                to.append(np.concatenate(part))
-        said(np.array_equal(full[-1], codes[-1]), f"card {rank}: the best word of {len(rows)} recorded rows by codes and in full")
+        full.append(np.concatenate(found[0]))
+        guesses.append(np.concatenate(found[1]))
         if timed and rank == 0:
-            times(head, rows, small)
+            times(head, rows)
         for room in head.on.values():
             room.free()
 
@@ -360,26 +265,20 @@ def try_recorded(said: Said, card: Card, folder: Path, pack: Path, recorded: Pat
         score = np.stack([c[:, 0].copy().view(np.float32) for c in cards])
         return np.stack([c[:, 1] for c in cards])[score.argmax(0), np.arange(score.shape[1])]
 
-    if guesses:
-        words = over_all(full)
-        print(f"guesses of {len(rows)} recorded rows that are not the full search's word: {int((over_all(guesses) != words).sum())}", flush=True)
+    print(f"guesses of {len(rows)} recorded rows that are not the full search's word: {int((over_all(guesses) != over_all(full)).sum())}", flush=True)
 
 
-def times(head: Head, rows: np.ndarray, small: np.ndarray | None) -> None:
-    """Old and new by turns, microseconds a launch."""
-    chance = np.random.default_rng(1)
-    for n in (1, 4, 8, 16, 32, 96):
-        a = head.rooms(rows[:n], np.arange(n))
-        ways = {"in full": head.full(a, n, n), "by codes": head.sift(a, n, n)}
-        if small is not None and n <= 24:
-            a["projected"] = Room(head.card, small[:n])
-            ways["guess"] = head.guess(a, n)
+def times(head: Head, rows: np.ndarray) -> None:
+    """In full and by codes by turns, microseconds a launch."""
+    for n in (1, 4, 8, 16, 24):
+        a = head.rooms(rows[:n])
+        ways = {"in full": head.full(a, n), "by codes": head.guess(a, n)}
         for way in ways.values():
             way()
         found: dict[str, list[float]] = {name: [] for name in ways}
         for _ in range(15):
-            for name in chance.permutation(list(ways)):
-                found[str(name)].append(head.card.microseconds(ways[str(name)], 1))
+            for name, way in ways.items():
+                found[name].append(head.card.microseconds(way, 1))
         print(f"{n:3d} rows, us: " + "   ".join(f"{name} {np.median(took):7.1f}" for name, took in found.items()), flush=True)
 
 
@@ -391,15 +290,13 @@ def main() -> int:
     parser.add_argument("--recorded", type=Path)
     parser.add_argument("--reduced", type=Path)
     parser.add_argument("--time", action="store_true")
-    parser.add_argument("--only-recorded", action="store_true")
     given = parser.parse_args()
     card, said = Card(given.card), Said()
     print(card.name, flush=True)
-    if not given.only_recorded:
-        try_codes(said)
-        try_made_up(said, card, given.present)
+    try_codes(said)
+    try_made_up(said, card, given.present)
     if given.pack:
-        try_recorded(said, card, given.present, given.pack, given.recorded, given.reduced, given.time)
+        try_recorded(card, given.present, given.pack, given.recorded, given.reduced, given.time)
     print(f"{said.bad} cases did not hold" if said.bad else "every case held")
     return 1 if said.bad else 0
 

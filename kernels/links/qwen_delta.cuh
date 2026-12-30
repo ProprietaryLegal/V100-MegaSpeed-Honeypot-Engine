@@ -7,8 +7,8 @@
 // can do in its own answering time: what is asked beyond that only stands in everybody's way, and a small question behind 5 MB of weights
 // comes back after 6 us. Every side of a block knows from the start what it does; only behind that are parts given out by number.
 //   64 states     sixteen columns of one head's values with all its keys, a chat's rows one after the other, and what the last matrix takes
-//   96 carriers   4 x 8 columns each of the projection: queries, keys and values with the convolution, then the last gate. A carrier waits for
-//                 nobody and has the launch's rows with it. Two states first take the heads' own two gates
+//   96 carriers   4 x 8 columns each of the projection: the heads' own two gates, then queries, keys and values with the convolution, then the last gate. A
+//                 carrier waits for nobody and has the launch's rows with it
 //   out 64        32 columns of the last matrix, this card's share, for all cards
 // As in the mixer (qwen_mixer.cuh) no count stands between them: what a block wants says itself that it is there.
 //
@@ -68,11 +68,21 @@ struct Carrying {
   Product<Eights> rows;
   unsigned raw[Sides][Past * Chats + Rows * Eights][4];  // the chats' windows for eight columns, one behind the other, see Line
 };
+// A block's columns of a state in shared memory. A key has 128 bytes here, one turn through the banks (qwen_tiles.cuh), and sixteen lanes want one column of keys that are eight apart: all of
+// one bank, if the keys lay alike. So a key's columns are turned by fours, by its number and once more for every eight keys.
+struct Held {
+  static constexpr int Columns = 16 * Sides, Fours = Columns / 4;
+  float4 keys[Wide][Fours];
+  __device__ __forceinline__ float4& four(int key, int i) { return keys[key][(i + key + (key >> 3)) & (Fours - 1)]; }
+  __device__ __forceinline__ float& one(int key, int column) { return reinterpret_cast<float*>(&four(key, column >> 2))[column & 3]; }
+};
+// Four numbers of each query or key: a thread wants two that follow each other, and of all threads the first ones lie together, then the second ones.
+__device__ __forceinline__ int apart(int four) { return (four & 1) * (Wide / 8) + (four >> 1); }
 template <int Eights>
 struct Steps {
-  static constexpr int Columns = 16 * Sides;
-  float4 state[Kept][Wide][Columns / 4];  // of every key
-  float4 keys[Rows * Eights][Wide / 4], queries[Rows * Eights][Wide / 4];
+  static constexpr int Columns = Held::Columns;
+  Held state[Kept];
+  float4 keys[Rows * Eights][Wide / 4], queries[Rows * Eights][Wide / 4];  // see apart()
   float4 values[Rows * Eights][Columns / 4];  // or what the last round's rows add
   float2 gates[Rows * Eights];
   float4 found[Rows * Eights][Columns / 4];
@@ -83,7 +93,7 @@ struct Round {
   int rank, rows;
   Groups chats;
   void* state;
-  const half *hidden, *matrix, *conv, *decay, *bias, *norm, *last;
+  const half *matrix, *conv, *decay, *bias, *norm, *last;
   Work* work;
   // Of all slots, one behind the other.
   float* states;
@@ -111,7 +121,7 @@ __device__ __forceinline__ int source(int rank, int c) {
   return 3 * Cards * Values + ((c - Mixed - Values) / Heads * Cards + rank) * Heads + c % Heads;
 }
 
-__device__ __forceinline__ float squares(float4 v) { return warp_sum(v.x * v.x + v.y * v.y + (v.z * v.z + v.w * v.w)); }
+__device__ __forceinline__ float squares(float4 v) { return warp_sum(dot(v, v)); }
 
 // A line of the chats' windows: each chat has the three rows before its round's, then those. A row's own line is `of(row)`.
 struct Line {
@@ -125,9 +135,25 @@ struct Line {
   __device__ __forceinline__ static int of(const Groups& g, int row) { return Past * (g.chat(row) + 1) + row; }
 };
 
-// The projection, from `part` on every `stride`th part of it, and what comes of its columns at once: the convolution, and the gates.
-template <int Eights, class Ask>
-__device__ __forceinline__ void carry(const Round& a, Carrying<Eights>& hall, const Now& now, int part, int stride, int end, const Ask& ask) {
+// Which parts of the projection a side of a block has, one behind the other. The heads' own two gates come first, for every recurrence waits for them. In a crew of
+// 80 one block has a turn more for that, and at its end the last gate's last columns, which are wanted last. (When a bearer took those gates in front of its states, one head came
+// 7 us behind the others, in every layer: MEASURED, four V100s, 2026-12-30.) In a smaller crew all blocks are carriers first, and the bearers are whoever is through with that.
+constexpr int Bearers = States / Sides;  // blocks
+template <int Crewed>
+constexpr int Loads = Crewed < Carriers / Sides + Bearers ? Crewed : Carriers / Sides;  // blocks that are carriers
+template <int Crewed>
+struct Parts {
+  static constexpr int Gates = Projects - Carried;
+  __device__ __forceinline__ static int of(int number) { return number < Gates ? Carried + number : number - Gates; }
+  __device__ __forceinline__ static int behind(int part) {
+    const int number = (part < Carried ? part + Gates : part - Carried) + Loads<Crewed> * Sides;
+    return number < Projects ? of(number) : End;
+  }
+};
+
+// The projection, from `part` on, and what comes of its columns at once: the convolution, and the gates.
+template <int Crewed, int Eights, class Given, class Ask>
+__device__ __forceinline__ void carry(const Round& a, const Given& given, Carrying<Eights>& hall, const Now& now, int part, const Ask& ask) {
   const int t = in_side(), lane = t & 31, warp = t >> 5;
   auto& raw = hall.raw[side()];
   // A thread has a line of the windows: from the tape of the last round, or from the tail, into the tape of this one.
@@ -189,8 +215,8 @@ __device__ __forceinline__ void carry(const Round& a, Carrying<Eights>& hall, co
       }
     }
   };
-  project(a.hidden, a.rows, hall.rows, part, [&](int part) { return a.matrix + size_t(source(a.rank, part * 8)) * Hidden; },
-          [&](int part) { return part + stride < end ? part + stride : End; }, begin, early, late, [](int) {});
+  project(given, a.rows, hall.rows, part, [&](int part) { return a.matrix + size_t(source(a.rank, part * 8)) * Hidden; },
+          [](int part) { return Parts<Crewed>::behind(part); }, begin, early, late, [](int) {});
 }
 
 // What a row does to eight keys of one column of a state.
@@ -205,6 +231,7 @@ struct Place {
   int column, eights;
   __device__ __forceinline__ Place() : column(self() >> 4), eights(self() & 15) {}
   __device__ __forceinline__ float& of(float4* line) const { return reinterpret_cast<float*>(line)[column]; }
+  __device__ __forceinline__ float& of(Held& state, int j) const { return state.one(8 * eights + j, column); }  // the thread's key j
 };
 
 // A block's columns of one head of the values: `part` counts them.
@@ -214,13 +241,13 @@ struct Part {
   __device__ __forceinline__ explicit Part(int part) : value(part * Columns), head(value / Wide), first(value % Wide), key(head / 2 * Wide) {}
   // A thread's eight values of a state: in the card's memory, and in the hall.
   __device__ __forceinline__ float4* of(float* state) const { return reinterpret_cast<float4*>(state + (head * Wide + self() % Wide) * Wide + first) + self() / Wide * 2; }
-  __device__ __forceinline__ static float4* of(float4 (*state)[Columns / 4]) { return state[self() % Wide] + self() / Wide * 2; }
+  __device__ __forceinline__ static float4& of(Held& state, int i) { return state.four(self() % Wide, self() / Wide * 2 + i); }
 };
 
 // What the last round's rows do to a block's columns, on its way: a warp has a row.
 struct Stayed {
-  float4 keys, rises;
-  float stays;
+  float4 keys{}, rises{};
+  float stays = 0.f;
   template <int Columns>
   __device__ __forceinline__ Stayed(const Tape& done, int rows, const Part<Columns>& own) {
     const int lane = self() & 31, row = self() >> 5;
@@ -233,23 +260,22 @@ struct Stayed {
 
 // Brings the rows that stayed into a chat's state, which the hall has as it was before them.
 template <class Steps>
-__device__ __forceinline__ void bring_in(Steps& in, float4 (*state)[Steps::Columns / 4], const Stayed& what, int rows) {
+__device__ __forceinline__ void bring_in(Steps& in, Held& state, const Stayed& what, int rows) {
   const int lane = self() & 31, row = self() >> 5;
   if (row < rows) {
-    in.keys[row][lane] = what.keys;
+    in.keys[row][apart(lane)] = what.keys;
     if (lane < Steps::Columns / 4) in.values[row][lane] = what.rises;
     if (!lane) in.gates[row].x = what.stays;
   }
   __syncthreads();
   const Place place;
-  const int two = 2 * place.eights;
   float s[8];
 #pragma unroll
-  for (int j = 0; j < 8; ++j) s[j] = place.of(state[4 * two + j]);
+  for (int j = 0; j < 8; ++j) s[j] = place.of(state, j);
 #pragma unroll 1
-  for (int r = 0; r < rows; ++r) take_in(s, in.keys[r][two], in.keys[r][two + 1], place.of(in.values[r]), in.gates[r].x);
+  for (int r = 0; r < rows; ++r) take_in(s, in.keys[r][place.eights], in.keys[r][place.eights + Wide / 8], place.of(in.values[r]), in.gates[r].x);
 #pragma unroll
-  for (int j = 0; j < 8; ++j) place.of(state[4 * two + j]) = s[j];
+  for (int j = 0; j < 8; ++j) place.of(state, j) = s[j];
   __syncthreads();
 }
 
@@ -269,13 +295,13 @@ __device__ __forceinline__ void bear(const Round& a, Steps<Eights>& in, const No
   for (int begin = (count - 1) / Kept * Kept; begin >= 0; begin -= Kept) {
     const int end = min(begin + Kept, count);
     {
-      float4 low[Kept], high[Kept];
+      float4 low[Kept]{}, high[Kept]{};
 #pragma unroll
       for (int i = 0; i < Kept; ++i)
         if (begin + i < end) low[i] = own.of(a.state_of(begin + i))[0], high[i] = own.of(a.state_of(begin + i))[1];
 #pragma unroll
       for (int i = 0; i < Kept; ++i)
-        if (begin + i < end) own.of(in.state[i])[0] = low[i], own.of(in.state[i])[1] = high[i];
+        if (begin + i < end) own.of(in.state[i], 0) = low[i], own.of(in.state[i], 1) = high[i];
     }
     __syncthreads();
     const auto stayed = [&](int chat) {
@@ -289,9 +315,9 @@ __device__ __forceinline__ void bear(const Round& a, Steps<Eights>& in, const No
       if (chat + 1 < end) next = stayed(chat + 1);
       const Pending was(in.was[chat]);
       if (was.fresh || !was.rows) continue;
-      float4(*state)[Columns / 4] = in.state[chat - begin];
+      Held& state = in.state[chat - begin];
       bring_in(in, state, what, was.rows);
-      own.of(a.state_of(chat))[0] = own.of(state)[0], own.of(a.state_of(chat))[1] = own.of(state)[1];
+      own.of(a.state_of(chat))[0] = own.of(state, 0), own.of(a.state_of(chat))[1] = own.of(state, 1);
     }
   }
   const auto tape_of = [&](int chat) -> Tape& { return a.tapes_of(chat)[1 - Pending(in.was[chat]).tape]; };
@@ -311,7 +337,7 @@ __device__ __forceinline__ void bear(const Round& a, Steps<Eights>& in, const No
     }, a.state);
     float4 queries = floats(q), keys = floats(k);
     queries = times(queries, rsqrtf(squares(queries) + 1e-6f)), keys = times(keys, rsqrtf(squares(keys) + 1e-6f));
-    in.queries[row][lane] = queries, in.keys[row][lane] = keys;
+    in.queries[row][apart(lane)] = queries, in.keys[row][apart(lane)] = keys;
     if (lane < Columns) reinterpret_cast<float*>(in.values[row])[lane] = __uint_as_float(v);
     if (!lane) in.gates[row] = make_float2(__uint_as_float(stays), __uint_as_float(comes));
     const int chat = a.chats.chat(row);
@@ -321,31 +347,31 @@ __device__ __forceinline__ void bear(const Round& a, Steps<Eights>& in, const No
   }
   __syncthreads();
   const Place place;
-  const int two = 2 * place.eights;
+  const int ones = place.eights, twos = ones + Wide / 8;
 #pragma unroll 1
   for (int chat = 0; chat < count; ++chat) {
-    float4(*state)[Columns / 4] = in.state[chat % Kept];
+    Held& state = in.state[chat % Kept];
     if (chat >= Kept) __syncthreads();
     float s[8];
 #pragma unroll
-    for (int j = 0; j < 8; ++j) s[j] = place.of(state[4 * two + j]);
-    float4 low, high;  // of the chat that comes into this one's place
+    for (int j = 0; j < 8; ++j) s[j] = place.of(state, j);
+    float4 low{}, high{};  // of the chat that comes into this one's place
     if (chat + Kept < count) low = own.of(a.state_of(chat + Kept))[0], high = own.of(a.state_of(chat + Kept))[1];
     const auto over_keys = [&](float4 x, float4 y) {
       return fmaf(s[3], x.w, fmaf(s[2], x.z, fmaf(s[1], x.y, s[0] * x.x))) + fmaf(s[7], y.w, fmaf(s[6], y.z, fmaf(s[5], y.y, s[4] * y.x)));
     };
     const int first = a.chats.first(chat), end = a.chats.first(chat + 1);
     Tape& tape = tape_of(chat);
-    float4 k = in.keys[first][two], l = in.keys[first][two + 1];
+    float4 k = in.keys[first][ones], l = in.keys[first][twos];
     float sum = over_keys(k, l);
 #pragma unroll
     for (int far = 1; far < 16; far *= 2) sum += __shfl_xor_sync(~0u, sum, far);
 #pragma unroll 1
     for (int r = first; r < end; ++r) {
       const int then = min(r + 1, Rows * Eights - 1);
-      const float4 m = in.keys[then][two], n = in.keys[then][two + 1], q = in.queries[r][two], p = in.queries[r][two + 1];
+      const float4 m = in.keys[then][ones], n = in.keys[then][twos], q = in.queries[r][ones], p = in.queries[r][twos];
       const float2 gate = in.gates[r];
-      const float rise = (place.of(in.values[r]) - gate.x * sum) * gate.y;
+      const float rise = fmaf(-gate.x, sum, place.of(in.values[r])) * gate.y;
       take_in(s, k, l, rise, gate.x);
       // What this row's query finds, and in the same turn what the next row's key does.
       float found = over_keys(q, p);
@@ -357,14 +383,14 @@ __device__ __forceinline__ void bear(const Round& a, Steps<Eights>& in, const No
     }
     if (chat + Kept < count) {
       __syncthreads();
-      own.of(state)[0] = low, own.of(state)[1] = high;
+      own.of(state, 0) = low, own.of(state, 1) = high;
     }
   }
   __syncthreads();
   if (row >= a.rows) return;
   if (lane < Columns / 4) {
     const float4 v = in.found[row][lane];
-    tell(&now.own.squares[row][own.head][own.first / 4 + lane], shown(v.x * v.x + v.y * v.y + (v.z * v.z + v.w * v.w)));
+    tell(&now.own.squares[row][own.head][own.first / 4 + lane], shown(dot(v, v)));
   }
   unsigned square, open = 1;
   await([&] {
@@ -376,6 +402,44 @@ __device__ __forceinline__ void bear(const Round& a, Steps<Eights>& in, const No
   if (lane < Columns) in.done[row][lane] = __float2half_rn(reinterpret_cast<const float*>(in.found[row])[lane] * size * norm * __uint_as_float(open));
   __syncwarp();
   if (lane < Columns / 8) tell(now.own.output[row] + own.value + lane * 8, shown(reinterpret_cast<const uint4*>(in.done[row])[lane]));
+}
+
+template <int Eights>
+struct Hall {
+  union {
+    Carrying<Eights> carrying;
+    Steps<Eights> steps;
+    Last<Eights> last;
+    mixer::Hall<Eights> mixing[Sides];
+  };
+  int number;
+};
+
+// What a block does for the layer, until it has a number that belongs to the mixer behind it. It comes with the first number that it has taken: those of the
+// carriers are the first, for whoever comes late has time where the states are. Then the blocks take parts by number, two at a time: those of the last matrix and
+// those of the mixer. A part waits only for lower numbers, here or on another card: so nobody waits for ever. `Crewed`: how many blocks the layer has.
+constexpr int Blocks = Crew / Sides;
+template <int Crewed, int Eights, class Given, class Next, class Take>
+__device__ __forceinline__ mixer::Number layer(const Round& a, const Given& given, const Next& next, Hall<Eights>& hall, const Now& now, int role, const Take& take) {
+  constexpr int Carrying = Loads<Crewed>, Bearing = Carrying + Bearers, Base = Bearing + mixer::Outs / Sides;
+  static_assert(Crewed >= Bearers);  // whoever bears waits for all that the carriers do
+  unsigned number = 0;
+  const auto ask = [&] {
+    if (!self()) number = take();
+  };
+  const auto turn = [&] {
+    __syncthreads();
+    if (!self()) hall.number = number;
+    __syncthreads();
+    return hall.number;
+  };
+#pragma unroll 1
+  for (int at = role;; at = turn()) {
+    if (at < Carrying) carry<Crewed>(a, given, hall.carrying, now, Parts<Crewed>::of(at * Sides + side()), ask);
+    else if (at < Bearing) bear(a, hall.steps, now, at - Carrying), ask();
+    else if (at < Base) last(next, a.last, now.own.output, hall.last, (at - Bearing) * Sides + side(), ask);
+    else return {at, Base};
+  }
 }
 
 }  // namespace honeypot::qwen::delta

@@ -256,10 +256,12 @@ pub(super) fn finish(steps: &mut Vec<Step>, m: &Memory, batch: &Batch) {
             steps.extend(m.tracks.iter().map(|track| track.at(shape.slot).save(shape.rows())));
         }
     }
-    // Larger prompts are joined by the caller. A four-card follow-up
-    // can share its mixer and index from 512 rows onward.
-    if let (Some(mesh), 512..1024, End::Prompt { .. }, super::Read::Rows(_)) = (&m.mesh, batch.rows(), batch.0[0].end, &m.last.read)
+    // Larger prompts are joined by the caller. Keep a small chat on the
+    // original FP32 exchange when its neighbours make a short batch wider.
+    if let (Some(mesh), rows @ 64..1024, End::Prompt { .. }, super::Read::Rows(_)) =
+        (&m.mesh, batch.rows(), batch.0[0].end, &m.last.read)
         && m.rank.count() == 4
+        && (rows >= 512 || (mesh.shares.is_some() && batch.0.iter().all(|s| s.rows() >= 64)))
     {
         *steps = super::long::join(std::mem::take(steps), mesh.shares);
     }

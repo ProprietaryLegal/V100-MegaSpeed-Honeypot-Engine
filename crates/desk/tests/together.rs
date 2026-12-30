@@ -63,11 +63,12 @@ fn different_answers_and_rejected_drafts_keep_row_order() {
     let (p, prompts) = read(&mut d);
     assert_eq!(
         prompts.iter().map(|r| (r.chat, r.from, r.rows, r.pages.common.add.len())).collect::<Vec<_>>(),
-        [(a, Pos(0), Rows(16), 1), (b, Pos(0), Rows(15), 1)]
+        // The shorter one is due first.
+        [(b, Pos(0), Rows(15), 1), (a, Pos(0), Rows(16), 1)]
     );
     assert_ne!(prompts[0].slot, prompts[1].slot);
     assert!(d.next(Time(1)).is_none());
-    d.done(p, vec![said(a, &[5]), said(b, &[9])]);
+    d.done(p, vec![said(b, &[9]), said(a, &[5])]);
     let order = d.next(Time(2)).unwrap();
     let Order::Write { piece, rounds } = order else { panic!() };
     assert_eq!(rounds.iter().map(|r| (r.chat, r.rows, r.pages.common.add.len())).collect::<Vec<_>>(), [(a, Rows(2), 1), (b, Rows(2), 1)]);
@@ -138,12 +139,12 @@ fn the_newest_writer_resumes_at_the_next_word_before_a_later_arrival() {
         let (p, ps) = read(&mut d);
         assert_eq!(ps.iter().map(|p| p.chat).collect::<Vec<_>>(), [a, b]);
         let mut news = d.done(p, vec![said(a, &[10]), said(b, &[20])]);
-        let order = d.next(Time(1)).unwrap();
+        let order = d.next(Time(0)).unwrap();
         assert_eq!(order.answers(), [a, b]);
         news.extend(d.done(order.piece(), vec![said(a, &[11]), said(b, &[21])]));
         // Both writers need a second page. Only the older one remains.
         for n in 12..15 {
-            let order = d.next(Time(2)).unwrap();
+            let order = d.next(Time(0)).unwrap();
             assert_eq!(order.answers(), [a]);
             news.extend(d.done(order.piece(), vec![said(a, &[n])]));
         }
@@ -155,7 +156,7 @@ fn the_newest_writer_resumes_at_the_next_word_before_a_later_arrival() {
         assert_eq!(&first.words[15..], &[Word(20), Word(21)]);
         news.extend(d.done(p, vec![said(b, &[22])]));
         for n in 23..25 {
-            let Order::Write { piece, rounds } = d.next(Time(3)).unwrap() else { panic!() };
+            let Order::Write { piece, rounds } = d.next(Time(0)).unwrap() else { panic!() };
             assert_eq!((rounds[0].chat, rounds[0].draw, rounds[0].from), (b, draw, Pos(n - 6)));
             news.extend(d.done(piece, vec![said(b, &[n])]));
         }
@@ -429,7 +430,7 @@ fn the_runner_sees_every_sampler_setting_and_can_construct_an_order() {
             words: vec![Word(17)],
             parents: vec![],
             pages: Tables { common: Pages { first: Pos(16), read_only: Pos(10), ..Pages::default() }, window: Pages::default() },
-            beside_prompt: false,
+            beside_prompt: false, copies_on: false,
         }],
     };
     assert_eq!(d.next(Time(1)), Some(order));
@@ -539,7 +540,7 @@ fn a_copy_is_cut_where_its_words_no_longer_pay() {
     // one before it: .93, .87, .81, .76, .71, .66, .62, far more than the card's own drafts. Beside it is a chat whose drafts count next to nothing.
     // All seven make nine rows, 7.4 words in 15; six of them fill eight rows, 6.7 words in 11.
     let mut d = timed(1);
-    let a = d.arrive(ask(1, 48, 40), Time(0)).unwrap();
+    let a = d.arrive(ask(1, 16, 40), Time(0)).unwrap();
     let b = d.arrive(ask(200, 16, 40), Time(0)).unwrap();
     let (p, _) = read(&mut d);
     let some = [0.3, 0.2, 0.1, 0.1, 0.1, 0.1, 0.1];
@@ -554,6 +555,119 @@ fn a_copy_is_cut_where_its_words_no_longer_pay() {
     assert_eq!((rounds[0].chat, &rounds[0].words[..]), (a, &(6..13).map(Word).collect::<Vec<_>>()[..]));
     assert!(rounds[0].parents.is_empty(), "a copy is a chain");
     assert_eq!((rounds[1].chat, rounds[1].rows), (b, Rows(1)));
+}
+
+#[test]
+fn a_chat_that_has_copied_twice_without_a_miss_needs_no_other_guesses() {
+    // It writes 1 to 6 of its prompt again and goes on with it. A copy of seven words holds with (7 / 7.5)^7 = .62 at first, with (14 / 14.5)^7 = .78 behind one that was
+    // right to its end and with (21 / 21.5)^7 = .85 behind two. Four in five is the mark.
+    let mut d = timed(1);
+    d.arrive(ask(1, 60, 60), Time(0)).unwrap();
+    let (p, _) = read(&mut d);
+    let some = [0.3, 0.2, 0.1, 0.1, 0.1, 0.1, 0.1];
+    let mut said = sure(1, some);
+    let round = |d: &mut Desk<Batching>, said: Said, piece: &mut PieceNo| {
+        d.done(*piece, vec![said]);
+        let Order::Write { piece: next, rounds } = d.next(Time(0)).unwrap() else { panic!() };
+        *piece = next;
+        (rounds[0].words.iter().map(|w| w.0).collect::<Vec<_>>(), rounds[0].copies_on)
+    };
+    let mut piece = p;
+    for last in 1..6 {
+        assert_eq!(round(&mut d, said, &mut piece).0[..2], [last, 50], "the card's own guesses, before there is a copy");
+        said = sure(last + 1, some);
+    }
+    for (last, on) in [(6, false), (14, false), (22, true), (30, true)] {
+        assert_eq!(round(&mut d, said, &mut piece), ((last..last + 8).collect(), on));
+        // All right. Where the desk needs no guesses none come.
+        said = Said { words: (last + 1..last + 9).map(Word).collect(), drafts: if on { Drafts::default() } else { sure(0, some).drafts }, logs: None };
+    }
+    assert_eq!(round(&mut d, said, &mut piece), ((38..46).collect(), true));
+    // The copy breaks off behind its first word: one row without anything to check, and behind it the card guesses again.
+    let broken = Said { words: vec![Word(39), Word(900)], drafts: Drafts::default(), logs: None };
+    assert_eq!(round(&mut d, broken, &mut piece), (vec![900], false));
+    assert_eq!(round(&mut d, sure(901, some), &mut piece).0[..2], [901, 50]);
+}
+
+/// The order goes out, and each chat gets the words that `right` says stand behind its own, as far as the round checked them. Returns what every round checked.
+fn write(d: &mut Desk<Batching>, right: impl Fn(ChatNo, usize) -> u32, told: &mut [Vec<u32>]) -> Vec<Vec<u32>> {
+    let Order::Write { piece, rounds } = d.next(Time(0)).expect("nobody writes") else { panic!("a round was expected") };
+    let words = |r: &Round| r.words.iter().map(|w| w.0).collect::<Vec<_>>();
+    let said = rounds.iter().map(|r| {
+        assert!(r.parents.is_empty(), "a passage is a chain");
+        let own = &mut told[r.chat.0 as usize - 1];
+        let next: Vec<_> = (0..r.words.len()).map(|i| right(r.chat, own.len() + i)).collect();
+        let taken = words(r)[1..].iter().zip(&next).take_while(|(a, b)| a == b).count();
+        own.extend(&next[..=taken]);
+        Said { logs: None, words: next[..=taken].iter().copied().map(Word).collect(), drafts: Drafts::default() }
+    }).collect();
+    d.done(piece, said);
+    rounds.iter().map(words).collect()
+}
+
+#[test]
+fn a_passage_that_the_model_always_writes_takes_one_round() {
+    // The prompt ends with 80 and 81 and the answer goes on with 82 to 84. Between its two parts stand 90 to 95. The other chat writes 85 behind 82, and 90, 91 and then what it likes.
+    let passages = [vec![80, 81, 82, 83, 84], vec![90, 91, 92, 93, 94, 95]].map(|p| p.into_iter().map(Word).collect());
+    let mut d = timed(1).with_phrases(Phrases::new(passages));
+    let mut told = vec![vec![82], vec![82]];
+    for first in [1, 200] {
+        let mut ask = ask(first, 16, 40);
+        ask.question.prompt = (first..first + 14).chain([80, 81]).map(Word).collect();
+        d.arrive(ask, Time(0)).unwrap();
+    }
+    let (p, _) = read(&mut d);
+    d.done(p, [82, 82].map(|w| Said { logs: None, words: vec![Word(w)], drafts: Drafts::default() }).into());
+    let answers = [[82, 83, 84, 7, 90, 91, 92, 93, 94, 95, 8, 9], [82, 85, 5, 90, 91, 6, 7, 8, 9, 10, 11, 12]];
+    let right = |chat: ChatNo, at: usize| answers[chat.0 as usize - 1][at];
+    let rounds: Vec<_> = (0..4).map(|_| write(&mut d, right, &mut told)).collect();
+    assert_eq!(rounds, [
+        // Six rows take no longer than two would.
+        [vec![82, 83, 84], vec![82, 83, 84]],
+        [vec![7], vec![85]],
+        [vec![90, 91, 92, 93, 94, 95], vec![5]],
+        [vec![8], vec![90, 91, 92, 93, 94, 95]],
+    ]);
+    // Eleven words behind the first one in four rounds, and the text is what the model says in either chat.
+    assert_eq!((&told[0][..], &told[1][..]), (&answers[0][..], &answers[1][..6]));
+}
+
+#[test]
+fn a_passage_is_checked_whole_only_where_each_round_waits_for_a_pass() {
+    // Two chats write, and seven words are certain in one of them. All seven make nine rows, 9 words in 15; six fill the eight rows, 8 words in 11.
+    let checked = |more: Option<u32>| {
+        let mut d = timed(1).with_phrases(Phrases::new([(90..98).map(Word).collect()]));
+        d.arrive(ask(1, 16, 40), Time(0)).unwrap();
+        d.arrive(ask(200, 16, 40), Time(0)).unwrap();
+        let (p, _) = read(&mut d);
+        d.done(p, [90, 5].map(|w| Said { logs: None, words: vec![Word(w)], drafts: Drafts::default() }).into());
+        if let Some(rows) = more {
+            d.arrive(ask(400, rows, 40), Time(0)).unwrap();
+            let (p, _) = read(&mut d);
+            d.done(p, vec![]);
+        }
+        let Order::Write { rounds, .. } = d.next(Time(0)).unwrap() else { panic!() };
+        rounds.iter().map(|r| r.rows.0).collect::<Vec<_>>()
+    };
+    assert_eq!(checked(None), [7, 1]);
+    // A third one has 64 of its 128 rows read, so the next pass comes before the next round.
+    assert_eq!(checked(Some(128)), [8, 1]);
+}
+
+#[test]
+fn a_passage_goes_before_guesses_that_promise_less() {
+    let passage = || Phrases::new([(90..94).map(Word).collect()]);
+    let checked = |guesses: [f32; 7]| {
+        let mut d = timed(1).with_phrases(passage());
+        d.arrive(ask(1, 16, 40), Time(0)).unwrap();
+        let (p, _) = read(&mut d);
+        d.done(p, vec![sure(90, guesses)]);
+        let Order::Write { rounds, .. } = d.next(Time(0)).unwrap() else { panic!() };
+        rounds[0].words[1].0
+    };
+    // Three known words against 2.9 and 3.1 that the card promises.
+    assert_eq!(checked([0.9, 0.8, 0.7, 0.2, 0.1, 0.1, 0.1]), 91);
+    assert_eq!(checked([0.9, 0.8, 0.7, 0.3, 0.2, 0.1, 0.1]), 50);
 }
 
 #[test]
@@ -583,15 +697,17 @@ fn the_whole_write_pass_is_not_charged_to_each_window() {
 fn two_long_readers_share_one_pass_of_window_headroom() {
     // At most one pass of 64 rows: four extra pages for the pair.
     // Each also needs three for its window and unaligned edges.
-    let mut d = two_pools(16, 10);
-    let a = d.arrive(ask(0, 128, 1), Time(0)).unwrap();
-    let b = d.arrive(ask(300, 128, 1), Time(0)).unwrap();
-    for (chat, from) in [(a, 0), (b, 0), (a, 64), (b, 64)] {
-        let (p, ps) = read(&mut d);
+    let mut d = two_pools(20, 10);
+    let a = d.arrive(ask(0, 192, 1), Time(0)).unwrap();
+    let pass = |d: &mut Desk<Batching>, chat, from, last| {
+        let (p, ps) = read(d);
         assert_eq!((ps[0].chat, ps[0].from), (chat, Pos(from)));
-        let words = if from == 64 { vec![said(chat, &[7])] } else { vec![] };
-        d.done(p, words);
-    }
+        d.done(p, if last { vec![said(chat, &[7])] } else { vec![] });
+    };
+    pass(&mut d, a, 0, false);
+    // It is due after 128 us, the first one after 192: it is read while the first one stands in the middle of its prompt.
+    let b = d.arrive(ask(300, 128, 1), Time(0)).unwrap();
+    for (chat, from, last) in [(b, 0, false), (b, 64, true), (a, 64, false), (a, 128, true)] { pass(&mut d, chat, from, last) }
     assert!(d.is_idle());
 }
 
@@ -603,8 +719,94 @@ fn a_short_prompt_arriving_late_finishes_while_the_long_one_is_read() {
     d.done(p, vec![]);
     let b = d.arrive(ask(300, 16, 1), Time(0)).unwrap();
     let (p, ps) = read(&mut d);
-    assert_eq!(ps.iter().map(|p| (p.chat, p.from, p.rows)).collect::<Vec<_>>(), [(b, Pos(0), Rows(16)), (a, Pos(64), Rows(48))]);
+    // It has a pass of its own. Filled up with 48 rows of the long one it would take four times as long.
+    assert_eq!(ps.iter().map(|p| (p.chat, p.from, p.rows)).collect::<Vec<_>>(), [(b, Pos(0), Rows(16))]);
     assert_eq!(d.done(p, vec![said(b, &[9])])[0].chat, b);
+    let (_, ps) = read(&mut d);
+    assert_eq!(ps.iter().map(|p| (p.chat, p.from, p.rows)).collect::<Vec<_>>(), [(a, Pos(64), Rows(64))]);
+}
+
+/// Plays the desk's reads one after the other, each for as long as its pass takes, while others come: when each prompt was through.
+fn read_out(come: &[(u64, u32)]) -> Vec<u64> {
+    let plan = Batching { drafts: vec![Rows(0); 16], write: vec![Pass::new(16, 4)], ..model(1024) };
+    let mut d = Desk::new(plan, Settings { slots: 16, longest: Pos(4096), company_us: 0 });
+    let (mut now, mut there, mut through) = (0, 0, vec![0; come.len()]);
+    while there < come.len() || !d.is_idle() {
+        while there < come.len() && come[there].0 <= now {
+            assert_eq!(d.arrive(ask(there as u32 * 10_000, come[there].1, 1), Time(come[there].0)).unwrap(), ChatNo(there as u64 + 1));
+            there += 1;
+        }
+        let Some(order) = d.next(Time(now)) else { now = come[there].0; continue };
+        let Order::Read { piece, chunks } = &order else { panic!("one word each: nobody writes") };
+        now += u64::from(chunks.iter().map(|c| c.rows().0).sum::<u32>()) / 2;
+        for got in d.done(*piece, order.answers().into_iter().map(|chat| said(chat, &[9])).collect()) { through[got.chat.0 as usize - 1] = now }
+    }
+    through
+}
+
+#[test]
+fn a_short_question_beside_a_long_read_waits_for_one_pass_and_its_own() {
+    // The long one is read in passes of 64 rows and 32 us. Three questions of 16 rows come together while the first pass runs: behind it one pass of 48 rows and 24 us
+    // brings all of them their word, and the long one is through that much later.
+    assert_eq!(read_out(&[(0, 640), (1, 16), (2, 16), (3, 16)]), [320 + 24, 56, 56, 56]);
+}
+
+#[test]
+fn a_short_question_does_not_wait_for_the_end_of_a_long_text() {
+    // Ten passes of 64 rows are through at 320, and 48 rows of the long one are left. The question came at 300. Alone it takes 8 us, and with these rows it would take 32.
+    assert_eq!(read_out(&[(0, 688), (300, 16)]), [352, 328]);
+    // Two of the same length still share a pass: neither waits more than twice as long as alone.
+    assert_eq!(read_out(&[(0, 32), (0, 32)]), [32, 32]);
+}
+
+#[test]
+fn equal_long_prompts_are_read_one_after_the_other() {
+    // Ten passes of 32 us each. By turns the first would take nineteen, and the second its twenty all the same.
+    assert_eq!(read_out(&[(0, 640), (0, 640)]), [10 * 32, 20 * 32]);
+}
+
+#[test]
+fn a_short_question_does_not_stand_in_line_behind_long_ones() {
+    // Four prompts of ten passes are there before it, and only the first of them has begun. It gets the next pass: 32 us of the first one's and 8 of its own.
+    assert_eq!(read_out(&[(0, 640), (0, 640), (0, 640), (0, 640), (1, 16)]), [320 + 8, 640 + 8, 960 + 8, 1280 + 8, 40]);
+}
+
+#[test]
+fn every_other_pass_begins_with_the_prompt_that_is_due_first() {
+    // Beside a writer a pass has 32 rows. A prompt of 192 rows came at 0 and was due at 192. From 200 on others of 32 rows keep coming, and each of them ends in its pass.
+    let mut d = desk(Batching { drafts: vec![Rows(0); 4], ..model(64) });
+    let writer = d.arrive(ask(9_000, 1, 100), Time(0)).unwrap();
+    let (p, _) = read(&mut d);
+    d.done(p, vec![said(writer, &[7])]);
+    let long = d.arrive(ask(0, 192, 1), Time(0)).unwrap();
+    let mut passes = vec![];
+    while passes.iter().filter(|chat| **chat == long).count() < 6 {
+        let now = Time(200 + 20 * passes.len() as u64);
+        d.arrive(ask(1_000 + 100 * passes.len() as u32, 32, 1), now).unwrap();
+        let mut order = d.next(now).unwrap();
+        if let Order::Write { piece, .. } = order {
+            d.done(piece, vec![said(writer, &[7])]);
+            order = d.next(now).unwrap();
+        }
+        let Order::Read { piece, chunks } = order else { panic!("a pass goes between two rounds") };
+        let [Chunk::Read(p)] = &chunks[..] else { panic!("32 rows of one prompt fill the pass") };
+        passes.push(p.chat);
+        d.done(piece, p.last.map(|_| said(p.chat, &[9])).into_iter().collect());
+    }
+    // The writer's own prompt had the first such turn. With its sixth pass the long one ends, so it goes at once.
+    let long: Vec<_> = passes.iter().map(|chat| *chat == long).collect();
+    assert_eq!(long, [false, true, false, true, false, true, false, true, false, true, true]);
+}
+
+#[test]
+fn a_short_prompt_passes_a_long_one_but_not_for_ever() {
+    // The long one takes 320 us alone and is due at 640. Every 64 us comes one that takes 64 us, so they alone would fill the cards: each is due 128 us after it came.
+    let come: Vec<_> = [(0, 640)].into_iter().chain((0..20).map(|k| (k * 64, 128))).collect();
+    let through = read_out(&come);
+    // Whoever is due before the long one waits for one pass of its and for the one that was there before: 32 + 64 us beside its own 64.
+    for k in 1..=8 { assert!(through[k] - come[k].0 <= 160, "the {k}th was through after {} us", through[k] - come[k].0) }
+    // From 512 us on nobody who comes is due before it. It has nine passes left and gets every other one: 18 x 32 us, and one more that was under way.
+    assert!(through[0] <= 512 + 19 * 32, "the long prompt was through at {} us", through[0]);
 }
 
 #[test]

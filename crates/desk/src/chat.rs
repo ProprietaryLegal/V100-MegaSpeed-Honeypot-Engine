@@ -91,7 +91,7 @@ pub struct Running {
     pub start: Start,
     /// Rows up to here are ordered.
     pub done: Pos,
-    /// Its last order: who goes next is the one whose last order is oldest.
+    /// Its last order. Among writers the one whose last order is oldest goes next, and in a pipeline also among readers; in one stage see `Batching::due`.
     pub last: PieceNo,
     pub doing: Doing,
 }
@@ -135,6 +135,11 @@ impl Running {
         let Doing::Writing { next: Next::Ready { drafts: crate::Proposed::Here(d) }, .. } = &self.doing else { panic!("no drafts to choose from: {:?}", self.doing) };
         assert_eq!(d.chances.len(), d.words.len(), "a family that times its rounds says how sure each draft is");
         d.chances[..rows.0 as usize - 1].to_vec()
+    }
+
+    /// It came in, and nothing of it has been ordered yet.
+    pub fn is_new(&self) -> bool {
+        self.last == PieceNo(0)
     }
 
     /// Rows of the prompt still to order.

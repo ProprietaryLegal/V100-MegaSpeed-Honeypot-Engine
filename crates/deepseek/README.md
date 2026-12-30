@@ -16,6 +16,6 @@ OUT/release/honeypot check OUT/tp12 --chats 3 --longest 1048576 --room 335523348
 
 **ESTIMATE** Allow 530 GB beyond the inputs for the twelve rank files, two host files, headers and assets. The [eight-card layout](../../docs/deepseek.md) needs a separate expert recipe and donor weights. The plan checks sizes before writing. Use `pack check FILE 4` to verify blocks.
 
-A start maps both host shards, checks them and locks them in memory, 203 GB beside the pack's other needs. The program needs leave for that: `ulimit -l unlimited`, or `LimitMEMLOCK=infinity` in a service. The rows of a round come from anywhere in them, and the second board waits 99 ms at most for the first. As ordinary memory they were swapped out and taken from the map again and again, and a round waited 2 ms for its rows (MEASURED).
+A start maps both host shards, checks them and locks them in memory, 203 GB beside the pack's other needs. The program needs leave for that: `ulimit -l unlimited`, or `LimitMEMLOCK=infinity` in a service. The rows of a round come from anywhere in them, and the second board waits for the first. As ordinary memory they were swapped out and taken from the map again and again, and a round waited 2 ms for its rows (MEASURED).
 
 **MEASURED** on twelve V100-SXM2-32GB, 185 to 200 W, over HTTP: [every figure](../../docs/deepseek-bench.md).

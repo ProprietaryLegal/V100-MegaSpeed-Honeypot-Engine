@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from attention_doors(): the engine refuses one that was built for other doors. */
-#define ATTENTION_DOORS 0x1a43132766b64925ull
+#define ATTENTION_DOORS 0x87194638a3c48419ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -1610,7 +1610,7 @@ typedef struct attention_qwen_heads_t {
   const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
   void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing. if named, the mixer gives its rows here */
   void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
-  void* mix_work; /* read and written: f32 [73920], at a multiple of 16 */
+  void* mix_work; /* read and written: f32 [147664], at a multiple of 16 */
   void* work; /* read and written: u32 [1704320], at a multiple of 16 */
 } attention_qwen_heads_t;
 DOORS_CHECK(sizeof(attention_qwen_heads_t) == 352, "layout");
@@ -1916,6 +1916,49 @@ typedef struct attention_qwen_long_index_t {
 DOORS_CHECK(sizeof(attention_qwen_long_index_t) == 240, "layout");
 DOORS_CHECK(offsetof(attention_qwen_long_index_t, output) == 232, "layout");
 int32_t attention_qwen_long_index(const attention_qwen_long_index_t* d, void* queue);
+
+/* The same on four cards, but what the heads make of a row goes to the card that keeps the row's streams, beside what the three others put there */
+typedef struct attention_qwen_long_inner_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [768], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [768], at a multiple of 16 */
+  int32_t rows; /* 2048..=4096 */
+  int32_t stripe; /* 512..=1024 */
+  int32_t keep; /* 1..=1 */
+  int32_t pages; /* 1..=65536 */
+  int32_t slots; /* 16..=1048576 */
+  const void* first; /* read: i32 [1], at a multiple of 4 */
+  const void* places; /* read: i32 [rows], at a multiple of 4 */
+  const void* table; /* read: i32 [pages], at a multiple of 4 */
+  const void* projected; /* read: half [rows][(8192 / cards) + 1152], at a multiple of 16 */
+  const void* qnorm; /* read: half [256], at a multiple of 16 */
+  const void* knorm; /* read: half [256], at a multiple of 16 */
+  const void* iqnorm; /* read: half [128], at a multiple of 16 */
+  const void* iknorm; /* read: half [128], at a multiple of 16 */
+  const void* angles; /* read: f32 [rows][2][64], at a multiple of 4 */
+  const void* past; /* read: half [3][128], at a multiple of 16 */
+  void* history; /* written: half [keep][3][128], at a multiple of 16 */
+  void* keys; /* read and written: half [slots][256], at a multiple of 16 */
+  void* values; /* read and written: half [slots][256], at a multiple of 16 */
+  void* index; /* read and written: half [slots / 4][128], at a multiple of 16 */
+  void* scores; /* work space: f32 [stripe][slots / 4], at a multiple of 4 */
+  void* chosen; /* work space: i32 [rows][512], at a multiple of 16 */
+  void* peer0; /* work space: i32 [rows][512], at a multiple of 16 */
+  void* peer1; /* work space: i32 [rows][512], at a multiple of 16 */
+  void* peer2; /* work space: i32 [rows][512], at a multiple of 16 */
+  void* sums; /* work space: f32 [rows][4608], at a multiple of 4 */
+  void* inner0; /* read and written: half [stripe][4096], at a multiple of 16 */
+  void* inner1; /* read and written: half [stripe][4096], at a multiple of 16 */
+  void* inner2; /* read and written: half [stripe][4096], at a multiple of 16 */
+  void* inner3; /* read and written: half [stripe][4096], at a multiple of 16 */
+} attention_qwen_long_inner_t;
+DOORS_CHECK(sizeof(attention_qwen_long_inner_t) == 264, "layout");
+DOORS_CHECK(offsetof(attention_qwen_long_inner_t, inner3) == 256, "layout");
+int32_t attention_qwen_long_inner(const attention_qwen_long_inner_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

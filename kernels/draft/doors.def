@@ -773,6 +773,32 @@ door causal "Causal IncoAI attention including the current noise key, GQA 16 to 
   sums work f32 [rows][16][32][130]
   output out half [rows][2048]
 
+door qwen_block "All five layers of Qwen4's drafter in one launch on each of four cards, for up to sixteen rows: of every chat its last word and a mask for each guess. What the cards tell each other, and what the blocks of a card do, is in it"
+  rank i32 0..=3
+  rows i32 2..=16                      # chats times block
+  block i32 2..=8                      # rows of a chat
+  slots i32 1..=64                     # chats that the card has room for
+  which i32 x8 0..=63                  # each chat's slot
+  guessed i32 x8 0..=1                 # whether its last round had guesses: then its word and how many of them were right stand in its sheet, else its word begins its answer
+  answered i32 16..=1048576            # bytes from a slot's answer to the next one's, a multiple of 4
+  stride i32 16..=1073741824           # bytes from a slot's sheet to the next one's; this and the next five are multiples of 4
+  root i32 0..=1073741820              # where in a sheet stands how many words lay before the last round's guesses, i32
+  extra i32 0..=1073741820             # how many of those were right, i32
+  anchor i32 0..=1073741820            # and the word behind them, i32
+  turns i32 0..=1073741820             # cosines and sines of the fifteen places from `root` on, f32 [15][2][64]
+  ring i32 0..=1073741820              # keys and values of the last 2,048 words, a word at its place modulo 2,056, half [5][2][2056][2][128]
+  state inout u8 [256]
+  post0 inout u8 [2621440] @16
+  post1 inout u8 [2621440] @16
+  post2 inout u8 [2621440] @16
+  post3 inout u8 [2621440] @16
+  work inout u8 [6103808] @16
+  embed in half [248320][2048] @16
+  layers in u8 [147012096] @16         # as the pack has them, but the output and the down matrix have all rows and this card's columns (crates/qwen4/src/draft_block.rs)
+  sheets in u8 [slots][stride] @16
+  answers in u8 [slots][answered] @4
+  output out half [rows][2048] @16
+
 door qwen_rings "Qwen4 turns and causal attention over independent K,V rings"
   chats i32 2..=4
   rows i32 2..=8
