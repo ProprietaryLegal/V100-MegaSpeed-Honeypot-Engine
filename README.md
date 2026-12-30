@@ -10,16 +10,16 @@ One program, `honeypot`. A model is a file for each card; the program looks into
 
 | Model | Cards | Today |
 |---|---|---|
-| [DeepSeek V4.1 Flash 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 4, 8, 12 | Text, tools, reasoning and DeepSeek's own drafter. On twelve cards pictures too, with `PICTURES=1`. Experts and word tables as published, attention and shared experts rounded to 8 and 5 bits. Four and eight cards use host memory and are still in work |
+| [DeepSeek V4.1 Flash 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 4, 8, 12 | Text, tools, reasoning and DeepSeek's own drafter. On twelve cards pictures too, with `PICTURES=1`. Experts and word tables as published, attention and shared experts rounded to 8 and 5 bits. On eight cards the computer's memory holds what the cards cannot ([V-8 FP](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4)). Four cards work the same way and are still being made faster |
 | [Muse Glimmer 1.5 30B](crates/muse/README.md) | 1, 2, 4 | [PLI Labs NVFP4](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-NVFP4) by default, Meta's drafter. Text, pictures, tools and structured output |
 | [Qwen4-35B-A3B](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) | 1, 4 | Answers right, with a drafter too. Its kernels are still being made faster |
 | [Mistral 5 Nano (NemoChonk 95B)](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 4 | Answers right. Still slow |
 
-Version 4.1 · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · December 30, 2026 · [Run it](#run-it) · [Measurements](#how-fast)
+[Version 4.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1) · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · December 30, 2026 · [Run it](#run-it) · [Measurements](#how-fast)
 
 ## How fast
 
-The DeepSeek measurements are from December 29, before version 4. The December 30 checks from a fresh clone cover Muse with Meta’s weights on one, two and four cards, Qwen4 and Nano on four, and DeepSeek text on four, eight and twelve. They exclude one-card Qwen4.
+The figures for DeepSeek on twelve cards are from December 29, before version 4. Those for eight cards were measured with this version. The December 30 checks from a fresh clone cover Muse with Meta’s weights on one, two and four cards, Qwen4 and Nano on four, and DeepSeek text on four, eight and twelve. They exclude one-card Qwen4.
 
 **DeepSeek reads pictures if you ask for it**, on twelve cards: `PICTURES=1` before `scripts/deepseek.sh`. On December 30, 2026, one experimental run on twelve 32 GB V100s (eight at 185 W, four at 200 W) got 42 of 45 picture questions and all nine follow-ups right. Median time to first text was 330 ms. Scans fell short at four of six against five required, so pictures are not on by themselves. [What it sees, and how](docs/deepseek-pictures.md).
 
@@ -44,6 +44,19 @@ Several chats of 32,768 tokens at once:
 | 8 | 999 | 567 | 12,737 | 20.6 s |
 
 Greedy, thinking off, prompts the server has never seen, over HTTP, 185 to 200 W a card; memory at 1,053 MHz on eight of the cards ([how](https://github.com/ProprietaryLegal/v100-memory-clock)), at the stock 877 MHz on four. [Every figure](docs/deepseek-bench.md).
+
+**DeepSeek V4.1 Flash 1214 on eight cards**, every routed expert at DeepSeek's own 4 bits, one chat, tokens a second:
+
+| Prompt | Reads | Writes code | Writes prose | First word after |
+|---|---:|---:|---:|---:|
+| 1K | 735 | 214 | 127 | 1.39 s |
+| 8K | 3,476 | 212 | 146 | 2.36 s |
+| 32K | 6,622 | 199 | 140 | 4.95 s |
+| 64K | 7,246 | 204 | 133 | 9.05 s |
+| 128K | 7,464 | 185 | 135 | 17.6 s |
+| 256K | 7,250 | 182 | 140 | 36.2 s |
+
+December 30, 2026, this version, 185 W a card, memory at 1,053 MHz on four of the cards and at 877 MHz on four; the experts and the n-gram tables in the computer's memory, asked in the same way. How to run it, several chats, and how its answers were checked: [V-8 FP](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4).
 
 **Its answers, on public test sets:** HumanEval 98.2 %, HumanEval+ 93.3 %, MBPP 97.6 %, MBPP+ 83.3 %, GSM8K 96.2 %, MATH-500 97.0 %. Twelve cards, thinking on, temperature 0, eight questions at a time, December 29, 2026. [How it was tested](docs/deepseek-bench.md#public-test-sets).
 

@@ -16,8 +16,10 @@ The folder holds `model-00047-of-00048.safetensors` and `model-00048-of-00048.sa
 | V100s | Experts | Stage buffers | Memory total | Drive total |
 |---:|---:|---:|---:|---:|
 | 4 | 288.78 | 0 | 496.15 | 299.50 |
-| 8 | 288.78 | 1.48 | 497.63 | 300.98 |
+| 8 | 288.78 | 1.66 | 497.80 | 301.15 |
 | 12 | 0 | 1.73 | 209.10 | 12.45 |
+
+On eight cards these totals include two 84 MiB buffers for the processor. With `--processor off` the estimates fall to 497.63 GB in memory or 300.98 GB from the drive.
 
 The engine defaults to memory. `auto` chooses memory only if both RAM and the lock allowance suffice. It uses Linux `MemAvailable` and the smaller headroom under each cgroup v2 memory limit, counting inactive file pages as reclaimable. `check` reports both totals even on a smaller host. Startup refuses a selection that does not fit and gives the byte counts. A failed read ends the run.
 
