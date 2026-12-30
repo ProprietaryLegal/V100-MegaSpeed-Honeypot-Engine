@@ -78,7 +78,7 @@ You need Linux on x86-64 with SSE4.2, Tesla V100 cards with 32 GB, NVIDIA driver
 
 ## How much memory it needs
 
-DeepSeek on four, eight or twelve cards can keep its n-gram tables in 203.07 GB of locked RAM or read from NVMe with 6.42 GB of table data and buffers. Run `honeypot check PACK --engram auto` for the host totals, including experts and staging. See [measurements and settings](docs/deepseek-engram.md).
+DeepSeek on four, eight or twelve cards can keep its n-gram tables in 203.07 GB of locked RAM or read from NVMe with 6.42 GB of table data and buffers. The drive is slow so far, and not finished: on twelve cards a run of December 30 ended itself at a prompt of 6,695 tokens, after waiting 30 seconds for the tables. Run `honeypot check PACK --engram auto` for the host totals, including experts and staging. See [measurements and settings](docs/deepseek-engram.md).
 
 On eight cards the processor helps read long prompts. Small rounding differences can change an answer even at temperature zero. Use `OPTIONS="--processor off"` to keep expert calculations on the cards. See [how groups of tokens are read](crates/deepseek/README.md#eight-cards-read-a-long-prompt-in-groups).
 

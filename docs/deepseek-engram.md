@@ -1,6 +1,8 @@
 # DeepSeek n-gram tables
 
-Keep `--engram memory` for the fastest replies. If the tables will not fit, put the two unchanged shards on NVMe and use `--engram drive`. Either choice works with four, eight or twelve cards. The same flags go on `check`, `words` and `serve`.
+Keep `--engram memory` for the fastest replies. If the tables will not fit, put the two unchanged shards on NVMe and use `--engram drive`. The same flags go on `check`, `words` and `serve`, with four, eight or twelve cards.
+
+**The drive is slow so far, and not finished.** On four cards a prompt of 8,141 tokens took 29 seconds to its first word. On twelve cards a run of December 30 gave its first ten answers right and then ended itself at a prompt of 6,695 tokens, after waiting 30 seconds for the tables. Eight cards have not been tried with it.
 
 ```sh
 out/release/honeypot check PACK --engram auto
