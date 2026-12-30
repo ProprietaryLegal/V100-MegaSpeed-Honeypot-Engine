@@ -18,7 +18,7 @@ STAND_INS = {
     "kernels/build.sh": 'note kernels; mkdir -p "$1"; touch "$1/libhoneypot_round.so"; [[ ! -e kernels/broken ]]',
     "bin/nvidia-smi": 'echo "00000000:1$2:00.0, Tesla V100-SXM2-32GB, 32768, 4"',
     "bin/curl": 'while (($#)); do [[ $1 == -o ]] && out=$2; url=$1; shift; done; note "curl ${url##*/}"; cp "hub/${url##*/}" "$out"',
-    "bin/pack": 'note pack; mkdir "$3"; touch "$3/rank0.hpk"',
+    "bin/pack": 'if [[ $1 == pictures ]]; then note pictures; touch "$3/pictures.hpk"; else note pack; mkdir "$3"; touch "$3/rank0.hpk"; fi',
     "bin/honeypot": 'note "$1"',
     # DeepSeek wants a computer with 256 GB of memory; the leave to lock it is taken as given in start().
     "bin/awk": 'if [[ $* == *meminfo ]]; then echo 256; else exec "$(type -ap awk | tail -n 1)" "$@"; fi',
@@ -38,7 +38,7 @@ class Scripts(unittest.TestCase):
             self.write(name, NOTE + text + "\n").chmod(0o755)
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/lib.rs", "kernels/round.cu"):
             self.write(name, "1")
-        self.write("crates/deepseek/prepare.py", "import pathlib, sys\npathlib.Path(sys.argv[2]).mkdir()\n")
+        self.write("crates/deepseek/prepare.py", "import pathlib, sys\nready = pathlib.Path(sys.argv[2])\nready.mkdir()\n(ready / 'model.safetensors.index.json').touch()\n")
         for sums, files in {"muse": ["config.json", "weights"], "muse-drafter": ["drafter"], "deepseek": ["shard"]}.items():
             self.write(f"config/{sums}.sha256", "".join(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in files))
             for name in files:
@@ -109,7 +109,15 @@ class Scripts(unittest.TestCase):
         self.write("bin/df", '#!/bin/sh\necho Head\ncase $1 in --output=target) echo / ;; *) echo 1051 ;; esac\n').chmod(0o755)
         cards = [str(n) for n in range(12)]
         self.assertEqual(self.start("deepseek.sh", *cards)[:2], (0, ["build", "kernels", "curl shard", "pack", "serve"]))
-        self.assertEqual(self.start("deepseek.sh", *cards)[:2], (0, ["serve"]))
+        self.assertEqual(self.start("deepseek.sh", *cards), (0, ["serve"], ""))
+        shutil.rmtree(self.top / "out/weights")
+        self.assertEqual(self.start("deepseek.sh", *cards), (0, ["serve"], ""))
+        # A pack with extra weights would turn picture input back on.
+        pictures = self.write("out/packs/deepseek-12/pictures.hpk", "keep")
+        code, calls, said = self.start("deepseek.sh", *cards)
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("pictures.hpk", said)
+        self.assertEqual(pictures.read_text(), "keep")
 
 
 if __name__ == "__main__":

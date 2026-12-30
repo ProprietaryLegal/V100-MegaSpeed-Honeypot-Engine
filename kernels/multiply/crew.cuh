@@ -77,8 +77,10 @@ using Forms = std::tuple<Form<1, 1, 8, Way::Block, Read::Plainly>, Form<2, 2, 4,
                          Form<4, 2, 2, Way::Slices, Read::InPassing>, Form<5, 2, 2, Way::Eights, Read::InPassing>, Form<6, 2, 2, Way::Eights, Read::InPassing>,
                          Form<7, 2, 2, Way::Eights, Read::InPassing>, Form<8, 2, 1, Way::Eights, Read::Plainly>>;
 constexpr int FormCount = std::tuple_size_v<Forms>;
-// Those that wait for the matrix, and so gain when it is shorter by its scales.
-using FormsWithBases = std::tuple<Form<1, 1, 8, Way::Block, Read::Plainly, true>, Form<2, 2, 4, Way::Block, Read::InPassing, true>>;
+// The same for a matrix with bases, as far as they pay. Up to 16 rows wait for the matrix, and it is shorter by its scales; for 17 to 24 rows there are fewer of them to unpack as well. For
+// 25 to 32 rows the loop would be 904 instructions long, too many for that cache, and with two groups a turn, 439 long, it is no faster than with scales. MEASURED on a V100, 2026-12-30.
+using FormsWithBases = std::tuple<Form<1, 1, 8, Way::Block, Read::Plainly, true>, Form<2, 2, 4, Way::Block, Read::InPassing, true>,
+                                  Form<3, 2, 4, Way::Block, Read::InPassing, true>>;
 
 // A block's shared memory. `Meet`: a pair's two warps bring their panels together.
 template <bool Meet, int Eights>

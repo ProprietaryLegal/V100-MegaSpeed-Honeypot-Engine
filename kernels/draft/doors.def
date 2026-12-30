@@ -773,6 +773,28 @@ door causal "Causal IncoAI attention including the current noise key, GQA 16 to 
   sums work f32 [rows][16][32][130]
   output out half [rows][2048]
 
+door qwen_past "What Qwen4's drafter keeps of up to sixteen rows, in one launch on each of four cards: for each of its five layers the key and the value of every row that this card's queries look at"
+  rank i32 0..=3
+  rows i32 1..=16
+  slots i32 1..=64                     # chats that the card has room for
+  which i32 x16 0..=63                 # the slot of each row's chat
+  nth i32 x16 0..=15                   # which of its chat's rows it is
+  stride i32 16..=1073741824           # bytes from a slot's sheet to the next one's
+  first i32 0..=1073741820             # where in a sheet stands the place of the chat's first row, i32
+  angles i32 0..=1073741820            # the cosines and sines of its rows, f32 [rows][2][64]
+  ring i32 0..=1073741820              # keys and values, as qwen_block reads them
+  state inout u8 [256]
+  post0 inout u8 [196608] @16
+  post1 inout u8 [196608] @16
+  post2 inout u8 [196608] @16
+  post3 inout u8 [196608] @16
+  work inout u8 [20736] @16
+  taps in half [rows][5][2048] @16
+  matrix in half [512][10240] @16      # this card's quarter of the rows of fc
+  norm in half [2048] @16
+  layers in u8 [147012096] @16         # as for qwen_block
+  sheets inout u8 [slots][stride] @16
+
 door qwen_block "All five layers of Qwen4's drafter in one launch on each of four cards, for up to sixteen rows: of every chat its last word and a mask for each guess. What the cards tell each other, and what the blocks of a card do, is in it"
   rank i32 0..=3
   rows i32 2..=16                      # chats times block
@@ -892,6 +914,7 @@ door spark_panel "A quarter of the head made ready for spark_scan and spark_sift
 
 door spark_scan "The scores of a quarter's words in five bits"
   rows i32 1..=6
+  barred i32 -1..=32319                # a word that neither the target nor its drafter may say: less than every score. -1: none
   input in half [640][8][8] @16        # woven, from spark_head
   panel in u8 [1010][80][1344] @16
   output out half [rows][32320] @16

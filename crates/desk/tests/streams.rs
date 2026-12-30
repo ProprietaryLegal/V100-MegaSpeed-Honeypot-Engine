@@ -26,7 +26,7 @@ fn answers(order: &Order) -> Option<(ChatNo, Rows)> {
         }
         Order::Read { chunks, .. } => prompt(chunks),
         Order::Part { work, out, .. } => &work.iter().flatten().find(|w| Some(w.chunk.no) == *out)?.chunk,
-        Order::Guess { .. } => panic!("nobody here guesses on"),
+        Order::Guess { .. } | Order::See { .. } => panic!("nobody here guesses on, or sees"),
     };
     chunk.last.map(|_| (chunk.chat, Rows(1)))
 }
@@ -37,7 +37,7 @@ fn moves(order: &Order, chat: ChatNo) -> bool {
         Order::Write { rounds, .. } => rounds.iter().any(|r| r.chat == chat),
         Order::Read { chunks, .. } => prompt(chunks).chat == chat,
         Order::Part { work, .. } => work.iter().flatten().any(|w| w.chunk.chat == chat),
-        Order::Guess { .. } => panic!("nobody here guesses on"),
+        Order::Guess { .. } | Order::See { .. } => panic!("nobody here guesses on, or sees"),
     }
 }
 

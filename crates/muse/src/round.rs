@@ -2,7 +2,6 @@
 //! The steps of a round, one after the other.
 
 use crate::{Proposal, draft};
-use crate::share::relay::{Space, Transfer};
 use crate::memory::{Layer, Memory, ROUND, Sheet};
 use crate::sizes::{Reach, Sizes};
 use doors::{Launch, Spot, attention, draw, head, multiply, norm};
@@ -23,7 +22,6 @@ pub enum Asks {
 /// Three ways through the same layers. `route`: how the rows that ask come to their words from their scores.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
-    Relay { base: Box<Shape>, slice: Box<crate::Slice> },
     Tower(crate::eyes::Pass),
     Pictures { base: Box<Shape>, pass: crate::eyes::Pass },
     /// Sparse operations are launched only for the orders that requested them.
@@ -57,7 +55,7 @@ impl Shape {
     pub fn rows(&self) -> i32 {
         match self {
             Shape::Tower(_) => 0,
-            Shape::Relay { base, .. } | Shape::Pictures { base, .. } | Shape::Scored { base, .. } => base.rows(),
+            Shape::Pictures { base, .. } | Shape::Scored { base, .. } => base.rows(),
             Shape::Alone { rows, .. } | Shape::Groups { rows, .. } => *rows,
             Shape::Pass { chats, .. } => chats.iter().map(|chat| chat.rows).sum(),
         }
@@ -66,7 +64,7 @@ impl Shape {
     pub fn asking(&self) -> Vec<i32> {
         match self {
             Shape::Tower(_) => vec![],
-            Shape::Relay { base, .. } | Shape::Pictures { base, .. } | Shape::Scored { base, .. } => base.asking(),
+            Shape::Pictures { base, .. } | Shape::Scored { base, .. } => base.asking(),
             Shape::Alone { asks: Asks::Nobody, .. } => vec![],
             Shape::Alone { rows, asks: Asks::Last, .. } => vec![rows - 1],
             Shape::Alone { rows, asks: Asks::All, .. } => (0..*rows).collect(),
@@ -77,7 +75,7 @@ impl Shape {
     pub fn drafts(&self) -> Proposal {
         match self {
             Shape::Tower(_) => Proposal::None,
-            Shape::Relay { base, .. } | Shape::Pictures { base, .. } | Shape::Scored { base, .. } => base.drafts(),
+            Shape::Pictures { base, .. } | Shape::Scored { base, .. } => base.drafts(),
             Shape::Alone { drafts, .. } | Shape::Groups { drafts, .. } | Shape::Pass { drafts, .. } => *drafts,
         }
     }
@@ -85,7 +83,7 @@ impl Shape {
     pub fn route(&self) -> Route {
         match self {
             Shape::Tower(_) => Route::Greedy,
-            Shape::Relay { base, .. } | Shape::Pictures { base, .. } | Shape::Scored { base, .. } => base.route(),
+            Shape::Pictures { base, .. } | Shape::Scored { base, .. } => base.route(),
             Shape::Alone { route, .. } | Shape::Groups { route, .. } | Shape::Pass { route, .. } => *route,
         }
     }
@@ -125,10 +123,6 @@ struct Round<'a> {
 /// ```
 /// Behind the keys and values of the last layer only the rows that ask go on.
 pub fn steps(sizes: &Sizes, memory: &Memory, shape: &Shape) -> Vec<Step> {
-    between(sizes, memory, shape, None)
-}
-
-pub(crate) fn between(sizes: &Sizes, memory: &Memory, shape: &Shape, mut loan: Option<Transfer>) -> Vec<Step> {
     if let Shape::Tower(pass) = shape {
         return memory.eyes.as_ref().expect("picture weights").steps(*pass);
     }
@@ -143,21 +137,13 @@ pub(crate) fn between(sizes: &Sizes, memory: &Memory, shape: &Shape, mut loan: O
     let mut round = Round { sizes, memory, shape, steps: vec![], counts };
     let all = Rows { from: 0, count: shape.rows() };
     let asks = shape.asking();
-    let guest = loan.as_ref().is_some_and(Transfer::guest);
-    let total = memory.layers.len();
-    let layers = loan.as_ref().map_or(0..total, |t| t.layers(total));
-    if let Some(t) = &mut loan && guest {
-        t.across(&mut round.steps, memory, sizes);
-    } else {
-        round.first(all);
-    }
+    round.first(all);
     if let Some(pass) = picture {
         round.steps.extend(memory.eyes.as_ref().expect("picture weights").steps(pass));
     }
     let (mut windows, mut alls) = (0, 0);
     let taps = memory.draft.as_ref().filter(|_| draft::unseen(shape) < shape.rows());
-    for k in layers.clone() {
-        let layer = &memory.layers[k];
+    for (k, layer) in memory.layers.iter().enumerate() {
         let next = memory.layers.get(k + 1);
         let on = match asks[..] {
             _ if next.is_some() => Some(all),
@@ -169,38 +155,20 @@ pub(crate) fn between(sizes: &Sizes, memory: &Memory, shape: &Shape, mut loan: O
             Reach::Window => &mut windows,
             Reach::All => &mut alls,
         };
-        round.attention(layer, *kv, all, on, loan.as_ref().and_then(Transfer::source));
+        round.attention(layer, *kv, all, on);
         *kv += 1;
         if let Some(rows) = on {
             round.behind_attention(layer, rows);
             round.mlp(layer, next, rows);
             if let Some(d) = taps {
-                if guest {
-                    if crate::assistant::TAPS.contains(&k) {
-                        loan.as_mut().unwrap().tap(&mut round.steps, memory.work.past);
-                    }
-                } else {
-                    draft::tap(&mut round.steps, &d.work, k, rows.count, memory.work.past);
-                }
+                draft::tap(&mut round.steps, &d.work, k, rows.count, memory.work.past);
             }
         }
     }
-    if let Some(t) = &mut loan {
-        if !guest {
-            t.across(&mut round.steps, memory, sizes);
-            if let Some(d) = taps {
-                for k in crate::assistant::TAPS.into_iter().filter(|&k| k >= layers.end) {
-                    t.tap(&mut round.steps, memory.work.past);
-                    draft::tap(&mut round.steps, &d.work, k, all.count, memory.work.past);
-                }
-            }
-        }
-        t.back(&mut round.steps, memory, sizes, all.count, asks.first().copied());
-    }
-    if !guest && !asks.is_empty() {
+    if !asks.is_empty() {
         round.words(&asks);
     }
-    if !guest && let Some(d) = &memory.draft {
+    if let Some(d) = &memory.draft {
         draft::finish(&mut round.steps, memory, d, shape, asks.len() as i32);
     }
     let mut steps = match &memory.mesh {
@@ -296,7 +264,7 @@ impl Round<'_> {
     }
 
     /// `kv`: the how-manieth layer of its reach this is. Keys and values of all rows are kept; `look`: the rows that go on behind it.
-    fn attention(&mut self, layer: &Layer, kv: usize, all: Rows, look: Option<Rows>, guest: Option<&Space>) {
+    fn attention(&mut self, layer: &Layer, kv: usize, all: Rows, look: Option<Rows>) {
         let (sizes, memory, sheet) = (self.sizes, self.memory, self.sheet().clone());
         let work = &memory.work;
         let (rows, width, columns, kv_columns) = (all.count, sizes.width, sizes.q(), sizes.kv());
@@ -317,11 +285,10 @@ impl Round<'_> {
             Reach::Window => (&memory.window, &memory.window_tables, sheet.window),
             Reach::All => (&memory.common, &memory.common_tables, sheet.common),
         };
-        let (pool, tables) = guest.map_or((pool, tables), |s| s.pool(layer.reach));
         let (slots, pages, keys, values) = (pool.slots(), tables.entries(), pool.keys[kv], pool.values[kv]);
         let (reach, angles) = (rows, sheet.angles);
         match self.shape {
-            Shape::Relay { .. } | Shape::Tower(_) | Shape::Pictures { .. } | Shape::Scored { .. } => unreachable!("already unwrapped"),
+            Shape::Tower(_) | Shape::Pictures { .. } | Shape::Scored { .. } => unreachable!("already unwrapped"),
             Shape::Alone { .. } => {
                 let (length, table) = (sheet.length.part(0, 4), tables.lines.last().expect("a line for whoever is alone").spot);
                 match layer.reach {

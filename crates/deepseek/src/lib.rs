@@ -7,6 +7,7 @@ mod draft;
 mod family;
 mod held;
 mod host;
+mod places;
 mod policy;
 mod read;
 mod round;
@@ -15,6 +16,7 @@ mod shelf;
 mod sight;
 #[cfg(test)]
 mod strangers;
+mod tower;
 pub use attend::{KEYS, LATENT, OUT, compress, plane_queries, plane_read, quick, raw, search};
 pub use draft::spark_verify;
 pub use family::DeepSeek;

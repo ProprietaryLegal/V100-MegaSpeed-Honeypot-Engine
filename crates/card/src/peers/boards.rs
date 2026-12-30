@@ -122,86 +122,6 @@ impl Passes {
     }
 }
 
-/// One matched rank on each of two independent teams. Either side can
-/// send first. Their pinned rail is portable across contexts, including
-/// pairs where mapping the other card itself is forbidden.
-pub struct Pair(Passes);
-
-impl Pair {
-    pub fn connect<'id>(self, card: &Card<'id>) -> Done<Crossings<'id>> {
-        self.0.connect(card)
-    }
-
-    pub fn sent(&self, tag: u64) -> Done {
-        self.0.paired_send(tag)
-    }
-
-    pub fn receive(&self) -> Done<u64> {
-        self.0.paired_receive()
-    }
-}
-
-impl Passes {
-    pub fn paired_send(&self, tag: u64) -> Done {
-        if self.ranks() != 2 { return Err(Fault::refused("expected a paired rail")) }
-        self.arrivals.give[1 - self.rank].send(tag).map_err(|_| Fault::refused("paired rank left during pass"))
-    }
-
-    pub fn paired_receive(&self) -> Done<u64> {
-        if self.ranks() != 2 { return Err(Fault::refused("expected a paired rail")) }
-        self.take(1 - self.rank)
-    }
-}
-
-struct Waiting {
-    team: usize,
-    device: i32,
-    base: u64,
-    span: u64,
-    other: Pair,
-}
-
-#[derive(Default)]
-pub(crate) struct Pairs {
-    pending: Mutex<std::collections::BTreeMap<usize, Waiting>>,
-    boards: [Mutex<Vec<Option<Passes>>>; 2],
-}
-
-impl<'id> Card<'id> {
-    /// A meeting of the ranks of this board only. A different peer can
-    /// be the last one to have its incoming rows on every pass.
-    pub fn team_passes(&self, team: usize, rank: usize, count: usize) -> Done<Passes> {
-        if team > 1 || rank >= count || !matches!(count, 1 | 2 | 4) {
-            return Err(Fault::refused("invalid relay team"));
-        }
-        let mut group = self.pairs.boards[team].lock().unwrap();
-        if group.is_empty() {
-            *group = passes(count).into_iter().map(Some).collect();
-        }
-        if group.len() != count {
-            return Err(Fault::refused("relay ranks disagree on the team size"));
-        }
-        group[rank].take().ok_or_else(|| Fault::refused("duplicate relay rank"))
-    }
-
-    /// Called once per card at layout. Only the first of a pair pins the rail.
-    pub fn pair(&self, team: usize, rank: usize, span: u64) -> Done<(Place<'id>, Pair)> {
-        if team > 1 || span == 0 { return Err(Fault::refused("expected a nonempty rail between two teams")) }
-        let mut pairs = self.pairs.pending.lock().unwrap();
-        if let Some(p) = pairs.remove(&rank) {
-            if team == p.team || span != p.span || self.device == p.device {
-                return Err(Fault::refused(format!("inconsistent rail for rank {rank}")));
-            }
-            return Ok((Place::new(p.base, span, Sort::Host), p.other));
-        }
-        let host = self.host_block(span.try_into().map_err(|_| Fault::refused("rail too large"))?)?.place();
-        let mut ends = passes(2);
-        let other = Pair(ends.remove(1 - team));
-        pairs.insert(rank, Waiting { team, device: self.device, span, base: host.address(), other });
-        Ok((host, Pair(ends.pop().unwrap())))
-    }
-}
-
 use crate::{Event, queue::Recorded, stands::inside};
 use std::cell::{Cell, RefCell};
 
@@ -372,19 +292,6 @@ impl<'id> Crossings<'id> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_pair_can_turn_around_and_loses_a_failed_peer() {
-        let mut ends = passes(2).into_iter().map(Pair);
-        let (a, b) = (ends.next().unwrap(), ends.next().unwrap());
-        a.sent(31).unwrap();
-        assert_eq!(b.receive().unwrap(), 31);
-        b.sent(32).unwrap();
-        assert_eq!(a.receive().unwrap(), 32);
-        drop(b);
-        assert!(a.sent(33).is_err());
-        assert!(a.receive().is_err());
-    }
 
     #[test]
     fn never_map_the_other_root_port() {

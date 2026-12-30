@@ -192,6 +192,7 @@ fn read(slot: u8, ids: &[Word], from: usize, end: usize, draw: Draw) -> Chunk {
     };
     Chunk::Read(Prompt {
         pictures: Default::default(),
+        shown: vec![],
         scores: None,
         words: ids.into(),
         no: ChunkNo(1 + u64::from(from != 0)),

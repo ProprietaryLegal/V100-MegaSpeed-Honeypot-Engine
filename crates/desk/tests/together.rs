@@ -108,6 +108,27 @@ fn simultaneous_fork_has_one_producer_and_reserves_the_rest() {
 }
 
 #[test]
+fn a_waiting_chat_can_share_a_page_completed_by_a_writer() {
+    // Three pages fit two two-page reservations only after the first page is shared.
+    let mut plan = model(3);
+    plan.drafts.fill(Rows(0));
+    let mut d = Desk::new(plan, Settings { slots: 2, longest: Pos(32), company_us: 0 });
+    let writer = d.arrive(ask(1, 15, 16), Time(0)).unwrap();
+    let (piece, start) = read(&mut d);
+    d.done(piece, vec![said(writer, &[16])]);
+    let reader = d.arrive(ask(1, 17, 1), Time(0)).unwrap();
+    let round = d.next(Time(0)).unwrap();
+    assert_eq!(round.answers(), [writer]);
+    d.done(round.piece(), vec![said(writer, &[17])]);
+    let (piece, prompts) = read(&mut d);
+    assert_eq!(prompts.len(), 1);
+    let p = &prompts[0];
+    assert_eq!((p.chat, p.from, p.rows), (reader, Pos(16), Rows(1)));
+    assert_eq!(p.pages.common.add[0], start[0].pages.common.add[0]);
+    assert_eq!(d.done(piece, vec![said(reader, &[18])])[0].finish, Some(Finish::Length));
+}
+
+#[test]
 fn omitted_limit_reserves_only_the_prompt_and_1024_rows() {
     // Two independent 16-row prompts and 1,024 rows each fill 130 pages.
     let mut d = Desk::new(model(130), Settings { slots: 4, longest: Pos(2080), company_us: 0 });

@@ -141,13 +141,14 @@ One raised WO_B trial overlapped the stock range. Under sustained FP16 at 1,053 
 
 ### Whole models, SM speed and power limits
 
-**MEASURED · PLI**, twelve SXM2-32GB. [DeepSeek pair of records](sources/memory-clock/INDEX.md#twelve-card-deepseek-comparisons). Each comparison uses its own build.
+**MEASURED · PLI**, twelve SXM2-32GB. [DeepSeek measurements](sources/memory-clock/INDEX.md#twelve-card-deepseek-comparisons).
 
 | Change | Prompt read | Decode, tokens/s | What it shows |
 |---|---|---|---|
 | 17 Nov 2026, 150 → 200 W each, same 1,477 MHz ceiling, one run each | 62,263 tokens, 3,284 → 3,733 tok/s | Fresh 128.1 → 129.7, repeated 176.6 → 179.2. Four fresh 306.6 → 312.1, four repeated 453.4 → 447.5 | +13.7% reading, writing within 2% |
 | 19 Dec, stock all → four cards raised, 190 → 185 W, new boot | ~60,700 tokens, 7,155 → 7,117 tok/s | Fresh passes 167.8 / 167.1 → 172.5 / 172.2. Repeated 204.3 / 204.7 → 210.7 / 210.7 | Memory, power and boot changed together |
-| [24 → 27 Dec](sources/memory-clock/INDEX.md#december-27-board-samples-and-deepseek-results), 185 W all → four cards at 200 W, also new software | 8K, 6,348 → 7,713 tok/s | Code 308 → 356, prose 146 → 169 | No attribution to clocks |
+
+Between 24 and 27 December the software and the power limits both changed, so these runs cannot isolate the effect of memory clocks.
 
 **MEASURED · other systems.** Missing power limits or run counts were not established. Rates are tokens/s unless marked.
 

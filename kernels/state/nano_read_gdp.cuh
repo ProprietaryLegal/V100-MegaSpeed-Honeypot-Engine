@@ -295,21 +295,21 @@ __device__ __forceinline__ void span(state_nano_read_t d, GdpRecurrentSmem& sm) 
   if (banks.keeps) save(nano::Banks::Prompt);
 }
 
-__global__ void finish(state_nano_read_t d) {
-  const int row = blockIdx.x, head = blockIdx.y, pair = threadIdx.x;
-  const int j = head * 32 + pair, at = row * 192 + j;
-  auto* y = static_cast<half2*>(d.output);
-  if (ints(d.banked)[2] < 0) {
-    y[at] = __float2half2_rn(0.f);
-    return;
-  }
-  const float2 value = static_cast<const float2*>(d.gated)[at];
-  const float2 z = __half22float2(static_cast<const half2*>(d.projected)[row * 2316 + 2112 + j]);
-  const float2 norm = __half22float2(static_cast<const half2*>(d.norm)[j]);
+// Two of the 64 numbers of a head: the gate, the head's norm. A warp is a head of a row.
+__device__ __forceinline__ half2 finished(bool there, const float2* gated, const half2* projected, const half2* norms, int row, int head, int pair) {
+  const int j = head * 32 + pair;
+  const float2 value = there ? gated[row * 192 + j] : float2{};
+  const float2 z = __half22float2(projected[row * 2316 + 2112 + j]);
+  const float2 norm = __half22float2(norms[j]);
   const float a = value.x * (z.x / (1.f + expf(-z.x)));
   const float b = value.y * (z.y / (1.f + expf(-z.y)));
   const float inv = rsqrtf(warp_sum(fmaf(a, a, b * b)) / 64.f + 1.e-5f);
-  y[at] = __floats2half2_rn(a * inv * norm.x, b * inv * norm.y);
+  return there ? __floats2half2_rn(a * inv * norm.x, b * inv * norm.y) : __float2half2_rn(0.f);
+}
+
+__global__ void finish(state_nano_read_t d) {
+  static_cast<half2*>(d.output)[blockIdx.x * 192 + blockIdx.y * 32 + threadIdx.x] =
+      finished(ints(d.banked)[2] >= 0, static_cast<const float2*>(d.gated), static_cast<const half2*>(d.projected), static_cast<const half2*>(d.norm), blockIdx.x, blockIdx.y, threadIdx.x);
 }
 
 }  // namespace honeypot::nano_gdp

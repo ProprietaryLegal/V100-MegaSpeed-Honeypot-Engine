@@ -26,16 +26,15 @@ __global__ void __launch_bounds__(moe::Threads, moe::Crew / 80) experts(const __
                           halves(a.mix_norm), halves(a.mix_down), halves(a.mix_up), halves(a.mix_block), static_cast<half*>(a.mixed),
                           static_cast<float*>(a.gains), static_cast<mixer::Work*>(a.mix_work)};
   const moe::Round own{a.rank, a.rows, a.state, halves(a.router), halves(a.gate), halves(a.up), halves(a.bypass), halves(a.down), codes(a.w13), codes(a.w2),
-                       scales(a.s13), scales(a.s2), floats(a.g13), floats(a.g2), static_cast<float4*>(a.scores), static_cast<float4*>(a.jobs), static_cast<half*>(a.middle),
-                       static_cast<moe::SoFar*>(a.sums), work};
+                       scales(a.s13), scales(a.s2), floats(a.g13), floats(a.g2), static_cast<float4*>(a.scores), static_cast<half*>(a.middle), work};
   const auto take = [&] { return moe::Crew + atomicAdd(work, 1u); };
   mixer::all_parts(next, hall.mixing, hall.task, moe::layer(own, mixer::Plain{halves(a.hidden)}, next, hall, blockIdx.x, take), take);
-  // The last block through clears the counts for the next launch: nobody reads them any more.
+  // The last block through clears what the blocks have told each other: nobody reads it any more.
   const int t = threadIdx.x;
   if (!t) hall.task = count_up(work + moe::Through) == moe::Crew - 1;
   __syncthreads();
-  if (hall.task && t < moe::Counts) work[t] = 0;
-  if (hall.task && !t) mixer::turn_page(next);
+  if (hall.task) moe::clear(own, hall.plan);
+  if (hall.task && !t && next.down) mixer::turn_page(next);  // without a mixer whoever takes the sums does that
 }
 Kernels few(int(sizeof(Hall<1>)), experts<1>), many(int(sizeof(Hall<2>)), experts<2>);
 }  // namespace
@@ -45,6 +44,7 @@ int32_t experts_qwen_moe(const experts_qwen_moe_t* d, void* queue) {
   for (int i = 0; i < Cards; ++i)
     for (int j = 0; j < i; ++j)
       if (posts[i] == posts[j]) return refuse("experts_qwen_moe", "two cards share a post");
+  if (!d->mix_norm != !d->mix_down || !d->mix_up != !d->mix_down || (d->mix_block && !d->mix_down)) return refuse("experts_qwen_moe", "a part of a mixer");
   experts_qwen_moe_t all = *d;
   if (!all.mixed) all.mixed = all.hidden;  // by then every expert has read them
   return launch_together("experts_qwen_moe", d->rows > Rows ? experts<2> : experts<1>, moe::Crew, moe::Threads, all, queue);

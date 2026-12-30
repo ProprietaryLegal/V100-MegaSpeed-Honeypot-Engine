@@ -22,6 +22,8 @@ pub(crate) enum Size {
     Guess,
     Write { chats: usize, rows: u32, far: u32 },
     Read { chunks: usize, rows: u32, answers: usize, far: u32 },
+    /// A part of a picture with so many rows.
+    See(usize),
     /// What each stage does: the rows of its chunk, and how many parts of how many.
     Part(Vec<Option<(u32, u8, u8, u32)>>),
 }
@@ -41,6 +43,7 @@ impl From<&Order> for Size {
     fn from(order: &Order) -> Self {
         match order {
             Order::Guess { .. } => Self::Guess,
+            Order::See { picture, .. } => Self::See(picture.picture.cells()),
             Order::Write { rounds, .. } => Self::Write {
                 chats: rounds.len(),
                 rows: rounds.iter().map(|r| r.rows.0).sum(),

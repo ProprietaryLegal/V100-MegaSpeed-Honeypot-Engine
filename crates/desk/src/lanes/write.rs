@@ -80,8 +80,9 @@ fn limit(q: &Question, longest: Pos) -> u32 {
     longest.0.min(Pos::of(q.prompt.len()).0.saturating_add(q.most.0))
 }
 
+/// Nor does anybody guess a row of a picture, though a passage of the prompt may come to one.
 fn stops(q: &Question, words: &[Word]) -> bool {
-    words.iter().any(|w| *w == Word(129279) || q.ends.contains(w))
+    words.iter().any(|w| *w == Word(129279) || q.ends.contains(w) || talk::pictures::is_cell(*w))
 }
 
 fn plain(r: &Running) -> bool {
@@ -90,7 +91,7 @@ fn plain(r: &Running) -> bool {
         Draw::Greedy => true,
         Draw::Sampled(d) => d.top_k() == 0 && d.top_p() == 1. && d.min_p() == 0.,
     };
-    !ask.every_row && !ask.alone && ask.question.more.is_none() && draw
+    !ask.every_row && !ask.alone && ask.question.more.as_ref().is_none_or(|more| !more.changes_scores()) && draw
 }
 
 impl<M: Model> Desk<M> {

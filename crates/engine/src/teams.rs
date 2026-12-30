@@ -8,54 +8,23 @@ use talk::{Answer, Facts, Health, Question, Refusal};
 use units::Rows;
 use std::sync::Mutex;
 
-#[path = "relay.rs"]
-mod relay;
-
 /// What one more chat costs those who write beside it, in words of a prompt that could be read in that time.
 /// ESTIMATE from Muse's page, four cards at 200 W: an answer of 500 words takes 2 to 4 s, each chat beside it makes that some 8 % longer, and 4,600 words are
 /// read in a second: 500 / 230 * 0.08 * 4600 = 800, 500 / 125 * 0.08 * 4600 = 1,470.
 const BESIDE: u64 = 1000;
 
-pub struct Teams(Vec<Running>, Mutex<()>, Option<relay::Pair>);
-
-/// The port and the desk come from the same fit. A plain desk is enough
-/// on paper and for models without a lender.
-pub struct Member(Running, Option<desk::relay::Port>);
-
-impl From<Running> for Member {
-    fn from(team: Running) -> Self { Self(team, None) }
-}
-
-impl From<(Running, Option<desk::relay::Port>)> for Member {
-    fn from((team, port): (Running, Option<desk::relay::Port>)) -> Self { Self(team, port) }
-}
+pub struct Teams(Vec<Running>, Mutex<()>);
 
 impl Teams {
     /// All carry the same model with the same room.
-    pub fn new(teams: Vec<impl Into<Member>>) -> Self {
-        let (teams, ports): (Vec<_>, Vec<_>) = teams.into_iter().map(|t| {
-            let Member(team, port) = t.into();
-            (team, port)
-        }).unzip();
+    pub fn new(teams: Vec<Running>) -> Self {
         assert!(!teams.is_empty(), "an engine without cards");
         assert!(teams.iter().all(|team| team.facts == teams[0].facts), "teams that differ");
-        let pair = relay::connect(&teams, &ports);
-        Teams(teams, Mutex::new(()), pair)
+        Teams(teams, Mutex::new(()))
     }
 
     pub fn end(&self) {
-        self.close();
         self.0.iter().for_each(Running::end);
-    }
-
-    fn close(&self) {
-        if let Some(pair) = &self.2 { pair.lock().unwrap().close() }
-    }
-}
-
-impl Drop for Teams {
-    fn drop(&mut self) {
-        self.close();
     }
 }
 
@@ -87,7 +56,6 @@ impl talk::Engine for Teams {
             // after a fault nobody answers, and the program ends within two seconds
             let looks = looks.ok_or(Refusal::Ending)?;
             let home = soonest(Rows(question.prompt.len() as u32), &looks);
-            if let Some(pair) = &self.2 { pair.lock().unwrap().arriving(home) }
             return self.0[home].ask(question);
         };
         team.ask(question)

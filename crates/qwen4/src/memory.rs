@@ -250,6 +250,10 @@ impl Memory {
         let reply_bytes = (Self::LOG_OFFSET + draw::Logprobs::logs_bytes(ROWS).unwrap()).next_multiple_of(256);
         let mut answer = lay.take(reply_bytes * u64::from(chats));
         let mesh = Mesh::new(&mut lay, head, pass, work.routed, &mut kept, &mut answer);
+        if Mesh::by_letters(head) {
+            // A written round's first mixer has the gains of sums among its places, but takes none: nothing comes from before it.
+            kept.push(work.gains);
+        }
         let embed = w.half("embed_tokens.weight", &[sizes.vocab as usize, 2048])?;
         let mut lexical = None;
         let lexical_tail = Track::new(&mut lay, &mut tracks, chats, state::Lexical::past_bytes().unwrap());
@@ -262,6 +266,7 @@ impl Memory {
         let matrices = deltas(state::DeltaPart::before_bytes(cards));
         if by_letters {
             kept.push(repeated(matrices[0].after, delta_layers(count) * usize::from(chats)));
+            kept.push(repeated(lexical_tail.after, usize::from(chats)));
         }
         let mut matrices = matrices.into_iter();
         let pool = layers::Pool::with_head_width(&mut lay, count / 4, kv_heads(cards as usize), pages, 256);

@@ -172,12 +172,7 @@ impl Need {
             .take(plan.max_write().0 as usize)
             .map(|n| desk.writer_width(n).0)
             .max().unwrap().max(forced).min(end - prompt);
-        // A paired reader can keep two consecutive passes in flight.
-        // If the window cannot hold both it stays at one.
-        let width = plan.max_read().0;
-        let twice = width.saturating_mul(2);
-        let ahead = if plan.relay().is_some() && twice <= pass { twice } else { width };
-        let span = ahead.min(prompt).max(write).min(pass);
+        let span = plan.max_read().0.min(prompt).max(write).min(pass);
         // A range can begin up to PAGE-1 rows inside its first page.
         let peak = back.saturating_add(span).saturating_add(PAGE - 1).min(end);
         let mut total = [0; 2];
@@ -237,7 +232,6 @@ pub(crate) struct Books {
     shelves: [Shelf; 2],
     back: u32,
     pass_pages: usize,
-    paired: bool,
     pub(crate) turns: Turns,
     active: BTreeMap<ChatNo, Book>,
 }
@@ -253,7 +247,6 @@ impl Books {
             shelves: [Shelf::new(plan.common), Shelf::new(pages)],
             back,
             pass_pages: (plan.max_read().0 / PAGE) as usize,
-            paired: plan.relay().is_some(),
             turns: Turns::FIRST,
             active: BTreeMap::new(),
         }
@@ -401,6 +394,12 @@ impl Books {
         }
     }
 
+    /// So many pages more it may need while something is copied. Not more than 128 rows: the longest text takes half a second (ESTIMATE: 250,000 words on one card, 13 KB each, at the
+    /// 6.6 GB a second of docs/v100/pcie-pex.md), and a chat that writes alone there writes 80 words in that.
+    fn growth(&self, need: Need) -> usize {
+        (count(need.end.0) - need.total[COMMON]).min(count(self.ahead.0)).min(count(128))
+    }
+
     pub(crate) fn admit(&mut self, chat: ChatNo, need: Need, hit: &Hit, start: Start) -> bool {
         let mut lines = [Line::default(), Line::default()];
         let at = start.at();
@@ -439,7 +438,9 @@ impl Books {
             let busy = |no: &PageNo| self.shelves[k].cell(*no).users > 0;
             let shared = if k == COMMON { line.pages.iter().filter(|p| busy(p)).count() } else { 0 };
             let extra = usize::from(line.fork.is_some_and(|p| k == WINDOW || !busy(&p)));
-            if self.charge(k, need) + extra - shared > self.spare(k) {
+            // The pages that are being saved are missing for a moment. Those who are here must be able to write on, and so must who comes in.
+            let growth = if k == COMMON && self.saving() { self.growth(need) + self.active.values().map(|b| self.growth(b.need)).sum::<usize>() } else { 0 };
+            if self.charge(k, need) + extra - shared + growth > self.spare(k) {
                 return false;
             }
         }
@@ -502,10 +503,9 @@ impl Books {
             while line.end() < count(bound.0) {
                 line.pages.push_back(self.take(k));
             }
-            // A reclaimed run can come off the free stack backwards.
-            // The lender returns whole planes. Put only the new, empty
-            // pages in address order so a run needs just one copy.
-            if self.paired && line.pages.len() > held + 1 {
+            // Reclaimed pages can come off the stack backwards. Put only fresh
+            // pages in address order so the store can copy a run in one go.
+            if self.store.is_some() && line.pages.len() > held + 1 {
                 line.pages.make_contiguous()[held..].sort_unstable_by_key(|no| no.0);
             }
             assert!(line.pages.len() <= book.need.total[k], "pass exceeds its page reservation");

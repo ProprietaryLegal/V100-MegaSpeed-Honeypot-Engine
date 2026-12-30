@@ -35,6 +35,21 @@ mod sealed {
     }
 }
 
+// A single DMA must lie inside one registration on each side, including
+// when a bank is read back on a different card from the one that wrote it.
+fn copy_parts<'id>(to: Place<'id>, from: Place<'id>) -> impl Iterator<Item = (u64, u64)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        if at == to.bytes() {
+            return None;
+        }
+        let bytes = to.registered(at).min(from.registered(at));
+        let offset = at;
+        at += bytes;
+        Some((offset, bytes))
+    })
+}
+
 /// What can be put in line, on a queue (then the card does it) or on a lane (then it becomes part of the round).
 pub trait Orders<'id>: sealed::Line {
     /// # Safety
@@ -66,8 +81,11 @@ pub trait Orders<'id>: sealed::Line {
             return Err(Fault::refused(format!("a copy of {} bytes into {}", from.bytes(), to.bytes())));
         }
         let (driver, on) = self.line();
-        // SAFETY: both places are of this length and never given back.
-        unsafe { driver.copy(to.address(), from.address(), to.bytes() as usize, on) }
+        for (at, bytes) in copy_parts(to, from) {
+            // SAFETY: matching subranges of the two places, never given back.
+            unsafe { driver.copy(to.address() + at, from.address() + at, bytes as usize, on) }?;
+        }
+        Ok(())
     }
 
     fn fill(&self, to: Place<'id>, with: Fill) -> Done {
@@ -262,6 +280,11 @@ impl<'id> Queue<'id> {
     pub fn copies(&self, all: &[Pair<'id>]) -> Done {
         if let Some((to, from)) = all.iter().find(|(to, from)| to.bytes() != from.bytes()) {
             return Err(Fault::refused(format!("a copy of {} bytes into {}", from.bytes(), to.bytes())));
+        }
+        // A pitched copy can span multiple registrations even if its
+        // individual lines do not. Keep these transfers on the queue.
+        if all.iter().any(|(to, from)| to.has_pins() || from.has_pins()) {
+            return all.iter().try_for_each(|&(to, from)| self.copy(to, from));
         }
         let all: Vec<_> = all.iter().copied().filter(|(to, _)| to.bytes() > 0).collect();
         calls(&all).iter().try_for_each(|call| match call {
@@ -589,6 +612,25 @@ mod tests {
 
     fn place<'id>(at: u64, bytes: u64) -> Place<'id> {
         Place::new(at, bytes, Sort::Card)
+    }
+
+    #[test]
+    fn a_quarter_and_a_stage_packet_each_cross_two_pins() {
+        // First crossing on rank two and the full prefix at bank eleven.
+        let base = 0x10_0000_0000;
+        let ends = [base + (1 << 30), base + 76_896_731_136, base + 77_970_472_960];
+        let shared = Place::shared(base, 77_970_472_960, &ends);
+        for (start, len, first) in [(76_894_470_144, 4_423_680, 2_260_992), (1_018_217_728, 83_820_592, 55_524_096)] {
+            let part = shared.part(start - 64, len + 64).unwrap().part(64, len).unwrap();
+            let card = place(0, len);
+            let expected = [(0, first), (first, len - first)];
+            assert_eq!(copy_parts(card, part).collect::<Vec<_>>(), expected);
+            assert_eq!(copy_parts(part, card).collect::<Vec<_>>(), expected);
+            let whole = Place::new(part.address(), len, Sort::Host);
+            assert_eq!(copy_parts(card, whole).collect::<Vec<_>>(), [(0, len)]);
+        }
+        let range = shared.part(0, 77_970_472_960).unwrap();
+        assert_eq!(copy_parts(place(0, range.bytes()), range).count(), 3);
     }
 
     /// Of each call how many copies it stands for, as a negative number for lines.

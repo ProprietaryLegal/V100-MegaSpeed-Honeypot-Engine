@@ -64,6 +64,8 @@ fn one_trunk_even_when_slots_change() {
             let mut greedy = Vec::new();
             let mut deltas = Vec::new();
             let mut heads = Vec::new();
+            let mut firsts = Vec::new();
+            let mut updates = Vec::new();
             for step in &steps {
                 match step {
                     Step::Run(Launch::StateExpand(d)) => assert_eq!(d.rows, rows),
@@ -72,7 +74,11 @@ fn one_trunk_even_when_slots_change() {
                         | Launch::LinksTable(_)
                         | Launch::StateDeltaPart(_)
                         | Launch::StateDelta(_)
-                        | Launch::StateQwenMixer(_)
+                        | Launch::StateMix(_)
+                        | Launch::StateQwenLexical(_)
+                        | Launch::ExpertsQwenRoute(_)
+                        | Launch::ExpertsSkinny(_)
+                        | Launch::ExpertsQwenSend(_)
                         | Launch::AttentionIndexedProject(_)
                         | Launch::AttentionIndexedPart(_)
                         | Launch::AttentionIndexed(_)
@@ -81,6 +87,8 @@ fn one_trunk_even_when_slots_change() {
                     ) => panic!("a written round has these within its launches"),
                     Step::Run(Launch::ExpertsQwenMoe(d)) => sends.push(d),
                     Step::Run(Launch::StateQwenDelta(d)) => deltas.push(d),
+                    Step::Run(Launch::StateQwenMixer(d)) => firsts.push(d),
+                    Step::Run(Launch::StateQwenLexed(d)) => updates.push(d),
                     Step::Run(Launch::AttentionQwenHeads(d)) => heads.push(d),
                     Step::Run(Launch::HeadQwenSift(d)) => greedy.push(d),
                     _ => {}
@@ -89,19 +97,24 @@ fn one_trunk_even_when_slots_change() {
             // The words of all rows, sixteen rows a launch, one launch's rows and words behind the other's.
             assert_eq!(greedy.iter().map(|d| d.rows).sum::<i32>(), rows);
             assert!(greedy.windows(2).all(|w| w[0].rows == 16 && w[0].input.end() == w[1].input.at && w[0].best.end() == w[1].best.at));
-            // Every layer's experts but the first's take all rows, sixteen at a time, whosever they are.
+            // Only the first mixer of all is a launch of its own: no half layer comes before it.
+            assert!(firsts.len() == (rows as usize).div_ceil(16) && firsts.iter().all(|d| d.incoming == 0));
+            assert_eq!(firsts.iter().map(|d| d.rows).sum::<i32>(), rows);
+            // Every layer's experts take all rows, sixteen at a time, whosever they are.
             let sends = by_layer(sends, |d| d.router.at);
-            assert!(sends.len() == 39 && sends.iter().all(|layer| layer.len() == (rows as usize).div_ceil(16)));
+            assert!(sends.len() == 40 && sends.iter().all(|layer| layer.len() == (rows as usize).div_ceil(16)));
             for layer in &sends {
                 assert_eq!(layer.iter().map(|d| d.rows).sum::<i32>(), rows);
                 assert!(layer.windows(2).all(|w| w[0].rows == 16 && w[0].hidden.end() == w[1].hidden.at));
             }
-            // A state layer and one of heads take the chats in their order, each with its own slot, and as many a launch as have room in it.
+            // A state layer, one of heads and the n-gram update take the chats in their order, each with its own slot, and as many a launch as have room in it.
             let company = |which, counts, rows, hidden, wide| Company { which, counts, rows, hidden, wide };
             let states = by_layer(deltas.iter().map(|d| (d.before, company(d.which, d.counts, d.rows, d.hidden, d.wide))).collect(), |d| d.0);
             let reads = by_layer(heads.iter().map(|d| (d.keys, company(d.which, d.counts, d.rows, d.hidden, d.wide))).collect(), |d| d.0);
             assert_eq!((states.len(), reads.len()), (30, 10));
-            for launches in states.iter().chain(&reads).map(|layer| layer.iter().map(|d| &d.1).collect::<Vec<_>>()) {
+            let update = by_layer(updates.iter().map(|d| (d.past, company(d.which, d.counts, d.rows, d.hidden, d.wide))).collect(), |d| d.0);
+            assert_eq!(update.len(), 1);
+            for launches in states.iter().chain(&reads).chain(&update).map(|layer| layer.iter().map(|d| &d.1).collect::<Vec<_>>()) {
                 let whose = launches.iter().flat_map(|d| d.which.iter().zip(&d.counts).filter(|(_, n)| **n > 0));
                 assert!(whose.map(|(&slot, &n)| (slot as usize, n as usize)).eq(batch.0.iter().map(|s| (s.slot, s.rows()))));
                 assert!(launches.iter().all(|d| d.rows <= 16 && d.rows == d.counts.iter().sum::<i32>()));

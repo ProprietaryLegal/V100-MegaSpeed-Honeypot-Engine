@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from vision_doors(): the engine refuses one that was built for other doors. */
-#define VISION_DOORS 0x833dd3999c834982ull
+#define VISION_DOORS 0xf76e07f119b74952ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -138,6 +138,161 @@ typedef struct vision_put_t {
 DOORS_CHECK(sizeof(vision_put_t) == 32, "layout");
 DOORS_CHECK(offsetof(vision_put_t, past) == 24, "layout");
 int32_t vision_put(const vision_put_t* d, void* queue);
+
+/* Planar RGB bytes as signed numerators, projected and divided by 255 in FP32 */
+typedef struct vision_flash_patch_t {
+  int32_t rows; /* 1..=9216 */
+  const void* input; /* read: u8 [rows][588], at a multiple of 16 */
+  const void* weight; /* read: half [1024][588], at a multiple of 4 */
+  const void* bias; /* read: half [1024], at a multiple of 16 */
+  void* past; /* written: f32 [rows][1024], at a multiple of 4 */
+} vision_flash_patch_t;
+DOORS_CHECK(sizeof(vision_flash_patch_t) == 40, "layout");
+DOORS_CHECK(offsetof(vision_flash_patch_t, past) == 32, "layout");
+int32_t vision_flash_patch(const vision_flash_patch_t* d, void* queue);
+
+/* RMS norm of the FP32 residual, epsilon 1e-6 */
+typedef struct vision_flash_center_t {
+  int32_t rows; /* 1..=9216 */
+  int32_t first; /* 0..=9215 */
+  int32_t all; /* 1..=9216 */
+  const void* past; /* read: f32 [rows][1024], at a multiple of 4 */
+  const void* weight; /* read: half [1024], at a multiple of 16 */
+  void* out0; /* written: half [all][1024], at a multiple of 16 */
+  void* out1; /* written: half [all][1024], at a multiple of 16; may be missing */
+  void* out2; /* written: half [all][1024], at a multiple of 16; may be missing */
+  void* out3; /* written: half [all][1024], at a multiple of 16; may be missing */
+} vision_flash_center_t;
+DOORS_CHECK(sizeof(vision_flash_center_t) == 64, "layout");
+DOORS_CHECK(offsetof(vision_flash_center_t, out3) == 56, "layout");
+int32_t vision_flash_center(const vision_flash_center_t* d, void* queue);
+
+/* Q, K and V with their bias; Q and K turned by a patch's line and column. K and V go to every card */
+typedef struct vision_flash_split_t {
+  int32_t rows; /* 1..=9216 */
+  int32_t first; /* 0..=9215 */
+  int32_t all; /* 1..=9216 */
+  int32_t columns; /* 1..=3072. patches in a line */
+  int32_t places; /* 1..=3072. the larger of lines and columns */
+  const void* input; /* read: half [rows][1024], at a multiple of 16 */
+  const void* weight; /* read: half [3072][1024], at a multiple of 16 */
+  const void* bias; /* read: half [3072], at a multiple of 16 */
+  const void* angles; /* read: f32 [places][2][16], at a multiple of 4. cosines, then sines, for a line's or a column's number */
+  void* q; /* written: half [rows][16][64], at a multiple of 16 */
+  void* kv0; /* written: half [all][2][16][64], at a multiple of 16 */
+  void* kv1; /* written: half [all][2][16][64], at a multiple of 16; may be missing */
+  void* kv2; /* written: half [all][2][16][64], at a multiple of 16; may be missing */
+  void* kv3; /* written: half [all][2][16][64], at a multiple of 16; may be missing */
+} vision_flash_split_t;
+DOORS_CHECK(sizeof(vision_flash_split_t) == 96, "layout");
+DOORS_CHECK(offsetof(vision_flash_split_t, kv3) == 88, "layout");
+int32_t vision_flash_split(const vision_flash_split_t* d, void* queue);
+
+/* Every own patch looks at all patches of its picture */
+typedef struct vision_flash_attend_t {
+  int32_t rows; /* 1..=9216 */
+  int32_t all; /* 1..=9216 */
+  const void* q; /* read: half [rows][16][64], at a multiple of 16 */
+  const void* kv; /* read: half [all][2][16][64], at a multiple of 16 */
+  void* output; /* written: half [rows][1024], at a multiple of 16 */
+} vision_flash_attend_t;
+DOORS_CHECK(sizeof(vision_flash_attend_t) == 32, "layout");
+DOORS_CHECK(offsetof(vision_flash_attend_t, output) == 24, "layout");
+int32_t vision_flash_attend(const vision_flash_attend_t* d, void* queue);
+
+/* Projection back to the residual, times a power of two, with the bias if there is one, all in FP32 */
+typedef struct vision_flash_add_t {
+  int32_t rows; /* 1..=9216 */
+  int32_t width; /* 1024..=2816. one of the two */
+  float factor;
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  const void* weight; /* read: half [1024][width], at a multiple of 16 */
+  const void* bias; /* read: half [1024], at a multiple of 16; may be missing */
+  void* past; /* read and written: f32 [rows][1024], at a multiple of 4 */
+} vision_flash_add_t;
+DOORS_CHECK(sizeof(vision_flash_add_t) == 48, "layout");
+DOORS_CHECK(offsetof(vision_flash_add_t, past) == 40, "layout");
+int32_t vision_flash_add(const vision_flash_add_t* d, void* queue);
+
+/* silu of the first 2816 columns times the others, times a power of two */
+typedef struct vision_flash_gate_t {
+  int32_t rows; /* 1..=9216 */
+  float factor;
+  const void* input; /* read: half [rows][1024], at a multiple of 16 */
+  const void* weight; /* read: half [5632][1024], at a multiple of 16 */
+  void* output; /* written: half [rows][2816], at a multiple of 16 */
+} vision_flash_gate_t;
+DOORS_CHECK(sizeof(vision_flash_gate_t) == 32, "layout");
+DOORS_CHECK(offsetof(vision_flash_gate_t, output) == 24, "layout");
+int32_t vision_flash_gate(const vision_flash_gate_t* d, void* queue);
+
+/* The three by three patches of a cell, channel by channel; beyond the picture's edge they are zeros */
+typedef struct vision_flash_cells_t {
+  int32_t cells; /* 1..=1024 */
+  int32_t first; /* 0..=1023 */
+  int32_t lines; /* 1..=3072. of patches */
+  int32_t columns; /* 1..=3072 */
+  const void* input; /* read: half [lines * columns][1024], at a multiple of 16 */
+  void* output; /* written: half [cells][9216], at a multiple of 16 */
+} vision_flash_cells_t;
+DOORS_CHECK(sizeof(vision_flash_cells_t) == 32, "layout");
+DOORS_CHECK(offsetof(vision_flash_cells_t, output) == 24, "layout");
+int32_t vision_flash_cells(const vision_flash_cells_t* d, void* queue);
+
+/* A cell to 5120 numbers, bias, GELU by the error function */
+typedef struct vision_flash_widen_t {
+  int32_t rows; /* 1..=1024 */
+  const void* input; /* read: half [rows][9216], at a multiple of 16 */
+  const void* weight; /* read: half [5120][9216], at a multiple of 16 */
+  const void* bias; /* read: half [5120], at a multiple of 16 */
+  void* output; /* written: half [rows][5120], at a multiple of 16 */
+} vision_flash_widen_t;
+DOORS_CHECK(sizeof(vision_flash_widen_t) == 40, "layout");
+DOORS_CHECK(offsetof(vision_flash_widen_t, output) == 32, "layout");
+int32_t vision_flash_widen(const vision_flash_widen_t* d, void* queue);
+
+/* The rows of the cells, on every card where they stand between the picture's new lines */
+typedef struct vision_flash_rows_t {
+  int32_t rows; /* 1..=1024 */
+  int32_t first; /* 0..=1023. cell */
+  int32_t across; /* 1..=1024. cells in a line */
+  int32_t taken; /* 4..=1024. rows of the whole picture */
+  const void* input; /* read: half [rows][5120], at a multiple of 16 */
+  const void* weight; /* read: half [5120][5120], at a multiple of 16 */
+  const void* bias; /* read: half [5120], at a multiple of 16 */
+  void* out0; /* written: half [taken][5120], at a multiple of 16 */
+  void* out1; /* written: half [taken][5120], at a multiple of 16; may be missing */
+  void* out2; /* written: half [taken][5120], at a multiple of 16; may be missing */
+  void* out3; /* written: half [taken][5120], at a multiple of 16; may be missing */
+} vision_flash_rows_t;
+DOORS_CHECK(sizeof(vision_flash_rows_t) == 72, "layout");
+DOORS_CHECK(offsetof(vision_flash_rows_t, out3) == 64, "layout");
+int32_t vision_flash_rows(const vision_flash_rows_t* d, void* queue);
+
+/* The rows for the picture's start, for the end of each of its lines and for its end */
+typedef struct vision_flash_frame_t {
+  int32_t lines; /* 1..=1024. of cells */
+  int32_t across; /* 1..=1024 */
+  const void* start; /* read: half [5120], at a multiple of 16 */
+  const void* line; /* read: half [5120], at a multiple of 16 */
+  const void* end; /* read: half [5120], at a multiple of 16 */
+  void* output; /* read and written: half [(lines * (across + 1)) + 2][5120], at a multiple of 16 */
+} vision_flash_frame_t;
+DOORS_CHECK(sizeof(vision_flash_frame_t) == 40, "layout");
+DOORS_CHECK(offsetof(vision_flash_frame_t, output) == 32, "layout");
+int32_t vision_flash_frame(const vision_flash_frame_t* d, void* queue);
+
+/* A picture's rows in place of the words' embeddings, in all four streams */
+typedef struct vision_flash_over_t {
+  int32_t rows; /* 1..=4092 */
+  int32_t taken; /* 1..=16384. rows that are kept of pictures */
+  const void* source; /* read: i32 [rows], at a multiple of 4. which of them, -1 for a word */
+  const void* kept; /* read: half [taken][5120], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][5120], at a multiple of 4 */
+} vision_flash_over_t;
+DOORS_CHECK(sizeof(vision_flash_over_t) == 32, "layout");
+DOORS_CHECK(offsetof(vision_flash_over_t, wide) == 24, "layout");
+int32_t vision_flash_over(const vision_flash_over_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

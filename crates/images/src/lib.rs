@@ -2,6 +2,7 @@
 //! Decode on the CPU before admitting a question to the desk.
 #![forbid(unsafe_code)]
 
+pub mod deepseek;
 mod gif;
 mod jpeg;
 pub mod muse;

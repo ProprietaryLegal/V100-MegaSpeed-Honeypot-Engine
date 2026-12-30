@@ -121,11 +121,12 @@ impl Pass<'_> {
         let Self { m, r, v } = *self;
         let rows = r.rows;
         let gather =
-            r.finish && m.stage == Stage::P && rows >= 8 && r.job != Job::Short && r.after < 256;
+            r.finish && m.stage.layers().end == 40 && rows >= 8 && r.job != Job::Short && r.after < 256;
         let edges = r.finish
             && rows >= 8
             && rows % 4 != 0
-            && (m.stage == Stage::X || m.stage == Stage::Y && r.job != Job::Short);
+            && (matches!(m.stage, Stage::X | Stage::First)
+                || m.stage == Stage::Y && r.job != Job::Short);
         for i in r.layers.clone() {
             if i > 20 && r.job == Job::Read && last_rows(i - 1, rows, r.after) == 0 {
                 break;
@@ -190,7 +191,7 @@ impl Pass<'_> {
             if keep != rows && self.stream_rows().1 != rows {
                 self.move_rows(i, keep, RowsFor::Attention, out);
             } else if rows >= 8
-                && matches!(m.stage, Stage::Y | Stage::P)
+                && m.stage != Stage::X
                 && i + 1 == r.layers.end
                 && !gather
                 && !edges
@@ -326,7 +327,7 @@ impl Pass<'_> {
         let Self { m, r, v } = *self;
         let rank = m.rank.index() % 4;
         let (mut fence, _) = self.read_board(m.stage.layers().end);
-        if m.stage == Stage::Y {
+        if matches!(m.stage, Stage::Y | Stage::First) {
             out.push(fence());
         }
         let fields = |to: usize| {
@@ -1080,7 +1081,7 @@ impl Pass<'_> {
 
     fn stream_rows(&self) -> (u64, i32) {
         let rows = self.r.rows;
-        if rows >= 8 && matches!(self.m.stage, Stage::X | Stage::Y | Stage::P) {
+        if rows >= 8 {
             owned(rows, self.m.rank.index() % 4)
         } else {
             (0, rows)
@@ -1359,23 +1360,24 @@ impl Pass<'_> {
         // size belong to this rank alone. A peer can already be posting its sum.
         let (gate, gate_scale) = panels(w("up"), 384, 1152 * 2560);
         let (down, down_scale) = panels(w("down"), 384, 5120 * 288);
-        out.push(
-            experts::FlashRead {
-                status: m.boxes[m.rank.index() % 4].part(0, 4),
-                rows,
-                hidden,
-                ids,
-                gate,
-                gate_scale,
-                down,
-                down_scale,
-                plan,
-                order,
-                mid: m.q,
-                output: m.temp,
-            }
-            .into(),
-        );
+        let read = experts::FlashRead {
+            status: m.boxes[m.rank.index() % 4].part(0, 4),
+            rows,
+            hidden,
+            ids,
+            gate,
+            gate_scale,
+            down,
+            down_scale,
+            plan,
+            order,
+            mid: m.q,
+            output: m.temp,
+        };
+        match m.caches.get(&i) {
+            Some(cache) => cache.read(read, out),
+            None => out.push(read.into()),
+        }
         out.push(if self.stream_rows().1 != rows {
             let d = self.posted(m.hidden, rows);
             experts::FlashJoinPost {

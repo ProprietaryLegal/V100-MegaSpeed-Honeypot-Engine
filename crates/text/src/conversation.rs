@@ -33,6 +33,26 @@ pub enum Message {
     NamedTool { name: String, parts: Vec<Part> },
 }
 
+impl Message {
+    /// What it holds in blocks.
+    pub fn parts(&self) -> &[Part] {
+        match self {
+            Self::User { parts }
+            | Self::Tool { parts, .. }
+            | Self::NamedTool { parts, .. }
+            | Self::Instruction { parts, .. }
+            | Self::TimedUser { parts, .. }
+            | Self::Addressed { content: Content::Parts(parts), .. } => parts,
+            _ => &[],
+        }
+    }
+
+    /// The files of its pictures.
+    pub fn files(&self) -> impl Iterator<Item = &Arc<[u8]>> {
+        self.parts().iter().filter_map(|part| if let Part::Picture(file) = part { Some(file) } else { None })
+    }
+}
+
 /// Inkling treats an empty string and a list containing empty text differently.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
@@ -148,6 +168,12 @@ pub trait Form: Send + Sync {
     /// A model with a fixed script can enforce a choice without a byte grammar.
     fn native_tool_choice(&self) -> bool { false }
     fn muse(&self) -> bool { false }
+    /// The word that stands for a picture in this form's prompts, and later for each of its rows. None: a form without pictures.
+    fn picture(&self) -> Option<Word> { None }
+    /// The files of a conversation's pictures, one after the other as those words stand in its prompt.
+    fn files<'a>(&self, conversation: &'a Conversation) -> Vec<&'a Arc<[u8]>> {
+        conversation.messages.iter().flat_map(Message::files).collect()
+    }
     fn script(&self, _: &Conversation) -> Script {
         if self.muse() { Script::Muse } else { Script::Unsupported }
     }

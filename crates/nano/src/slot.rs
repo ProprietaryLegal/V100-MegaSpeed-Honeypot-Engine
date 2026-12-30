@@ -148,7 +148,7 @@ impl<'a> Span<'a> {
                 })
                 .collect(),
             Order::Write { rounds, .. } => rounds.iter().map(Self::round).collect(),
-            Order::Part { .. } | Order::Guess { .. } => panic!("Nano has one stage"),
+            Order::Part { .. } | Order::Guess { .. } | Order::See { .. } => panic!("Nano has one stage, and no eyes"),
         }
     }
 
@@ -238,7 +238,11 @@ impl Share {
 impl Part for Share {
     type Shape = Shape;
     fn bind(&mut self, folder: &std::path::Path) -> Result<(), String> {
-        self.bind_head(folder)
+        self.bind_head(folder)?;
+        self.bind_heads(folder)
+    }
+    fn begin(&self) -> Vec<Step> {
+        self.fold_asks()
     }
     fn plan(&self) -> &Plan {
         &self.plan

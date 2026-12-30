@@ -39,11 +39,9 @@ pub struct Rehearsal<M: Model<Proposal = Drafts>> {
 }
 
 impl<M: Model<Proposal = Drafts>> Rehearsal<M> {
-    /// None: such a desk is not rehearsed. Not where rounds of several stages overlap, nor where two desks have a port in common, for this one would speak through it.
+    /// Rehearse only a model that batches its own rounds.
     pub fn new(model: M, settings: Settings) -> Option<Self> {
-        if model.batching().is_none_or(|plan| plan.relay().is_some()) {
-            return None;
-        }
+        model.batching()?;
         let most = Rows((settings.longest.0 / 2).min(ANSWER));
         let mut own = Self { desk: Desk::new(model, settings), chats: settings.slots.min(CHATS).into(), most, like: Like::default(), order: None, word: 0 };
         own.ask().then_some(own)
@@ -107,7 +105,7 @@ impl<M: Model<Proposal = Drafts>> Rehearsal<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Batching, Chunk, Pass, Window, relay::Port};
+    use crate::{Batching, Chunk, Pass, Window};
 
     fn plan(chats: u8, guesses: u32) -> Batching {
         Batching {
@@ -179,10 +177,8 @@ mod tests {
     }
 
     #[test]
-    fn not_with_a_port_that_belongs_to_two_desks_and_not_without_room() {
+    fn a_rehearsal_needs_room() {
         assert!(Rehearsal::new(plan(4, 0), settings(4, 20_000)).is_some());
-        let lending = Batching { read: vec![Port::new(20, 48, Rows(81)).with(Pass::new(2048, 32))], ..plan(4, 0) };
-        assert!(Rehearsal::new(lending, settings(4, 20_000)).is_none());
         let small = Batching { common: 4, window: Window::None, ..plan(4, 0) };
         assert!(Rehearsal::new(small, settings(4, 20_000)).is_none());
     }

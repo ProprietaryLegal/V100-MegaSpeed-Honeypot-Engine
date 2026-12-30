@@ -5,6 +5,7 @@ use talk::Refusal;
 
 pub(crate) type Result<T> = std::result::Result<T, Problem>;
 
+#[derive(Debug)]
 pub(crate) struct Problem {
     pub status: u16,
     message: String,

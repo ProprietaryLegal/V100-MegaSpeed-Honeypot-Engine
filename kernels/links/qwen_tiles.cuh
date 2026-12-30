@@ -21,6 +21,11 @@ __device__ __forceinline__ T here(T v) {
   return v;
 }
 
+__device__ __forceinline__ float here(float v) {
+  asm volatile("" : "+f"(v));
+  return v;
+}
+
 // A block has one side of 256 threads, or two that do the same with other columns and share the rows: with sixteen rows these take 64 KB, so that
 // a processor has room for them only once.
 __device__ __forceinline__ int side() { return self() >> 8; }
@@ -51,6 +56,25 @@ __device__ __forceinline__ int line_of(int lane) { return (lane & 3) + (lane >> 
 __device__ __forceinline__ void eight(Tile& sum, uint4 x, uint4 w) {
   sum.add_row_column(make_uint2(x.x, x.y), make_uint2(w.x, w.y));
   sum.add_row_column(make_uint2(x.z, x.w), make_uint2(w.z, w.w));
+}
+
+// Compute each address before the wait. All the mixer launches put their tiles in dynamic
+// shared memory. Keep the byte offset so each later tile of the same shape needs just an addition.
+template <class T>
+__device__ __forceinline__ int spot(const T* what) {
+  extern __shared__ __align__(256) char everything[];
+  return here(int(reinterpret_cast<const char*>(what) - everything));
+}
+template <class T>
+__device__ __forceinline__ T& at_spot(int at) {
+  extern __shared__ __align__(256) char everything[];
+  return *reinterpret_cast<T*>(everything + at);
+}
+// The same for a place in a card's memory.
+template <class T>
+__device__ __forceinline__ T* set(T* p) {
+  asm volatile("" : "+l"(p));
+  return p;
 }
 
 // The four groups' results of a warp in one: every group has the sum.
@@ -91,6 +115,44 @@ __device__ __forceinline__ void put_group(Piece& piece, const Tile& t, const Tur
   by.of(piece, seat.row, c + 2) = make_float2(t.v4, t.v5);
   by.of(piece, seat.row + 2, c + 2) = make_float2(t.v6, t.v7);
 }
+// The same with its four places and those of the pieces that are added up worked out beforehand. `first`: a multiple of as many as are added up.
+struct Four {
+  static_assert(sizeof(Piece) == 256);
+  int at[4];
+  __device__ __forceinline__ Four(const Piece* pieces, int number) {
+    const Seat seat(self() & 31);
+    const Turned by(number);
+    const int c = (seat.column & 7) / 2;
+    const Piece& piece = pieces[number];
+    // The pieces lie at multiples of 256 bytes: so two rows on and two pairs on are the same place with one bit changed, whatever the turn.
+    at[0] = spot(&by.of(piece, seat.row, c)), at[1] = here(at[0] ^ 64), at[2] = here(at[0] ^ 16), at[3] = here(at[0] ^ 80);
+  }
+  // `on`: so many pieces behind these.
+  __device__ __forceinline__ void put(const Tile& t, int on) const {
+    at_spot<float2>(at[0] + on * int(sizeof(Piece))) = make_float2(t.v0, t.v1);
+    at_spot<float2>(at[1] + on * int(sizeof(Piece))) = make_float2(t.v2, t.v3);
+    at_spot<float2>(at[2] + on * int(sizeof(Piece))) = make_float2(t.v4, t.v5);
+    at_spot<float2>(at[3] + on * int(sizeof(Piece))) = make_float2(t.v6, t.v7);
+  }
+};
+template <int Pieces>
+struct Added {
+  static_assert(Pieces == 4 || Pieces == 8);
+  int at[Pieces];
+  __device__ __forceinline__ Added(const Piece* pieces, int first, int row, int pair) {
+#pragma unroll
+    for (int i = 0; i < Pieces; ++i) at[i] = i ? here(at[0] ^ (((i & 2) ^ (i >> 2 & 3)) * 32 + (i & 1) * 16)) : spot(&Turned(first).of(pieces[first], row, pair));
+  }
+  __device__ __forceinline__ float2 sum(int on) const {
+    float2 v = at_spot<float2>(at[0] + on * int(sizeof(Piece)));
+#pragma unroll
+    for (int i = 1; i < Pieces; ++i) {
+      const float2 p = at_spot<float2>(at[i] + (on + i) * int(sizeof(Piece)));
+      v.x += p.x, v.y += p.y;
+    }
+    return v;
+  }
+};
 // As piece `number` of many, turned by that.
 __device__ __forceinline__ void put_piece(Piece* pieces, int number, const Tile& t) { put_group(pieces[number], t, Turned(number)); }
 template <int Pieces>

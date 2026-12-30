@@ -70,6 +70,7 @@ fn a_page_fork_carries_the_five_draft_layers_and_protects_the_prefix() {
     let pages = || desk::Pages { first: Pos(0), add: vec![desk::PageNo(1)], read_only: Pos(4), fork: Some((desk::PageNo(0), Rows(4))) };
     let prompt = desk::Prompt {
         pictures: Default::default(),
+        shown: vec![],
         scores: None,
         words: [200000, 954, 7963, 323, 11698, 373].map(Word).into(),
         no: ChunkNo(1),
@@ -261,6 +262,7 @@ fn prompt(slot: u8, last: Option<Draw>) -> desk::Chunk {
     let pages = || desk::Pages { add: vec![desk::PageNo(u32::from(slot))], ..Default::default() };
     desk::Chunk::Read(desk::Prompt {
         pictures: Default::default(),
+        shown: vec![],
         scores: None,
         words: [200000, 954, 7963, 323, 11698, 373].map(Word).into(),
         no: ChunkNo(1),

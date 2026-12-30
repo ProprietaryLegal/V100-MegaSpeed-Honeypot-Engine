@@ -436,6 +436,7 @@ fn read(slot: SlotNo, before: Pos, rows: u32, begins: Option<Tables>) -> Chunk {
     let start = begins.is_some().then_some(if before.0 == 0 { Start::Empty } else { Start::Pages { at: before } });
     let prompt = Prompt {
         pictures: Default::default(),
+        shown: vec![],
         scores: None,
         words,
         no: ChunkNo(1),

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from state_doors(): the engine refuses one that was built for other doors. */
-#define STATE_DOORS 0x50767b15ba233ddeull
+#define STATE_DOORS 0x4532798d5ad702bfull
 
 #ifdef __cplusplus
 extern "C" {
@@ -196,6 +196,125 @@ typedef struct state_nano_read_own_t {
 DOORS_CHECK(sizeof(state_nano_read_own_t) == 144, "layout");
 DOORS_CHECK(offsetof(state_nano_read_own_t, output) == 136, "layout");
 int32_t state_nano_read_own(const state_nano_read_own_t* d, void* queue);
+
+/* From one mixer of a long pass to the next, on the card that keeps a row: output product, streams, feed-forward, router and the next recurrence's product in one launch */
+typedef struct state_nano_between_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 1..=4. one: a test on one card, where what the others send lies there already */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  int32_t rows; /* 65..=4096. of one chat, side by side, cut in four; the first cards have one more */
+  int32_t first; /* 0..=4095 */
+  int32_t own; /* 1..=1024 */
+  int32_t blocks; /* 1..=320. so many take tiles from the line */
+  int32_t heads; /* 64..=4096. what the mixer made of a row: 1536 numbers of a recurrence, 4096 of an attention, or the 3072 of a word */
+  int32_t inner; /* 0..=12288. columns of w1; 0: no feed-forward product */
+  const void* mixed; /* read: half [own][heads], at a multiple of 16 */
+  const void* out; /* read: half [3072][heads], at a multiple of 16; may be missing. none: `mixed` are the words' numbers, with which the streams begin */
+  const void* write; /* read: half [3], at a multiple of 16; may be missing */
+  const void* keep; /* read: half [3], at a multiple of 16; may be missing */
+  void* streams; /* read and written: half [own][3][3072], at a multiple of 16; may be missing */
+  void* begun; /* written: half [own][3][3072], at a multiple of 16; may be missing. in place of `streams` where they begin */
+  const void* feed_read; /* read: half [3], at a multiple of 16; may be missing */
+  const void* feed_norm; /* read: half [3072], at a multiple of 16; may be missing */
+  const void* w1; /* read: half [inner][3072], at a multiple of 16; may be missing */
+  const void* w2; /* read: half [3072][inner], at a multiple of 16; may be missing */
+  const void* feed_write; /* read: half [3], at a multiple of 16; may be missing */
+  const void* feed_keep; /* read: half [3], at a multiple of 16; may be missing */
+  const void* shares; /* read: half [4][up(rows, 4) / 4][768], at a multiple of 16; may be missing. the experts' sums of the four cards for this card's rows */
+  const void* shares_norm; /* read: half [768], at a multiple of 16; may be missing */
+  const void* up; /* read: half [3072][768], at a multiple of 16; may be missing */
+  const void* next_read; /* read: half [3], at a multiple of 16. the read of the next mixer, or of the end */
+  const void* next_norm; /* read: half [3072], at a multiple of 16 */
+  const void* short_read; /* read: half [3], at a multiple of 16; may be missing. the next layer's shortcut to its router */
+  const void* short_norm; /* read: half [3072], at a multiple of 16; may be missing */
+  const void* gate; /* read: half [512][3072], at a multiple of 16; may be missing */
+  const void* bias; /* read: f32 [512], at a multiple of 4; may be missing */
+  const void* down; /* read: half [768][3072], at a multiple of 16; may be missing */
+  const void* project; /* read: half [4632][3072], at a multiple of 16; may be missing. the next recurrence's matrix */
+  void* projected; /* written: half [rows][4632], at a multiple of 16; may be missing */
+  void* fed; /* work space: half [own][3072], at a multiple of 16; may be missing */
+  void* fed_sizes; /* work space: f32 [own][32], at a multiple of 16; may be missing */
+  void* hidden; /* work space: half [own][inner], at a multiple of 16; may be missing */
+  void* summed; /* work space: half [own][768], at a multiple of 16; may be missing */
+  void* shortcut; /* work space: half [own][3072], at a multiple of 16; may be missing */
+  void* short_sizes; /* work space: f32 [own][32], at a multiple of 16; may be missing */
+  void* logits; /* work space: f32 [own][512], at a multiple of 16; may be missing */
+  void* seen0; /* read and written: half [rows][3072], at a multiple of 16; may be missing. on card 0: the next mixer's input before its norm */
+  void* seen1; /* read and written: half [rows][3072], at a multiple of 16; may be missing. on card 1: the next mixer's input before its norm */
+  void* seen2; /* read and written: half [rows][3072], at a multiple of 16; may be missing. on card 2: the next mixer's input before its norm */
+  void* seen3; /* read and written: half [rows][3072], at a multiple of 16; may be missing. on card 3: the next mixer's input before its norm */
+  void* sizes0; /* read and written: f32 [rows][32], at a multiple of 16; may be missing. on card 0: its squares in 24 parts */
+  void* sizes1; /* read and written: f32 [rows][32], at a multiple of 16; may be missing. on card 1: its squares in 24 parts */
+  void* sizes2; /* read and written: f32 [rows][32], at a multiple of 16; may be missing. on card 2: its squares in 24 parts */
+  void* sizes3; /* read and written: f32 [rows][32], at a multiple of 16; may be missing. on card 3: its squares in 24 parts */
+  void* latent0; /* read and written: half [rows][768], at a multiple of 16; may be missing. on card 0: what the experts take */
+  void* latent1; /* read and written: half [rows][768], at a multiple of 16; may be missing. on card 1: what the experts take */
+  void* latent2; /* read and written: half [rows][768], at a multiple of 16; may be missing. on card 2: what the experts take */
+  void* latent3; /* read and written: half [rows][768], at a multiple of 16; may be missing. on card 3: what the experts take */
+  void* ids0; /* read and written: i32 [rows][10], at a multiple of 8; may be missing */
+  void* ids1; /* read and written: i32 [rows][10], at a multiple of 8; may be missing */
+  void* ids2; /* read and written: i32 [rows][10], at a multiple of 8; may be missing */
+  void* ids3; /* read and written: i32 [rows][10], at a multiple of 8; may be missing */
+  void* gains0; /* read and written: f32 [rows][10], at a multiple of 8; may be missing */
+  void* gains1; /* read and written: f32 [rows][10], at a multiple of 8; may be missing */
+  void* gains2; /* read and written: f32 [rows][10], at a multiple of 8; may be missing */
+  void* gains3; /* read and written: f32 [rows][10], at a multiple of 8; may be missing */
+  void* desk0; /* read and written: i32 [256], at a multiple of 16; may be missing */
+  void* desk1; /* read and written: i32 [256], at a multiple of 16; may be missing */
+  void* desk2; /* read and written: i32 [256], at a multiple of 16; may be missing */
+  void* desk3; /* read and written: i32 [256], at a multiple of 16; may be missing */
+} state_nano_between_t;
+DOORS_CHECK(sizeof(state_nano_between_t) == 512, "layout");
+DOORS_CHECK(offsetof(state_nano_between_t, desk3) == 504, "layout");
+int32_t state_nano_between(const state_nano_between_t* d, void* queue);
+
+/* The numbers of a long pass's words go to the cards that keep their rows, once all cards are through with the pass before */
+typedef struct state_nano_words_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 4..=4 */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  int32_t rows; /* 65..=4096 */
+  int32_t entries; /* 1..=65536. of the words' table on a card */
+  const void* tokens; /* read: i32 [rows], at a multiple of 4 */
+  const void* shard; /* read: half [entries][3072], at a multiple of 16 */
+  void* mixed0; /* read and written: half [up(rows, 4) / 4][3072], at a multiple of 16 */
+  void* mixed1; /* read and written: half [up(rows, 4) / 4][3072], at a multiple of 16 */
+  void* mixed2; /* read and written: half [up(rows, 4) / 4][3072], at a multiple of 16 */
+  void* mixed3; /* read and written: half [up(rows, 4) / 4][3072], at a multiple of 16 */
+} state_nano_words_t;
+DOORS_CHECK(sizeof(state_nano_words_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_nano_words_t, mixed3) == 96, "layout");
+int32_t state_nano_words(const state_nano_words_t* d, void* queue);
+
+/* The last read of a long pass, after its norm, of all rows on every card */
+typedef struct state_nano_final_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 1..=4 */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  int32_t rows; /* 65..=4096 */
+  int32_t first; /* 0..=4095 */
+  int32_t own; /* 1..=1024 */
+  const void* sizes; /* read: f32 [rows][32], at a multiple of 16 */
+  void* seen0; /* read and written: half [rows][3072], at a multiple of 16; may be missing */
+  void* seen1; /* read and written: half [rows][3072], at a multiple of 16; may be missing */
+  void* seen2; /* read and written: half [rows][3072], at a multiple of 16; may be missing */
+  void* seen3; /* read and written: half [rows][3072], at a multiple of 16; may be missing */
+} state_nano_final_t;
+DOORS_CHECK(sizeof(state_nano_final_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_nano_final_t, seen3) == 96, "layout");
+int32_t state_nano_final(const state_nano_final_t* d, void* queue);
 
 /* Gather four normalized quarters for the next Nano mixer */
 typedef struct state_nano_read_share_t {
@@ -536,6 +655,65 @@ typedef struct state_qwen_delta_t {
 DOORS_CHECK(sizeof(state_qwen_delta_t) == 280, "layout");
 DOORS_CHECK(offsetof(state_qwen_delta_t, work) == 272, "layout");
 int32_t state_qwen_delta(const state_qwen_delta_t* d, void* queue);
+
+/* What the n-grams of up to sixteen rows stand for, one of four cards' part: its stream's keys, and a quarter of the values, which all are told */
+typedef struct state_qwen_features_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=16. one chat's stand together */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63. each chat's slot */
+  int32_t counts[8]; /* 0..=8. each chat's rows; 0 behind the last one */
+  int32_t stride; /* 16..=67108864. bytes from a slot's letters to those of the next one; this and the next one are multiples of 16 */
+  int32_t first; /* 0..=67108848. where in a slot's letters its rows' features stand, as qwen_lexical has them: 2,048 bytes a row */
+  float scale; /* 0.005126953125 */
+  const void* letters; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* key; /* read: half [8192][2048], at a multiple of 16. read is this card's quarter of both */
+  const void* value; /* read: half [2048][2048], at a multiple of 16 */
+  void* keys; /* written: f32 [rows][2048], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [131328], at a multiple of 16. links/qwen_lexed.cuh */
+  void* mail1; /* read and written: u8 [131328], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [131328], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [131328], at a multiple of 16 */
+} state_qwen_features_t;
+DOORS_CHECK(sizeof(state_qwen_features_t) == 152, "layout");
+DOORS_CHECK(offsetof(state_qwen_features_t, mail3) == 144, "layout");
+int32_t state_qwen_features(const state_qwen_features_t* d, void* queue);
+
+/* The n-gram update of up to sixteen rows on one of four cards, behind the first layer's experts, and the mixer behind it */
+typedef struct state_qwen_lexed_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t counts[8]; /* 0..=8 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [1010944], at a multiple of 16 */
+  void* post1; /* read and written: u8 [1010944], at a multiple of 16 */
+  void* post2; /* read and written: u8 [1010944], at a multiple of 16 */
+  void* post3; /* read and written: u8 [1010944], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [131328], at a multiple of 16. as qwen_features has filled them; zero behind this */
+  void* mail1; /* read and written: u8 [131328], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [131328], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [131328], at a multiple of 16 */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  const void* keys; /* read: f32 [rows][2048], at a multiple of 16 */
+  const void* nk; /* read: half [4][2048], at a multiple of 16. these five as qwen_lexical has them */
+  const void* nq; /* read: half [4][2048], at a multiple of 16 */
+  const void* nc; /* read: half [4][2048], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* past; /* read: half [slots][9][8192], at a multiple of 16 */
+  void* history; /* read and written: half [slots][8][9][8192], at a multiple of 16. behind each of a chat's rows */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: half [256][8192], at a multiple of 16 */
+  const void* mix_up; /* read: half [8192][256], at a multiple of 16 */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* mix_work; /* read and written: f32 [147664], at a multiple of 16 */
+} state_qwen_lexed_t;
+DOORS_CHECK(sizeof(state_qwen_lexed_t) == 272, "layout");
+DOORS_CHECK(offsetof(state_qwen_lexed_t, mix_work) == 264, "layout");
+int32_t state_qwen_lexed(const state_qwen_lexed_t* d, void* queue);
 
 /* Bring the rows of a chat's last written round that stayed into the states of all its state layers */
 typedef struct state_qwen_settle_t {

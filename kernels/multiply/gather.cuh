@@ -51,8 +51,17 @@ struct Hall : Totals<F, (F::Depth < 8)> {
   };
 };
 
+// A matrix without its bases: nothing here reads them, and a launch does not carry them.
+struct Planes {
+  const uint2* codes;
+  const uint8_t* scales;
+  int width, stride;
+
+  Planes() = default;
+  __host__ __device__ Planes(const Matrix& m) : codes(m.codes), scales(m.scales), width(m.width), stride(m.stride) {}
+};
 struct Task {
-  Matrix matrix;
+  Planes matrix;
   const half* input;  // the rows lie as far apart as the columns of the matrix
   int rows, panels, parts;
   int units = 0, strips = 0;  // of warps beside each other, and of rows: share_out() says how many

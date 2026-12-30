@@ -8,9 +8,6 @@ mod start;
 mod store;
 mod time;
 mod words;
-#[cfg(test)]
-#[path = "../../engine/tests/relay/small.rs"]
-mod relay_pair;
 
 use desk::Phrases;
 use model::Family;
@@ -33,6 +30,11 @@ fn staged_text_draws() {
     assert!(deepseek_request(&q).is_ok());
     q.prompt = [Word(129264)].into();
     assert!(deepseek_request(&q).unwrap_err().contains("text"));
+    let Ok(row) = talk::pictures::Saved::Cell(talk::pictures::Id([7; 32]), 0).word() else { panic!("a row of a picture") };
+    q.prompt = [Word(2581), row].into();
+    assert!(deepseek_request(&q).is_ok());
+    q.more = talk::More::new([0.0, 0.0, 1.0], vec![(Word(270), 1.0)], 129280, None, None).unwrap();
+    assert!(deepseek_request(&q).unwrap_err().contains("score edits"));
 }
 
 fn main() -> ExitCode {
@@ -67,7 +69,6 @@ fn run(options: &Options) -> Result<(), String> {
         return check_stages(&heads.iter().collect::<Vec<_>>(), options);
     }
     let packs = open(options)?;
-    options.check_relay(&packs[0].head().family, packs.len())?;
     dispatch(options, packs)
 }
 
@@ -82,10 +83,9 @@ fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
                 Command::Check => check_stages(&heads, options),
                 Command::Words | Command::Serve if !options.on_paper() => {
                     let family = deepseek::DeepSeek::read(&heads)?.with_pictures(&options.pack, heads[0])?;
-                    if options.cards.is_empty() || !options.cards.len().is_multiple_of(packs.len()) {
-                        return Err(format!("expected a multiple of {} cards", packs.len()));
-                    }
-                    let head = packs[0].head().clone();
+                    family.check_cards(options.cards.len())?;
+                    // its pictures lie beside the cards' files, and those know nothing of them
+                    let head = Head { pictures: family.sees(), ..packs[0].head().clone() };
                     let start = || {
                         family.prepare_host(&options.pack)?;
                         start::staged(family, packs, options)
@@ -99,10 +99,9 @@ fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
                     result
                 }
                 Command::Time => Err("DeepSeek 1214 supports check, serve and words".into()),
-                _ => Err("DeepSeek 1214 needs eight or twelve staged ranks. Paper runs one rank.".into()),
+                _ => Err("DeepSeek 1214 needs four, eight or twelve ranks. Paper runs one rank.".into()),
             }
         }
-        muse::FAMILY if options.relay == desk::relay::Mode::On => with::<muse::Lending>(options, packs),
         muse::FAMILY => with::<muse::Muse>(options, packs),
         other => Err(format!("{}: a model of the family {other:?}, which this engine does not know", options.pack.display())),
     }
@@ -165,11 +164,12 @@ fn deepseek_request(q: &talk::Question) -> Result<(), String> {
     if !deepseek::plain(&q.draw) {
         return Err("DeepSeek samples at a temperature with top_p=1, top_k=0 and min_p=0".into());
     }
-    if q.more.is_some() {
-        return Err("DeepSeek does not support score edits, constraints, pictures or log probabilities".into());
+    if q.more.as_ref().is_some_and(|more| more.changes_scores()) {
+        return Err("DeepSeek does not support score edits, constraints or log probabilities".into());
     }
-    if !q.prompt.iter().copied().all(deepseek::text) {
-        return Err("DeepSeek 1214 takes text tokens only".into());
+    // The door alone names pictures. Their word in the vocabulary names none.
+    if !q.prompt.iter().all(|&word| deepseek::text(word) || talk::pictures::is_cell(word)) {
+        return Err("DeepSeek 1214 takes text tokens, and pictures as image blocks of a chat".into());
     }
     Ok(())
 }
@@ -205,9 +205,7 @@ fn serve<'a>(options: &Options, head: Head, start: impl FnOnce() -> Result<Load<
     let mut model = web::Model::new(engine, form);
     if head.family == nano::FAMILY { model = model.with_plain_forms(); }
     if head.family == pack::deepseek::FAMILY { model = model.with_deepseek_messages().with_check(deepseek_request); }
-    if head.pictures && head.family != pack::deepseek::FAMILY {
-        model = model.with_pictures(pack::sha256, !options.on_paper());
-    }
+    if head.pictures { model = model.with_pictures(pack::sha256, !options.on_paper()); }
     let door = web::Door::new(vec![model]).map_err(|why| why.to_string())?;
     door.with_key(options.key.clone()).with_serving_tag(options.serving_tag.clone()).serve(listener).map_err(|why| why.to_string())
 }
@@ -256,6 +254,9 @@ fn audit<P: model::Part, S: desk::Model>(fit: &model::Fit<P, S>, options: &Optio
 
 fn check_stages(heads: &[&Head], options: &Options) -> Result<(), String> {
     let family = deepseek::DeepSeek::read(heads)?;
+    if !options.cards.is_empty() {
+        family.check_cards(options.cards.len())?;
+    }
     // A pack that is to be written may get its pictures later, so the plan has room for them.
     let family = if options.plan.is_some() { family.planning_pictures() } else { family.with_pictures(&options.pack, heads[0])? };
     host_weights(heads[0])?;

@@ -194,7 +194,7 @@ fn every_round_reads_only_what_is_there() {
             Route::Full => 1,
         };
         drawn + match shape {
-            Shape::Relay { .. } | Shape::Tower(_) | Shape::Pictures { .. } => unreachable!("local text round"),
+            Shape::Tower(_) | Shape::Pictures { .. } => unreachable!("local text round"),
             Shape::Scored { changes: 0, logs: 0, .. } => WHOLE + 1,
             Shape::Scored { .. } => WHOLE + 3,
             Shape::Alone { asks: Asks::Nobody, .. } => WHOLE - 2 - 5,
@@ -303,6 +303,7 @@ fn a_letter_says_where_every_row_goes() {
     // a chat goes on from another one at row 20: page 7 is shared, 4 rows of page 9 are copied into page 11; the window is read again from row 16 on
     let prompt = Prompt {
         pictures: Default::default(),
+        shown: vec![],
         scores: None,
         words: (0..23).map(|k| Word(1000 + k)).collect(),
         no: ChunkNo(1),
@@ -383,6 +384,7 @@ fn prompt(slot: u8, words: u32, from: u32, rows: u32, first: u32) -> Prompt {
     let pages = |first: u32| pages(from, &(first..first + rows.div_ceil(16)).collect::<Vec<_>>(), 0, None);
     Prompt {
         pictures: Default::default(),
+        shown: vec![],
         scores: None,
         words: (0..words).map(|k| Word(100 * u32::from(slot) + k)).collect(),
         no: ChunkNo(1),

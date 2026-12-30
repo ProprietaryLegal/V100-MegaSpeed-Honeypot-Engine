@@ -128,7 +128,6 @@ fn channels() -> Option<usize> {
 pub struct Machine {
     driver: &'static Driver,
     channels: usize,
-    pairs: std::sync::Arc<peers::Pairs>,
     /// The cards that have a thread.
     held: Mutex<Vec<c_int>>,
 }
@@ -140,7 +139,7 @@ impl Machine {
         let driver = Box::leak(Box::new(Driver::open(stopped)?));
         // SAFETY: the first call into the driver.
         unsafe { driver.init(0) }?;
-        Ok(Self { driver, channels, held: Mutex::default(), pairs: Default::default() })
+        Ok(Self { driver, channels, held: Mutex::default() })
     }
 
     /// The cards of this machine: where each sits, and what it is.
@@ -188,7 +187,6 @@ impl Machine {
 /// One card, held by the thread that drives it.
 pub struct Card<'id> {
     driver: &'static Driver,
-    pairs: std::sync::Arc<peers::Pairs>,
     device: c_int,
     context: Context,
     /// Every queue of this card, to run it dry and to count them.
@@ -217,7 +215,7 @@ impl<'id> Card<'id> {
         if same != 1 {
             return Err(Fault::refused("this card does not see host memory at the host's own address"));
         }
-        Ok(Self { driver, device, context, channels: machine.channels, pairs: machine.pairs.clone(), queues: RefCell::default(), lanes: RefCell::default(), brand: PhantomData })
+        Ok(Self { driver, device, context, channels: machine.channels, queues: RefCell::default(), lanes: RefCell::default(), brand: PhantomData })
     }
 
     /// Returns when everything given to the card's queues is done.

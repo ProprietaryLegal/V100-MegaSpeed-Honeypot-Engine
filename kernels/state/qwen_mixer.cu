@@ -18,11 +18,15 @@ struct AsTheyLie {
 };
 
 template <int Eights>
+union Room {
+  mixer::Outcome<Eights> ours;
+  mixer::Hall<Eights> mixing;
+};
+
+template <int Eights>
 __global__ void __launch_bounds__(Threads, 2) mix(const __grid_constant__ state_qwen_mixer_t d) {
-  __shared__ union Room {
-    mixer::Outcome<Eights> ours;
-    mixer::Hall<Eights> mixing;
-  } hall;
+  extern __shared__ __align__(256) char everything[];
+  auto& hall = *reinterpret_cast<Room<Eights>*>(everything);
   const auto post = [](void* p) { return static_cast<qwen::Post*>(p); };
   const auto halves = [](const void* p) { return static_cast<const half*>(p); };
   const mixer::Round a{d.rank, d.rows, d.incoming, d.state, post(d.post0), post(d.post1), post(d.post2), post(d.post3),
@@ -40,7 +44,7 @@ __global__ void __launch_bounds__(Threads, 2) mix(const __grid_constant__ state_
   }
   if (!threadIdx.x && count_up(a.work->spare) == unsigned(blocks) - 1) a.work->spare[0] = 0, mixer::turn_page(a);
 }
-Kernels programs(mix<1>, mix<2>);
+Kernels few(int(sizeof(Room<1>)), mix<1>), many(int(sizeof(Room<2>)), mix<2>);
 }  // namespace
 
 int32_t state_qwen_mixer(const state_qwen_mixer_t* d, void* queue) {

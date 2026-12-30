@@ -48,6 +48,8 @@ pub enum Launch {
     AttentionNanoReadTp(attention::NanoReadTp),
     AttentionNanoReadRank(attention::NanoReadRank),
     AttentionNanoReadLong(attention::NanoReadLong),
+    AttentionNanoPass(attention::NanoPass),
+    AttentionNanoPassAsks(attention::NanoPassAsks),
     AttentionSparseMqa(attention::SparseMqa),
     AttentionLatentAsk(attention::LatentAsk),
     AttentionLatentPromptAsk(attention::LatentPromptAsk),
@@ -193,6 +195,7 @@ pub enum Launch {
     DraftDenseJoin(draft::DenseJoin),
     DraftDenseKeep(draft::DenseKeep),
     DraftCausal(draft::Causal),
+    DraftQwenPast(draft::QwenPast),
     DraftQwenBlock(draft::QwenBlock),
     DraftQwenRings(draft::QwenRings),
     DraftChain(draft::Chain),
@@ -227,6 +230,7 @@ pub enum Launch {
     ExpertsChooseTen(experts::ChooseTen),
     ExpertsLatent(experts::Latent),
     ExpertsNanoReadBeside(experts::NanoReadBeside),
+    ExpertsNanoPassMix(experts::NanoPassMix),
     ExpertsNanoRead(experts::NanoRead),
     ExpertsRankSlots(experts::RankSlots),
     ExpertsBank(experts::Bank),
@@ -245,6 +249,13 @@ pub enum Launch {
     ExpertsQwenLongRoute(experts::QwenLongRoute),
     ExpertsQwenRows(experts::QwenRows),
     ExpertsQwenShortGate(experts::QwenShortGate),
+    ExpertsPlacedSix(experts::PlacedSix),
+    ExpertsPlacedRead(experts::PlacedRead),
+    ExpertsKeep(experts::Keep),
+    ExpertsKeepSix(experts::KeepSix),
+    ExpertsGatherCold(experts::GatherCold),
+    ExpertsPrefetchRead(experts::PrefetchRead),
+    ExpertsAheadRead(experts::AheadRead),
     HeadCapped(head::Capped),
     HeadGreedyHalf(head::GreedyHalf),
     HeadShortlist(head::Shortlist),
@@ -337,6 +348,9 @@ pub enum Launch {
     StateWriteThree(state::WriteThree),
     StateNanoReadLatent(state::NanoReadLatent),
     StateNanoReadOwn(state::NanoReadOwn),
+    StateNanoBetween(state::NanoBetween),
+    StateNanoWords(state::NanoWords),
+    StateNanoFinal(state::NanoFinal),
     StateNanoReadShare(state::NanoReadShare),
     StateNanoReadUp(state::NanoReadUp),
     StateNanoReadRows(state::NanoReadRows),
@@ -355,6 +369,8 @@ pub enum Launch {
     StateQwenMix(state::QwenMix),
     StateQwenMixer(state::QwenMixer),
     StateQwenDelta(state::QwenDelta),
+    StateQwenFeatures(state::QwenFeatures),
+    StateQwenLexed(state::QwenLexed),
     StateQwenSettle(state::QwenSettle),
     StateQwenLexical(state::QwenLexical),
     StateFlashReadRows(state::FlashReadRows),
@@ -387,6 +403,17 @@ pub enum Launch {
     VisionGelu(vision::Gelu),
     VisionShuffle(vision::Shuffle),
     VisionPut(vision::Put),
+    VisionFlashPatch(vision::FlashPatch),
+    VisionFlashCenter(vision::FlashCenter),
+    VisionFlashSplit(vision::FlashSplit),
+    VisionFlashAttend(vision::FlashAttend),
+    VisionFlashAdd(vision::FlashAdd),
+    VisionFlashGate(vision::FlashGate),
+    VisionFlashCells(vision::FlashCells),
+    VisionFlashWiden(vision::FlashWiden),
+    VisionFlashRows(vision::FlashRows),
+    VisionFlashFrame(vision::FlashFrame),
+    VisionFlashOver(vision::FlashOver),
 }
 impl From<attention::RoundWindow> for Launch {
     fn from(door: attention::RoundWindow) -> Self {
@@ -461,6 +488,16 @@ impl From<attention::NanoReadRank> for Launch {
 impl From<attention::NanoReadLong> for Launch {
     fn from(door: attention::NanoReadLong) -> Self {
         Launch::AttentionNanoReadLong(door)
+    }
+}
+impl From<attention::NanoPass> for Launch {
+    fn from(door: attention::NanoPass) -> Self {
+        Launch::AttentionNanoPass(door)
+    }
+}
+impl From<attention::NanoPassAsks> for Launch {
+    fn from(door: attention::NanoPassAsks) -> Self {
+        Launch::AttentionNanoPassAsks(door)
     }
 }
 impl From<attention::SparseMqa> for Launch {
@@ -1188,6 +1225,11 @@ impl From<draft::Causal> for Launch {
         Launch::DraftCausal(door)
     }
 }
+impl From<draft::QwenPast> for Launch {
+    fn from(door: draft::QwenPast) -> Self {
+        Launch::DraftQwenPast(door)
+    }
+}
 impl From<draft::QwenBlock> for Launch {
     fn from(door: draft::QwenBlock) -> Self {
         Launch::DraftQwenBlock(door)
@@ -1358,6 +1400,11 @@ impl From<experts::NanoReadBeside> for Launch {
         Launch::ExpertsNanoReadBeside(door)
     }
 }
+impl From<experts::NanoPassMix> for Launch {
+    fn from(door: experts::NanoPassMix) -> Self {
+        Launch::ExpertsNanoPassMix(door)
+    }
+}
 impl From<experts::NanoRead> for Launch {
     fn from(door: experts::NanoRead) -> Self {
         Launch::ExpertsNanoRead(door)
@@ -1446,6 +1493,41 @@ impl From<experts::QwenRows> for Launch {
 impl From<experts::QwenShortGate> for Launch {
     fn from(door: experts::QwenShortGate) -> Self {
         Launch::ExpertsQwenShortGate(door)
+    }
+}
+impl From<experts::PlacedSix> for Launch {
+    fn from(door: experts::PlacedSix) -> Self {
+        Launch::ExpertsPlacedSix(door)
+    }
+}
+impl From<experts::PlacedRead> for Launch {
+    fn from(door: experts::PlacedRead) -> Self {
+        Launch::ExpertsPlacedRead(door)
+    }
+}
+impl From<experts::Keep> for Launch {
+    fn from(door: experts::Keep) -> Self {
+        Launch::ExpertsKeep(door)
+    }
+}
+impl From<experts::KeepSix> for Launch {
+    fn from(door: experts::KeepSix) -> Self {
+        Launch::ExpertsKeepSix(door)
+    }
+}
+impl From<experts::GatherCold> for Launch {
+    fn from(door: experts::GatherCold) -> Self {
+        Launch::ExpertsGatherCold(door)
+    }
+}
+impl From<experts::PrefetchRead> for Launch {
+    fn from(door: experts::PrefetchRead) -> Self {
+        Launch::ExpertsPrefetchRead(door)
+    }
+}
+impl From<experts::AheadRead> for Launch {
+    fn from(door: experts::AheadRead) -> Self {
+        Launch::ExpertsAheadRead(door)
     }
 }
 impl From<head::Capped> for Launch {
@@ -1908,6 +1990,21 @@ impl From<state::NanoReadOwn> for Launch {
         Launch::StateNanoReadOwn(door)
     }
 }
+impl From<state::NanoBetween> for Launch {
+    fn from(door: state::NanoBetween) -> Self {
+        Launch::StateNanoBetween(door)
+    }
+}
+impl From<state::NanoWords> for Launch {
+    fn from(door: state::NanoWords) -> Self {
+        Launch::StateNanoWords(door)
+    }
+}
+impl From<state::NanoFinal> for Launch {
+    fn from(door: state::NanoFinal) -> Self {
+        Launch::StateNanoFinal(door)
+    }
+}
 impl From<state::NanoReadShare> for Launch {
     fn from(door: state::NanoReadShare) -> Self {
         Launch::StateNanoReadShare(door)
@@ -1996,6 +2093,16 @@ impl From<state::QwenMixer> for Launch {
 impl From<state::QwenDelta> for Launch {
     fn from(door: state::QwenDelta) -> Self {
         Launch::StateQwenDelta(door)
+    }
+}
+impl From<state::QwenFeatures> for Launch {
+    fn from(door: state::QwenFeatures) -> Self {
+        Launch::StateQwenFeatures(door)
+    }
+}
+impl From<state::QwenLexed> for Launch {
+    fn from(door: state::QwenLexed) -> Self {
+        Launch::StateQwenLexed(door)
     }
 }
 impl From<state::QwenSettle> for Launch {
@@ -2158,6 +2265,61 @@ impl From<vision::Put> for Launch {
         Launch::VisionPut(door)
     }
 }
+impl From<vision::FlashPatch> for Launch {
+    fn from(door: vision::FlashPatch) -> Self {
+        Launch::VisionFlashPatch(door)
+    }
+}
+impl From<vision::FlashCenter> for Launch {
+    fn from(door: vision::FlashCenter) -> Self {
+        Launch::VisionFlashCenter(door)
+    }
+}
+impl From<vision::FlashSplit> for Launch {
+    fn from(door: vision::FlashSplit) -> Self {
+        Launch::VisionFlashSplit(door)
+    }
+}
+impl From<vision::FlashAttend> for Launch {
+    fn from(door: vision::FlashAttend) -> Self {
+        Launch::VisionFlashAttend(door)
+    }
+}
+impl From<vision::FlashAdd> for Launch {
+    fn from(door: vision::FlashAdd) -> Self {
+        Launch::VisionFlashAdd(door)
+    }
+}
+impl From<vision::FlashGate> for Launch {
+    fn from(door: vision::FlashGate) -> Self {
+        Launch::VisionFlashGate(door)
+    }
+}
+impl From<vision::FlashCells> for Launch {
+    fn from(door: vision::FlashCells) -> Self {
+        Launch::VisionFlashCells(door)
+    }
+}
+impl From<vision::FlashWiden> for Launch {
+    fn from(door: vision::FlashWiden) -> Self {
+        Launch::VisionFlashWiden(door)
+    }
+}
+impl From<vision::FlashRows> for Launch {
+    fn from(door: vision::FlashRows) -> Self {
+        Launch::VisionFlashRows(door)
+    }
+}
+impl From<vision::FlashFrame> for Launch {
+    fn from(door: vision::FlashFrame) -> Self {
+        Launch::VisionFlashFrame(door)
+    }
+}
+impl From<vision::FlashOver> for Launch {
+    fn from(door: vision::FlashOver) -> Self {
+        Launch::VisionFlashOver(door)
+    }
+}
 
 impl Kernels {
     /// Opens the libraries in this folder; one that was built for other doors is refused.
@@ -2211,6 +2373,8 @@ impl Kernels {
             Launch::AttentionNanoReadTp(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionNanoReadRank(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionNanoReadLong(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionNanoPass(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionNanoPassAsks(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionSparseMqa(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentAsk(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentPromptAsk(door) => door.go(&self.attention, ground, on.handle()),
@@ -2356,6 +2520,7 @@ impl Kernels {
             Launch::DraftDenseJoin(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftDenseKeep(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftCausal(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftQwenPast(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftQwenBlock(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftQwenRings(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftChain(door) => door.go(&self.draft, ground, on.handle()),
@@ -2390,6 +2555,7 @@ impl Kernels {
             Launch::ExpertsChooseTen(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsLatent(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsNanoReadBeside(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsNanoPassMix(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsNanoRead(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsRankSlots(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsBank(door) => door.go(&self.experts, ground, on.handle()),
@@ -2408,6 +2574,13 @@ impl Kernels {
             Launch::ExpertsQwenLongRoute(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsQwenRows(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsQwenShortGate(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsPlacedSix(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsPlacedRead(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsKeep(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsKeepSix(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsGatherCold(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsPrefetchRead(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsAheadRead(door) => door.go(&self.experts, ground, on.handle()),
             Launch::HeadCapped(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadGreedyHalf(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadShortlist(door) => door.go(&self.head, ground, on.handle()),
@@ -2500,6 +2673,9 @@ impl Kernels {
             Launch::StateWriteThree(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateNanoReadLatent(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateNanoReadOwn(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoBetween(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoWords(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateNanoFinal(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateNanoReadShare(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateNanoReadUp(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateNanoReadRows(door) => door.go(&self.state, ground, on.handle()),
@@ -2518,6 +2694,8 @@ impl Kernels {
             Launch::StateQwenMix(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateQwenMixer(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateQwenDelta(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenFeatures(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateQwenLexed(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateQwenSettle(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateQwenLexical(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateFlashReadRows(door) => door.go(&self.state, ground, on.handle()),
@@ -2550,6 +2728,17 @@ impl Kernels {
             Launch::VisionGelu(door) => door.go(&self.vision, ground, on.handle()),
             Launch::VisionShuffle(door) => door.go(&self.vision, ground, on.handle()),
             Launch::VisionPut(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashPatch(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashCenter(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashSplit(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashAttend(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashAdd(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashGate(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashCells(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashWiden(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashRows(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashFrame(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionFlashOver(door) => door.go(&self.vision, ground, on.handle()),
         }
     }
 }
@@ -2572,6 +2761,8 @@ impl Launch {
             Launch::AttentionNanoReadTp(_) => attention::NanoReadTp::NAME,
             Launch::AttentionNanoReadRank(_) => attention::NanoReadRank::NAME,
             Launch::AttentionNanoReadLong(_) => attention::NanoReadLong::NAME,
+            Launch::AttentionNanoPass(_) => attention::NanoPass::NAME,
+            Launch::AttentionNanoPassAsks(_) => attention::NanoPassAsks::NAME,
             Launch::AttentionSparseMqa(_) => attention::SparseMqa::NAME,
             Launch::AttentionLatentAsk(_) => attention::LatentAsk::NAME,
             Launch::AttentionLatentPromptAsk(_) => attention::LatentPromptAsk::NAME,
@@ -2717,6 +2908,7 @@ impl Launch {
             Launch::DraftDenseJoin(_) => draft::DenseJoin::NAME,
             Launch::DraftDenseKeep(_) => draft::DenseKeep::NAME,
             Launch::DraftCausal(_) => draft::Causal::NAME,
+            Launch::DraftQwenPast(_) => draft::QwenPast::NAME,
             Launch::DraftQwenBlock(_) => draft::QwenBlock::NAME,
             Launch::DraftQwenRings(_) => draft::QwenRings::NAME,
             Launch::DraftChain(_) => draft::Chain::NAME,
@@ -2751,6 +2943,7 @@ impl Launch {
             Launch::ExpertsChooseTen(_) => experts::ChooseTen::NAME,
             Launch::ExpertsLatent(_) => experts::Latent::NAME,
             Launch::ExpertsNanoReadBeside(_) => experts::NanoReadBeside::NAME,
+            Launch::ExpertsNanoPassMix(_) => experts::NanoPassMix::NAME,
             Launch::ExpertsNanoRead(_) => experts::NanoRead::NAME,
             Launch::ExpertsRankSlots(_) => experts::RankSlots::NAME,
             Launch::ExpertsBank(_) => experts::Bank::NAME,
@@ -2769,6 +2962,13 @@ impl Launch {
             Launch::ExpertsQwenLongRoute(_) => experts::QwenLongRoute::NAME,
             Launch::ExpertsQwenRows(_) => experts::QwenRows::NAME,
             Launch::ExpertsQwenShortGate(_) => experts::QwenShortGate::NAME,
+            Launch::ExpertsPlacedSix(_) => experts::PlacedSix::NAME,
+            Launch::ExpertsPlacedRead(_) => experts::PlacedRead::NAME,
+            Launch::ExpertsKeep(_) => experts::Keep::NAME,
+            Launch::ExpertsKeepSix(_) => experts::KeepSix::NAME,
+            Launch::ExpertsGatherCold(_) => experts::GatherCold::NAME,
+            Launch::ExpertsPrefetchRead(_) => experts::PrefetchRead::NAME,
+            Launch::ExpertsAheadRead(_) => experts::AheadRead::NAME,
             Launch::HeadCapped(_) => head::Capped::NAME,
             Launch::HeadGreedyHalf(_) => head::GreedyHalf::NAME,
             Launch::HeadShortlist(_) => head::Shortlist::NAME,
@@ -2861,6 +3061,9 @@ impl Launch {
             Launch::StateWriteThree(_) => state::WriteThree::NAME,
             Launch::StateNanoReadLatent(_) => state::NanoReadLatent::NAME,
             Launch::StateNanoReadOwn(_) => state::NanoReadOwn::NAME,
+            Launch::StateNanoBetween(_) => state::NanoBetween::NAME,
+            Launch::StateNanoWords(_) => state::NanoWords::NAME,
+            Launch::StateNanoFinal(_) => state::NanoFinal::NAME,
             Launch::StateNanoReadShare(_) => state::NanoReadShare::NAME,
             Launch::StateNanoReadUp(_) => state::NanoReadUp::NAME,
             Launch::StateNanoReadRows(_) => state::NanoReadRows::NAME,
@@ -2879,6 +3082,8 @@ impl Launch {
             Launch::StateQwenMix(_) => state::QwenMix::NAME,
             Launch::StateQwenMixer(_) => state::QwenMixer::NAME,
             Launch::StateQwenDelta(_) => state::QwenDelta::NAME,
+            Launch::StateQwenFeatures(_) => state::QwenFeatures::NAME,
+            Launch::StateQwenLexed(_) => state::QwenLexed::NAME,
             Launch::StateQwenSettle(_) => state::QwenSettle::NAME,
             Launch::StateQwenLexical(_) => state::QwenLexical::NAME,
             Launch::StateFlashReadRows(_) => state::FlashReadRows::NAME,
@@ -2911,6 +3116,17 @@ impl Launch {
             Launch::VisionGelu(_) => vision::Gelu::NAME,
             Launch::VisionShuffle(_) => vision::Shuffle::NAME,
             Launch::VisionPut(_) => vision::Put::NAME,
+            Launch::VisionFlashPatch(_) => vision::FlashPatch::NAME,
+            Launch::VisionFlashCenter(_) => vision::FlashCenter::NAME,
+            Launch::VisionFlashSplit(_) => vision::FlashSplit::NAME,
+            Launch::VisionFlashAttend(_) => vision::FlashAttend::NAME,
+            Launch::VisionFlashAdd(_) => vision::FlashAdd::NAME,
+            Launch::VisionFlashGate(_) => vision::FlashGate::NAME,
+            Launch::VisionFlashCells(_) => vision::FlashCells::NAME,
+            Launch::VisionFlashWiden(_) => vision::FlashWiden::NAME,
+            Launch::VisionFlashRows(_) => vision::FlashRows::NAME,
+            Launch::VisionFlashFrame(_) => vision::FlashFrame::NAME,
+            Launch::VisionFlashOver(_) => vision::FlashOver::NAME,
         }
     }
     pub fn check(&self) -> Result<(), String> {
@@ -2930,6 +3146,8 @@ impl Launch {
             Launch::AttentionNanoReadTp(door) => door.check(),
             Launch::AttentionNanoReadRank(door) => door.check(),
             Launch::AttentionNanoReadLong(door) => door.check(),
+            Launch::AttentionNanoPass(door) => door.check(),
+            Launch::AttentionNanoPassAsks(door) => door.check(),
             Launch::AttentionSparseMqa(door) => door.check(),
             Launch::AttentionLatentAsk(door) => door.check(),
             Launch::AttentionLatentPromptAsk(door) => door.check(),
@@ -3075,6 +3293,7 @@ impl Launch {
             Launch::DraftDenseJoin(door) => door.check(),
             Launch::DraftDenseKeep(door) => door.check(),
             Launch::DraftCausal(door) => door.check(),
+            Launch::DraftQwenPast(door) => door.check(),
             Launch::DraftQwenBlock(door) => door.check(),
             Launch::DraftQwenRings(door) => door.check(),
             Launch::DraftChain(door) => door.check(),
@@ -3109,6 +3328,7 @@ impl Launch {
             Launch::ExpertsChooseTen(door) => door.check(),
             Launch::ExpertsLatent(door) => door.check(),
             Launch::ExpertsNanoReadBeside(door) => door.check(),
+            Launch::ExpertsNanoPassMix(door) => door.check(),
             Launch::ExpertsNanoRead(door) => door.check(),
             Launch::ExpertsRankSlots(door) => door.check(),
             Launch::ExpertsBank(door) => door.check(),
@@ -3127,6 +3347,13 @@ impl Launch {
             Launch::ExpertsQwenLongRoute(door) => door.check(),
             Launch::ExpertsQwenRows(door) => door.check(),
             Launch::ExpertsQwenShortGate(door) => door.check(),
+            Launch::ExpertsPlacedSix(door) => door.check(),
+            Launch::ExpertsPlacedRead(door) => door.check(),
+            Launch::ExpertsKeep(door) => door.check(),
+            Launch::ExpertsKeepSix(door) => door.check(),
+            Launch::ExpertsGatherCold(door) => door.check(),
+            Launch::ExpertsPrefetchRead(door) => door.check(),
+            Launch::ExpertsAheadRead(door) => door.check(),
             Launch::HeadCapped(door) => door.check(),
             Launch::HeadGreedyHalf(door) => door.check(),
             Launch::HeadShortlist(door) => door.check(),
@@ -3219,6 +3446,9 @@ impl Launch {
             Launch::StateWriteThree(door) => door.check(),
             Launch::StateNanoReadLatent(door) => door.check(),
             Launch::StateNanoReadOwn(door) => door.check(),
+            Launch::StateNanoBetween(door) => door.check(),
+            Launch::StateNanoWords(door) => door.check(),
+            Launch::StateNanoFinal(door) => door.check(),
             Launch::StateNanoReadShare(door) => door.check(),
             Launch::StateNanoReadUp(door) => door.check(),
             Launch::StateNanoReadRows(door) => door.check(),
@@ -3237,6 +3467,8 @@ impl Launch {
             Launch::StateQwenMix(door) => door.check(),
             Launch::StateQwenMixer(door) => door.check(),
             Launch::StateQwenDelta(door) => door.check(),
+            Launch::StateQwenFeatures(door) => door.check(),
+            Launch::StateQwenLexed(door) => door.check(),
             Launch::StateQwenSettle(door) => door.check(),
             Launch::StateQwenLexical(door) => door.check(),
             Launch::StateFlashReadRows(door) => door.check(),
@@ -3269,6 +3501,17 @@ impl Launch {
             Launch::VisionGelu(door) => door.check(),
             Launch::VisionShuffle(door) => door.check(),
             Launch::VisionPut(door) => door.check(),
+            Launch::VisionFlashPatch(door) => door.check(),
+            Launch::VisionFlashCenter(door) => door.check(),
+            Launch::VisionFlashSplit(door) => door.check(),
+            Launch::VisionFlashAttend(door) => door.check(),
+            Launch::VisionFlashAdd(door) => door.check(),
+            Launch::VisionFlashGate(door) => door.check(),
+            Launch::VisionFlashCells(door) => door.check(),
+            Launch::VisionFlashWiden(door) => door.check(),
+            Launch::VisionFlashRows(door) => door.check(),
+            Launch::VisionFlashFrame(door) => door.check(),
+            Launch::VisionFlashOver(door) => door.check(),
         }
     }
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
@@ -3288,6 +3531,8 @@ impl Launch {
             Launch::AttentionNanoReadTp(door) => door.touches(),
             Launch::AttentionNanoReadRank(door) => door.touches(),
             Launch::AttentionNanoReadLong(door) => door.touches(),
+            Launch::AttentionNanoPass(door) => door.touches(),
+            Launch::AttentionNanoPassAsks(door) => door.touches(),
             Launch::AttentionSparseMqa(door) => door.touches(),
             Launch::AttentionLatentAsk(door) => door.touches(),
             Launch::AttentionLatentPromptAsk(door) => door.touches(),
@@ -3433,6 +3678,7 @@ impl Launch {
             Launch::DraftDenseJoin(door) => door.touches(),
             Launch::DraftDenseKeep(door) => door.touches(),
             Launch::DraftCausal(door) => door.touches(),
+            Launch::DraftQwenPast(door) => door.touches(),
             Launch::DraftQwenBlock(door) => door.touches(),
             Launch::DraftQwenRings(door) => door.touches(),
             Launch::DraftChain(door) => door.touches(),
@@ -3467,6 +3713,7 @@ impl Launch {
             Launch::ExpertsChooseTen(door) => door.touches(),
             Launch::ExpertsLatent(door) => door.touches(),
             Launch::ExpertsNanoReadBeside(door) => door.touches(),
+            Launch::ExpertsNanoPassMix(door) => door.touches(),
             Launch::ExpertsNanoRead(door) => door.touches(),
             Launch::ExpertsRankSlots(door) => door.touches(),
             Launch::ExpertsBank(door) => door.touches(),
@@ -3485,6 +3732,13 @@ impl Launch {
             Launch::ExpertsQwenLongRoute(door) => door.touches(),
             Launch::ExpertsQwenRows(door) => door.touches(),
             Launch::ExpertsQwenShortGate(door) => door.touches(),
+            Launch::ExpertsPlacedSix(door) => door.touches(),
+            Launch::ExpertsPlacedRead(door) => door.touches(),
+            Launch::ExpertsKeep(door) => door.touches(),
+            Launch::ExpertsKeepSix(door) => door.touches(),
+            Launch::ExpertsGatherCold(door) => door.touches(),
+            Launch::ExpertsPrefetchRead(door) => door.touches(),
+            Launch::ExpertsAheadRead(door) => door.touches(),
             Launch::HeadCapped(door) => door.touches(),
             Launch::HeadGreedyHalf(door) => door.touches(),
             Launch::HeadShortlist(door) => door.touches(),
@@ -3577,6 +3831,9 @@ impl Launch {
             Launch::StateWriteThree(door) => door.touches(),
             Launch::StateNanoReadLatent(door) => door.touches(),
             Launch::StateNanoReadOwn(door) => door.touches(),
+            Launch::StateNanoBetween(door) => door.touches(),
+            Launch::StateNanoWords(door) => door.touches(),
+            Launch::StateNanoFinal(door) => door.touches(),
             Launch::StateNanoReadShare(door) => door.touches(),
             Launch::StateNanoReadUp(door) => door.touches(),
             Launch::StateNanoReadRows(door) => door.touches(),
@@ -3595,6 +3852,8 @@ impl Launch {
             Launch::StateQwenMix(door) => door.touches(),
             Launch::StateQwenMixer(door) => door.touches(),
             Launch::StateQwenDelta(door) => door.touches(),
+            Launch::StateQwenFeatures(door) => door.touches(),
+            Launch::StateQwenLexed(door) => door.touches(),
             Launch::StateQwenSettle(door) => door.touches(),
             Launch::StateQwenLexical(door) => door.touches(),
             Launch::StateFlashReadRows(door) => door.touches(),
@@ -3627,6 +3886,17 @@ impl Launch {
             Launch::VisionGelu(door) => door.touches(),
             Launch::VisionShuffle(door) => door.touches(),
             Launch::VisionPut(door) => door.touches(),
+            Launch::VisionFlashPatch(door) => door.touches(),
+            Launch::VisionFlashCenter(door) => door.touches(),
+            Launch::VisionFlashSplit(door) => door.touches(),
+            Launch::VisionFlashAttend(door) => door.touches(),
+            Launch::VisionFlashAdd(door) => door.touches(),
+            Launch::VisionFlashGate(door) => door.touches(),
+            Launch::VisionFlashCells(door) => door.touches(),
+            Launch::VisionFlashWiden(door) => door.touches(),
+            Launch::VisionFlashRows(door) => door.touches(),
+            Launch::VisionFlashFrame(door) => door.touches(),
+            Launch::VisionFlashOver(door) => door.touches(),
         }
     }
 }

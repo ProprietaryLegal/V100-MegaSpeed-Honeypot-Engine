@@ -87,6 +87,7 @@ impl<M: Model> Desk<M> {
             chat: t.chat,
             slot: r.slot,
             pictures: vec![t.picture.clone()].into(),
+            shown: vec![],
             words: r.chat.ask.question.prompt.clone(),
             from: r.done,
             rows: t.through.since(r.done),

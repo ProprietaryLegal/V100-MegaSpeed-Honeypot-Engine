@@ -1,0 +1,110 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "state",
+  "qwen_lexed.cu",
+  "qwen_features.cu",
+  "lexical.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "neighbours-keys",
+   "file": "../../state/qwen_features.cu",
+   "what": "a card makes the keys of the next card's stream",
+   "where": "card",
+   "old": "size_t(d.rank * Hidden + part * 8) * Hidden",
+   "new": "size_t((d.rank + 1) % Cards * Hidden + part * 8) * Hidden"
+  },
+  {
+   "name": "sign-lost",
+   "file": "../../state/qwen_features.cu",
+   "what": "every other feature loses its sign",
+   "where": "card",
+   "old": "(v & 0x7f) << 7 | (v & 0x80) << 8 | ",
+   "new": "(v & 0x7f) << 7 | "
+  },
+  {
+   "name": "three-cards-measured",
+   "file": "../../links/qwen_lexed.cuh",
+   "what": "the last lane's sixteenth of a stream is measured twice, the one before it not at all",
+   "where": "card",
+   "old": "for (int far = 1; far < Measures; far *= 2)",
+   "new": "for (int far = 1; far < Measures / 2; far *= 2)"
+  },
+  {
+   "name": "root-without-its-sign",
+   "file": "../../links/qwen_lexed.cuh",
+   "what": "a stream that is unlike its key gets the update as one that is like it",
+   "where": "card",
+   "old": "copysignf(d == 0.f ? 0.f : sqrtf(fmaxf(fabsf(d), Least)), d)",
+   "new": "(d == 0.f ? 0.f : sqrtf(fmaxf(fabsf(d), Least)))"
+  },
+  {
+   "name": "tap-one-row-off",
+   "file": "../../links/qwen_lexed.cuh",
+   "what": "the third of the four taps takes the row behind its own",
+   "where": "card",
+   "old": "const int reach = Past - k * Apart;",
+   "new": "const int reach = Past - k * Apart - (k == 2);"
+  },
+  {
+   "name": "rows-of-another-chat",
+   "file": "../../links/qwen_lexed.cuh",
+   "what": "a chat's first rows take what is before them from the chat beside it",
+   "where": "card",
+   "old": "const uint2 was = is.place < reach ?",
+   "new": "const uint2 was = is.row < reach ?"
+  },
+  {
+   "name": "tap-of-the-neighbour",
+   "file": "../../links/qwen_lexed.cuh",
+   "what": "a column's odd taps are those of the column beside it",
+   "where": "card",
+   "old": "sum.y = fmaf(p.y, tap(taps[0].z, taps[0].w), sum.y);",
+   "new": "sum.y = fmaf(p.y, tap(taps[0].z, taps[0].y), sum.y);"
+  },
+  {
+   "name": "one-column-unweighed",
+   "file": "../../links/qwen_lexed.cuh",
+   "what": "one column of four goes into the convolution without its norm's factor",
+   "where": "card",
+   "old": "one.w * near * (1.f + high.y)",
+   "new": "one.w * near"
+  },
+  {
+   "name": "history-one-row-late",
+   "file": "../../links/qwen_lexed.cuh",
+   "what": "what a chat keeps of the rows before these is one row older than it says",
+   "where": "card",
+   "old": "const int back = is.place - (Past - 1) + j;",
+   "new": "const int back = max(is.place - (Past - 1) + j - 1, -Past);"
+  },
+  {
+   "name": "gain-of-all-by-one",
+   "file": "../../links/qwen_lexed.cuh",
+   "what": "what the convolution gives comes in without its bend",
+   "where": "card",
+   "old": "(grown[e].z + silu(sum.z))",
+   "new": "(grown[e].z + sum.z)"
+  },
+  {
+   "name": "left-behind",
+   "file": "../../links/qwen_lexed.cuh",
+   "what": "a 64th of the values stays in the mail",
+   "where": "card",
+   "old": "if (t < Words) reinterpret_cast",
+   "new": "if (t < Words && number) reinterpret_cast"
+  }
+ ]
+}

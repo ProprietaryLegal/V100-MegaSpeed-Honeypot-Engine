@@ -2,7 +2,7 @@
 //! The IncoAI block. The target head,
 // embeddings and the target's idle pass buffers are shared.
 use super::{Draft, OFFSET, Planes, Sheet, together::Together};
-use crate::{Batch, End, Shape, memory::Memory, mesh::Mesh};
+use crate::{Batch, End, Shape, memory::Memory, mesh::Mesh, round::Drafter};
 use doors::{On, draft as d, links, multiply::HalfRows, norm::Rms};
 use model::{Lay, Spot, Step};
 use pack::{Head, Rank};
@@ -248,6 +248,12 @@ impl Work {
         let w = &m.work;
         let weights = &self.weights;
         let rows = (taps.bytes / super::TAP_BYTES) as i32;
+        if let Layers::Together(together) = &self.layers
+            && shapes.iter().all(|shape| shape.rows() <= super::together::ROWS as usize)
+        {
+            list.extend(together.keep(m, draft, weights, shapes, taps));
+            return;
+        }
         if draft.panels.is_some() {
             dense(list, draft, (rows, H * 5, H), taps, weights["fc.weight"], w.hidden);
         } else {
@@ -348,7 +354,7 @@ impl Work {
                     .into(),
                 );
             }
-            if picks > 0 && !shape.rests {
+            if picks > 0 && shape.drafter == Drafter::Guesses {
                 writers.push(Writer { slot, sheet, picks, reply });
             }
         }
@@ -360,7 +366,9 @@ impl Work {
         } else {
             let mut first = 0;
             for shape in &batch.0 {
-                self.history(list, m, draft, std::slice::from_ref(shape), draft.window(*shape, first));
+                if shape.drafter != Drafter::Rests {
+                    self.history(list, m, draft, std::slice::from_ref(shape), draft.window(*shape, first));
+                }
                 if matches!(shape.end, End::Prompt { save: true, .. }) {
                     let s = &draft.sheets[shape.slot];
                     list.push(Step::Copy { to: s.saved, from: s.ring });

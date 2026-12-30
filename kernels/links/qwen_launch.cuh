@@ -54,6 +54,12 @@ struct Product {
 // the place of those four steps before is empty, also over the end of a part. `begin` is called when the first ones are on their way, `early`
 // when a part begins, `between` when it is over, and behind a turn without one.
 constexpr int End = -1, Idle = -2;
+
+// Of a part's eight lines the second four steps of every warp as far as the second cache, 64 bytes a thread: that is what a prefetch brings on this card (MEASURED, a V100, 2026-12-29; a line has 128).
+__device__ __forceinline__ void nearer(const half* part) {
+  const int t = in_side();
+  asm volatile("prefetch.global.L2 [%0];" :: "l"(as<char>(part + size_t(t >> 5) * Hidden) + ((t >> 2 & 7) * 8 + 4 + (t & 3)) * 64));
+}
 template <int Eights, class Given, class From, class Then, class Begin, class Early, class Late, class Between>
 __device__ __forceinline__ void project(const Given& given, int rows, Product<Eights>& hall, int part, const From& from, const Then& then, const Begin& begin, const Early& early, const Late& late,
                                         const Between& between) {
@@ -76,8 +82,12 @@ __device__ __forceinline__ void project(const Given& given, int rows, Product<Ei
 #pragma unroll
   for (int i = 0; i < Window; ++i) held[i] = __ldcs(w + 4 * i);
   begin();
-  // Rows that somebody still works on are asked for when the first weights are on their way.
-  if (Given::Waits) given.sign(part), bring();
+  // Rows that somebody still works on are asked for when the first weights are on their way. Until they come the card's memory has little to do: so the rest of this part's weights comes nearer.
+  // More than that is no gain: with the next part's as well a layer and its experts took 4 us longer (MEASURED, a V100, 2026-12-30).
+  if (Given::Waits) {
+    if (part != Idle) nearer(from(part));
+    given.sign(part), bring();
+  }
   __syncthreads();
 #pragma unroll 1
   for (int behind; part != End; part = behind) {

@@ -23,6 +23,8 @@ pub struct Attention {
     nano_read_tp: unsafe extern "C" fn(*const RawNanoReadTp, Handle) -> i32,
     nano_read_rank: unsafe extern "C" fn(*const RawNanoReadRank, Handle) -> i32,
     nano_read_long: unsafe extern "C" fn(*const RawNanoReadLong, Handle) -> i32,
+    nano_pass: unsafe extern "C" fn(*const RawNanoPass, Handle) -> i32,
+    nano_pass_asks: unsafe extern "C" fn(*const RawNanoPassAsks, Handle) -> i32,
     sparse_mqa: unsafe extern "C" fn(*const RawSparseMqa, Handle) -> i32,
     latent_ask: unsafe extern "C" fn(*const RawLatentAsk, Handle) -> i32,
     latent_prompt_ask: unsafe extern "C" fn(*const RawLatentPromptAsk, Handle) -> i32,
@@ -120,7 +122,7 @@ impl Attention {
         let library = Library::own(&file(folder, "attention")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x87194638a3c48419)?;
+            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x2cfabaead7a1bfca)?;
             Ok(Self {
                 why: library.entry("attention_why")?,
                 ready: library.entry("attention_open")?,
@@ -139,6 +141,8 @@ impl Attention {
                 nano_read_tp: library.entry("attention_nano_read_tp")?,
                 nano_read_rank: library.entry("attention_nano_read_rank")?,
                 nano_read_long: library.entry("attention_nano_read_long")?,
+                nano_pass: library.entry("attention_nano_pass")?,
+                nano_pass_asks: library.entry("attention_nano_pass_asks")?,
                 sparse_mqa: library.entry("attention_sparse_mqa")?,
                 latent_ask: library.entry("attention_latent_ask")?,
                 latent_prompt_ask: library.entry("attention_latent_prompt_ask")?,
@@ -3106,6 +3110,479 @@ impl NanoReadLong {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.nano_read_long)(&raw, queue) }, of.why)
+    }
+}
+
+/// Nano's long attention by rows: a card makes all queries of the rows it keeps and gives their keys and values to every card
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NanoPass {
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=4. one: a test on one card, without boxes
+    pub cards: i32,
+    /// 16..=1073741824
+    pub stride: i32,
+    /// read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing
+    pub box0: Option<Spot>,
+    /// read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing
+    pub box1: Option<Spot>,
+    /// read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing
+    pub box2: Option<Spot>,
+    /// read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing
+    pub box3: Option<Spot>,
+    /// 1..=4096. of one chat, side by side
+    pub rows: i32,
+    /// 0..=4095. this card keeps rows first .. first + own
+    pub first: i32,
+    /// 1..=1024
+    pub own: i32,
+    /// 1..=65536
+    pub pages: i32,
+    /// 16..=1048576
+    pub slots: i32,
+    /// 1..=24
+    pub chats: i32,
+    /// read: i32 [rows][2], at a multiple of 4
+    pub where_at: Spot,
+    /// read: i32 [rows], at a multiple of 4
+    pub places: Spot,
+    /// read: i32 [chats][pages], at a multiple of 4
+    pub table: Spot,
+    /// read: half [own][3072], at a multiple of 16. before their norm
+    pub input: Spot,
+    /// read: f32 [own][32], at a multiple of 16. the squares of 128 numbers each, 24 of them
+    pub sizes: Spot,
+    /// read: half [4096][3072], at a multiple of 16. the whole wq
+    pub queries: Spot,
+    /// read: half [512][3072], at a multiple of 16. wk, wv
+    pub keys: Spot,
+    /// read: half [132][3072], at a multiple of 16. the index's wk and the weights of its queries
+    pub index: Spot,
+    /// read: half [512][3072], at a multiple of 16. the index's wq times the weight of the norm in front of it
+    pub asks: Spot,
+    /// read: f32 [2][512], at a multiple of 16. a column's sum of `asks`, and the index's wq by the norm's bias
+    pub turns: Spot,
+    /// read: half [128], at a multiple of 16
+    pub kw: Spot,
+    /// read: half [128], at a multiple of 16
+    pub kb: Spot,
+    /// read and written: half [slots][640], at a multiple of 16; may be missing. K256 V256 index K128, on card 0
+    pub cache0: Option<Spot>,
+    /// read and written: half [slots][640], at a multiple of 16; may be missing
+    pub cache1: Option<Spot>,
+    /// read and written: half [slots][640], at a multiple of 16; may be missing
+    pub cache2: Option<Spot>,
+    /// read and written: half [slots][640], at a multiple of 16; may be missing
+    pub cache3: Option<Spot>,
+    /// work space: half [own][4096], at a multiple of 16
+    pub q: Spot,
+    /// work space: half [own][512], at a multiple of 16
+    pub iq: Spot,
+    /// work space: f32 [own][8], at a multiple of 16
+    pub known: Spot,
+    /// work space: i32 [own][2048], at a multiple of 16
+    pub picked: Spot,
+    /// work space: i32 [160][16384], at a multiple of 4
+    pub lists: Spot,
+    /// work space: half [own][pages][16], at a multiple of 16
+    pub sheet: Spot,
+    /// written: half [own][4096], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawNanoPass {
+    rank: i32,
+    cards: i32,
+    stride: i32,
+    box0: u64,
+    box1: u64,
+    box2: u64,
+    box3: u64,
+    rows: i32,
+    first: i32,
+    own: i32,
+    pages: i32,
+    slots: i32,
+    chats: i32,
+    where_at: u64,
+    places: u64,
+    table: u64,
+    input: u64,
+    sizes: u64,
+    queries: u64,
+    keys: u64,
+    index: u64,
+    asks: u64,
+    turns: u64,
+    kw: u64,
+    kb: u64,
+    cache0: u64,
+    cache1: u64,
+    cache2: u64,
+    cache3: u64,
+    q: u64,
+    iq: u64,
+    known: u64,
+    picked: u64,
+    lists: u64,
+    sheet: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawNanoPass>() == 256 && std::mem::offset_of!(RawNanoPass, output) == 248);
+
+impl NanoPass {
+    pub const NAME: &'static str = "attention_nano_pass";
+
+    /// So many bytes `box0` has; none if the numbers make no size.
+    pub fn box0_bytes(cards: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[plus(whole(256), times(times(whole(2), less(whole(cards), whole(1))), whole(stride)))])
+    }
+
+    /// So many bytes `box1` has; none if the numbers make no size.
+    pub fn box1_bytes(cards: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[plus(whole(256), times(times(whole(2), less(whole(cards), whole(1))), whole(stride)))])
+    }
+
+    /// So many bytes `box2` has; none if the numbers make no size.
+    pub fn box2_bytes(cards: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[plus(whole(256), times(times(whole(2), less(whole(cards), whole(1))), whole(stride)))])
+    }
+
+    /// So many bytes `box3` has; none if the numbers make no size.
+    pub fn box3_bytes(cards: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[plus(whole(256), times(times(whole(2), less(whole(cards), whole(1))), whole(stride)))])
+    }
+
+    /// So many bytes `where_at` has; none if the numbers make no size.
+    pub fn where_at_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(2)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes(chats: i32, pages: i32) -> Option<u64> {
+        bytes(32, &[whole(chats), whole(pages)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(own: i32) -> Option<u64> {
+        bytes(16, &[whole(own), whole(3072)])
+    }
+
+    /// So many bytes `sizes` has; none if the numbers make no size.
+    pub fn sizes_bytes(own: i32) -> Option<u64> {
+        bytes(32, &[whole(own), whole(32)])
+    }
+
+    /// So many bytes `queries` has; none if the numbers make no size.
+    pub fn queries_bytes() -> Option<u64> {
+        bytes(16, &[whole(4096), whole(3072)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes() -> Option<u64> {
+        bytes(16, &[whole(512), whole(3072)])
+    }
+
+    /// So many bytes `index` has; none if the numbers make no size.
+    pub fn index_bytes() -> Option<u64> {
+        bytes(16, &[whole(132), whole(3072)])
+    }
+
+    /// So many bytes `asks` has; none if the numbers make no size.
+    pub fn asks_bytes() -> Option<u64> {
+        bytes(16, &[whole(512), whole(3072)])
+    }
+
+    /// So many bytes `turns` has; none if the numbers make no size.
+    pub fn turns_bytes() -> Option<u64> {
+        bytes(32, &[whole(2), whole(512)])
+    }
+
+    /// So many bytes `kw` has; none if the numbers make no size.
+    pub fn kw_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `kb` has; none if the numbers make no size.
+    pub fn kb_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `cache0` has; none if the numbers make no size.
+    pub fn cache0_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(640)])
+    }
+
+    /// So many bytes `cache1` has; none if the numbers make no size.
+    pub fn cache1_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(640)])
+    }
+
+    /// So many bytes `cache2` has; none if the numbers make no size.
+    pub fn cache2_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(640)])
+    }
+
+    /// So many bytes `cache3` has; none if the numbers make no size.
+    pub fn cache3_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(640)])
+    }
+
+    /// So many bytes `q` has; none if the numbers make no size.
+    pub fn q_bytes(own: i32) -> Option<u64> {
+        bytes(16, &[whole(own), whole(4096)])
+    }
+
+    /// So many bytes `iq` has; none if the numbers make no size.
+    pub fn iq_bytes(own: i32) -> Option<u64> {
+        bytes(16, &[whole(own), whole(512)])
+    }
+
+    /// So many bytes `known` has; none if the numbers make no size.
+    pub fn known_bytes(own: i32) -> Option<u64> {
+        bytes(32, &[whole(own), whole(8)])
+    }
+
+    /// So many bytes `picked` has; none if the numbers make no size.
+    pub fn picked_bytes(own: i32) -> Option<u64> {
+        bytes(32, &[whole(own), whole(2048)])
+    }
+
+    /// So many bytes `lists` has; none if the numbers make no size.
+    pub fn lists_bytes() -> Option<u64> {
+        bytes(32, &[whole(160), whole(16384)])
+    }
+
+    /// So many bytes `sheet` has; none if the numbers make no size.
+    pub fn sheet_bytes(own: i32, pages: i32) -> Option<u64> {
+        bytes(16, &[whole(own), whole(pages), whole(16)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(own: i32) -> Option<u64> {
+        bytes(16, &[whole(own), whole(4096)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("cards", &[self.cards], 1..=4)?;
+        range("stride", &[self.stride], 16..=1073741824)?;
+        self.box0.map_or(Ok(()), |spot| spot.takes("box0", Self::box0_bytes(self.cards, self.stride), 16))?;
+        self.box1.map_or(Ok(()), |spot| spot.takes("box1", Self::box1_bytes(self.cards, self.stride), 16))?;
+        self.box2.map_or(Ok(()), |spot| spot.takes("box2", Self::box2_bytes(self.cards, self.stride), 16))?;
+        self.box3.map_or(Ok(()), |spot| spot.takes("box3", Self::box3_bytes(self.cards, self.stride), 16))?;
+        range("rows", &[self.rows], 1..=4096)?;
+        range("first", &[self.first], 0..=4095)?;
+        range("own", &[self.own], 1..=1024)?;
+        range("pages", &[self.pages], 1..=65536)?;
+        range("slots", &[self.slots], 16..=1048576)?;
+        range("chats", &[self.chats], 1..=24)?;
+        self.where_at.takes("where_at", Self::where_at_bytes(self.rows), 4)?;
+        self.places.takes("places", Self::places_bytes(self.rows), 4)?;
+        self.table.takes("table", Self::table_bytes(self.chats, self.pages), 4)?;
+        self.input.takes("input", Self::input_bytes(self.own), 16)?;
+        self.sizes.takes("sizes", Self::sizes_bytes(self.own), 16)?;
+        self.queries.takes("queries", Self::queries_bytes(), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(), 16)?;
+        self.index.takes("index", Self::index_bytes(), 16)?;
+        self.asks.takes("asks", Self::asks_bytes(), 16)?;
+        self.turns.takes("turns", Self::turns_bytes(), 16)?;
+        self.kw.takes("kw", Self::kw_bytes(), 16)?;
+        self.kb.takes("kb", Self::kb_bytes(), 16)?;
+        self.cache0.map_or(Ok(()), |spot| spot.takes("cache0", Self::cache0_bytes(self.slots), 16))?;
+        self.cache1.map_or(Ok(()), |spot| spot.takes("cache1", Self::cache1_bytes(self.slots), 16))?;
+        self.cache2.map_or(Ok(()), |spot| spot.takes("cache2", Self::cache2_bytes(self.slots), 16))?;
+        self.cache3.map_or(Ok(()), |spot| spot.takes("cache3", Self::cache3_bytes(self.slots), 16))?;
+        self.q.takes("q", Self::q_bytes(self.own), 16)?;
+        self.iq.takes("iq", Self::iq_bytes(self.own), 16)?;
+        self.known.takes("known", Self::known_bytes(self.own), 16)?;
+        self.picked.takes("picked", Self::picked_bytes(self.own), 16)?;
+        self.lists.takes("lists", Self::lists_bytes(), 4)?;
+        self.sheet.takes("sheet", Self::sheet_bytes(self.own, self.pages), 16)?;
+        self.output.takes("output", Self::output_bytes(self.own), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            self.box0.map(|spot| (Use::InOut, "box0", spot.first(Self::box0_bytes(self.cards, self.stride)))),
+            self.box1.map(|spot| (Use::InOut, "box1", spot.first(Self::box1_bytes(self.cards, self.stride)))),
+            self.box2.map(|spot| (Use::InOut, "box2", spot.first(Self::box2_bytes(self.cards, self.stride)))),
+            self.box3.map(|spot| (Use::InOut, "box3", spot.first(Self::box3_bytes(self.cards, self.stride)))),
+            Some((Use::In, "where_at", self.where_at.first(Self::where_at_bytes(self.rows)))),
+            Some((Use::In, "places", self.places.first(Self::places_bytes(self.rows)))),
+            Some((Use::In, "table", self.table.first(Self::table_bytes(self.chats, self.pages)))),
+            Some((Use::In, "input", self.input.first(Self::input_bytes(self.own)))),
+            Some((Use::In, "sizes", self.sizes.first(Self::sizes_bytes(self.own)))),
+            Some((Use::In, "queries", self.queries.first(Self::queries_bytes()))),
+            Some((Use::In, "keys", self.keys.first(Self::keys_bytes()))),
+            Some((Use::In, "index", self.index.first(Self::index_bytes()))),
+            Some((Use::In, "asks", self.asks.first(Self::asks_bytes()))),
+            Some((Use::In, "turns", self.turns.first(Self::turns_bytes()))),
+            Some((Use::In, "kw", self.kw.first(Self::kw_bytes()))),
+            Some((Use::In, "kb", self.kb.first(Self::kb_bytes()))),
+            self.cache0.map(|spot| (Use::InOut, "cache0", spot.first(Self::cache0_bytes(self.slots)))),
+            self.cache1.map(|spot| (Use::InOut, "cache1", spot.first(Self::cache1_bytes(self.slots)))),
+            self.cache2.map(|spot| (Use::InOut, "cache2", spot.first(Self::cache2_bytes(self.slots)))),
+            self.cache3.map(|spot| (Use::InOut, "cache3", spot.first(Self::cache3_bytes(self.slots)))),
+            Some((Use::Work, "q", self.q.first(Self::q_bytes(self.own)))),
+            Some((Use::Work, "iq", self.iq.first(Self::iq_bytes(self.own)))),
+            Some((Use::Work, "known", self.known.first(Self::known_bytes(self.own)))),
+            Some((Use::Work, "picked", self.picked.first(Self::picked_bytes(self.own)))),
+            Some((Use::Work, "lists", self.lists.first(Self::lists_bytes()))),
+            Some((Use::Work, "sheet", self.sheet.first(Self::sheet_bytes(self.own, self.pages)))),
+            Some((Use::Out, "output", self.output.first(Self::output_bytes(self.own)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawNanoPass> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawNanoPass {
+            rank: self.rank,
+            cards: self.cards,
+            stride: self.stride,
+            box0: self.box0.map_or(Ok(0), |spot| ground.address(spot))?,
+            box1: self.box1.map_or(Ok(0), |spot| ground.address(spot))?,
+            box2: self.box2.map_or(Ok(0), |spot| ground.address(spot))?,
+            box3: self.box3.map_or(Ok(0), |spot| ground.address(spot))?,
+            rows: self.rows,
+            first: self.first,
+            own: self.own,
+            pages: self.pages,
+            slots: self.slots,
+            chats: self.chats,
+            where_at: ground.address(self.where_at)?,
+            places: ground.address(self.places)?,
+            table: ground.address(self.table)?,
+            input: ground.address(self.input)?,
+            sizes: ground.address(self.sizes)?,
+            queries: ground.address(self.queries)?,
+            keys: ground.address(self.keys)?,
+            index: ground.address(self.index)?,
+            asks: ground.address(self.asks)?,
+            turns: ground.address(self.turns)?,
+            kw: ground.address(self.kw)?,
+            kb: ground.address(self.kb)?,
+            cache0: self.cache0.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache1: self.cache1.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache2: self.cache2.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache3: self.cache3.map_or(Ok(0), |spot| ground.address(spot))?,
+            q: ground.address(self.q)?,
+            iq: ground.address(self.iq)?,
+            known: ground.address(self.known)?,
+            picked: ground.address(self.picked)?,
+            lists: ground.address(self.lists)?,
+            sheet: ground.address(self.sheet)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.nano_pass)(&raw, queue) }, of.why)
+    }
+}
+
+/// The index's queries and the norm in front of them as one matrix, for nano_pass: once, when the weights are there
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NanoPassAsks {
+    /// read: half [512][3072], at a multiple of 16
+    pub matrix: Spot,
+    /// read: half [3072], at a multiple of 16
+    pub weight: Spot,
+    /// read: half [3072], at a multiple of 16
+    pub bias: Spot,
+    /// written: half [512][3072], at a multiple of 16
+    pub asks: Spot,
+    /// written: f32 [2][512], at a multiple of 4
+    pub turns: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawNanoPassAsks {
+    matrix: u64,
+    weight: u64,
+    bias: u64,
+    asks: u64,
+    turns: u64,
+}
+const _: () = assert!(size_of::<RawNanoPassAsks>() == 40 && std::mem::offset_of!(RawNanoPassAsks, turns) == 32);
+
+impl NanoPassAsks {
+    pub const NAME: &'static str = "attention_nano_pass_asks";
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(512), whole(3072)])
+    }
+
+    /// So many bytes `weight` has; none if the numbers make no size.
+    pub fn weight_bytes() -> Option<u64> {
+        bytes(16, &[whole(3072)])
+    }
+
+    /// So many bytes `bias` has; none if the numbers make no size.
+    pub fn bias_bytes() -> Option<u64> {
+        bytes(16, &[whole(3072)])
+    }
+
+    /// So many bytes `asks` has; none if the numbers make no size.
+    pub fn asks_bytes() -> Option<u64> {
+        bytes(16, &[whole(512), whole(3072)])
+    }
+
+    /// So many bytes `turns` has; none if the numbers make no size.
+    pub fn turns_bytes() -> Option<u64> {
+        bytes(32, &[whole(2), whole(512)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.weight.takes("weight", Self::weight_bytes(), 16)?;
+        self.bias.takes("bias", Self::bias_bytes(), 16)?;
+        self.asks.takes("asks", Self::asks_bytes(), 16)?;
+        self.turns.takes("turns", Self::turns_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+            (Use::In, "weight", self.weight.first(Self::weight_bytes())),
+            (Use::In, "bias", self.bias.first(Self::bias_bytes())),
+            (Use::Out, "asks", self.asks.first(Self::asks_bytes())),
+            (Use::Out, "turns", self.turns.first(Self::turns_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawNanoPassAsks> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawNanoPassAsks {
+            matrix: ground.address(self.matrix)?,
+            weight: ground.address(self.weight)?,
+            bias: ground.address(self.bias)?,
+            asks: ground.address(self.asks)?,
+            turns: ground.address(self.turns)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.nano_pass_asks)(&raw, queue) }, of.why)
     }
 }
 

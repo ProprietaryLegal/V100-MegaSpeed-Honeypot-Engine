@@ -16,6 +16,7 @@ use std::fmt::Write;
 
 const TURN: &str = "<|eot|>";
 const MORE: &str = "<|eom|>";
+pub(super) const PICTURE: &str = "<|patch|>";
 
 /// How the thoughts begin, how what the user is to read begins, and how one follows the other. The first two words of an answer's first part are the last ones of the prompt.
 pub(super) const PHRASES: [&str; 3] =
@@ -31,7 +32,7 @@ pub(super) fn open(tok: Tokenizer) -> Result<ChatForm, Unreadable> {
             "<|start|>",
             "<|message|>",
             MORE,
-            "<|patch|>",
+            PICTURE,
             "<|video|>",
         ],
     )
@@ -73,7 +74,7 @@ fn content(body: Body<'_>) -> String {
             for part in parts {
                 match part {
                     Part::Text(t) => s.push_str(&esc(t)),
-                    Part::Picture(_) => s.push_str("<|patch|>"),
+                    Part::Picture(_) => s.push_str(PICTURE),
                     Part::Video(_) => s.push_str("<|video|>"),
                 }
             }

@@ -23,9 +23,10 @@ pub use doors::{Launch, On, Spot, Use};
 pub use lay::{ALIGNED, Lay};
 pub use letter::Letter;
 
-use pack::Head;
+use pack::{Head, Pack};
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::sync::Arc;
 use units::{Pos, Rows};
 
 /// One thing a card does in a round.
@@ -106,6 +107,13 @@ pub trait Part: Send + 'static {
     fn bind(&mut self, _folder: &std::path::Path) -> Result<(), String> {
         Ok(())
     }
+    /// Exclusive bytes in the shared host block at startup. Other ranks
+    /// cannot use these bytes until all cards have finished loading.
+    fn host_range(&self) -> Option<std::ops::Range<u64>> { None }
+    /// Called once on this card's thread for a declared range, before begin.
+    fn fill_host(&mut self, _into: &mut [u8]) -> Result<(), String> { Ok(()) }
+    /// Files beside the rank's own, and where the data of each goes as it is. `bind` has opened them.
+    fn beside(&self) -> Vec<(Arc<Pack>, Spot)> { Vec::new() }
     /// Whatever `bind` has begun beside the loading is there when this returns. Called once, when the card is laid, before its first run.
     fn settle(&mut self) -> Result<(), String> {
         Ok(())

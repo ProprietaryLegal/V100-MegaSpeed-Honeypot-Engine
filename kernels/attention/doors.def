@@ -310,6 +310,51 @@ door nano_read_long "Screen and send a quarter of Nano picks, gather and attend 
   sheet work u16 [up(rows,4)/4][pages][16] @16
   output out half [rows][4][256]
 
+door nano_pass "Nano's long attention by rows: a card makes all queries of the rows it keeps and gives their keys and values to every card"
+  rank i32 0..=3
+  cards i32 1..=4                  # one: a test on one card, without boxes
+  stride i32 16..=1073741824
+  box0 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 1..=4096                # of one chat, side by side
+  first i32 0..=4095               # this card keeps rows first .. first + own
+  own i32 1..=1024
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  chats i32 1..=24
+  where_at in i32 [rows][2]
+  places in i32 [rows]
+  table in i32 [chats][pages]
+  input in half [own][3072] @16    # before their norm
+  sizes in f32 [own][32] @16       # the squares of 128 numbers each, 24 of them
+  queries in half [4096][3072] @16 # the whole wq
+  keys in half [512][3072] @16     # wk, wv
+  index in half [132][3072] @16    # the index's wk and the weights of its queries
+  asks in half [512][3072] @16     # the index's wq times the weight of the norm in front of it
+  turns in f32 [2][512] @16        # a column's sum of `asks`, and the index's wq by the norm's bias
+  kw in half [128] @16
+  kb in half [128] @16
+  cache0 maybe inout half [slots][640] @16  # K256 V256 index K128, on card 0
+  cache1 maybe inout half [slots][640] @16
+  cache2 maybe inout half [slots][640] @16
+  cache3 maybe inout half [slots][640] @16
+  q work half [own][4096] @16
+  iq work half [own][512] @16
+  known work f32 [own][8] @16
+  picked work i32 [own][2048] @16
+  lists work i32 [160][16384]
+  sheet work half [own][pages][16] @16
+  output out half [own][4096] @16
+
+door nano_pass_asks "The index's queries and the norm in front of them as one matrix, for nano_pass: once, when the weights are there"
+  matrix in half [512][3072]
+  weight in half [3072]
+  bias in half [3072]
+  asks out half [512][3072]
+  turns out f32 [2][512]
+
 door sparse_mqa "Choose individual causal positions by four weighted rectified dots"
   rows i32 1..=4096
   heads i32 4..=8

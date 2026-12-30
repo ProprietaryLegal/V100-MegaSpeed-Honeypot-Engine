@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from attention_doors(): the engine refuses one that was built for other doors. */
-#define ATTENTION_DOORS 0x87194638a3c48419ull
+#define ATTENTION_DOORS 0x2cfabaead7a1bfcaull
 
 #ifdef __cplusplus
 extern "C" {
@@ -385,6 +385,61 @@ typedef struct attention_nano_read_long_t {
 DOORS_CHECK(sizeof(attention_nano_read_long_t) == 152, "layout");
 DOORS_CHECK(offsetof(attention_nano_read_long_t, output) == 144, "layout");
 int32_t attention_nano_read_long(const attention_nano_read_long_t* d, void* queue);
+
+/* Nano's long attention by rows: a card makes all queries of the rows it keeps and gives their keys and values to every card */
+typedef struct attention_nano_pass_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 1..=4. one: a test on one card, without boxes */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  int32_t rows; /* 1..=4096. of one chat, side by side */
+  int32_t first; /* 0..=4095. this card keeps rows first .. first + own */
+  int32_t own; /* 1..=1024 */
+  int32_t pages; /* 1..=65536 */
+  int32_t slots; /* 16..=1048576 */
+  int32_t chats; /* 1..=24 */
+  const void* where_at; /* read: i32 [rows][2], at a multiple of 4 */
+  const void* places; /* read: i32 [rows], at a multiple of 4 */
+  const void* table; /* read: i32 [chats][pages], at a multiple of 4 */
+  const void* input; /* read: half [own][3072], at a multiple of 16. before their norm */
+  const void* sizes; /* read: f32 [own][32], at a multiple of 16. the squares of 128 numbers each, 24 of them */
+  const void* queries; /* read: half [4096][3072], at a multiple of 16. the whole wq */
+  const void* keys; /* read: half [512][3072], at a multiple of 16. wk, wv */
+  const void* index; /* read: half [132][3072], at a multiple of 16. the index's wk and the weights of its queries */
+  const void* asks; /* read: half [512][3072], at a multiple of 16. the index's wq times the weight of the norm in front of it */
+  const void* turns; /* read: f32 [2][512], at a multiple of 16. a column's sum of `asks`, and the index's wq by the norm's bias */
+  const void* kw; /* read: half [128], at a multiple of 16 */
+  const void* kb; /* read: half [128], at a multiple of 16 */
+  void* cache0; /* read and written: half [slots][640], at a multiple of 16; may be missing. K256 V256 index K128, on card 0 */
+  void* cache1; /* read and written: half [slots][640], at a multiple of 16; may be missing */
+  void* cache2; /* read and written: half [slots][640], at a multiple of 16; may be missing */
+  void* cache3; /* read and written: half [slots][640], at a multiple of 16; may be missing */
+  void* q; /* work space: half [own][4096], at a multiple of 16 */
+  void* iq; /* work space: half [own][512], at a multiple of 16 */
+  void* known; /* work space: f32 [own][8], at a multiple of 16 */
+  void* picked; /* work space: i32 [own][2048], at a multiple of 16 */
+  void* lists; /* work space: i32 [160][16384], at a multiple of 4 */
+  void* sheet; /* work space: half [own][pages][16], at a multiple of 16 */
+  void* output; /* written: half [own][4096], at a multiple of 16 */
+} attention_nano_pass_t;
+DOORS_CHECK(sizeof(attention_nano_pass_t) == 256, "layout");
+DOORS_CHECK(offsetof(attention_nano_pass_t, output) == 248, "layout");
+int32_t attention_nano_pass(const attention_nano_pass_t* d, void* queue);
+
+/* The index's queries and the norm in front of them as one matrix, for nano_pass: once, when the weights are there */
+typedef struct attention_nano_pass_asks_t {
+  const void* matrix; /* read: half [512][3072], at a multiple of 16 */
+  const void* weight; /* read: half [3072], at a multiple of 16 */
+  const void* bias; /* read: half [3072], at a multiple of 16 */
+  void* asks; /* written: half [512][3072], at a multiple of 16 */
+  void* turns; /* written: f32 [2][512], at a multiple of 4 */
+} attention_nano_pass_asks_t;
+DOORS_CHECK(sizeof(attention_nano_pass_asks_t) == 40, "layout");
+DOORS_CHECK(offsetof(attention_nano_pass_asks_t, turns) == 32, "layout");
+int32_t attention_nano_pass_asks(const attention_nano_pass_asks_t* d, void* queue);
 
 /* Choose individual causal positions by four weighted rectified dots */
 typedef struct attention_sparse_mqa_t {

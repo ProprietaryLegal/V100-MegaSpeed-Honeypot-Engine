@@ -63,6 +63,7 @@ pub struct Draft {
     dense_join: unsafe extern "C" fn(*const RawDenseJoin, Handle) -> i32,
     dense_keep: unsafe extern "C" fn(*const RawDenseKeep, Handle) -> i32,
     causal: unsafe extern "C" fn(*const RawCausal, Handle) -> i32,
+    qwen_past: unsafe extern "C" fn(*const RawQwenPast, Handle) -> i32,
     qwen_block: unsafe extern "C" fn(*const RawQwenBlock, Handle) -> i32,
     qwen_rings: unsafe extern "C" fn(*const RawQwenRings, Handle) -> i32,
     chain: unsafe extern "C" fn(*const RawChain, Handle) -> i32,
@@ -85,7 +86,7 @@ impl Draft {
         let library = Library::own(&file(folder, "draft")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x824e1d75fcd542d7)?;
+            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x8ed4a3892607d934)?;
             Ok(Self {
                 why: library.entry("draft_why")?,
                 ready: library.entry("draft_open")?,
@@ -144,6 +145,7 @@ impl Draft {
                 dense_join: library.entry("draft_dense_join")?,
                 dense_keep: library.entry("draft_dense_keep")?,
                 causal: library.entry("draft_causal")?,
+                qwen_past: library.entry("draft_qwen_past")?,
                 qwen_block: library.entry("draft_qwen_block")?,
                 qwen_rings: library.entry("draft_qwen_rings")?,
                 chain: library.entry("draft_chain")?,
@@ -7935,6 +7937,210 @@ impl Causal {
     }
 }
 
+/// What Qwen4's drafter keeps of up to sixteen rows, in one launch on each of four cards: for each of its five layers the key and the value of every row that this card's queries look at
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenPast {
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=16
+    pub rows: i32,
+    /// 1..=64. chats that the card has room for
+    pub slots: i32,
+    /// 0..=63. the slot of each row's chat
+    pub which: [i32; 16],
+    /// 0..=15. which of its chat's rows it is
+    pub nth: [i32; 16],
+    /// 16..=1073741824. bytes from a slot's sheet to the next one's
+    pub stride: i32,
+    /// 0..=1073741820. where in a sheet stands the place of the chat's first row, i32
+    pub first: i32,
+    /// 0..=1073741820. the cosines and sines of its rows, f32 [rows][2][64]
+    pub angles: i32,
+    /// 0..=1073741820. keys and values, as qwen_block reads them
+    pub ring: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: u8 [196608], at a multiple of 16
+    pub post0: Spot,
+    /// read and written: u8 [196608], at a multiple of 16
+    pub post1: Spot,
+    /// read and written: u8 [196608], at a multiple of 16
+    pub post2: Spot,
+    /// read and written: u8 [196608], at a multiple of 16
+    pub post3: Spot,
+    /// read and written: u8 [20736], at a multiple of 16
+    pub work: Spot,
+    /// read: half [rows][5][2048], at a multiple of 16
+    pub taps: Spot,
+    /// read: half [512][10240], at a multiple of 16. this card's quarter of the rows of fc
+    pub matrix: Spot,
+    /// read: half [2048], at a multiple of 16
+    pub norm: Spot,
+    /// read: u8 [147012096], at a multiple of 16. as for qwen_block
+    pub layers: Spot,
+    /// read and written: u8 [slots][stride], at a multiple of 16
+    pub sheets: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenPast {
+    rank: i32,
+    rows: i32,
+    slots: i32,
+    which: [i32; 16],
+    nth: [i32; 16],
+    stride: i32,
+    first: i32,
+    angles: i32,
+    ring: i32,
+    state: u64,
+    post0: u64,
+    post1: u64,
+    post2: u64,
+    post3: u64,
+    work: u64,
+    taps: u64,
+    matrix: u64,
+    norm: u64,
+    layers: u64,
+    sheets: u64,
+}
+const _: () = assert!(size_of::<RawQwenPast>() == 248 && std::mem::offset_of!(RawQwenPast, sheets) == 240);
+
+impl QwenPast {
+    pub const NAME: &'static str = "draft_qwen_past";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `post0` has; none if the numbers make no size.
+    pub fn post0_bytes() -> Option<u64> {
+        bytes(8, &[whole(196608)])
+    }
+
+    /// So many bytes `post1` has; none if the numbers make no size.
+    pub fn post1_bytes() -> Option<u64> {
+        bytes(8, &[whole(196608)])
+    }
+
+    /// So many bytes `post2` has; none if the numbers make no size.
+    pub fn post2_bytes() -> Option<u64> {
+        bytes(8, &[whole(196608)])
+    }
+
+    /// So many bytes `post3` has; none if the numbers make no size.
+    pub fn post3_bytes() -> Option<u64> {
+        bytes(8, &[whole(196608)])
+    }
+
+    /// So many bytes `work` has; none if the numbers make no size.
+    pub fn work_bytes() -> Option<u64> {
+        bytes(8, &[whole(20736)])
+    }
+
+    /// So many bytes `taps` has; none if the numbers make no size.
+    pub fn taps_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5), whole(2048)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(512), whole(10240)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(16, &[whole(2048)])
+    }
+
+    /// So many bytes `layers` has; none if the numbers make no size.
+    pub fn layers_bytes() -> Option<u64> {
+        bytes(8, &[whole(147012096)])
+    }
+
+    /// So many bytes `sheets` has; none if the numbers make no size.
+    pub fn sheets_bytes(slots: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(stride)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 1..=16)?;
+        range("slots", &[self.slots], 1..=64)?;
+        range("which", &self.which, 0..=63)?;
+        range("nth", &self.nth, 0..=15)?;
+        range("stride", &[self.stride], 16..=1073741824)?;
+        range("first", &[self.first], 0..=1073741820)?;
+        range("angles", &[self.angles], 0..=1073741820)?;
+        range("ring", &[self.ring], 0..=1073741820)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.post0.takes("post0", Self::post0_bytes(), 16)?;
+        self.post1.takes("post1", Self::post1_bytes(), 16)?;
+        self.post2.takes("post2", Self::post2_bytes(), 16)?;
+        self.post3.takes("post3", Self::post3_bytes(), 16)?;
+        self.work.takes("work", Self::work_bytes(), 16)?;
+        self.taps.takes("taps", Self::taps_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.layers.takes("layers", Self::layers_bytes(), 16)?;
+        self.sheets.takes("sheets", Self::sheets_bytes(self.slots, self.stride), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "state", self.state.first(Self::state_bytes())),
+            (Use::InOut, "post0", self.post0.first(Self::post0_bytes())),
+            (Use::InOut, "post1", self.post1.first(Self::post1_bytes())),
+            (Use::InOut, "post2", self.post2.first(Self::post2_bytes())),
+            (Use::InOut, "post3", self.post3.first(Self::post3_bytes())),
+            (Use::InOut, "work", self.work.first(Self::work_bytes())),
+            (Use::In, "taps", self.taps.first(Self::taps_bytes(self.rows))),
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+            (Use::In, "norm", self.norm.first(Self::norm_bytes())),
+            (Use::In, "layers", self.layers.first(Self::layers_bytes())),
+            (Use::InOut, "sheets", self.sheets.first(Self::sheets_bytes(self.slots, self.stride))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenPast> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenPast {
+            rank: self.rank,
+            rows: self.rows,
+            slots: self.slots,
+            which: self.which,
+            nth: self.nth,
+            stride: self.stride,
+            first: self.first,
+            angles: self.angles,
+            ring: self.ring,
+            state: ground.address(self.state)?,
+            post0: ground.address(self.post0)?,
+            post1: ground.address(self.post1)?,
+            post2: ground.address(self.post2)?,
+            post3: ground.address(self.post3)?,
+            work: ground.address(self.work)?,
+            taps: ground.address(self.taps)?,
+            matrix: ground.address(self.matrix)?,
+            norm: ground.address(self.norm)?,
+            layers: ground.address(self.layers)?,
+            sheets: ground.address(self.sheets)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_past)(&raw, queue) }, of.why)
+    }
+}
+
 /// All five layers of Qwen4's drafter in one launch on each of four cards, for up to sixteen rows: of every chat its last word and a mask for each guess. What the cards tell each other, and what the blocks of a card do, is in it
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QwenBlock {
@@ -9206,6 +9412,8 @@ impl SparkPanel {
 pub struct SparkScan {
     /// 1..=6
     pub rows: i32,
+    /// -1..=32319. a word that neither the target nor its drafter may say: less than every score. -1: none
+    pub barred: i32,
     /// read: half [640][8][8], at a multiple of 16. woven, from spark_head
     pub input: Spot,
     /// read: u8 [1010][80][1344], at a multiple of 16
@@ -9217,6 +9425,7 @@ pub struct SparkScan {
 #[repr(C)]
 pub(crate) struct RawSparkScan {
     rows: i32,
+    barred: i32,
     input: u64,
     panel: u64,
     output: u64,
@@ -9244,6 +9453,7 @@ impl SparkScan {
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         range("rows", &[self.rows], 1..=6)?;
+        range("barred", &[self.barred], -1..=32319)?;
         self.input.takes("input", Self::input_bytes(), 16)?;
         self.panel.takes("panel", Self::panel_bytes(), 16)?;
         self.output.takes("output", Self::output_bytes(self.rows), 16)?;
@@ -9264,6 +9474,7 @@ impl SparkScan {
         self.check().map_err(|what| refused(Self::NAME, what))?;
         Ok(RawSparkScan {
             rows: self.rows,
+            barred: self.barred,
             input: ground.address(self.input)?,
             panel: ground.address(self.panel)?,
             output: ground.address(self.output)?,

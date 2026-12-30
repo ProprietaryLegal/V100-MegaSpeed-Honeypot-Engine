@@ -4,7 +4,8 @@
 OURS holds libhoneypot_draft.so, DATA vocabulary.npy (the published head, input by input, in halves) and residuals.npz (vocabulary_inputs.py).
 Every one of the four cards' quarters is tried on one card; the other three have already written their mails. Expected values: the full
 scores are spark_logits', the words are the largest of them over all 129,280, found here. The rows are real ones; from them others are made
-whose two best words are nearly alike, and some without any word that stands out. --times: old and new by turns, on a V100."""
+whose two best words are nearly alike, and some without any word that stands out. In this head the word for a picture's row speaks louder than
+the first row's own word, and nobody may say it. --times: old and new by turns, on a V100."""
 from __future__ import annotations
 
 import ctypes as C
@@ -20,6 +21,7 @@ from card import Card, Kind, Room  # noqa: E402
 
 HIDDEN, WORDS, QUARTER, HALF = 5120, 129280, 32320, np.float16
 BOX, EMPTY, NOBODY = 1280, 0x7F7F7F7F, 0x7FFFFFFF
+PICTURE = 129264  # <｜deepseek_image｜>
 
 
 def noise(seed: int, place: int) -> np.ndarray:
@@ -52,6 +54,14 @@ def rows_of(data: Path, head: np.ndarray, rng: np.random.Generator) -> np.ndarra
         near.append(x - way * ((s[b] - s[a] + rng.uniform(-0.1, 0.1)) / (way @ way)))
     loose = [real[i] * rng.choice([-1, 1], HIDDEN) for i in range(7)]
     return np.concatenate([real, np.stack(near), np.stack(loose)]).astype(HALF)
+
+
+def without(scores: np.ndarray, word: int) -> np.ndarray:
+    """The scores when nobody may say this word. -1: every word may be said."""
+    out = scores.copy()
+    if word >= 0:
+        out[:, word] = -np.inf
+    return out
 
 
 def woven(rows: np.ndarray) -> np.ndarray:
@@ -109,32 +119,36 @@ class Quarter:
         whole, miss = np.sqrt(np.square(own.T, dtype=np.float32).sum(1, dtype=np.float64)), self.miss.get()
         assert (miss >= lost + 7e-4 * whole).all() and (miss <= 1.003 * (lost + 7e-4 * whole)).all(), "the bound is not the distance"
         assert np.median(lost / whole) < 0.045, f"five bits, and {np.median(lost / whole):.3f} of a word is lost"
-        self.full, self.rough = np.empty((len(rows), QUARTER), HALF), np.empty((len(rows), QUARTER), HALF)
+        self.full, rough = np.empty((len(rows), QUARTER), HALF), np.empty((len(rows), QUARTER), HALF)
+        self.barred = PICTURE - rank * QUARTER if rank == PICTURE // QUARTER else -1
         for at in range(0, len(rows), 6):
             x, out = Room(card, rows[at : at + 6]), Room(card, np.full((6, QUARTER), 77, HALF))
-            some = [Room(card, woven(rows[at : at + n])) for n in (6, 1 + at // 6 % 5)]
+            sizes = (6, 6, 1 + at // 6 % 5)
+            some = [Room(card, woven(rows[at : at + n])) for n in sizes]
             draft.door("spark_logits", rows=6, columns=QUARTER, input=x, matrix=self.before, output=out)()
             card.wait()
             self.full[at : at + 6] = out.get()
-            for n, there in zip((6, 1 + at // 6 % 5), some):
+            for n, there, barred in zip(sizes, some, (-1, self.barred, (at * 1117 + rank) % QUARTER)):
                 out.put(np.full((6, QUARTER), 77, HALF))
-                draft.door("spark_scan", rows=n, input=there, panel=self.panel, output=out)()
+                draft.door("spark_scan", rows=n, barred=barred, input=there, panel=self.panel, output=out)()
                 card.wait()
                 got = out.get()
                 assert (got[n:] == 77).all(), "a missing row was written"
-                if n == 6:
-                    self.rough[at : at + 6] = got
+                if there is some[0]:
+                    six = got
+                    rough[at : at + 6] = got
                 else:
-                    same(f"card {rank}, {n} rows as beside six", got[:n], self.rough[at : at + n])
+                    same(f"card {rank}, {n} rows as beside six, and nobody says {barred}", got[:n], without(six[:n], barred))
             for r in (x, out, *some):
                 r.free()
         wide = rows.astype(np.float32)
         exact = wide @ few.astype(np.float32).T
-        assert np.abs(exact - self.rough).max() < 0.02, f"a scan is off by {np.abs(exact - self.rough).max()}"
-        gap, most = np.abs(self.full.astype(np.float32) - self.rough), np.linalg.norm(wide, axis=1)[:, None] * miss
-        most = most + np.abs(self.rough) / 1024
+        assert np.abs(exact - rough).max() < 0.02, f"a scan is off by {np.abs(exact - rough).max()}"
+        gap, most = np.abs(self.full.astype(np.float32) - rough), np.linalg.norm(wide, axis=1)[:, None] * miss
+        most = most + np.abs(rough) / 1024
         assert (gap <= most).all(), "a score misses by more than its bound"
         print(f"card {rank}: {np.median(lost / whole):.4f} of a word lost; a score misses by {gap[:11].std():.4f}, at most {gap.max():.3f}; bound {most[:11].mean():.2f}, never more than {(gap / most).max():.3f} of it")
+        self.rough = without(rough, self.barred)
         self.before.free()
 
 
@@ -191,12 +205,15 @@ def main() -> None:
     print(card.name)
     draft, rng = Kind(card, ours, "draft"), np.random.default_rng(41)
     weave(card, draft, data)
-    head = np.load(data / "vocabulary.npy")
+    head, d = np.load(data / "vocabulary.npy"), np.load(data / "residuals.npz")
+    head[:, PICTURE] = head[:, (d["target"][0] * d["norm"] @ head.astype(np.float32)).argmax()] * HALF(1.25)
     rows = rows_of(data, head.astype(np.float32), rng)
     room = Room(card, np.zeros((QUARTER, HIDDEN), HALF))
     four = [Quarter(card, draft, head, rank, rows, room) for rank in range(4)]
     room.free()
     full, rough = (np.concatenate([getattr(q, n) for q in four], 1).astype(np.float32) for n in ("full", "rough"))
+    assert (full.argmax(1) == PICTURE).sum() >= 3, "no row would say a picture's word: nothing to bar"
+    full = without(full, PICTURE)
     changed = (full.argmax(1) != rough.argmax(1)).sum()
     assert changed >= 5, "in five bits the same word wins in nearly every row: nothing to find"
     work = Room(card, np.zeros(838800, np.uint8))
@@ -280,7 +297,7 @@ def times(card: Card, draft: Kind, q: Quarter, rows: np.ndarray, head: np.ndarra
     zeros = lambda n, kind: Room(card, np.zeros(n, kind))  # noqa: E731
     for n in (6, 5, 3, 1):
         laps(card, f"{n} rows, the full head against five bits", draft.door("spark_logits", rows=n, columns=QUARTER, input=x, matrix=whole, output=scores),
-             draft.door("spark_scan", rows=n, input=weave, panel=q.panel, output=few))
+             draft.door("spark_scan", rows=n, barred=q.barred, input=weave, panel=q.panel, output=few))
     for n in (6, 3, 1):
         sent = {r: packets(np.full(n, -1.0), np.full(n, r * QUARTER)) for r in range(1, 4)}
         ready = Room(card, np.concatenate([box(0, sent), box(0, sent)])[: 2320 // 4])

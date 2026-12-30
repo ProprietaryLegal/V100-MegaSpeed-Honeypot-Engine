@@ -115,6 +115,77 @@ struct Lane<'id> {
     pending: Option<Pending>,
 }
 
+/// A pass or probe under way, and the copies that ran beside it for some time: 1 for a save, 2 for a load.
+struct Beside {
+    what: What,
+    since: Instant,
+    copies: usize,
+}
+
+enum What {
+    /// One row of one chat: these are timed, for they are all alike.
+    Row,
+    Write { wide: bool },
+    Read,
+    /// Probes, guesses and picture work keep their place but read and write no text.
+    Other,
+}
+
+impl From<&Order> for What {
+    fn from(order: &Order) -> Self {
+        match order {
+            Order::Write { rounds, .. } if rounds.len() == 1 && rounds[0].rows == Rows(1) => Self::Row,
+            Order::Write { rounds, .. } => Self::Write { wide: rounds.iter().any(|r| r.rows.0 > 8) },
+            Order::Read { .. } | Order::Part { .. } => Self::Read,
+            Order::Guess { .. } | Order::See { .. } => Self::Other,
+        }
+    }
+}
+
+/// What the program says of its copies when it ends.
+#[derive(Default)]
+struct Told {
+    /// Saves and loads.
+    copies: [u64; 2],
+    /// Rounds beside a save and beside a load, and passes that read.
+    writes: [u64; 2],
+    reads: [u64; 2],
+    wide: u64,
+    /// By the copies beside them.
+    rows: [(u64, Duration); 4],
+}
+
+impl Told {
+    fn count(&mut self, one: &Beside) {
+        let beside = [one.copies & 1, one.copies >> 1].map(|n| n as u64);
+        let add = |to: &mut [u64; 2]| to.iter_mut().zip(beside).for_each(|(n, more)| *n += more);
+        match one.what {
+            What::Other => (),
+            What::Read => add(&mut self.reads),
+            What::Write { wide } => {
+                self.wide += u64::from(wide);
+                add(&mut self.writes);
+            }
+            What::Row => {
+                add(&mut self.writes);
+                let (n, time) = &mut self.rows[one.copies];
+                *n += 1;
+                *time += one.since.elapsed();
+            }
+        }
+    }
+
+    fn say(&self, me: CardNo) {
+        let Self { copies: [saves, loads], writes, reads, wide, rows } = self;
+        eprintln!("rank {}: {saves} saves, {loads} loads, {} writes during saves, {} during loads, {} reads during saves, {} during loads, {wide} wide writes", me.0, writes[0], writes[1], reads[0], reads[1]);
+        for (label, (n, total)) in ["alone", "saving", "loading", "both"].into_iter().zip(rows) {
+            if *n != 0 {
+                eprintln!("rank {}: {n} one-row writes {label}, mean {} us", me.0, total.as_micros() / u128::from(*n));
+            }
+        }
+    }
+}
+
 pub struct StoredRunner<'c, 'id, P: Part> {
     runner: Runner<'c, 'id, P>,
     layout: PageLayout,
@@ -169,13 +240,9 @@ impl<P: Part> StoredRunner<'_, '_, P> {
     ) -> Done {
         let mut last = Instant::now();
         self.runner.beat = crate::Beat::new();
-        let mut transfers = [0u64; 2];
-        let mut writes = [0u64; 2];
-        let mut wide = 0u64;
-        // Only compare single-row writes. Keep probes and reads in the
-        // same completion order without charging them to a writer.
-        let mut started: VecDeque<Option<(usize, Instant)>> = VecDeque::with_capacity(AHEAD);
-        let mut samples = [(0u64, Duration::ZERO); 4];
+        let mut told = Told::default();
+        // One for each pass and probe under way.
+        let mut started: VecDeque<Beside> = VecDeque::with_capacity(AHEAD);
         loop {
             let me = self.runner.me;
             for (i, lane) in self.lanes.iter_mut().enumerate() {
@@ -183,7 +250,7 @@ impl<P: Part> StoredRunner<'_, '_, P> {
                 if p.tick.is_some_and(|t| lane.queue.passed() < t) { continue; }
                 if p.runs.is_empty() {
                     let p = lane.pending.take().unwrap();
-                    transfers[i] += 1;
+                    told.copies[i] += 1;
                     self.held.end(&p.order, lane.direction);
                     p.watch.done(me, p.watch.number())?;
                     copied(p.order.piece, me);
@@ -208,12 +275,9 @@ impl<P: Part> StoredRunner<'_, '_, P> {
                 }
                 p.tick = Some(lane.queue.tick()?);
             }
-            if let Some(told) = self.runner.look(&mut tell)? {
-                if let Some((kind, since)) = started.pop_front().expect("one clock entry per pass or probe") {
-                    samples[kind].0 += 1;
-                    samples[kind].1 += since.elapsed();
-                }
-                if let Some(receipt) = told {
+            if let Some(receipt) = self.runner.look(&mut tell)? {
+                told.count(&started.pop_front().expect("one for each pass or probe"));
+                if let Some(receipt) = receipt {
                     tell(receipt);
                 }
                 last = Instant::now();
@@ -221,28 +285,18 @@ impl<P: Part> StoredRunner<'_, '_, P> {
             let copies = self.lanes.iter().any(|l| l.pending.is_some());
             match self.runner.next(errands, last, !copies) {
                 Ok(errand) => {
-                    let mut clock = None;
-                    if let PageErrand::Pass(order, _) = &errand && let Order::Write { rounds, .. } = &**order {
-                        if rounds.len() == 1 && rounds[0].rows == Rows(1) {
-                            let kind = usize::from(self.lanes[0].pending.is_some()) + 2 * usize::from(self.lanes[1].pending.is_some());
-                            clock = Some((kind, Instant::now()));
-                        }
-                        wide += u64::from(rounds.iter().any(|r| r.rows.0 > 8));
-                        for (n, lane) in writes.iter_mut().zip(&self.lanes) { *n += u64::from(lane.pending.is_some()); }
-                    }
-                    if matches!(errand, PageErrand::Pass(..) | PageErrand::Probe(_)) {
-                        started.push_back(clock);
+                    let copies = |lanes: &[Lane; 2]| usize::from(lanes[0].pending.is_some()) + 2 * usize::from(lanes[1].pending.is_some());
+                    match &errand {
+                        PageErrand::Pass(order, _) => started.push_back(Beside { what: order.as_ref().into(), since: Instant::now(), copies: copies(&self.lanes) }),
+                        PageErrand::Probe(_) => started.push_back(Beside { what: What::Other, since: Instant::now(), copies: 0 }),
+                        PageErrand::Save(..) => started.iter_mut().for_each(|one| one.copies |= 1),
+                        PageErrand::Load(..) => started.iter_mut().for_each(|one| one.copies |= 2),
                     }
                     self.start(errand)?;
                     last = Instant::now();
                 }
                 Err(TryRecvError::Disconnected) if !copies && self.runner.line.is_empty() => {
-                    eprintln!("rank {}: {} saves, {} loads, {} writes during saves, {} during loads, {wide} wide writes", me.0, transfers[0], transfers[1], writes[0], writes[1]);
-                    for (label, (n, total)) in ["alone", "saving", "loading", "both"].into_iter().zip(samples) {
-                        if n != 0 {
-                            eprintln!("rank {}: {n} one-row writes {label}, mean {} us", me.0, total.as_micros() / u128::from(n));
-                        }
-                    }
+                    told.say(me);
                     return self.end();
                 }
                 Err(_) => (),

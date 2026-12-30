@@ -99,10 +99,12 @@ impl Books {
 
     /// Gives up windows ahead of time, so that the next pass finds its pages free. For while the cards work: to look through a large pool takes the host a good part of a
     /// millisecond, and the cards would wait for that.
-    pub(crate) fn tidy(&mut self) {
+    pub(crate) fn tidy(&mut self) -> bool {
         if self.shelves[WINDOW].free.len() < self.wanted() && self.shelves[WINDOW].idle.len() > 1 {
             self.reclaim_windows();
+            return true;
         }
+        false
     }
 
     /// Whatever has the same rank goes together: with one page of its window a place has lost all.

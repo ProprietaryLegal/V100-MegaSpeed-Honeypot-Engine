@@ -67,6 +67,7 @@ fn whatever_comes_nobody_is_shut_out() {
                         *seen.entry("a round").or_default() += 1;
                     }
                     Order::Guess { .. } => *seen.entry("a guess").or_default() += 1,
+                    Order::See { .. } => panic!("nobody shows a picture"),
                 }
                 line.push_back(order);
             }

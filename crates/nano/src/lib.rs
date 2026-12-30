@@ -5,7 +5,9 @@ pub use policy::Policy;
 
 mod draw;
 mod family;
+mod heads;
 mod mail;
+mod pass;
 mod policy;
 mod proposal;
 mod read;

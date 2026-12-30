@@ -149,6 +149,17 @@ def beside(case: Case) -> None:
     case.tell(name + "its words a second", sum(a.usage["prompt_tokens"] for a in whole) / sum(a.first for a in whole), "words/s", "more", all=[round(a.usage["prompt_tokens"] / a.first) for a in whole])
 
 
+def new(case: Case) -> None:
+    """Questions that nobody has asked before come to a server that has nothing else to do, one after the other."""
+    for words, times in (100, 21), (1000, 21), (8000, 7):
+        answers = []
+        for _ in range(times):
+            time.sleep(.05)
+            answers.append(case.one(case.ask(case.chat(words), 1)))
+        case.tell(f"new {words}: first word", 1000 * middle([a.first for a in answers]), "ms", "less", words=answers[-1].usage["prompt_tokens"],
+                  least=round(1000 * min(a.first for a in answers), 2), most=round(1000 * max(a.first for a in answers), 2))
+
+
 def again(words: int, times: int) -> Callable[[Case], None]:
     """A conversation that is known but for its last question: what stands around the cards' work."""
     def run(case: Case) -> None:
@@ -287,7 +298,7 @@ def memory(case: Case) -> None:
 
 
 PLAN: dict[str, Callable[[Case], None]] = {
-    "idle": idle, "write1": write(1, 2000), "write4": write(4), "write16": write(16), "write64": write(64, 400), "read": read, "beside": beside, "again": again(1000, 21), "again-long": again(LONG, 9),
+    "idle": idle, "write1": write(1, 2000), "write4": write(4), "write16": write(16), "write64": write(64, 400), "read": read, "beside": beside, "new": new, "again": again(1000, 21), "again-long": again(LONG, 9),
     "open": open_lines, "slow": slow_reader, "leaver": leaver(16), "load": load(300, 16), "memory": memory,
 }
 

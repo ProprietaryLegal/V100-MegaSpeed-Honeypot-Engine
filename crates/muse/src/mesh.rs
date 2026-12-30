@@ -123,14 +123,12 @@ impl Mesh {
         self.on(i, self.mailbox)
     }
 
-    pub(crate) fn rank(&self) -> Rank { self.rank }
-
     fn peers(&self, place: Spot) -> (Spot, Option<Spot>, Option<Spot>) {
         let at = |n: usize| Spot { on: On::Peer((n + usize::from(n >= self.rank.index())) as u8), ..place };
         (at(0), (self.rank.count() == 4).then(|| at(1)), (self.rank.count() == 4).then(|| at(2)))
     }
 
-    pub(crate) fn spread(&self, local: Spot, first: i32, rows: i32) -> Step {
+    fn spread(&self, local: Spot, first: i32, rows: i32) -> Step {
         let (rank, cards) = (self.rank.index() as i32, self.rank.count() as i32);
         let (peer0, peer1, peer2) = self.peers(local);
         links::Spread {
@@ -559,7 +557,6 @@ mod tests {
                         assert_eq!(count("multiply_lt_silu"), if cards == 1 && n == 4096 { layers } else { 0 });
                         assert_eq!(count("multiply_lt_split"), if cards == 1 && n == 4096 { 52 } else { 0 });
                         assert_eq!(count("links_own"), count("links_deal"));
-                        assert_eq!(count("links_relay"), 0);
                         // Few rows: only the first layer's Q, gate, K and V stand alone, every other matrix goes in the program before it.
                         if cards > 1 && n <= JOINED as u32 {
                             assert_eq!((count("multiply_split"), count("multiply_silu"), count("links_sandwich")), (1, 0, 104));

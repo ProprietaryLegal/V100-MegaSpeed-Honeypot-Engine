@@ -71,3 +71,105 @@ door put "Replace exactly the image rows of the prompt after table normalization
   source     in i32 [rows]                # raster cell in the batch, -1 leaves a word alone
   features   in half [cells][6656]
   past       inout half [rows][6656]
+
+# DeepSeek V4.1. One picture at a time, its patches in reading order. A card works at `rows` patches of its own from `first` on, and what the others need of them goes into every card's copy
+# (0 is this card's on a machine with one, 1 to 3 may be missing). A number does not hang on how the patches are shared out.
+door flash_patch "Planar RGB bytes as signed numerators, projected and divided by 255 in FP32"
+  rows       i32 1..=9216
+  input      in u8 [rows][588]
+  weight     in half [1024][588] @4
+  bias       in half [1024]
+  past       out f32 [rows][1024]
+
+door flash_center "RMS norm of the FP32 residual, epsilon 1e-6"
+  rows       i32 1..=9216
+  first      i32 0..=9215
+  all        i32 1..=9216
+  past       in f32 [rows][1024]
+  weight     in half [1024]
+  out0       out half [all][1024]
+  out1       maybe out half [all][1024]
+  out2       maybe out half [all][1024]
+  out3       maybe out half [all][1024]
+
+door flash_split "Q, K and V with their bias; Q and K turned by a patch's line and column. K and V go to every card"
+  rows       i32 1..=9216
+  first      i32 0..=9215
+  all        i32 1..=9216
+  columns    i32 1..=3072              # patches in a line
+  places     i32 1..=3072              # the larger of lines and columns
+  input      in half [rows][1024]
+  weight     in half [3072][1024]
+  bias       in half [3072]
+  angles     in f32 [places][2][16]    # cosines, then sines, for a line's or a column's number
+  q          out half [rows][16][64]
+  kv0        out half [all][2][16][64]
+  kv1        maybe out half [all][2][16][64]
+  kv2        maybe out half [all][2][16][64]
+  kv3        maybe out half [all][2][16][64]
+
+door flash_attend "Every own patch looks at all patches of its picture"
+  rows       i32 1..=9216
+  all        i32 1..=9216
+  q          in half [rows][16][64]
+  kv         in half [all][2][16][64]
+  output     out half [rows][1024]
+
+door flash_add "Projection back to the residual, times a power of two, with the bias if there is one, all in FP32"
+  rows       i32 1..=9216
+  width      i32 1024..=2816           # one of the two
+  factor     f32
+  input      in half [rows][width]
+  weight     in half [1024][width]
+  bias       maybe in half [1024]
+  past       inout f32 [rows][1024]
+
+door flash_gate "silu of the first 2816 columns times the others, times a power of two"
+  rows       i32 1..=9216
+  factor     f32
+  input      in half [rows][1024]
+  weight     in half [5632][1024]
+  output     out half [rows][2816]
+
+door flash_cells "The three by three patches of a cell, channel by channel; beyond the picture's edge they are zeros"
+  cells      i32 1..=1024
+  first      i32 0..=1023
+  lines      i32 1..=3072              # of patches
+  columns    i32 1..=3072
+  input      in half [lines*columns][1024]
+  output     out half [cells][9216]
+
+door flash_widen "A cell to 5120 numbers, bias, GELU by the error function"
+  rows       i32 1..=1024
+  input      in half [rows][9216]
+  weight     in half [5120][9216]
+  bias       in half [5120]
+  output     out half [rows][5120]
+
+door flash_rows "The rows of the cells, on every card where they stand between the picture's new lines"
+  rows       i32 1..=1024
+  first      i32 0..=1023              # cell
+  across     i32 1..=1024              # cells in a line
+  taken      i32 4..=1024              # rows of the whole picture
+  input      in half [rows][5120]
+  weight     in half [5120][5120]
+  bias       in half [5120]
+  out0       out half [taken][5120]
+  out1       maybe out half [taken][5120]
+  out2       maybe out half [taken][5120]
+  out3       maybe out half [taken][5120]
+
+door flash_frame "The rows for the picture's start, for the end of each of its lines and for its end"
+  lines      i32 1..=1024              # of cells
+  across     i32 1..=1024
+  start      in half [5120]
+  line       in half [5120]
+  end        in half [5120]
+  output     inout half [lines*(across+1)+2][5120]
+
+door flash_over "A picture's rows in place of the words' embeddings, in all four streams"
+  rows       i32 1..=4092
+  taken      i32 1..=16384             # rows that are kept of pictures
+  source     in i32 [rows]             # which of them, -1 for a word
+  kept       in half [taken][5120]
+  wide       inout f32 [rows][4][5120]

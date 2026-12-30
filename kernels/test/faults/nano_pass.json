@@ -1,0 +1,93 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "attention",
+  "nano_pass.cu",
+  "nano_read.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "key-without-its-mean",
+   "file": "../../attention/nano_pass.cu",
+   "what": "the norm of an index key leaves the mean in",
+   "where": "card",
+   "old": "v[j][k] = fmaf((v[j][k] - mean) * gain, weight[k], bias[k]);",
+   "new": "v[j][k] = fmaf(v[j][k] * gain, weight[k], bias[k]);"
+  },
+  {
+   "name": "query-without-its-mean",
+   "file": "../../attention/nano_pass.cu",
+   "what": "the index's query keeps what the row's mean adds to it",
+   "where": "card",
+   "old": "fmaf(of_row.y, fmaf(-of_row.x, of_mean[k], v[k]), of_bias[k])",
+   "new": "fmaf(of_row.y, v[k], of_bias[k])"
+  },
+  {
+   "name": "weight-of-another",
+   "file": "../../attention/nano_pass.cu",
+   "what": "the third index query has the weight of the fourth",
+   "where": "card",
+   "old": "to[1] = make_float4(w[0], w[1], w[2], w[3]);",
+   "new": "to[1] = make_float4(w[0], w[1], w[3], w[3]);"
+  },
+  {
+   "name": "negative-dots",
+   "file": "../../attention/nano_pass_search.cuh",
+   "what": "a dot below nought counts in the sheet",
+   "where": "card",
+   "old": "all[c] = fmaf(w, fmaxf(one[c], 0.f), all[c]);",
+   "new": "all[c] = fmaf(w, one[c], all[c]);"
+  },
+  {
+   "name": "near-with-three",
+   "file": "../../attention/nano_pass_search.cuh",
+   "what": "the scores near the cut are added again without the fourth index query",
+   "where": "card",
+   "old": "score = fmaf(w[h], fmaxf(warp_sum(v), 0.f), score);",
+   "new": "score = fmaf(h < 3 ? w[h] : 0.f, fmaxf(warp_sum(v), 0.f), score);"
+  },
+  {
+   "name": "coarse-look",
+   "file": "../../attention/nano_pass_search.cuh",
+   "what": "near the cut nine bits of a score are not compared",
+   "where": "card",
+   "old": "s.near[i] = Key(code(score * rsqrtf(512.f))) << 32 | unsigned(position);",
+   "new": "s.near[i] = Key(code(score * rsqrtf(512.f)) >> 9) << 32 | unsigned(position);"
+  },
+  {
+   "name": "everybody's-positions",
+   "file": "../../attention/nano_pass_attend.cuh",
+   "what": "a row looks at what its neighbours picked too",
+   "where": "card",
+   "old": "v = ((c < 4 ? rows.x : rows.y) >> (8 * (c % 4) + warp)) & 1 ?",
+   "new": "v = ((c < 4 ? rows.x : rows.y) >> (8 * (c % 4))) & 255 ?"
+  },
+  {
+   "name": "old-weights-stay",
+   "file": "../../attention/nano_pass_attend.cuh",
+   "what": "a new largest score does not make the earlier ones smaller",
+   "where": "card",
+   "old": "const float shrink = high > peak ? exp2_fast(peak - high) : 1.f;",
+   "new": "const float shrink = 1.f;"
+  },
+  {
+   "name": "values-one-aside",
+   "file": "../../attention/nano_pass_attend.cuh",
+   "what": "four of the 32 values of a window go to the weights of the line beside them",
+   "where": "card",
+   "old": "v[i] = now[256 * k + (part ^ i % 2 * 8) + i / 2 * 16];",
+   "new": "v[i] = now[256 * (k ^ 1) + (part ^ i % 2 * 8) + i / 2 * 16];"
+  }
+ ]
+}

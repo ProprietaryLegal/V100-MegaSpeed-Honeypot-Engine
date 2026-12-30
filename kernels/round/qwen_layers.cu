@@ -77,7 +77,8 @@ struct Chain {
 };
 
 // The last block that leaves a turn clears what it has left in the card's memory and nobody reads any more.
-__device__ __forceinline__ void clear_up(const Half& half, Count* counts) {
+template <int Eights>
+__device__ __forceinline__ void clear_up(const Half& half, const moe::Plan<Eights>& plan, Count* counts) {
   const Turn& turn = half.turn;
   const int t = self();
   if (turn.number) {
@@ -86,10 +87,14 @@ __device__ __forceinline__ void clear_up(const Half& half, Count* counts) {
     Page& heard = turn.own().pages[turn.before];
 #pragma unroll 1
     for (int i = t; i < Cards * Each * turn.rows; i += 256 * Sides) *reinterpret_cast<uint4*>(heard.from[i / Each % Cards].hidden[i % Each][i / (Cards * Each)]) = {};
-    if (t < Cards * turn.rows) heard.from[t % Cards].gains[t / Cards] = 0.f;
+    if (t < Cards * turn.rows) {
+      float* const told = &heard.from[t % Cards].gains[t / Cards];
+      if (!turn.down) turn.gains[t / Cards * mixer::Streams + t % Cards] = 2.f / (1.f + expf(-.25f * __uint_as_float(look(told))));  // for the launch that takes this turn's sums
+      *told = 0.f;
+    }
     if (!t) turn.work->ready[turn.before] = 0;
   }
-  if (half.kind == Experts && t < moe::Counts) half.experts.work[t] = 0;
+  if (half.kind == Experts) moe::clear(half.experts, plan);
   if (half.kind == State && !t) ++half.state.work->page;
   __syncthreads();
   if (turn.number < turn.last) {
@@ -97,7 +102,7 @@ __device__ __forceinline__ void clear_up(const Half& half, Count* counts) {
     return;
   }
   if (t <= turn.last) counts[t] = {};
-  if (!t) turn.work->ready[turn.now] = 0, turn.own().page = (turn.now + 1) % 3;
+  if (!t) turn.work->ready[turn.now] = 0, turn.own().page = turn.down ? (turn.now + 1) % 3 : turn.now;
 }
 
 // `Crewed`: how many blocks a chain has: all of them, or half where there are two.
@@ -125,7 +130,7 @@ __global__ void __launch_bounds__(256 * Sides, 1) layers(const __grid_constant__
     if (n) {
       if (!t) hall.over = told == Crewed - 1;
       __syncthreads();
-      if (hall.over) clear_up(hall.half, counts);
+      if (hall.over) clear_up(hall.half, hall.experts.plan, counts);
       __syncthreads();
     }
     if (!more) break;
@@ -156,7 +161,7 @@ Kernels few(int(sizeof(Hall<1>)), layers<1, Blocks>, layers<1, Blocks / 2>), man
 
 const half* halves(const void* p) { return static_cast<const half*>(p); }
 
-// What both kinds of launches say of the mixer at their end. False if its rows would go to another place than they come from.
+// What both kinds of launches say of the mixer at their end; experts may have none, and are then their chain's last turn. False if its rows would go to another place than they come from.
 template <class D>
 bool begin(Half& half, Kind kind, const D& d) {
   const auto post = [](void* p) { return static_cast<Post*>(p); };
@@ -180,15 +185,14 @@ bool begin(Half& half, const experts_qwen_moe_t& d) {
   const auto codes = [](const void* p) { return static_cast<const uint2*>(p); };
   const auto scales = [](const void* p) { return static_cast<const uint8_t*>(p); };
   half.experts = {d.rank, d.rows, d.state, halves(d.router), halves(d.gate), halves(d.up), halves(d.bypass), halves(d.down), codes(d.w13), codes(d.w2),
-                  scales(d.s13), scales(d.s2), floats(d.g13), floats(d.g2), static_cast<float4*>(d.scores), static_cast<float4*>(d.jobs), static_cast<::half*>(d.middle),
-                  static_cast<moe::SoFar*>(d.sums), static_cast<unsigned*>(d.work)};
+                  scales(d.s13), scales(d.s2), floats(d.g13), floats(d.g2), static_cast<float4*>(d.scores), static_cast<::half*>(d.middle), static_cast<unsigned*>(d.work)};
   return true;
 }
 
 // Whether a turn takes what the one before it gives.
 bool follows(const Half& a, const Half& b) {
   const Turn &s = a.turn, &t = b.turn;
-  return a.kind != b.kind && s.rank == t.rank && s.rows == t.rows && s.state == t.state && s.zero == t.zero && s.one == t.one && s.two == t.two && s.three == t.three &&
+  return s.down && a.kind != b.kind && s.rank == t.rank && s.rows == t.rows && s.state == t.state && s.zero == t.zero && s.one == t.one && s.two == t.two && s.three == t.three &&
          s.wide == t.wide && s.hidden == t.hidden && s.gains == t.gains && s.work == t.work;
 }
 
@@ -214,8 +218,7 @@ bool apart(const Half& a, const Half& b) {
   const moe::Round &p = a.experts, &q = b.experts;
   const size_t lines = size_t(Rows) * (std::max(s.rows, t.rows) > Rows ? 2 : 1), jobs = lines * moe::Picks + 1;
   return clear(p.work, q.work, moe::Counts * 4, moe::Counts * 4) && clear(p.scores, q.scores, s.rows * moe::Scored * 48, t.rows * moe::Scored * 48) &&
-         clear(p.jobs, q.jobs, jobs * lines * 4, jobs * lines * 4) && clear(p.middle, q.middle, jobs * lines * moe::Middle * 2, jobs * lines * moe::Middle * 2) &&
-         clear(p.sums, q.sums, moe::Downs * Most * moe::Panel * sizeof(moe::SoFar), moe::Downs * Most * moe::Panel * sizeof(moe::SoFar));
+         clear(p.middle, q.middle, jobs * lines * moe::Middle * 2, jobs * lines * moe::Middle * 2);
 }
 }  // namespace
 
@@ -235,7 +238,7 @@ round_list_t round_qwen_layers_list(const round_launch_t* in, int32_t count, voi
       const auto& d = *static_cast<const draft_sized_tap_t*>(in[taken].door);
       if (turns == first) break;
       Turn& turn = at(turns - 1).turn;
-      if (turn.taps || d.hidden != Hidden || d.rows != turn.rows || d.input != turn.hidden) break;
+      if (!turn.down || turn.taps || d.hidden != Hidden || d.rows != turn.rows || d.input != turn.hidden) break;
       turn.taps = static_cast<::half*>(d.taps) + d.tap * Hidden;
       continue;
     }

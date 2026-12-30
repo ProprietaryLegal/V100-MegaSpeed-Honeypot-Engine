@@ -37,14 +37,16 @@ struct Work {
 static_assert(sizeof(Work) == 590656);
 
 template <int Eights>
-struct Hall {
+struct alignas(256) Hall {  // Turned pieces and the two halves of a row differ by known low address bits.
   Piece sums[32 * Eights];
   union {
     uint4 in[Rows * Eights][Columns / 8];  // these two as turned_place() has them
     uint4 inner[Rows * Eights][Inner / 8];
     half hidden[Rows * Eights][8];
     struct {
-      float parts[8][16], squares[8], gains[8], size[Streams];
+      uint4 lines[Streams][16][4];
+      float2 about[16][Streams];
+      float sums[16][Streams], size[Streams], gain[Streams];
       half out[16];
     } row;
   };
@@ -70,6 +72,13 @@ struct Round {
   __device__ __forceinline__ float gain(int row, int stream) const { return gains[row * Streams + stream]; }  // of what comes in
   __device__ __forceinline__ bool ends() const { return true; }                                              // rows and gains are wanted as numbers, not only as letters
   __device__ __forceinline__ half* tap() const { return nullptr; }                                           // the rows are wanted here as well, `Tapped` halves from one to the next
+
+  // Something that the streams get besides the sums, before the mixer takes them (qwen_lexed.cuh): a part of the first kind has it for its columns, `v` of a lane's four.
+  static constexpr bool Renews = false;
+  template <int Eights>
+  __device__ __forceinline__ void renew(int stream, int first, float4 (&v)[Eights]) const {}
+  __device__ __forceinline__ void keep(int stream, int first) const {}    // when that part has said all that others wait for
+  __device__ __forceinline__ void clear_behind(int number) const {}       // of a part of the third kind, when all of the first are done
 };
 constexpr int Tapped = 5 * Hidden;
 
@@ -103,6 +112,30 @@ template <class Round>
 __device__ __forceinline__ void send(const Round& a, unsigned page, int number, const half (*own)[Told], int warp) {
   const int lane = self() & 31, card = warp % Cards, row = warp / Cards * Rows + lane / 4, place = lane % 4 * 8;
   if (row < a.rows) tell(a.at(card)->pages[page].from[a.rank].sums[number][row] + place, shown(*as<uint4>(own[row] + place)));
+}
+
+// What the four cards say that a half layer adds to four places of a row's stream, by its gain and on top of `v`. `from`: where the first card's words for them stand.
+template <class Round>
+__device__ __forceinline__ float4 added(const Round& a, const half* from, float by, float4 v) {
+  uint2 got[Cards];
+  await([&] {
+#pragma unroll
+    for (int k = 0; k < Cards; ++k) got[k] = look2(from + k * (sizeof(Letter) / sizeof(half)));
+    return there(got[0]) && there(got[1]) && there(got[2]) && there(got[3]);
+  }, a.state);
+  const auto total = [&](auto word) {
+    const float2 p = as_floats(word(got[0])), q = as_floats(word(got[1])), r = as_floats(word(got[2])), s = as_floats(word(got[3]));
+    return make_float2((p.x + q.x) + (r.x + s.x), (p.y + q.y) + (r.y + s.y));
+  };
+  const float2 front = total([](uint2 g) { return g.x; }), rest = total([](uint2 g) { return g.y; });
+  return make_float4(fmaf(by, front.x, v.x), fmaf(by, front.y, v.y), fmaf(by, rest.x, v.z), fmaf(by, rest.y, v.w));
+}
+
+// A single use, in the index projection.
+template <class Round>
+__device__ __forceinline__ float4 added(const Round& a, const Page& page, int row, int stream, int first, float4 v) {
+  const int lane = self() & 31;
+  return added(a, page.from[0].sums[(first + 4 * lane) / Told][row] + 4 * lane % Told, a.gain(row, stream), v);
 }
 
 // Always 0, which the compiler does not know: what is asked for behind it goes out when the answer `v` is there.
@@ -158,6 +191,7 @@ __device__ __forceinline__ void out(const Round& a, Outcome<Eights>& hall, int n
   send(a, page, number, hall.own, warp);
 }
 
+// From here on everything waits for the slowest part of a kind: what a part does between the last word that it waits for and its own is therefore kept short (qwen_tiles.cuh, spot).
 template <int Eights, class Round, class Ask>
 __device__ __forceinline__ void down(const Round& a, Hall<Eights>& hall, int number, const Ask& ask) {
   const int t = in_side(), lane = t & 31, warp = t >> 5, stream = number / 16, first = number % 16 * Columns, at = stream * Hidden + first;
@@ -169,123 +203,145 @@ __device__ __forceinline__ void down(const Round& a, Hall<Eights>& hall, int num
   for (int i = 0; i < 4; ++i) weights[i] = __ldcs(w + 4 * i);
   const Page& page = a.own().pages[a.page()];
   a.await_streams();
-  float back[Eights], squares[Eights], gain[Eights];
-  float4* const wide = reinterpret_cast<float4*>(a.wide + (warp * Streams + stream) * Hidden + first) + lane;
+  float4* const wide = set(reinterpret_cast<float4*>(a.wide + (warp * Streams + stream) * Hidden + first) + lane);
   constexpr int Eight = Rows * Streams * Hidden / 4;  // from a row to the one eight behind it
   float4 v[Eights]{};  // here and wherever a number has its value only under a condition: without one from the start it would keep its register through all of a walk
 #pragma unroll
   for (int e = 0; e < Eights; ++e)
     if (e * Rows + warp < a.rows) v[e] = __ldcg(wide + e * Eight);
-  const float2 low = as_floats(as<uint2>(a.norm + at)[lane].x), high = as_floats(as<uint2>(a.norm + at)[lane].y);
-  const uint2 to_gain = a.inject ? as<uint2>(a.inject + size_t(a.rank) * (Streams * Hidden) + at)[lane] : uint2{};
-  if (a.incoming) first_sign(page.from[number % Cards].sums[first / Told + number / 16 % (Columns / Told)][number / Cards % a.rows]);
+  const uint2 norm = as<uint2>(a.norm + at)[lane], to_gain = a.inject ? as<uint2>(a.inject + size_t(a.rank) * (Streams * Hidden) + at)[lane] : uint2{};
+  // All that does not hang on the sums.
+  float by[Eights]{};
+#pragma unroll
+  for (int e = 0; e < Eights; ++e)
+    if (a.incoming && e * Rows + warp < a.rows) by[e] = here(a.gain(e * Rows + warp, stream));
+  const auto lifted = [](float2 p, float2 q) { return make_float4(here(p.x + 1.f), here(p.y + 1.f), here(q.x + 1.f), here(q.y + 1.f)); };
+  const float4 lift = lifted(as_floats(norm.x), as_floats(norm.y));
+  const float4 into = make_float4(here(as_floats(to_gain.x).x), here(as_floats(to_gain.x).y), here(as_floats(to_gain.y).x), here(as_floats(to_gain.y).y));
+  const half* const told = set(page.from[0].sums[(first + 4 * lane) / Told][warp] + 4 * lane % Told);
+  const int in = spot(reinterpret_cast<uint2*>(hall.in[warp] + turned_place(lane / 2, warp)) + lane % 2);  // the turn of a row is that of the one eight behind it
+  int even[Eights], odd[Eights];
 #pragma unroll
   for (int e = 0; e < Eights; ++e) {
-    const int row = e * Rows + warp;
-    back[e] = squares[e] = gain[e] = 0.f;
-    if (row >= a.rows) continue;
-    if (a.incoming) {
-      const float by = a.gain(row, stream);
-      uint2 got[Cards];
-      await([&] {
+    const int row = min(e * Rows + seat.line, a.rows - 1);
+    even[e] = spot(Fourths(hall.in[row], row, seat.group).even), odd[e] = here(even[e] ^ 64);
+  }
+  const Four piece(hall.sums, warp * 4 + seat.group);
+  const Added<4> lines(hall.sums, lane / 4 * 4, warp, lane % 4);  // two lines a thread. The next kind reads sixteen lines of one row from all blocks
+  Sheet& sheet = a.sheet();
+  uint2* const parts = set(reinterpret_cast<uint2*>(sheet.parts[warp][lane / 8] + 4 * number) + lane % 8);
+  float2* const about = set(&sheet.about[warp][lane % Quarters][number]);
+  if (a.incoming) first_sign(page.from[number % Cards].sums[first / Told + number / 16 % (Columns / Told)][number / Cards % a.rows]);
+  if (Round::Renews) {
 #pragma unroll
-        for (int k = 0; k < Cards; ++k) got[k] = look2(page.from[k].sums[(first + 4 * lane) / Told][row] + 4 * lane % Told);
-        return there(got[0]) && there(got[1]) && there(got[2]) && there(got[3]);
-      }, a.state);
-      const auto total = [&](auto word) {
-        const float2 p = as_floats(word(got[0])), q = as_floats(word(got[1])), r = as_floats(word(got[2])), s = as_floats(word(got[3]));
-        return make_float2((p.x + q.x) + (r.x + s.x), (p.y + q.y) + (r.y + s.y));
-      };
-      const float2 front = total([](uint2 g) { return g.x; }), rest = total([](uint2 g) { return g.y; });
-      v[e] = make_float4(fmaf(by, front.x, v[e].x), fmaf(by, front.y, v[e].y), fmaf(by, rest.x, v[e].z), fmaf(by, rest.y, v[e].w));
-      wide[e * Eight] = v[e];
-    }
+    for (int e = 0; e < Eights; ++e)
+      if (e * Rows + warp < a.rows) v[e] = added(a, told + e * Rows * Told, by[e], v[e]);
+    a.renew(stream, first, v);
+  }
+  float back[Eights], squares[Eights], gain[Eights];
+#pragma unroll
+  for (int e = 0; e < Eights; ++e) {
+    back[e] = squares[e] = gain[e] = 0.f;
+    if (e * Rows + warp >= a.rows) continue;
+    if (a.incoming && !Round::Renews) v[e] = added(a, told + e * Rows * Told, by[e], v[e]);
     squares[e] = warp_sum(dot(v[e], v[e]));
     const int power = (int(__float_as_uint(squares[e]) >> 23) - 127 - 7) >> 1;  // two to it: about the root of their mean
     const float near = __uint_as_float(unsigned(127 - power) << 23);
     back[e] = __uint_as_float(unsigned(127 + power) << 23);
-    const half2 x = __floats2half2_rn(v[e].x * near * (1.f + low.x), v[e].y * near * (1.f + low.y));
-    const half2 y = __floats2half2_rn(v[e].z * near * (1.f + high.x), v[e].w * near * (1.f + high.y));
-    const float2 p = __half22float2(x), q = __half22float2(y), g = as_floats(to_gain.x), h = as_floats(to_gain.y);
-    gain[e] = warp_sum(dot(make_float4(p.x, p.y, q.x, q.y), make_float4(g.x, g.y, h.x, h.y))) * back[e];
-    reinterpret_cast<uint2*>(hall.in[row] + turned_place(lane / 2, row))[lane % 2] = make_uint2(as_bits(x), as_bits(y));
+    const half2 x = __floats2half2_rn(v[e].x * near * lift.x, v[e].y * near * lift.y), y = __floats2half2_rn(v[e].z * near * lift.z, v[e].w * near * lift.w);
+    at_spot<uint2>(in + e * Rows * int(sizeof(hall.in[0]))) = make_uint2(as_bits(x), as_bits(y));
+    const float2 p = __half22float2(x), q = __half22float2(y);
+    gain[e] = warp_sum(dot(make_float4(p.x, p.y, q.x, q.y), into)) * back[e];
   }
   __syncthreads();
 #pragma unroll
   for (int e = 0; e < Eights; ++e) {
     Tile sum;
     sum.clear();
-    const int row = min(e * Rows + seat.line, a.rows - 1);
-    const Fourths x(hall.in[row], row, seat.group);
 #pragma unroll
-    for (int i = 0; i < 4; ++i) eight(sum, x[i], weights[i]);
-    put_piece(hall.sums + e * 32, warp * 4 + seat.group, sum);
+    for (int i = 0; i < 4; ++i) eight(sum, at_spot<uint4>((i & 1 ? odd : even)[e] + 4 * (i & ~1) * 16), weights[i]);
+    piece.put(sum, e * 32);
   }
   __syncthreads();
   ask();
 #pragma unroll
   for (int e = 0; e < Eights; ++e) {
-    const int row = e * Rows + warp;
-    if (row >= a.rows) continue;
-    // Two lines a thread. The next kind reads sixteen lines of one row from all blocks.
-    const float2 y = all_of<4>(hall.sums + e * 32, lane / 4 * 4, warp, lane % 4);
-    Sheet& sheet = a.sheet();
-    tell(reinterpret_cast<uint2*>(sheet.parts[row][lane / 8] + 4 * number) + lane % 8, make_uint2(shown(y.x * back[e]), shown(y.y * back[e])));
-    if (lane < Quarters) tell(&sheet.about[row][lane][number], make_uint2(shown(squares[e]), shown(gain[e])));
+    if (e * Rows + warp >= a.rows) continue;
+    const float2 y = lines.sum(e * 32);
+    tell(parts + e * Rows * (sizeof(sheet.parts[0]) / sizeof(uint2)), make_uint2(shown(y.x * back[e]), shown(y.y * back[e])));
+    if (lane < Quarters) tell(about + e * Rows * (sizeof(sheet.about[0]) / sizeof(float2)), make_uint2(shown(squares[e]), shown(gain[e])));
+    if (a.incoming) wide[e * Eight] = v[e];
   }
   __syncthreads();
   if (!t) add_after(&a.work->ready[a.page()]);
+  a.keep(stream, first);
+}
+
+// The sum of sixteen numbers in the order of a tree: every part of a stream comes in after four additions.
+template <class T>
+__device__ __forceinline__ float tree(const float2 (&v)[16], const T& of) {
+  const auto eight = [&](int i) { return ((of(v[i]) + of(v[i + 1])) + (of(v[i + 2]) + of(v[i + 3]))) + ((of(v[i + 4]) + of(v[i + 5])) + (of(v[i + 6]) + of(v[i + 7]))); };
+  return eight(0) + eight(8);
 }
 
 template <int Eights, class Round, class Ask>
 __device__ __forceinline__ void inner(const Round& a, Hall<Eights>& hall, int row, int quarter, const Ask& ask) {
-  const int t = in_side(), lane = t & 31, warp = t >> 5, block = t / 4;
+  const int t = in_side(), lane = t & 31, warp = t >> 5, part = t / 4 % 16, whose = t / 64;
   auto& in = hall.row;
   const unsigned number = a.page();
-  uint4 part;
-  uint2 about;
   Sheet& sheet = a.sheet();
-  uint4* const parts = sheet.parts[row][quarter] + t;
-  float2* const abouts = sheet.about[row][quarter] + block;
+  uint4* const parts = set(sheet.parts[row][quarter] + t);
+  float2* const abouts = set(sheet.about[row][quarter] + t / 4);
+  // A thread puts four lines of a part into the hall. Then two warps add up the sixteen parts of a stream, a line of a stream each lane, and four lanes of a third one what the parts know of the
+  // streams' sizes and gains. Two streams lie turned so that those who add do not meet in a bank.
+  const int line_at = spot(in.lines[whose][part ^ (whose & 1)] + t % 4), about_at = spot(&in.about[part][whose]);
+  const int stream = warp % 2 * 2 + lane / 16, line = lane % 16;
+  const int even = spot(reinterpret_cast<const float*>(in.lines[stream][stream & 1]) + line), odd = spot(reinterpret_cast<const float*>(in.lines[stream][1 - (stream & 1)]) + line);
+  const int of_parts = spot(&in.about[0][lane % Streams]), sum_at = spot(&in.sums[line][stream]);
+  uint4* const told = set(reinterpret_cast<uint4*>(a.at(lane / 2 % Cards)->pages[number].from[a.rank].inner[row] + quarter * 16 + lane % 2 * 8));
+  float* const gains = a.inject ? set(&a.at(lane % Cards)->pages[number].from[a.rank].gains[row]) : nullptr;
+  float* const sizes = set(&a.work->size[number][row][lane % Streams]);
+  uint4 four;
+  uint2 about;
   first_sign(sheet.about[row][quarter] + (row * Quarters + quarter) % Downs);
   await([&] {
-    part = look4(parts), about = look2(abouts);
-    return there(part) && there(about);
+    four = look4(parts), about = look2(abouts);
+    return there(four) && there(about);
   }, a.state);
+  at_spot<uint4>(line_at) = four;
+  if (t % 4 == 0) at_spot<uint2>(about_at) = about;
+  __syncthreads();
   ask();
+  if (warp < 2) {
+    float2 v[16]{};
+#pragma unroll
+    for (int i = 0; i < 16; ++i) v[i].x = at_spot<float>((i & 1 ? odd : even) + (i & ~1) * 64);
+    at_spot<float>(sum_at) = tree(v, [](float2 f) { return f.x; });
+  } else if (warp == 2 && lane < Streams) {
+    float2 v[16]{};
+#pragma unroll
+    for (int i = 0; i < 16; ++i) v[i] = at_spot<float2>(of_parts + i * int(sizeof(in.about[0])));
+    in.size[lane] = rsqrtf(tree(v, [](float2 f) { return f.x; }) / Hidden + 1e-6f), in.gain[lane] = tree(v, [](float2 f) { return f.y; });
+  }
+  __syncthreads();
+  if (!warp) {
+    const auto over_streams = [&](float4 of) {
+      const float4 size = *reinterpret_cast<const float4*>(in.size);
+      return fmaf(size.w, of.w, fmaf(size.z, of.z, fmaf(size.y, of.y, fmaf(size.x, of.x, 0.f))));
+    };
+    if (lane < 16) {
+      const float y = .25f * over_streams(*reinterpret_cast<const float4*>(in.sums[lane]));
+      in.out[lane] = __float2half_rn(y / (1.f + expf(-y)));
+    }
+    __syncwarp();
+    if (lane < 2 * Cards) tell(told, shown(as<uint4>(in.out)[lane % 2]));
+    if (!quarter && lane < Streams) {
+      tell(sizes, __float_as_uint(in.size[lane]));
+      if (gains) tell(gains, shown(over_streams(*reinterpret_cast<const float4*>(in.gain))));
+    }
+  }
   *parts = {};
   if (t % 4 == 0) *abouts = {};
-  // Sixteen blocks have a stream, two warps of threads: first the eight of a warp.
-  float v[6] = {__uint_as_float(part.x), __uint_as_float(part.y), __uint_as_float(part.z), __uint_as_float(part.w), __uint_as_float(about.x), __uint_as_float(about.y)};
-#pragma unroll
-  for (int i = 0; i < 6; ++i) {
-#pragma unroll
-    for (int far = 4; far < 32; far *= 2) v[i] += __shfl_xor_sync(~0u, v[i], far);
-  }
-  if (lane < 4) *reinterpret_cast<float4*>(in.parts[warp] + 4 * lane) = make_float4(v[0], v[1], v[2], v[3]);
-  if (!lane) in.squares[warp] = v[4], in.gains[warp] = v[5];
-  __syncthreads();
-  if (warp) return;
-  if (lane < Streams) in.size[lane] = rsqrtf((in.squares[2 * lane] + in.squares[2 * lane + 1]) / Hidden + 1e-6f);
-  __syncwarp();
-  const auto over_streams = [&](auto of) {
-    float y = 0.f;
-#pragma unroll
-    for (int s = 0; s < Streams; ++s) y = fmaf(in.size[s], of(2 * s) + of(2 * s + 1), y);
-    return y;
-  };
-  if (lane < 16) {
-    const float y = .25f * over_streams([&](int half_a_stream) { return in.parts[half_a_stream][lane]; });
-    in.out[lane] = __float2half_rn(y / (1.f + expf(-y)));
-  }
-  __syncwarp();
-  const int card = lane / 2;
-  if (card < Cards) tell(a.at(card)->pages[number].from[a.rank].inner[row] + quarter * 16 + lane % 2 * 8, shown(as<uint4>(in.out)[lane % 2]));
-  if (quarter) return;
-  if (lane < Streams) {
-    tell(&a.work->size[number][row][lane], __float_as_uint(in.size[lane]));
-    if (a.inject) tell(&a.at(lane)->pages[number].from[a.rank].gains[row], shown(over_streams([&](int half_a_stream) { return in.gains[half_a_stream]; })));
-  }
 }
 
 template <int Eights, class Round, class Ask>
@@ -312,24 +368,39 @@ __device__ __forceinline__ void up(const Round& a, Hall<Eights>& hall, int numbe
   }
   // All blocks of the first kind have read the sums. What goes back to 0 here does so for sixteen rows: the turn before may have had more.
   if (a.incoming) *reinterpret_cast<uint4*>(page.from[t / 64].sums[number][t / 4 % Most] + t % 4 * 8) = {};
+  a.clear_behind(number);
   Page& old = a.own().pages[(turn + 2) % 3];
   if (t < 8) {
     const int eight = number * 8 + t;
     *reinterpret_cast<uint4*>(old.from[eight / 128].inner[eight / 8 % Most] + eight % 8 * 8) = {};
   }
   if (!number && t < Most * Streams) a.work->size[(turn + 2) % 3][t / Streams][t % Streams] = 0.f;
+  // All that does not hang on the narrow side.
+  const uint4* const narrow = set(as<uint4>(page.from[lane / 8].inner[warp] + lane % 8 * 8));
+  const float* const sizes = set(&a.work->size[turn][warp][stream]);
+  const int in = spot(hall.inner[warp] + turned_place(lane, warp)), hidden = spot(&hall.hidden[warp][channel]);
+  int even[Eights], odd[Eights];
+#pragma unroll
+  for (int e = 0; e < Eights; ++e) {
+    const int row = min(e * Rows + seat.line, a.rows - 1);
+    even[e] = spot(Fourths(hall.inner[row] + warp % 2 * (Inner / 16), row, seat.group).even), odd[e] = here(even[e] ^ 64);
+  }
+  const Four piece(hall.sums, warp * 4 + seat.group);
+  const Added<8> gates(hall.sums, stream * 8, warp, channel / 2);
+  // In the end a warp tells the cards eight rows.
+  const int card = lane / 8, row = warp % Eights * Rows + lane % 8, whole = spot(hall.hidden[row]);
+  half* const told = set(a.at(card)->pages[turn].from[a.rank].hidden[number][row]);
   first_sign(page.from[number % Cards].inner[number / Cards % a.rows] + number / 16 * 16);
 #pragma unroll
   for (int e = 0; e < Eights; ++e) {
-    const int row = e * Rows + warp;
-    if (row >= a.rows) continue;
+    if (e * Rows + warp >= a.rows) continue;
     uint4 got;
     unsigned size;
     await([&] {
-      got = look4(page.from[lane / 8].inner[row] + lane % 8 * 8), size = look(&a.work->size[turn][row][stream]);
+      got = look4(narrow + e * Rows * (sizeof(page.from[0].inner[0]) / 16)), size = look(sizes + e * Rows * Streams);
       return there(got) && there(size);
     }, a.state);
-    hall.inner[row][turned_place(lane, row)] = got;
+    at_spot<uint4>(in + e * Rows * int(sizeof(hall.inner[0]))) = got;
     own[e] *= __uint_as_float(size);
   }
   __syncthreads();
@@ -337,27 +408,23 @@ __device__ __forceinline__ void up(const Round& a, Hall<Eights>& hall, int numbe
   for (int e = 0; e < Eights; ++e) {
     Tile sum;
     sum.clear();
-    const int row = min(e * Rows + seat.line, a.rows - 1);
-    const Fourths x(hall.inner[row] + warp % 2 * (Inner / 16), row, seat.group);
 #pragma unroll
-    for (int i = 0; i < 4; ++i) eight(sum, x[i], weights[i]);
-    put_piece(hall.sums + e * 32, warp * 4 + seat.group, sum);
+    for (int i = 0; i < 4; ++i) eight(sum, at_spot<uint4>((i & 1 ? odd : even)[e] + 4 * (i & ~1) * 16), weights[i]);
+    piece.put(sum, e * 32);
   }
   __syncthreads();
   ask();
 #pragma unroll
   for (int e = 0; e < Eights; ++e) {
-    const int row = e * Rows + warp;
-    if (row >= a.rows) continue;
-    const float2 pair = all_of<8>(hall.sums + e * 32, stream * 8, warp, channel / 2);
+    if (e * Rows + warp >= a.rows) continue;
+    const float2 pair = gates.sum(e * 32);
     float v = own[e] / (1.f + expf(-(channel % 2 ? pair.y : pair.x)));
     v += __shfl_xor_sync(~0u, v, 8);
     v += __shfl_xor_sync(~0u, v, 16);
-    if (lane < 8) hall.hidden[row][lane] = __float2half_rn(.25f * v);
+    if (lane < 8) at_spot<half>(hidden + e * Rows * int(sizeof(hall.hidden[0]))) = __float2half_rn(.25f * v);
   }
   __syncthreads();
-  const int card = lane / 8, row = t / 32 * Rows + lane % 8;
-  if (warp < Eights && row < a.rows) tell(a.at(card)->pages[turn].from[a.rank].hidden[number][row], shown(as<uint4>(hall.hidden[row])[0]));
+  if (warp < Eights && row < a.rows) tell(told, shown(at_spot<uint4>(whole)));
   const bool ends = a.ends();
   half* const tap = a.tap();
   if (!ends && !tap) return;
@@ -367,11 +434,11 @@ __device__ __forceinline__ void up(const Round& a, Hall<Eights>& hall, int numbe
   uint4* const from = reinterpret_cast<uint4*>(page.from[card].hidden[number][row]);
   float gain = 0.f;
   const bool gains = !number && ends && a.inject;
-  float* const told = page.from[card].gains + row;
+  float* const of_card = page.from[card].gains + row;
   await([&] {
     if (row >= a.rows) return true;
     got = look4(from);
-    if (gains) gain = __uint_as_float(look(told));
+    if (gains) gain = __uint_as_float(look(of_card));
     return there(got) && (!gains || there(__float_as_uint(gain)));
   }, a.state);
   if (row >= a.rows) return;
@@ -379,14 +446,14 @@ __device__ __forceinline__ void up(const Round& a, Hall<Eights>& hall, int numbe
   if (!ends) return;
   *reinterpret_cast<uint4*>(a.hidden + row * Hidden + card * Channels + number * 8) = got;
   *from = {};
-  if (gains) *told = 0.f;
+  if (gains) *of_card = 0.f;
   if (!number) a.gains[row * Streams + card] = gains ? 2.f / (1.f + expf(-.25f * gain)) : 0.f;
 }
 
-// The parts in the order in which blocks may take them: none waits for one behind it, on this card or another.
+// The parts in the order in which blocks may take them: none waits for one behind it, on this card or another. None if the half layer has no mixer behind it.
 template <class Round>
 __device__ __forceinline__ int parts(const Round& a) {
-  return Downs + Quarters * a.rows + Ups;
+  return a.down ? Downs + Quarters * a.rows + Ups : 0;
 }
 template <int Eights, class Round, class Ask>
 __device__ __forceinline__ void part(const Round& a, Hall<Eights>& hall, int number, const Ask& ask) {

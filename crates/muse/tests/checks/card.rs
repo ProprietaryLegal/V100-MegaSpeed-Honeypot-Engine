@@ -165,7 +165,7 @@ impl Card {
             let chunks = match &order {
                 Order::Read { chunks, .. } => chunks.clone(),
                 Order::Write { rounds, .. } => rounds.iter().cloned().map(Chunk::Write).collect(),
-                Order::Part { .. } | Order::Guess { .. } => unreachable!(),
+                Order::Part { .. } | Order::Guess { .. } | Order::See { .. } => unreachable!(),
             };
             let mut asking = vec![];
             let mut answer = vec![];
@@ -239,7 +239,6 @@ impl Card {
             let mut group = 0;
             for (row, (chat, slot, from, words, path)) in rows.iter().enumerate() {
                 let (line, before, mask) = match &shape {
-                    Shape::Relay { .. } => panic!("single team"),
                     Shape::Scored { .. } | Shape::Tower(_) | Shape::Pictures { .. } => panic!("no score settings or pictures in this case"),
                     Shape::Pass { chats, .. } => {
                         let mut start = 0;
@@ -529,7 +528,6 @@ fn check_doors(m: &muse::Memory, shape: &Shape, steps: &[model::Step]) {
         let mut start = 0;
         let mut rows = shape.rows() as u64;
         match shape {
-            Shape::Relay { .. } => panic!("single team"),
             Shape::Scored { .. } | Shape::Tower(_) | Shape::Pictures { .. } => panic!("no score settings or pictures in this case"),
             Shape::Pass { chats, .. } if prompt => {
                 start = (field("q").at - m.work.q.at) / 8192;

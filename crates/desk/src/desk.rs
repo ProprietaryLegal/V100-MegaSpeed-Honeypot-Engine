@@ -49,6 +49,8 @@ pub(crate) struct Flight {
     pub(crate) piece: PieceNo,
     pub(crate) kind: Kind,
     pub(crate) answers: Vec<ChatNo>,
+    /// One of its chats has gone. The cards still write to pages that nobody holds any more: the next pass comes behind this one, but a copy would not.
+    pub(crate) deserted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -57,7 +59,6 @@ pub(crate) enum Kind {
     Guess,
     Chunk,
     Part,
-    Borrow { chat: ChatNo, through: Pos },
 }
 
 impl Flight {
@@ -108,11 +109,27 @@ pub struct Desk<M: Model> {
     /// Whose turn to read it was last: a chat's that was here already, or that of those who wait.
     pub(crate) reader_was_last: bool,
     pub(crate) tower: Option<crate::picture_cut::Tower>,
+    pub(crate) gallery: crate::gallery::Gallery,
     pub(crate) chunks_in_a_row: u8,
     /// See `Desk::crowd`.
     pub(crate) crowd: Vec<ChatNo>,
+    /// When it was last asked whether pages could be copied beside the pass under way: the last piece, and who was first in line.
+    pub(crate) copied_beside: (u64, Option<ChatNo>),
+    /// For whom pages were fetched from the host last.
+    pub(crate) fetched: Option<ChatNo>,
+    pub(crate) vain: Vain,
     pub(crate) given: Given,
     phrases: Phrases,
+}
+
+/// Who was first in line when nothing could be done for it. A long text can take milliseconds
+/// to look up. A writer can help only by completing a page of that same text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Vain {
+    /// It could not come in.
+    pub(crate) enter: Option<ChatNo>,
+    /// Nothing of its text comes sooner from the host (false), or that would and finds no room (true).
+    pub(crate) fetch: Option<(ChatNo, bool)>,
 }
 
 /// What a question would meet at this desk. Asked before it is given to one of several.
@@ -161,8 +178,12 @@ impl<M: Model> Desk<M> {
             company: None,
             reader_was_last: false,
             tower: None,
+            gallery: Default::default(),
             chunks_in_a_row: 0,
             crowd: vec![],
+            copied_beside: (0, None),
+            fetched: None,
+            vain: Vain::default(),
             given: Given::default(),
             phrases: Phrases::default(),
         }
@@ -242,13 +263,13 @@ impl<M: Model> Desk<M> {
         let end = Pos::of(waiting.chat.ask.question.prompt.len());
         assert!(offer.as_ref().is_none_or(|offer| Pos::ZERO < offer.at && offer.at < end), "{chat:?} is offered {offer:?}, and its prompt ends at {end:?}");
         waiting.offer = offer;
+        self.vain = Vain::default();
+        self.copied_beside = (0, None);
     }
 
     /// The client went. False: the chat had ended already.
     pub fn leave(&mut self, chat: ChatNo) -> bool {
-        if let Some(port) = self.model.batching().and_then(crate::Batching::relay) {
-            port.leave(chat);
-        }
+        self.gallery.leave(chat);
         if let Some(at) = self.waiting.iter().position(|w| w.chat.no == chat) {
             self.waiting.remove(at);
             if let Some(books) = &mut self.books {
@@ -271,23 +292,15 @@ impl<M: Model> Desk<M> {
         let expected = &self.flight[at].answers;
         assert_eq!(expected.len(), said.len(), "{piece:?} expected {expected:?} in order");
         let flight = self.flight.remove(at);
+        if flight.kind != Kind::Round {
+            self.vain = Vain::default();
+        }
         if flight.kind == Kind::Guess {
             for s in said {
                 assert!(s.words.is_empty(), "a guess is no word of a chat");
                 self.guessed(piece, s.drafts.into());
             }
             return vec![];
-        }
-        if let Kind::Borrow { chat, through } = flight.kind {
-            assert_eq!(at, 0, "out-of-order paired receipt");
-            // The next order may already own a later part of the window.
-            // Publish only the rows verified by this receipt.
-            if let Some(r) = self.running.iter().find(|r| r.chat.no == chat && r.last != piece) {
-                assert!(through < r.done && flight.answers.is_empty());
-                let verified = Running { done: through, doing: Doing::Reading, last: piece, ..r.clone() };
-                self.books.as_mut().unwrap().accept(&verified, false);
-            }
-            self.model.batching().unwrap().relay().unwrap().returned(piece);
         }
         let got = flight.answers.into_iter().zip(said).filter_map(|(chat, s)| self.receive(chat, s)).collect();
         if let Some(books) = &mut self.books {
@@ -327,7 +340,20 @@ impl<M: Model> Desk<M> {
         let words = answer[before..].to_vec();
         let copied = self.books.as_mut().and_then(|b| b.copies.get_mut(&chat)).is_some_and(|index| index.observe(words.len() - 1));
         if self.books.is_some() {
-            r.done = Pos::of(r.chat.ask.question.prompt.len() + answer.len() - 1);
+            let prompt = &r.chat.ask.question.prompt;
+            r.done = Pos::of(prompt.len() + answer.len() - 1);
+            if before > 0 && self.vain != Vain::default() && let Some(w) = self.waiting.first() {
+                // The last word is still to be written. Of the pages this round completes,
+                // even a partial hit must match through the first word of the first page.
+                let page = PAGE as usize;
+                let first = (prompt.len() + before - 1) / page * page;
+                if first + page <= r.done.0 as usize && let Some(prefix) = w.chat.ask.question.prompt.get(..=first) {
+                    let n = prefix.len().min(prompt.len());
+                    if prefix[..n] == prompt[..n] && prefix[n..] == answer[..prefix.len() - n] {
+                        self.vain = Vain::default();
+                    }
+                }
+            }
         }
         let question = &r.chat.ask.question;
         let mut logs = said.logs;
@@ -397,7 +423,12 @@ impl<M: Model> Desk<M> {
     /// What need not be done before the cards can go on. Changes no answer. To be called while they work.
     pub fn tidy(&mut self) {
         let Some(books) = &mut self.books else { return };
-        books.tidy();
+        // Fetched pages rest until their chat comes in with the next pass.
+        if (self.fetched.is_none() || self.waiting.first().map(|w| w.chat.no) != self.fetched) && books.tidy() {
+            // A candidate can lose its window, exposing the next save in line.
+            self.copied_beside = (0, None);
+            self.vain = Vain::default();
+        }
         // To learn where the words of a long prompt stand takes milliseconds, and the first word of the answer would wait for it.
         for r in self.running.iter().filter(|r| r.doing == Doing::FirstWord) {
             if let Some(index) = books.copies.get_mut(&r.chat.no) {
@@ -441,6 +472,9 @@ impl<M: Model> Desk<M> {
     }
 
     pub(crate) fn carry_out(&mut self, turn: Turn, now: Time) -> Option<Order> {
+        if let Turn::Whole(reader) | Turn::Part { enter: Enter::One(reader), .. } = &turn && let Some(see) = self.see_first(reader) {
+            return Some(self.send(see));
+        }
         let piece = PieceNo(self.given.pieces + 1);
         let cutting = self.cutting(now);
         if !cutting && turn != Turn::Wait {
@@ -496,14 +530,10 @@ impl<M: Model> Desk<M> {
             Order::Write { .. } => Kind::Round,
             Order::Guess { .. } => Kind::Guess,
             Order::Read { .. } => Kind::Chunk,
-            Order::Part { work, .. } if self.books.is_some() && matches!(work.as_slice(), [Some(_), None]) => {
-                let p = &work[0].as_ref().unwrap().chunk;
-                Kind::Borrow { chat: p.chat, through: p.from.plus(p.rows) }
-            }
-            Order::Part { .. } => Kind::Part,
+            Order::Part { .. } | Order::See { .. } => Kind::Part,
         };
         self.given.pieces += 1;
-        self.flight.push(Flight { piece: order.piece(), kind, answers: order.answers() });
+        self.flight.push(Flight { piece: order.piece(), kind, answers: order.answers(), deserted: false });
         order
     }
 
@@ -569,7 +599,9 @@ impl<M: Model> Desk<M> {
         let limit = self.books.as_ref().map_or(limit, |b| limit.min(b.pass(chat)));
         let mut cut = self.model.next_chunk(&r.reading());
         assert!(cut.rows.0 > 0 && cut.rows <= r.left(), "bad prompt cut");
-        let limit = crate::picture_cut::limit(&r.chat.ask.question, r.done, limit.min(cut.rows));
+        let limit = limit.min(cut.rows);
+        // A tower with a gallery has the pictures ready, wherever a chunk ends.
+        let limit = if self.model.tower().is_some() { limit } else { crate::picture_cut::limit(&r.chat.ask.question, r.done, limit) };
         if cut.rows > limit {
             cut.rows = limit;
             cut.save = None;
@@ -586,7 +618,8 @@ impl<M: Model> Desk<M> {
         let pages = self.books.as_mut().map_or_else(Tables::default, |b| b.issue(chat, r.done));
         let scores = last.and_then(|_| r.chat.history.as_ref().map(|h| h.scores(&r.chat.ask.question)));
         let pictures = r.chat.ask.question.more.as_ref().map(|m| m.pictures.clone()).unwrap_or_default();
-        (Prompt { pictures, scores, no: ChunkNo(self.given.chunks), chat, slot: r.slot, start, from, rows: cut.rows, depth: cut.depth, last, save: cut.save, pages, words: r.chat.ask.question.prompt.clone() }, cut.parts)
+        let shown = self.model.tower().map_or_else(Vec::new, |tower| self.gallery.shown(tower, &r.chat.ask.question, from, cut.rows));
+        (Prompt { pictures, shown, scores, no: ChunkNo(self.given.chunks), chat, slot: r.slot, start, from, rows: cut.rows, depth: cut.depth, last, save: cut.save, pages, words: r.chat.ask.question.prompt.clone() }, cut.parts)
     }
 
     pub(crate) fn let_in(&mut self, Entry { chat, slot, start }: Entry) -> ChatNo {
@@ -650,11 +683,16 @@ impl<M: Model> Desk<M> {
 
     fn end(&mut self, at: usize) {
         let mut r = self.running.remove(at);
+        self.vain = Vain::default();
+        // Leaving can free pages and queue a save while another pass is in flight.
+        self.copied_beside = (0, None);
         if self.tower.as_ref().is_some_and(|t| t.chat == r.chat.no) { self.tower = None; }
+        self.gallery.leave(r.chat.no);
         if let Some(books) = &mut self.books {
             books.copies.remove(&r.chat.no);
-            if !self.flight.iter().any(|f| f.piece == r.last) {
-                books.accept(&r, true);
+            match self.flight.iter_mut().find(|f| f.piece == r.last) {
+                Some(flight) => flight.deserted = true,
+                None => books.accept(&r, true),
             }
             r.done = books.release(r.chat.no);
         }

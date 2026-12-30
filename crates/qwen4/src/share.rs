@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::Sizes;
 use crate::memory::{Memory, Operator};
-use crate::round::{Batch, End, Shape, steps};
+use crate::round::{Batch, Drafter, End, Shape, steps};
 use crate::slot::{Boundary, Context, Lexicon, Recent, Slot};
 use desk::{Chunk, Depth, Draw, Order, Pages, Save, Start};
 use desk::{Log, Logs, Scores};
 use layers::dice::{self, Route};
 use model::{Letter, Part, Plan, Said, Spot, Step};
+use pack::qwen4::draft::WINDOW;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use units::{ChatNo, PAGE, Pos, Word};
@@ -30,7 +31,7 @@ struct Input<'a> {
     draw: Draw,
     scores: &'a [Scores],
     end: End,
-    copies_on: bool,
+    drafter: Drafter,
 }
 
 fn inputs(order: &Order) -> Vec<Input<'_>> {
@@ -52,7 +53,8 @@ fn inputs(order: &Order) -> Vec<Input<'_>> {
                     draw: p.last.unwrap_or(Draw::Greedy),
                     scores: p.scores.as_slice(),
                     end: End::Prompt { last: p.last.is_some(), save: p.save.is_some() },
-                    copies_on: false,
+                    // Nothing takes up again in the middle of a prompt (policy.rs), and at its end the drafter looks back at the last words only.
+                    drafter: if p.words.len() - at - p.rows.0 as usize >= WINDOW as usize { Drafter::Rests } else { Drafter::Guesses },
                 }
             })
             .collect(),
@@ -71,11 +73,11 @@ fn inputs(order: &Order) -> Vec<Input<'_>> {
                     draw: r.draw,
                     scores: &r.scores,
                     end: End::Verify,
-                    copies_on: r.copies_on,
+                    drafter: if r.copies_on { Drafter::Keeps } else { Drafter::Guesses },
                 }
             })
             .collect(),
-        Order::Part { .. } | Order::Guess { .. } => panic!("Qwen4 has one stage"),
+        Order::Part { .. } | Order::Guess { .. } | Order::See { .. } => panic!("Qwen4 has one stage, and no eyes"),
     }
 }
 
@@ -133,7 +135,7 @@ impl Part for Share {
                 self.memory.reply_bytes * shape.slot as u64
                     + if shape.logs > 0 {
                         Memory::LOG_OFFSET + shape.logs as u64 * 168
-                    } else if self.memory.draft.is_some() && shape.asking() != 0 && !shape.rests {
+                    } else if self.memory.draft.is_some() && shape.asking() != 0 && shape.drafter == Drafter::Guesses {
                         crate::draft::REPLY
                     } else {
                         (shape.asking() as u64 * 4).max(4)
@@ -240,7 +242,7 @@ impl Share {
     fn put(&mut self, row: Input<'_>, letter: &mut Letter) -> Shape {
         let mut shape = Shape::new(row.words.len(), row.end);
         shape.slot = row.slot;
-        shape.rests = row.copies_on && self.memory.draft.is_some();
+        shape.drafter = if self.memory.draft.is_some() { row.drafter } else { Drafter::Guesses };
         let table = self.lexicon.as_ref().expect("bind Qwen4 host table before sending orders");
         let fork = match row.start {
             Some(Start::Fork { from, at }) => {
@@ -286,7 +288,7 @@ impl Share {
         letter.numbers(s.pending.part(0, 4), [pending]);
         let tape = (m.taped && row.end == End::Verify).then_some(own);
         join(row.slot, slot, row.pages, m, letter);
-        if let Some(draft) = &m.draft {
+        if let Some(draft) = m.draft.as_ref().filter(|_| shape.drafter != Drafter::Rests) {
             let saved = match row.start {
                 Some(Start::Fork { from, .. }) => Some(usize::from(from.0)),
                 Some(Start::Slot { from_copy: true, .. }) => Some(row.slot),
@@ -388,9 +390,50 @@ impl Share {
             }
         }
         let drafts = match &self.memory.draft {
-            Some(draft) if !rows.copies_on => draft.reply(answer, *words.last().ok_or("missing Qwen4 target root")?)?,
+            Some(draft) if rows.drafter == Drafter::Guesses => draft.reply(answer, *words.last().ok_or("missing Qwen4 target root")?)?,
             _ => Default::default(),
         };
         Ok(vec![Said { words, logs, drafts }])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desk::{Prompt, Tables};
+    use units::{ChunkNo, PieceNo, Rows, SlotNo};
+
+    #[test]
+    fn of_a_long_prompt_the_drafter_wants_the_passes_that_hold_one_of_the_last_2048_words() {
+        // 10,240 words. When they have been read the window begins with word 8,192.
+        let words: Arc<[Word]> = (0..10_240).map(Word).collect();
+        let pass = |from: u32, to: u32| {
+            let prompt = Prompt {
+                pictures: Default::default(),
+                shown: vec![],
+                scores: None,
+                words: words.clone(),
+                no: ChunkNo(1),
+                chat: ChatNo(1),
+                slot: SlotNo(0),
+                start: (from == 0).then_some(Start::Empty),
+                pages: Tables::default(),
+                from: Pos(from),
+                rows: Rows(to - from),
+                depth: Depth::All,
+                last: (to == 10_240).then_some(Draw::Greedy),
+                save: (to == 10_240).then_some(Save::Prompt),
+            };
+            inputs(&Order::Read { piece: PieceNo(1), chunks: vec![Chunk::Read(prompt)] })[0].drafter
+        };
+        for (from, to, want) in [
+            (0, 4096, Drafter::Rests),
+            (4096, 8192, Drafter::Rests),
+            (4097, 8193, Drafter::Guesses),
+            (6144, 10_240, Drafter::Guesses),
+            (10_239, 10_240, Drafter::Guesses),
+        ] {
+            assert_eq!(pass(from, to), want, "words {from} to {to}");
+        }
     }
 }

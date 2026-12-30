@@ -47,6 +47,15 @@ impl Moving {
     }
 }
 
+/// What has to come from the host for a text to go on further down than the cards have it.
+pub(crate) struct Fetch {
+    /// These pages of its path are on the cards.
+    keep: Vec<(usize, PageNo)>,
+    missing: Vec<Key>,
+    /// So many of each pool that rest now would be held.
+    pages: [usize; 2],
+}
+
 #[derive(Clone, Debug)]
 #[cfg_attr(test, derive(Hash))]
 pub(super) struct Store {
@@ -86,6 +95,11 @@ impl Store {
                 }
             }
         }
+        // The next ones in address order: pages that are neighbours on both sides are one copy.
+        for (free, want) in self.free.iter_mut().zip(want) {
+            let rest = free.len() - want;
+            free[rest..].sort_unstable_by_key(|page| std::cmp::Reverse(page.0));
+        }
         dead
     }
 }
@@ -102,21 +116,40 @@ impl Books {
             .flat_map(|m| &m.order.pages).filter(|p| p.pool == Pool::Window).count())
     }
 
-    pub(crate) fn better_on_host(&self, words: &[Word], need: Need, local: Pos) -> bool {
-        self.store.as_ref().is_some_and(|s| !s.blocks.is_empty()) && self.reach(words, need) > local
+    fn nothing_on_host(&self) -> bool {
+        self.store.as_ref().is_none_or(|s| s.blocks.is_empty())
     }
 
     pub(crate) fn loading(&self) -> bool {
         self.store.as_ref().is_some_and(|s| s.loading.is_some())
     }
 
-    // Even if no transfer ever finishes, each resident must have room
-    // through its final draw. Decline the copy before borrowing that room.
+    /// Pages lie still while they are copied.
+    pub(crate) fn copying(&self) -> bool {
+        self.loading() || self.saving()
+    }
+
+    /// A copy takes room only for a moment. Whoever is here must be able to write on meanwhile.
     fn transfer_fits(&self, pages: [usize; 2]) -> bool {
-        let future = if self.shelves[COMMON].cells.is_empty() { 0 } else {
-            self.active.values().map(|b| count(b.need.end.0) - b.need.total[COMMON]).sum()
-        };
-        pages[COMMON] + future <= self.spare(COMMON) && pages[WINDOW] <= self.spare(WINDOW)
+        let growth = if self.shelves[COMMON].cells.is_empty() { 0 } else { self.active.values().map(|b| self.growth(b.need)).sum() };
+        pages[COMMON] + growth <= self.spare(COMMON) && pages[WINDOW] <= self.spare(WINDOW)
+    }
+
+    /// No future page can be on this path once the common prefix is all in the tree.
+    fn apart(r: &Running, words: &[Word], pages: u32) -> bool {
+        let prompt = &r.chat.ask.question.prompt;
+        let common = shared(prompt, words);
+        common < prompt.len() && common <= pages as usize * PAGE as usize
+    }
+
+    /// Readers get their next pass. With only writers, wait for a cheaper
+    /// fetch if they can all clear the path before their last round.
+    pub(crate) fn can_fetch_beside(&self, running: &[Running], words: &[Word]) -> bool {
+        if running.is_empty() || self.nothing_on_host() { return false; }
+        running.iter().any(|r| !r.writes()) || running.iter().all(|r| {
+            let last = self.active[&r.chat.no].need.end.0;
+            Self::apart(r, words, (last - 1) / PAGE)
+        })
     }
 
     pub(super) fn queue_save(&mut self, tip: usize) {
@@ -179,7 +212,12 @@ impl Books {
             let Some(keys) = self.snapshot(tip) else { continue };
             let mut pins = [0; 2];
             for &(k, id) in &keys {
-                if !self.saved(k, id) { pins[k] += 1; }
+                if self.saved(k, id) { continue; }
+                // A resident already pays for a shared common page. Windows
+                // may diverge, so their copy still needs a separate reservation.
+                if k == WINDOW || self.shelves[k].cell(self.tree[&id].pages[k].unwrap()).users == 0 {
+                    pins[k] += 1;
+                }
             }
             if !self.transfer_fits(pins) {
                 self.store.as_mut().unwrap().candidates.push_front(tip);
@@ -221,20 +259,15 @@ impl Books {
         None
     }
 
-    fn load(&mut self, piece: PieceNo, words: &[Word], need: Need, plan: &Batching, offered: Pos) -> Option<Command> {
-        let s = self.store.as_ref()?;
-        if s.blocks.is_empty() {
+    /// What of a text comes sooner from the host than the cards would read it. None if nothing does. `at`: so far it could go on without the host.
+    pub(crate) fn fetch(&self, words: &[Word], need: Need, plan: &Batching, at: Pos) -> Option<Fetch> {
+        let s = self.store.as_ref().filter(|s| !s.blocks.is_empty())?;
+        if self.reach(words, need) <= at {
             return None;
         }
-        let local = self.find(words, need).at.max(offered);
         let hit = self.lookup(words, need, true);
-        if hit.at <= local {
-            return None;
-        }
         let mut cost = s.plan.setup.0;
-        let mut keep = vec![];
-        let mut missing = vec![];
-        let mut count_by_pool = [0; 2];
+        let mut fetch = Fetch { keep: vec![], missing: vec![], pages: [0; 2] };
         for (k, first) in [(COMMON, 0), (WINDOW, hit.at.0.saturating_sub(self.back) / PAGE)] {
             if need.total[k] == 0 {
                 continue;
@@ -244,18 +277,15 @@ impl Books {
                 assert_ne!(id, ROOT);
                 if let Some(no) = self.tree[&id].pages[k] {
                     if self.shelves[k].cell(no).users == 0 {
-                        count_by_pool[k] += 1;
+                        fetch.pages[k] += 1;
                     }
-                    keep.push((k, no));
+                    fetch.keep.push((k, no));
                 } else {
-                    missing.push((k, id));
-                    count_by_pool[k] += 1;
+                    fetch.missing.push((k, id));
+                    fetch.pages[k] += 1;
                     cost += [s.plan.common.copy, s.plan.window.copy][k].0;
                 }
             }
-        }
-        if missing.is_empty() || !self.transfer_fits(count_by_pool) {
-            return None;
         }
         let read = |from: Pos| {
             let rows = words.len() as u32 - from.0;
@@ -264,19 +294,22 @@ impl Books {
             let last = (rows - 1) % pass + 1;
             u64::from((rows - last) / pass) * charge(pass) + charge(last)
         };
-        if cost >= read(local) - read(hit.at) {
-            return None;
-        }
+        (!fetch.missing.is_empty() && cost < read(at) - read(hit.at)).then_some(fetch)
+    }
+
+    fn load(&mut self, piece: PieceNo, Fetch { keep, missing, .. }: Fetch) -> Command {
         // Reserve and protect both pools before a single allocation can
         // evict a surviving member. No pass can use incomplete destinations.
-        let mut movement = Moving::new(piece, s.plan.cards);
+        let mut movement = Moving::new(piece, self.store.as_ref().unwrap().plan.cards);
         for &(k, no) in &keep {
             self.shelves[k].pin(no);
         }
+        // In address order, as their sources on the host lie.
+        let mut places = [COMMON, WINDOW].map(|k| (0..missing.iter().filter(|key| key.0 == k).count()).map(|_| self.take(k)).collect::<Vec<_>>());
+        places.iter_mut().for_each(|places| places.sort_unstable_by_key(|no| std::cmp::Reverse(no.0)));
         for key @ (k, id) in missing {
-            let no = self.take(k);
             let s = self.store.as_ref().unwrap();
-            movement.add(key, &s.blocks[&key], no, self.tree[&id].words.len());
+            movement.add(key, &s.blocks[&key], places[k].pop().expect("a page for each"), self.tree[&id].words.len());
         }
         for (k, no) in keep {
             self.shelves[k].release(no);
@@ -287,10 +320,11 @@ impl Books {
         s.touch(i);
         let order = movement.order.clone();
         s.loading = Some(movement);
-        Some(Command::LoadPages(order))
+        Command::LoadPages(order)
     }
 
-    fn receipt(&mut self, piece: PieceNo, card: CardNo) {
+    /// Only the last rank publishes pages and releases the transfer's reservations.
+    fn receipt(&mut self, piece: PieceNo, card: CardNo) -> bool {
         let s = self.store.as_mut().expect("no host pool");
         let load = s.loading.as_ref().is_some_and(|m| m.order.piece == piece);
         let pending = if load { &mut s.loading } else { &mut s.saving };
@@ -299,7 +333,7 @@ impl Books {
         assert!(!*heard, "duplicate transfer receipt");
         *heard = true;
         if !m.heard.iter().all(|b| *b) {
-            return;
+            return false;
         }
         let m = pending.take().unwrap();
         for (p, id) in m.order.pages.into_iter().zip(m.nodes) {
@@ -313,6 +347,7 @@ impl Books {
             }
             shelf.release(p.card);
         }
+        true
     }
 }
 
@@ -353,45 +388,71 @@ impl<M: Model> Desk<M> {
     /// One event from each rank, after its stream passes the transfer.
     /// On any fault consume the desk with fault() instead.
     pub fn copied(&mut self, piece: PieceNo, card: CardNo) {
-        self.books.as_mut().expect("no page tables").receipt(piece, card);
+        if self.books.as_mut().expect("no page tables").receipt(piece, card) {
+            self.vain = Default::default();
+            self.copied_beside = (0, None);
+        }
     }
 
-    /// Call until None, then supply the next event. An independent read or
-    /// a restore can overlap a save. Never preempt a writer for a transfer.
+    /// Call until None, then supply the next event. The cards copy beside their passes, whatever these do: what the head of the line needs from the host is fetched as soon as
+    /// it is the head, also in the middle of a pass, and what a chat leaves is saved behind the order of the next pass, not before it.
     pub fn next_command(&mut self, now: Time) -> Option<Command> {
         if !self.stores_pages() {
             return self.next(now).map(Command::Pass);
         }
         if !self.flight.is_empty() {
+            // The next head of the line or a completed transfer can make another copy possible.
+            let beside = (self.given.pieces, self.waiting.first().map(|w| w.chat.no));
+            if std::mem::replace(&mut self.copied_beside, beside) == beside {
+                return None;
+            }
+        }
+        if let Some(command) = self.next_fetch() {
+            return Some(command);
+        }
+        if self.flight.is_empty() && let Some(order) = self.next_batch() {
+            return Some(Command::Pass(order));
+        }
+        self.next_save()
+    }
+
+    fn next_fetch(&mut self) -> Option<Command> {
+        let w = self.waiting.first().filter(|w| !w.chat.ask.every_row)?;
+        let (chat, words) = (w.chat.no, &w.chat.ask.question.prompt);
+        let b = self.books.as_ref().unwrap();
+        if self.vain.fetch.is_some_and(|(first, _)| first == chat) || b.nothing_on_host() {
             return None;
         }
-        let s = self.books.as_ref().unwrap().store.as_ref().unwrap();
-        let saving = s.saving.is_some();
-        // Nobody is in the middle of a prompt.
-        if s.loading.is_none() && self.running.iter().all(|r| r.writes() || r.is_new()) {
-            let piece = PieceNo(self.given.pieces + 1);
-            // A producer must never publish into a pending load's path.
-            if let Some(w) = self.waiting.first().filter(|w| !w.chat.ask.every_row
-                && self.running.iter().all(|r| {
-                    let p = &r.chat.ask.question.prompt;
-                    let common = shared(p, &w.chat.ask.question.prompt);
-                    common < p.len() && common < (r.done.0 / PAGE * PAGE) as usize || common == 0
-                })) {
-                let words = &w.chat.ask.question.prompt;
-                let need = Need::of(&w.chat.ask, self).unwrap();
-                let b = self.books.as_mut().unwrap();
-                let need = need.initial(Pos::of(words.len()), b.ahead);
-                let offered = w.offer.as_ref().map_or(Pos::ZERO, |o| o.at);
-                if let Some(command) = b.load(piece, words, need, self.model.batching().unwrap(), offered) {
-                    self.given.pieces += 1;
-                    return Some(command);
-                }
-            }
-            if !saving && let Some(command) = self.books.as_mut().unwrap().save(piece) {
+        if b.loading() || self.flight.iter().any(|f| f.deserted) {
+            return None; // it could bring them to where that pass still writes
+        }
+        // Nobody may put a page of this path into the tree while it is on its way. Where the text of a running chat goes another way its pages do so, too.
+        let apart = self.running.iter().all(|r| Books::apart(r, words, b.active[&r.chat.no].pages));
+        if !apart {
+            return None;
+        }
+        let need = Need::of(&w.chat.ask, self).unwrap().initial(Pos::of(words.len()), b.ahead);
+        let offered = w.offer.as_ref().map_or(Pos::ZERO, |o| o.at);
+        match b.fetch(words, need, self.model.batching().unwrap(), b.find(words, need).at.max(offered)) {
+            Some(fetch) if b.transfer_fits(fetch.pages) => {
                 self.given.pieces += 1;
-                return Some(command);
+                self.fetched = Some(chat);
+                Some(self.books.as_mut().unwrap().load(PieceNo(self.given.pieces), fetch))
+            }
+            fetch => {
+                self.vain.fetch = Some((chat, fetch.is_some()));
+                None
             }
         }
-        self.next_batch().map(Command::Pass)
+    }
+
+    fn next_save(&mut self) -> Option<Command> {
+        let b = self.books.as_mut().unwrap();
+        if b.copying() {
+            return None;
+        }
+        let command = b.save(PieceNo(self.given.pieces + 1))?;
+        self.given.pieces += 1;
+        Some(command)
     }
 }

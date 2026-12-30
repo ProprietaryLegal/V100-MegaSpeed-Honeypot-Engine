@@ -314,7 +314,7 @@ impl Part for Test {
                 s.finish = true;
                 (p.no.0, p.slot.0)
             }
-            Order::Guess { .. } => panic!("no guesses in this example"),
+            Order::Guess { .. } | Order::See { .. } => panic!("no guesses and no pictures in this example"),
             Order::Part { work, .. } => match &work[board] {
                 None => (0, 0),
                 Some(w) => {
@@ -341,7 +341,7 @@ impl Part for Test {
                 _ => unreachable!(),
             },
             Order::Part { out, .. } => out.unwrap().0,
-            Order::Guess { .. } => panic!("no guesses in this example"),
+            Order::Guess { .. } | Order::See { .. } => panic!("no guesses and no pictures in this example"),
         };
         let mut want = vec![piece as i32, (piece >> 32) as i32];
         for k in 0..4 {
@@ -454,6 +454,7 @@ fn orders(cards: usize) -> Vec<Arc<Order>> {
                 Order::Read { .. } => "read".into(),
                 Order::Write { .. } => "write".into(),
                 Order::Guess { .. } => "guess".into(),
+                Order::See { .. } => "see".into(),
             })
             .collect::<Vec<_>>()
     );

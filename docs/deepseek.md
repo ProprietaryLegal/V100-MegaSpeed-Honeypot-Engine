@@ -30,7 +30,9 @@ Published format is BF16 for embeddings, head, norms, gate, compressor, index ke
 
 **Placement. UPSTREAM** PLI Labs' twelve- and eight-card placement plans. Three NVLink boards of four. X embeds and applies both Engrams (14 at exit). Y sends layer 20's cache and candidate blocks to P. P recomputes selection at 28 and owns head, embedding copy and DSpark. Cuts start at indexers, so no picks travel. With eight, Y and P meet at 20 without a mirror.
 
-**ESTIMATE in bytes per card**, [checked plans and pack instructions](../crates/deepseek/README.md). TP4 splits 16 heads and two output groups per rank. Split W1,W3 rows and W2 columns into 576s. Below, twelve uses published MX4. Eight explicitly selects whole Mia v3 EXL3 experts on rank e%4 (2.5 bits in 18–25, 3 elsewhere). Quality on this mix remains unverified. Either split accepts per-expert choices including lossless NVFP4. The head fixes address, length and board mask. Both share 202758549520 host bytes for Engram and its map.
+The two eight-card rows below describe a separate Mia EXL3 plan. The [four- and eight-card pack instructions and host memory budget](../crates/deepseek/README.md) use the original four-bit experts in host memory.
+
+**ESTIMATE in bytes per card**. TP4 splits 16 heads and two output groups per rank. Split W1,W3 rows and W2 columns into 576s. Below, twelve uses published MX4. Eight explicitly selects whole Mia v3 EXL3 experts on rank e%4 (2.5 bits in 18–25, 3 elsewhere). Quality on this mix remains unverified. Either split accepts per-expert choices including lossless NVFP4. The head fixes address, length and board mask. Both share 202758549520 host bytes for Engram and its map.
 
 | Cards · board · layers | Weights | With three 1048576-token chats |
 |---|---:|---:|

@@ -2,8 +2,10 @@
 use crate::family::{Fast, Few, Guesses, Live, Memory};
 use crate::round::{Arrays, Pass, bytes, panels};
 use crate::share::{Job, Run};
+use crate::sight::PICTURE;
 use doors::{Spot, draft, state};
 use model::Step;
+use units::Word;
 
 impl Pass<'_> {
     pub(crate) fn finish(&self, out: &mut Vec<Step>) {
@@ -355,6 +357,14 @@ struct Vocabulary {
     panel: Spot,
     miss: Spot,
 }
+impl Vocabulary {
+    /// Where a word stands in this card's quarter, if it is there.
+    fn own(&self, word: Word) -> Option<i32> {
+        let quarter = (V / 4) as i32;
+        let at = word.0 as i32 - self.rank * quarter;
+        (0..quarter).contains(&at).then_some(at)
+    }
+}
 enum Draw {
     Target(draft::Verify),
     Chain(draft::Markov, Spot),
@@ -411,7 +421,8 @@ fn spark_logits(out: &mut Vec<Step>, draw: Draw, dice: Spot, normalized: Spot, b
         .into(),
     );
     out.push(match board {
-        Some(b) => draft::SparkScan { rows, input: normalized, panel: b.panel, output: logits }.into(),
+        // The rows of pictures have a word of their own in the vocabulary, and no text has it.
+        Some(b) => draft::SparkScan { rows, barred: b.own(PICTURE).unwrap_or(-1), input: normalized, panel: b.panel, output: logits }.into(),
         None => draft::SparkLogits { rows, columns: columns as i32, input: normalized, matrix: head, output: logits }.into(),
     });
     let key = control.part(8, 8);

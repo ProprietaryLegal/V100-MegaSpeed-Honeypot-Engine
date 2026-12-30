@@ -35,8 +35,12 @@ impl Who {
     }
 }
 
+/// Whoever shows a picture, the tower looks at it for all: its steps are no chat's.
+const TOWER: u32 = 1 << 20;
+
 fn chat_of(order: &Order, board: usize) -> Option<(u32, u32)> {
     match order {
+        Order::See { picture, .. } => (board == 0).then_some((TOWER, picture.picture.cells() as u32)),
         Order::Write { rounds, .. } => Some((rounds[0].chat.0 as u32, rounds[0].rows.0)),
         Order::Read { chunks, .. } => Some((chunks[0].chat().0 as u32, chunks[0].rows().0)),
         Order::Guess { chat, .. } => (board == 2).then_some((chat.0 as u32, 5)),
@@ -53,13 +57,20 @@ fn chat_of(order: &Order, board: usize) -> Option<(u32, u32)> {
 
 fn touches(step: &Step) -> (&'static str, Vec<(Use, &'static str, Spot)>) {
     match step {
-        Step::Run(launch) => (launch.name(), launch.touches()),
+        Step::Run(launch) => {
+            let mut all = launch.touches();
+            // Its door says for both ends of a line between two boards that they read and write the streams.
+            if let doors::Launch::LinksStage(d) = launch && d.send == 0 {
+                all.iter_mut().filter(|(_, field, _)| *field == "wide").for_each(|(how, ..)| *how = Use::Out);
+            }
+            (launch.name(), all)
+        }
         Step::Copy { to, from } => ("copy", vec![(Use::In, "from", *from), (Use::Out, "to", *to)]),
     }
 }
 
 /// Who takes in what of whom, how often, and of the first time the piece, the place and how much. What a step both reads and writes (boxes, mails, counters) is not
-/// among it: those have flags or numbers of their own. `asks`: the chats whose steps are looked at.
+/// among it: those have flags or numbers of their own. But the streams are, which many steps go on writing where they read them. `asks`: the chats whose steps are looked at.
 fn strangers(parts: &[Share], orders: &[Order], asks: impl Fn(u32) -> bool) -> BTreeMap<(usize, String, String), (u64, String)> {
     let mut cards: BTreeMap<(usize, bool), Who> = BTreeMap::new();
     let mut found: BTreeMap<(usize, String, String), (u64, String)> = BTreeMap::new();
@@ -85,7 +96,8 @@ fn strangers(parts: &[Share], orders: &[Order], asks: impl Fn(u32) -> bool) -> B
                 };
                 for (rank, (door, all)) in &now {
                     for (how, field, s) in all {
-                        if matches!(how, Use::In) && s.bytes > 0 && asks(chat)
+                        let takes = matches!(how, Use::In) || matches!(how, Use::InOut) && *field == "wide";
+                        if takes && s.bytes > 0 && asks(chat)
                             && let Some(who) = cards.get(&place(*rank, s))
                         {
                             for (a, e, w) in who.read(s.at, s.end()) {
@@ -329,7 +341,7 @@ fn every_shared_tail_drains() {
                     }
                 }
                 Order::Read { .. } => assert!(pipeline.empty() && !order.is_short()),
-                Order::Write { .. } | Order::Guess { .. } => (),
+                Order::Write { .. } | Order::Guess { .. } | Order::See { .. } => (),
             }
         }
         assert!(pipeline.empty());
@@ -504,6 +516,59 @@ fn short_questions_between_the_rounds_of_others() {
         let wrong: Vec<_> = found.keys().filter(|(_, takes, wrote)| !KNOWN.contains(&(takes, wrote))).collect();
         assert!(wrong.is_empty(), "{lengths:?}: a chat's words would hang on another chat: {wrong:?}");
     }
+}
+
+/// One chat writes, a second one reads a long text with pictures of every size, and a third one asks about one of these and one of its own. The tower goes between the rounds of the first and
+/// between the pieces of the second: neither takes in what it has left, but for the rows in the gallery, and it goes on where it stopped.
+#[test]
+fn pictures_between_the_rounds_and_the_chunks_of_others() {
+    use crate::sight::tests::picture;
+    let root = json::parse(include_bytes!("../tests/1214.json")).unwrap();
+    let family = crate::DeepSeek::with_planes(root.at("config").object().unwrap()).unwrap().planning_pictures();
+    let fit = family.fit(32 << 30, &Wishes { longest: Some(Pos(65_536)), chats: Some(8), ..Wishes::default() }).unwrap();
+    let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+    // 994, 184, 444 and 604 rows: four parts, one, two and three. Then two more, so that the tower is wanted while each of the three places for chunks of a shared run is empty.
+    let album = [picture(1, 31, 31), picture(2, 13, 13), picture(3, 17, 25), picture(4, 14, 42), picture(5, 13, 13), picture(6, 13, 13)];
+    let ask = |words: u32, shown: &[(usize, usize)], most: u32| {
+        let mut prompt: Vec<Word> = (0..words).map(|i| Word(1000 + (i * 7919 + words * 31) % 100_000)).collect();
+        for &(n, at) in shown {
+            prompt.splice(at..at + album[n].picture.cells(), album[n].words());
+        }
+        let more = desk::More::with_pictures(None, shown.iter().map(|&(n, _)| album[n].clone()).collect());
+        Ask { question: Question { prompt: prompt.into(), most: Rows(most), ends: [].into(), draw: Draw::Greedy, more }, alone: false, every_row: false }
+    };
+    let mut now = Time(0);
+    let (mut line, mut orders, mut turn) = (VecDeque::<Order>::new(), Vec::<Order>::new(), 0);
+    let mut readers = std::collections::BTreeSet::new();
+    desk.arrive(ask(1024, &[], 20_000), now).unwrap();
+    while orders.len() < 40 || !readers.is_empty() {
+        while let Some(Command::Pass(order)) = desk.next_pipeline(now) {
+            orders.push(order.clone());
+            line.push_back(order);
+        }
+        let order = line.pop_front().expect("the desk stands still");
+        now = Time(now.0 + if matches!(order, Order::Write { .. }) { 11_000 } else { 30_000 });
+        for got in desk.done(order.piece(), answer(&order, &mut turn)) {
+            if got.finish.is_some() { readers.remove(&got.chat); }
+        }
+        // Over the edge of two chunks, in a chunk of the shared run, and in the cuts of the end.
+        if orders.len() > 20 && orders.len() < 40 && readers.is_empty() {
+            readers.insert(desk.arrive(ask(36_000, &[(0, 3_600), (1, 9_000), (4, 13_000), (5, 17_000), (2, 34_000), (0, 34_600)], 300), now).unwrap());
+            readers.insert(desk.arrive(ask(1_500, &[(2, 100), (3, 700)], 300), now).unwrap());
+        }
+    }
+    let looks: Vec<_> = orders.windows(2).filter_map(|two| if let [Order::See { picture, .. }, next] = two { Some((picture.picture.cells(), matches!(next, Order::Write { .. }))) } else { None }).collect();
+    let mut parts = BTreeMap::<usize, usize>::new();
+    looks.iter().for_each(|(rows, _)| *parts.entry(*rows).or_default() += 1);
+    assert_eq!(parts.into_iter().collect::<Vec<_>>(), [(184, 3), (444, 2), (604, 3), (994, 4)], "every picture once");
+    assert!(looks.iter().filter(|(_, round)| *round).count() > 6, "the writer has no round behind a part: {looks:?}");
+    assert!(orders.iter().any(|o| desk::Overlap::of(o).is_some()), "no shared run");
+    assert!(carried_out(&fit.parts, &orders, &mut Plans::new()) > 0);
+    let found = strangers(&fit.parts, &orders, |_| true);
+    let hung = |(_, takes, wrote): &(usize, String, String)| takes == "vision_flash_over.kept" && ["vision_flash_rows.out", "vision_flash_frame.output"].iter().any(|own| wrote.starts_with(own));
+    assert!(found.keys().any(hung), "nobody takes a row out of the gallery");
+    let wrong: Vec<_> = found.iter().filter(|(key @ (_, takes, wrote), _)| !KNOWN.contains(&(takes, wrote)) && !hung(key)).collect();
+    assert!(wrong.is_empty(), "a chat's words would hang on another chat: {wrong:?}");
 }
 
 fn beside(words: u32) -> Vec<Order> {

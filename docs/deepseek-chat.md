@@ -1,14 +1,14 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # DeepSeek V4.1 Flash 1214
 
-A `deepseek_v41` pack uses BOS 0 and EOS 1. Supply one `--card BUS` per rank in pack order, eight or twelve in all. With those arguments in the shell array `cards`, start the server with
+A `deepseek_v41` pack uses BOS 0 and EOS 1. Supply one `--card BUS` per rank in pack order, four, eight or twelve in all. For four or eight cards, [recut the twelve-card pack](../crates/deepseek/README.md) and allow room for the experts in host memory. With those arguments in the shell array `cards`, start the server with
 
 ```bash
-honeypot serve "$pack" "${cards[@]}" --kernels "$kernels" \
+out/release/honeypot serve "$pack" "${cards[@]}" --kernels "$kernels" \
   --name deepseek-v4.1-flash --serving-tag example-1
 ```
 
-The optional tag appears in `x-ds-kit` even on errors. Wait for HTTP 200 from `/health`. DeepSeek needs eight or twelve cards and cannot run on paper. The three-layer checkpoint test under `crates/web/tests/deepseek_cut` exercises the HTTP door separately.
+The optional tag appears in `x-ds-kit` even on errors. Wait for HTTP 200 from `/health`. DeepSeek cannot run on paper. The three-layer checkpoint test under `crates/web/tests/deepseek_cut` exercises the HTTP door separately.
 
 Use `/v1/messages` and `/v1/messages/count_tokens` with the same history and tools. Ephemeral cache hints leave the prompt unchanged. Usage reports actual prefix reuse. Thinking is adaptive, enabled or disabled. A thinking budget means thinking on, `max_tokens` limits both together. Cache TTLs are accepted and change nothing.
 

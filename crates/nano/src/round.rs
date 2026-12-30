@@ -36,13 +36,59 @@ impl Share {
     }
 
     // The checked Image fixes the order and dimensions of all adjacent planes.
-    fn packed(&self, p: &str, first: &str, last: &str) -> Spot {
+    pub(crate) fn packed(&self, p: &str, first: &str, last: &str) -> Spot {
         let lo = self.w(p, first);
         let hi = self.w(p, last);
         self.plan.weights.part(lo.at, hi.end() - lo.at)
     }
 
     pub(crate) fn compile(&self, s: &Shape) -> Vec<Step> {
+        let long = self.by_rows(s);
+        let mut steps = if long.is_some() { vec![] } else { self.layers(s) };
+        if s.asks > 0 || self.draft.is_some() {
+            if long.is_none() {
+                steps.push(
+                    state::ReadThree {
+                        rows: s.rows,
+                        wide: self.wide,
+                        read: self.weights["wide_residual_readout.read_logit"],
+                        norm: self.weights["norm.weight"],
+                        output: self.input,
+                    }
+                    .into(),
+                );
+            }
+            self.greedy(&mut steps, s);
+            for choice in Choice::panels(&s.choices) {
+                self.draw_target(&mut steps, choice);
+            }
+            if let Some(m) = &self.draft {
+                self.propose(&mut steps, s, m);
+            }
+        }
+        let mut steps = self.fuse(&steps);
+        self.read(&mut steps);
+        // Preserve the ordinary projections until after mail and prompt
+        // pairing, which need the input and output identities.
+        for step in &mut steps {
+            let Step::Run(doors::Launch::MultiplyHalfRows(a)) = *step else { continue };
+            if (9..=64).contains(&a.rows) && a.width == D && a.columns % 8 == 0 {
+                *step = multiply::NanoPanel {
+                    rows: a.rows,
+                    width: a.width,
+                    columns: a.columns,
+                    input: a.input,
+                    matrix: a.matrix,
+                    output: a.output,
+                }
+                .into();
+            }
+        }
+        long.into_iter().flatten().chain(steps).collect()
+    }
+
+    /// The words and all layers, launch by launch.
+    fn layers(&self, s: &Shape) -> Vec<Step> {
         let rows = s.rows;
         let cards = self.rank.count() as i32;
         let chats = self.slots.len() as i32;
@@ -177,43 +223,6 @@ impl Share {
             steps.push(read(&prefix, "ffn"));
             let routed = self.feed(&mut steps, rows, &prefix, ffn, width, block.feed == Feed::Experts);
             steps.push(write(&prefix, "ffn", routed));
-        }
-        if s.asks > 0 || self.draft.is_some() {
-            steps.push(
-                state::ReadThree {
-                    rows,
-                    wide: self.wide,
-                    read: self.weights["wide_residual_readout.read_logit"],
-                    norm: self.weights["norm.weight"],
-                    output: self.input,
-                }
-                .into(),
-            );
-            self.greedy(&mut steps, s);
-            for choice in Choice::panels(&s.choices) {
-                self.draw_target(&mut steps, choice);
-            }
-            if let Some(m) = &self.draft {
-                self.propose(&mut steps, s, m);
-            }
-        }
-        let mut steps = self.fuse(&steps);
-        self.read(&mut steps);
-        // Preserve the ordinary projections until after mail and prompt
-        // pairing, which need the input and output identities.
-        for step in &mut steps {
-            let Step::Run(doors::Launch::MultiplyHalfRows(a)) = *step else { continue };
-            if (9..=64).contains(&a.rows) && a.width == D && a.columns % 8 == 0 {
-                *step = multiply::NanoPanel {
-                    rows: a.rows,
-                    width: a.width,
-                    columns: a.columns,
-                    input: a.input,
-                    matrix: a.matrix,
-                    output: a.output,
-                }
-                .into();
-            }
         }
         steps
     }

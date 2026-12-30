@@ -22,7 +22,9 @@ pub struct Grid {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Picture {
     id: Id,
+    /// As its model counts: Muse in cells of four patches, DeepSeek in patches.
     grid: Grid,
+    rows: usize,
     patches: Arc<[u8]>,
 }
 
@@ -50,7 +52,15 @@ impl Picture {
                 samples.push(byte);
             }
         }
-        Ok(Self { id, grid: Grid { height, width }, patches: samples.into() })
+        Ok(Self { id, grid: Grid { height, width }, rows: cells, patches: samples.into() })
+    }
+
+    /// One whose rows are not its cells: DeepSeek's have marks between the lines of cells. `patches`: as `images::deepseek::prepare` cuts it, `height` lines of `width`.
+    pub fn with_rows(id: Id, height: usize, width: usize, rows: usize, patches: &[[u8; 588]]) -> Result<Self, String> {
+        if !(1..=CELLS).contains(&rows) || height.checked_mul(width) != Some(patches.len()) {
+            return Err(format!("{} patches in {height} lines of {width} for {rows} rows", patches.len()));
+        }
+        Ok(Self { id, grid: Grid { height, width }, rows, patches: patches.as_flattened().into() })
     }
 
     pub fn grid(&self) -> Grid {
@@ -63,8 +73,9 @@ impl Picture {
         self.id
     }
 
+    /// So many rows of a prompt are its.
     pub fn cells(&self) -> usize {
-        self.grid.height * self.grid.width
+        self.rows
     }
 }
 

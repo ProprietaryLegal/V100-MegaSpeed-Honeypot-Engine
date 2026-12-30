@@ -124,35 +124,46 @@ fn four_rank_budget_and_bad_rank_order() {
         let shape = part.recorded().into_iter().find(|b| b.0[0].end == End::Verify && b.rows() == 8).unwrap();
         let steps = part.steps(&shape);
         part.plan().audit(&steps).unwrap();
-        let mut sends = 0;
-        let mut stripes = 0;
         let mut heads = 0;
         let mut whole = (0, 0, 0);
+        let mut first = vec![];
         for step in steps {
             match step {
-                Step::Run(model::Launch::ExpertsSkinny(d)) => {
-                    assert_eq!(d.width, 128);
-                    stripes += 1;
-                }
                 Step::Run(model::Launch::HeadQwenSift(d)) => {
                     assert_eq!((d.rows, d.columns), (8, (248077 - d.rank * 62080).min(62080)));
                     heads += 1;
                 }
-                Step::Run(model::Launch::ExpertsQwenSend(d)) => {
-                    assert_eq!((d.cards, d.rows), (4, 8));
-                    sends += 1;
+                Step::Run(model::Launch::ExpertsSkinny(_) | model::Launch::ExpertsQwenSend(_) | model::Launch::StateQwenLexical(_) | model::Launch::StateMix(_)) => {
+                    panic!("the first layer goes by letters as all others do")
                 }
                 Step::Run(model::Launch::HeadGreedyHalf(_) | model::Launch::LinksQwenBest(_)) => {
                     panic!("one launch finds the words of all cards")
                 }
+                Step::Run(model::Launch::StateQwenFeatures(d)) => {
+                    assert_eq!((d.rows, first.len()), (8, 0), "the features hang on nothing");
+                    first.push("features");
+                }
+                Step::Run(model::Launch::StateQwenMixer(d)) => {
+                    assert_eq!((d.rows, d.incoming, whole), (8, 0, (0, 0, 0)), "the first mixer of all");
+                    first.push("mixer");
+                }
+                Step::Run(model::Launch::StateQwenLexed(d)) => {
+                    assert_eq!((d.rows, whole), (8, (1, 0, 1)), "the n-gram update comes behind the first layer");
+                    first.push("update");
+                }
                 Step::Run(model::Launch::StateQwenDelta(_)) => whole.0 += 1,
                 Step::Run(model::Launch::AttentionQwenHeads(_)) => whole.1 += 1,
-                Step::Run(model::Launch::ExpertsQwenMoe(_)) => whole.2 += 1,
+                Step::Run(model::Launch::ExpertsQwenMoe(d)) => {
+                    // The first layer's sums go to the n-gram update, all others' into the mixer behind them; the last one of all needs no gain.
+                    assert_eq!([d.mix_norm, d.mix_down, d.mix_up].map(|m| m.is_some()), [whole.2 > 0; 3]);
+                    assert_eq!(d.mix_block.is_some(), (1..39).contains(&whole.2));
+                    whole.2 += 1;
+                }
                 _ => {}
             }
         }
-        assert_eq!((sends, stripes, heads), (1, 1, 1), "only the first layer's experts go into the n-gram update");
-        assert_eq!(whole, (30, 10, 39), "a launch for each state layer, each attention layer and each layer's experts");
+        assert_eq!((heads, first), (1, vec!["features", "mixer", "update"]));
+        assert_eq!(whole, (30, 10, 40), "a launch for each state layer, each attention layer and each layer's experts");
     }
 }
 

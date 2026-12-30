@@ -67,7 +67,7 @@ impl Model {
     }
 
     pub fn with_pictures(mut self, hash: fn(&[u8]) -> [u8; 32], generate: bool) -> Self {
-        self.pictures = Some(pictures::Support { hash, generate });
+        self.pictures = Some(pictures::Support::new(hash, generate));
         self
     }
 

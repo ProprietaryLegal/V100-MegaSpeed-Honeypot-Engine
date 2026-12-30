@@ -222,7 +222,8 @@ mod tests {
                 };
                 assert_eq!(calls("head_guess"), if projected { 3 } else { 0 });
                 let searches = if projected { 1 } else { 4 };
-                assert_eq!(calls("head_nano_sift"), searches * (n as usize * 4).div_ceil(16));
+                // The words of all four rows of a chain, then for each guess without a head of its own one row.
+                assert_eq!(calls("head_nano_sift"), (n as usize * 4).div_ceil(16) + (searches - 1) * (n as usize).div_ceil(16));
                 assert_eq!(calls("head_shortlist"), 0);
                 assert_eq!(calls("head_winner"), 4 - searches);
                 assert_eq!(calls("attention_index_keys"), 8);

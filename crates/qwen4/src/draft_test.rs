@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Inspect the same launch list the runner records, with the real draft packs.
-use crate::{Batch, End, Qwen4, Shape};
+use crate::{Batch, End, Qwen4, Shape, round::Drafter};
 use model::{Family, Launch, Part, Step, Wishes, numbers};
 use pack::Pack;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ fn packs(cards: usize) -> Vec<Pack> {
 
 #[test]
 fn one_product_builds_the_five_history_pairs() {
-    let packs = packs(4);
+    let packs = packs(2);
     let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
     let wishes = Wishes { pass: Some(Rows(16)), longest: Some(Pos(8192)), chats: Some(4), drafts: Some(Rows(7)), ..Wishes::default() };
     let fit = family.fit(32 << 30, &wishes).unwrap();
@@ -61,6 +61,63 @@ fn one_product_builds_the_five_history_pairs() {
     }
 }
 
+/// Four cards keep a batch's rows in one launch for up to sixteen: each row once and in its order, with its own chat's sheet, and of the first matrix every card has its quarter.
+fn keeps(part: &crate::share::Share, batch: &Batch, steps: &[Step]) -> usize {
+    let m = &part.memory;
+    let draft = m.draft.as_ref().unwrap();
+    let mut rows = batch.0.iter().flat_map(|shape| (0..shape.rows()).map(|nth| (shape.slot, nth)));
+    let (mut launches, mut at) = (0, draft.taps.at);
+    for step in steps {
+        let Step::Run(Launch::DraftQwenPast(p)) = step else {
+            // None of the launches that this one takes the place of.
+            assert!(!matches!(step, Step::Run(Launch::DraftHalfFeatures(_) | Launch::DraftQwenHistory(_) | Launch::DraftDenseKeep(_))));
+            continue;
+        };
+        assert!((1..=16).contains(&p.rows));
+        assert_eq!((p.rank as usize, p.taps.at), (m.rank.index(), at));
+        at = p.taps.end();
+        for (&slot, &nth) in p.which.iter().zip(&p.nth).take(p.rows as usize) {
+            assert_eq!(Some((slot as usize, nth as usize)), rows.next(), "a row that the batch has");
+            let sheet = &draft.sheets[slot as usize];
+            let on = |place: i32| p.sheets.at + slot as u64 * p.stride as u64 + place as u64;
+            assert_eq!([p.first, p.angles, p.ring].map(on), [sheet.first, sheet.angles, sheet.ring].map(|s| s.at));
+        }
+        launches += 1;
+    }
+    assert!(rows.next().is_none(), "every row of the batch is kept");
+    launches
+}
+
+#[test]
+fn one_launch_keeps_the_rows_of_all_chats_on_four_ranks() {
+    let packs = packs(4);
+    let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
+    let wishes = Wishes { pass: Some(Rows(16)), longest: Some(Pos(8192)), chats: Some(5), drafts: Some(Rows(7)), ..Wishes::default() };
+    let fit = family.fit(32 << 30, &wishes).unwrap();
+    for (part, pack) in fit.parts.iter().zip(&packs) {
+        let fc = pack.head().weight("dflash2.fc.weight").unwrap();
+        for (widths, launches) in [(&[1][..], 1), (&[8], 1), (&[1, 8], 1), (&[4, 4, 4, 4], 1), (&[8, 8, 1], 2), (&[7, 7, 7, 7, 7], 3)] {
+            let shape = |(slot, &rows): (usize, &usize)| {
+                let mut shape = Shape::new(rows, End::Verify);
+                shape.slot = widths.len() - 1 - slot;
+                shape
+            };
+            let batch = Batch(widths.iter().enumerate().map(shape).collect());
+            let steps = part.steps(&batch);
+            part.plan().audit(&steps).unwrap();
+            assert_eq!(keeps(part, &batch, &steps), launches);
+            for step in &steps {
+                let Step::Run(Launch::DraftQwenPast(p)) = step else { continue };
+                let quarter = fc.bytes as u64 / 4;
+                assert_eq!((p.matrix.at, p.matrix.bytes), (part.plan().weights.at + fc.offset as u64 + p.rank as u64 * quarter, quarter));
+            }
+        }
+        // The last words of a prompt, if they are so few, go the same way.
+        let batch = Batch(vec![Shape::new(5, End::Prompt { last: true, save: false })]);
+        assert_eq!(keeps(part, &batch, &part.steps(&batch)), 1);
+    }
+}
+
 #[test]
 fn a_round_that_copies_keeps_its_rows_for_the_drafter_and_guesses_nothing() {
     let packs = packs(4);
@@ -83,13 +140,44 @@ fn a_round_that_copies_keeps_its_rows_for_the_drafter_and_guesses_nothing() {
         assert_eq!((guessed(&plain), guessed(&copying)), ((vec![0], 1), (vec![], 0)));
         // Step for step the same up to where the guessing begins: the next words, the rows that were right, the five layers' history of them.
         assert_eq!(text(&copying), text(&plain[..copying.len()]));
-        assert_eq!(copying.iter().filter(|s| matches!(s, Step::Run(Launch::DraftDenseKeep(_)))).count(), 5);
+        assert_eq!(copying.iter().filter(|s| matches!(s, Step::Run(Launch::DraftQwenPast(_)))).count(), 1);
         // Of two chats in a round only the one that does not copy.
         assert_eq!(guessed(&steps(&[Shape::copying(), second(Shape::new(4, End::Verify))])), (vec![1], 1));
         assert_eq!(guessed(&steps(&[Shape::copying(), second(Shape::copying())])), (vec![], 0));
         // Its answer is the words alone.
         assert_eq!([Shape::copying(), Shape::new(8, End::Verify)].map(|s| part.answer_bytes(&Batch(vec![s]))), [8 * 4, crate::draft::REPLY]);
         assert!(part.recorded().contains(&Batch(vec![Shape::copying()])));
+    }
+}
+
+#[test]
+fn a_pass_far_from_the_end_of_its_prompt_brings_the_drafter_nothing() {
+    let packs = packs(4);
+    let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
+    let wishes = Wishes { pass: Some(Rows(4096)), longest: Some(Pos(65_536)), chats: Some(2), drafts: Some(Rows(7)), ..Wishes::default() };
+    let fit = family.fit(32 << 30, &wishes).unwrap();
+    let pass = |slot: usize, rows: usize, drafter: Drafter| {
+        let mut shape = Shape::new(rows, End::Prompt { last: false, save: false });
+        (shape.slot, shape.drafter) = (slot, drafter);
+        shape
+    };
+    for part in &fit.parts {
+        let steps = |shapes: &[Shape]| {
+            let steps = part.steps(&Batch(shapes.to_vec()));
+            part.plan().audit(&steps).unwrap();
+            steps
+        };
+        let taps = |s: &&Step| matches!(s, Step::Run(Launch::DraftSizedTap(_)));
+        let text = |steps: &[Step]| steps.iter().filter(|s| !taps(s)).map(|s| format!("{s:?}")).collect::<Vec<_>>();
+        let (near, far) = (steps(&[pass(0, 4096, Drafter::Guesses)]), steps(&[pass(0, 4096, Drafter::Rests)]));
+        // The model's own work is the same step for step. What the drafter takes stands between and behind it.
+        assert_eq!([&near, &far].map(|s| s.iter().filter(taps).count()), [5, 0]);
+        assert_eq!(text(&far), text(&near)[..text(&far).len()]);
+        let kept = |steps: &[Step]| steps.iter().filter(|s| matches!(s, Step::Run(Launch::DraftDenseKeep(_)))).count();
+        assert_eq!((kept(&near), kept(&far)), (5, 0));
+        assert!(text(&far).iter().all(|s| !s.contains("Draft")), "a launch of the drafter in a pass that it does not want");
+        // Two prompts in a pass, and only one of them ends soon.
+        assert_eq!(kept(&steps(&[pass(0, 2048, Drafter::Rests), pass(1, 2048, Drafter::Guesses)])), 5);
     }
 }
 
@@ -423,7 +511,11 @@ fn writers_share_the_five_layers_but_keep_their_own_history_and_draw() {
                         assert_eq!(narrow, 2, "the selector takes twelve rows in two groups");
                     }
                     if cards > 1 {
-                        assert_eq!(features, [batch.rows() as i32]);
+                        if together {
+                            assert_eq!(keeps(part, &batch, &steps), batch.rows().div_ceil(16));
+                        } else {
+                            assert_eq!(features, [batch.rows() as i32]);
+                        }
                         assert_eq!(ranks, 1);
                         assert_eq!(qkv, if together { 0 } else { 5 });
                     }

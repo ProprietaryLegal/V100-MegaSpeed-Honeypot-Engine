@@ -14,9 +14,10 @@ const GONE_BY: u64 = 5;
 
 impl<M: Model> Desk<M> {
     /// What goes next when a short question is to be read and nothing is in the lanes. Its chunks go whole, one behind the other. Before the first of them every writer has the round
-    /// that it is owed, unless a chunk is still on its way through the boards: then the questions go in a row.
+    /// that it is owed, unless a chunk is still on its way through the boards: then the questions go in a row. While a picture of the question is still to be looked at it is not its turn:
+    /// that goes in parts, with everybody's rounds between them.
     pub(super) fn read_short(&self) -> Option<Turn> {
-        let reader = self.next_read().filter(|reader| self.rows_of(reader) < SHORT)?;
+        let reader = self.next_read().filter(|reader| self.rows_of(reader) < SHORT && self.unseen(reader).is_none())?;
         let in_a_row = self.flight.last().is_some_and(|f| f.kind == Kind::Chunk);
         let due = |r: &&Running| r.can_write() && self.owed.contains(&r.chat.no) && !(in_a_row && self.given.pieces - r.last.0 < GONE_BY);
         if matches!(reader, Reader::New(_)) {

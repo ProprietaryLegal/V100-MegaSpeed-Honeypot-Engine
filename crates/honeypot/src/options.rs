@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What was asked for on the command line.
 
-use desk::relay::Mode as Relay;
 use model::Wishes;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -17,6 +16,7 @@ honeypot time PACK --card BUS [...]   how long a round takes, and each kind of s
   --card BUS       where a card sits, as nvidia-smi names it (0000:1A:00.0); once for each card of the pack, in the order of its files.
                    Two or more times as many cards are two or more teams, each with the whole model: name one team after the other.
                    A question goes to the team that knows its chat, a new one to the team with the least to do
+                   DeepSeek with experts in host memory takes a single team of four or eight cards.
                    \"paper\" instead: this computer's processor does what the card would do, right and very slowly
   --kernels DIR    the kernel libraries (kernels/ beside the program)
   --name NAME      the model's name for the clients (the pack's folder)
@@ -30,7 +30,6 @@ honeypot time PACK --card BUS [...]   how long a round takes, and each kind of s
   --pass N         so many words of prompts are read at once
   --drafts N       at most N drafts per chat (0 turns drafting off, paper takes only 0)
   --chain          use a chain even for one chat
-  --relay MODE     two Muse teams of four cards. off (default), on to lend idle cards, control for the same cuts without lending
   --together       words only: all questions at once
   --stream-weights time only, one write on a small card, steps timed without weight transfers
   --behind N       time only: words that stand in the chat already (1000)
@@ -59,7 +58,6 @@ pub struct Options {
     pub plan: Option<usize>,
     pub mia: Option<PathBuf>,
     pub cards: Vec<String>,
-    pub relay: Relay,
     pub kernels: PathBuf,
     pub name: String,
     pub host: String,
@@ -79,15 +77,6 @@ pub struct Options {
 const V100: u64 = 33_775_157_248;
 
 impl Options {
-    pub fn check_relay(&self, family: &str, ranks: usize) -> Result<(), String> {
-        if self.relay == Relay::Off { return Ok(()) }
-        let distinct = self.cards.iter().map(|bus| bus.to_ascii_lowercase()).collect::<std::collections::HashSet<_>>();
-        if family != muse::FAMILY || ranks != 4 || self.cards.len() != 8 || distinct.len() != 8 || distinct.contains("paper") {
-            return Err("--relay on or control needs a four-card Muse pack and two teams of four distinct cards, one board per team".into());
-        }
-        Ok(())
-    }
-
     /// What a model may have of a card where so many bytes are free.
     pub fn of(&self, free: u64) -> Result<u64, String> {
         match self.room {
@@ -130,7 +119,6 @@ impl Options {
             plan: None,
             mia: None,
             cards: vec![],
-            relay: Relay::Off,
             kernels: beside.unwrap_or_else(|| "kernels".into()),
             host: "127.0.0.1".into(),
             port: 8000,
@@ -144,7 +132,6 @@ impl Options {
             host_room: None,
             store: None,
         };
-        let mut relay = None;
         while let Some(name) = arguments.next() {
             if name.starts_with("--api-key=") { return Err("use --api-key KEY or HONEYPOT_API_KEY".into()) }
             if name == "--stream-weights" && command == Command::Time {
@@ -181,13 +168,6 @@ impl Options {
                 "--plan" if command == Command::Check && options.plan.is_none() => options.plan = Some(number(&name, &value)?),
                 "--mia" if command == Command::Check && options.mia.is_none() => options.mia = Some(value.into()),
                 "--card" => options.cards.push(value),
-                "--relay" if relay.is_none() => relay = Some(match value.as_str() {
-                    "off" => Relay::Off,
-                    "control" => Relay::Control,
-                    "on" => Relay::On,
-                    _ => return Err("--relay expects on, off or control".into()),
-                }),
-                "--relay" => return Err("duplicate --relay".into()),
                 "--kernels" => options.kernels = value.into(),
                 "--name" => options.name = value,
                 "--host" => options.host = value,
@@ -207,10 +187,6 @@ impl Options {
                 "--store" => options.store = Some(value.into()),
                 _ => return Err(format!("{name} is no option")),
             }
-        }
-        options.relay = relay.unwrap_or(Relay::Off);
-        if options.relay != Relay::Off && (command == Command::Time || options.plan.is_some()) {
-            return Err("--relay on or control requires serve, words or check with two Muse teams of four".into());
         }
         if command == Command::Serve && options.key.is_none() {
             options.key = match std::env::var("HONEYPOT_API_KEY") {
@@ -246,23 +222,6 @@ mod tests {
 
     fn read(line: &str) -> Result<Options, String> {
         Options::read(line.split_whitespace().map(Into::into))
-    }
-
-    #[test]
-    fn relay_is_explicit_and_only_for_two_four_card_muse_teams() {
-        assert_eq!(read("serve pack").unwrap().relay, Relay::Off);
-        assert!(read("serve pack --relay auto").is_err());
-        assert!(read("serve pack --relay off --relay on").is_err());
-        for mode in ["on", "control"] {
-            let mut o = read(&format!("serve pack --relay {mode}")).unwrap();
-            assert!(o.check_relay(muse::FAMILY, 4).is_err());
-            o.cards = (0..8).map(|i| format!("0000:{i:02}:00.0")).collect();
-            assert!(o.check_relay(muse::FAMILY, 4).is_ok());
-            assert!(o.check_relay(nano::FAMILY, 4).is_err());
-            assert!(o.check_relay(muse::FAMILY, 2).is_err());
-            o.cards[2] = o.cards[3].clone();
-            assert!(o.check_relay(muse::FAMILY, 4).is_err());
-        }
     }
 
     #[test]

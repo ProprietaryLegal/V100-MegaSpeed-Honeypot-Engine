@@ -12,7 +12,7 @@ use model::{Wishes, numbers};
 pub(crate) use round::{BLOCKS, finish, matrices, pieces, tap, unseen};
 use units::{Rows, Word};
 
-pub(crate) const TAPS: [usize; 5] = [1, 13, 25, 37, 49];
+const TAPS: [usize; 5] = [1, 13, 25, 37, 49];
 const H: i32 = 6656;
 const Q: i32 = 4096;
 const MLP: i32 = 19968;

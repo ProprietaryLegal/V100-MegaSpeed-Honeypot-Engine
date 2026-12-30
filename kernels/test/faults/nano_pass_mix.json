@@ -1,0 +1,61 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "experts",
+  "nano_read.cu",
+  "nano_read_router.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "first-gain",
+   "file": "../../experts/nano_read.cu",
+   "what": "the first expert's gain is cut in half",
+   "where": "card",
+   "old": "      x = fmaf(w[j], z.x, x);\n      y = fmaf(w[j], z.y, y);\n    }\n    to[k]",
+   "new": "      x = fmaf((j ? 1.f : .5f) * w[j], z.x, x);\n      y = fmaf((j ? 1.f : .5f) * w[j], z.y, y);\n    }\n    to[k]"
+  },
+  {
+   "name": "last-share",
+   "file": "../../experts/nano_read.cu",
+   "what": "the last row kept by a card loses its expert sum",
+   "where": "card",
+   "old": "to[k] = __floats2half2_rn(x, y);",
+   "new": "to[k] = local == d.rows / 4 + (card < d.rows % 4) - 1 ? __float2half2_rn(0.f) : __floats2half2_rn(x, y);"
+  },
+  {
+   "name": "other-cards",
+   "file": "../../experts/nano_read.cu",
+   "what": "only the first card has the right heads",
+   "where": "card",
+   "old": "to[head * 32 + threadIdx.x] = nano_gdp::finished",
+   "new": "to[head * 32 + threadIdx.x] = d.rank ? __float2half2_rn(0.f) : nano_gdp::finished"
+  },
+  {
+   "name": "last-head",
+   "file": "../../experts/nano_read.cu",
+   "what": "the last of a card's six heads is zero",
+   "where": "card",
+   "old": "to[head * 32 + threadIdx.x] = nano_gdp::finished",
+   "new": "to[head * 32 + threadIdx.x] = head == 5 ? __float2half2_rn(0.f) : nano_gdp::finished"
+  },
+  {
+   "name": "halves-turned",
+   "file": "../../experts/nano_read.cu",
+   "what": "the two halves of each sum are exchanged",
+   "where": "card",
+   "old": "to[k] = __floats2half2_rn(x, y);",
+   "new": "to[k] = __floats2half2_rn(y, x);"
+  }
+ ]
+}

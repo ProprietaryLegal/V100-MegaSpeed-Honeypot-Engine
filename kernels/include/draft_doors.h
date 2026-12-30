@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from draft_doors(): the engine refuses one that was built for other doors. */
-#define DRAFT_DOORS 0x824e1d75fcd542d7ull
+#define DRAFT_DOORS 0x8ed4a3892607d934ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -991,6 +991,33 @@ DOORS_CHECK(sizeof(draft_causal_t) == 80, "layout");
 DOORS_CHECK(offsetof(draft_causal_t, output) == 72, "layout");
 int32_t draft_causal(const draft_causal_t* d, void* queue);
 
+/* What Qwen4's drafter keeps of up to sixteen rows, in one launch on each of four cards: for each of its five layers the key and the value of every row that this card's queries look at */
+typedef struct draft_qwen_past_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64. chats that the card has room for */
+  int32_t which[16]; /* 0..=63. the slot of each row's chat */
+  int32_t nth[16]; /* 0..=15. which of its chat's rows it is */
+  int32_t stride; /* 16..=1073741824. bytes from a slot's sheet to the next one's */
+  int32_t first; /* 0..=1073741820. where in a sheet stands the place of the chat's first row, i32 */
+  int32_t angles; /* 0..=1073741820. the cosines and sines of its rows, f32 [rows][2][64] */
+  int32_t ring; /* 0..=1073741820. keys and values, as qwen_block reads them */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [196608], at a multiple of 16 */
+  void* post1; /* read and written: u8 [196608], at a multiple of 16 */
+  void* post2; /* read and written: u8 [196608], at a multiple of 16 */
+  void* post3; /* read and written: u8 [196608], at a multiple of 16 */
+  void* work; /* read and written: u8 [20736], at a multiple of 16 */
+  const void* taps; /* read: half [rows][5][2048], at a multiple of 16 */
+  const void* matrix; /* read: half [512][10240], at a multiple of 16. this card's quarter of the rows of fc */
+  const void* norm; /* read: half [2048], at a multiple of 16 */
+  const void* layers; /* read: u8 [147012096], at a multiple of 16. as for qwen_block */
+  void* sheets; /* read and written: u8 [slots][stride], at a multiple of 16 */
+} draft_qwen_past_t;
+DOORS_CHECK(sizeof(draft_qwen_past_t) == 248, "layout");
+DOORS_CHECK(offsetof(draft_qwen_past_t, sheets) == 240, "layout");
+int32_t draft_qwen_past(const draft_qwen_past_t* d, void* queue);
+
 /* All five layers of Qwen4's drafter in one launch on each of four cards, for up to sixteen rows: of every chat its last word and a mask for each guess. What the cards tell each other, and what the blocks of a card do, is in it */
 typedef struct draft_qwen_block_t {
   int32_t rank; /* 0..=3 */
@@ -1153,6 +1180,7 @@ int32_t draft_spark_panel(const draft_spark_panel_t* d, void* queue);
 /* The scores of a quarter's words in five bits */
 typedef struct draft_spark_scan_t {
   int32_t rows; /* 1..=6 */
+  int32_t barred; /* -1..=32319. a word that neither the target nor its drafter may say: less than every score. -1: none */
   const void* input; /* read: half [640][8][8], at a multiple of 16. woven, from spark_head */
   const void* panel; /* read: u8 [1010][80][1344], at a multiple of 16 */
   void* output; /* written: half [rows][32320], at a multiple of 16 */

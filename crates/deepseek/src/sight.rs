@@ -86,23 +86,25 @@ impl Sight {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{DeepSeek, Lexicon, Share, share::{chunk, prompt}};
-    use desk::{Ask, Command, Desk, Draw, Order, Overlap, Prompt, Question, pictures::{Id, Saved}};
+    use desk::{Ask, Command, Desk, Draw, More, Order, Overlap, Prompt, Question, pictures::{Id, Named, Picture}};
     use doors::Launch;
+    use images::deepseek::Grid;
     use model::{Family, Letter, Part, Step, Wishes};
     use std::{fs::File, os::unix::fs::FileExt};
     use units::{Pos, Rows, Time};
 
-    /// So many rows of the picture whose digest is this byte over and over.
-    fn picture(of: u8, rows: u16) -> impl Iterator<Item = Word> {
-        (0..rows).map(move |at| Saved::Cell(Id([of; 32]), at).word().unwrap())
+    /// A picture of so many lines and columns of cells. This byte is all of it, and of its digest.
+    pub(crate) fn picture(of: u8, lines: usize, columns: usize) -> Named {
+        let grid = Grid { lines: 3 * lines, columns: 3 * columns };
+        Named::new(Picture::with_rows(Id([of; 32]), grid.lines, grid.columns, grid.rows(), &vec![[of; 588]; grid.lines * grid.columns]).unwrap()).unwrap()
     }
 
     #[test]
     fn a_row_is_a_word_of_a_text_or_a_pictures() {
-        let words: Vec<_> = [Word(5)].into_iter().chain(picture(1, 2)).chain([Word(129279)]).collect();
+        let words: Vec<_> = [Word(5)].into_iter().chain(picture(1, 2, 2).words().take(2)).chain([Word(129279)]).collect();
         assert_eq!(told(&words).collect::<Vec<_>>(), [5, 129264, 129264, 129279]);
         let mut found = [9; 4];
         kinds(&words, &mut found);
@@ -116,7 +118,7 @@ mod tests {
     }
 
     /// Both host tables full of zeros: files with holes, 203 GB long and next to nothing on the drive.
-    fn empty_tables() -> Arc<Lexicon> {
+    pub(crate) fn empty_tables() -> Arc<Lexicon> {
         let folder = std::env::temp_dir().join(format!("honeypot-sight-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let (mut fields, mut end) = (json::Object::default(), 0usize);
@@ -139,9 +141,9 @@ mod tests {
     }
 
     /// What the desk has the boards read for one prompt.
-    fn orders(parts: &model::Fit<Share, crate::Policy>, prompt: Vec<Word>) -> Vec<Order> {
+    fn orders(parts: &model::Fit<Share, crate::Policy>, prompt: Vec<Word>, pictures: Vec<Named>) -> Vec<Order> {
         let mut desk = Desk::new(parts.batching.clone(), parts.settings);
-        let question = Question { prompt: prompt.into(), most: Rows(1), ends: [].into(), draw: Draw::Greedy, more: None };
+        let question = Question { prompt: prompt.into(), most: Rows(1), ends: [].into(), draw: Draw::Greedy, more: More::with_pictures(None, pictures) };
         desk.arrive(Ask { question, alone: false, every_row: false }, Time(0)).unwrap();
         let mut all = vec![];
         loop {
@@ -153,8 +155,9 @@ mod tests {
         }
     }
 
-    /// The same prompt with two pictures in it and with words in their place. The cards do the same for both, only that in every layer of a chunk with a picture's rows the choice of the
-    /// experts has the pictures' bias of that layer, and the bytes that the last letters of that chunk brought say which rows take it.
+    /// The same prompt with two pictures in it and with words in their place. The cards do the same for both, but for this: before the first chunk with rows of a picture the first board looks
+    /// at it. Where that chunk's words are looked up, those rows come out of the place where the tower has put them. And in every layer their choice of the experts has the pictures' bias of
+    /// that layer: the bytes that the last letters of the chunk brought say which rows take it.
     #[test]
     fn in_every_layer_a_pictures_rows_have_the_bias_of_that_layer() {
         let root = json::parse(include_bytes!("../tests/1214.json")).unwrap();
@@ -165,13 +168,22 @@ mod tests {
         // Seven chunks of 4,092 and an end of 2,560: one picture over the edge of the second and the third, one in the end.
         let words: Vec<_> = (0..31_204).map(|at| Word(1000 + at % 97)).collect();
         let mut seen = words.clone();
-        for (at, one) in [(8100, picture(1, 1000)), (30_016, picture(2, 300))] {
-            seen.splice(at..at + one.size_hint().0, one);
+        let (large, small) = (picture(1, 31, 31), picture(2, 17, 25));
+        for (at, one) in [(8100, &large), (30_016, &small)] {
+            seen.splice(at..at + one.picture.cells(), one.words());
         }
-        let (plain, pictures) = (orders(&fit, words), orders(&fit, seen));
-        assert_eq!(plain.len(), pictures.len());
+        let (plain, pictures) = (orders(&fit, words, vec![]), orders(&fit, seen, vec![large.clone(), small.clone()]));
+        let (looks, pictures): (Vec<_>, Vec<_>) = pictures.into_iter().partition(|order| matches!(order, Order::See { .. }));
+        // 994 rows go in four parts, 444 in two. So the pieces behind them are as odd or even as those of the words, and a report comes into the same place.
+        assert_eq!((plain.len(), looks.len()), (pictures.len(), 6));
         assert!(pictures.iter().any(|order| Overlap::of(order).is_some()), "no shared run");
+        let mut place = BTreeMap::new();
+        for order in &looks {
+            let Order::See { picture, place: at, .. } = order else { unreachable!() };
+            assert_eq!(*place.entry(picture.picture.id()).or_insert(*at), *at);
+        }
         let mut shown = BTreeMap::<(u64, usize), u32>::new();
+        let mut taken = BTreeMap::<u64, usize>::new();
         for (rank, part) in fit.parts.iter_mut().enumerate() {
             let mut room = vec![0; part.plan().letter as usize];
             let mut there = BTreeMap::<u64, u8>::new();
@@ -185,7 +197,18 @@ mod tests {
                     // of the letter only what is not longer than a chunk's kinds
                     if spot.bytes <= 4 * 4092 { there.extend((spot.at..).zip(room[from..from + spot.bytes as usize].iter().copied())); }
                 }
-                let steps = part.steps(&shape);
+                let mut steps = part.steps(&shape);
+                if let Some(at) = steps.iter().position(|step| matches!(step, Step::Run(Launch::VisionFlashOver(_)))) {
+                    let (Step::Run(Launch::VisionFlashOver(over)), Step::Run(Launch::StateSeed(seed))) = (steps.remove(at), steps[at - 1]) else { panic!("a picture's rows without its words") };
+                    assert_eq!((over.wide, over.rows), (seed.wide, seed.rows));
+                    let read = entering(order);
+                    let row = |at: u64| i32::from_le_bytes(std::array::from_fn(|k| there[&(over.source.at + 4 * at + k as u64)]));
+                    for (at, &word) in (0..).zip(chunk(read)) {
+                        let own = [&large, &small].into_iter().find_map(|one| Some((place[&one.picture.id()], one.cell(word)?)));
+                        assert_eq!(row(at), own.map_or(-1, |(place, row)| place as i32 + row as i32));
+                        if rank == 0 && own.is_some() { *taken.entry(read.no.0).or_default() += 1; }
+                    }
+                }
                 assert_eq!(steps.len(), without.len());
                 for (step, plain) in steps.into_iter().zip(without) {
                     let Step::Run(Launch::ExpertsFlashChoose(mut d)) = step else {
@@ -209,12 +232,22 @@ mod tests {
                 }
             }
         }
+        // The third chunk begins at 8,184: before it lie 84 of the first picture's 994 rows.
+        assert_eq!(taken.into_iter().collect::<Vec<_>>(), [(2, 84), (3, 910), (9, 444)]);
         // Each time on all four cards of a board. Of chunks two and three layer 20 wants only the keys, so their experts work in layers 0 to 19. The other picture lies in the second of the
         // three cuts of the end (1,216, 896 and 448 rows), and an answer 448 rows behind it looks no farther back than 256 + 127 (38 - layer) rows: up to layer 36.
         assert!(shown.values().all(|&cards| cards == 4));
         let layers = |chunk: u64| shown.keys().filter(|(no, _)| *no == chunk).map(|&(_, layer)| layer).collect::<Vec<_>>();
         assert_eq!([2, 3, 9].map(layers), [0..20, 0..20, 0..37].map(Iterator::collect::<Vec<_>>));
         assert_eq!(shown.len(), 20 + 20 + 37);
+    }
+
+    /// The chunk whose words the first board looks up in this order.
+    fn entering(order: &Order) -> &Prompt {
+        match Overlap::of(order) {
+            Some(run) => &run.0[0].as_ref().filter(|w| w.first == 0 && w.end > 0).expect("a chunk that enters").chunk,
+            None => prompt(order, 0).expect("a chunk on the first board").0,
+        }
     }
 
     /// The chunk whose rows a place for kinds speaks of.

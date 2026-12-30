@@ -130,3 +130,54 @@ fn across_eviction() {
 fn corrupt_one_saved_byte() {
     round_trip(true)
 }
+
+/// In how many pieces a text is saved and comes back once the pools of the cards and of the host have been full. One plane a pool: a piece is one copy.
+#[test]
+fn a_pool_that_has_been_full_does_not_scatter_a_chat() {
+    const TEXT: u32 = 6000;
+    let host = |pages, copy| HostPool { pages, copy: Time(copy) };
+    // The cards have room for three such texts, the host for six.
+    let plan = StorePlan { cards: 1, common: host(6 * 376, 1), window: host(6 * 33, 1), setup: Time(1) };
+    let (common, window) = (3 * 376 + 100, 3 * 33 + 90);
+    let pool = |pages: u32, at: u64| PagePool { pages, planes: vec![Spot { on: On::Here, at, bytes: u64::from(pages * PAGE) }] };
+    let layout = PageLayout::new(plan, pool(common, 0), pool(window, 1 << 20)).unwrap();
+    let model = Batching {
+        company: vec![],
+        common,
+        window: Window::Paged { pages: window, rows: Rows(512) },
+        drafts: vec![Rows(0)],
+        read: vec![Pass::new(1024, 1000)],
+        write: vec![Pass::new(1, 50)],
+        max_wait: Time(1100),
+        mixed: false,
+    };
+    let mut desk = Desk::new(model, Settings { slots: 1, longest: Pos(8192), company_us: 0 }).with_store(plan);
+    let mut pieces = [vec![], vec![]];
+    // Eleven texts, and then one of them comes back. The host has the last six, the cards the last three.
+    for first in (0..11).chain([6]) {
+        let prompt = (0..TEXT).map(|i| Word(1 + first * 10_000 + i)).collect();
+        let question = Question { more: None, prompt, most: Rows(1), draw: Draw::Greedy, ends: Default::default() };
+        desk.arrive(Ask { question, alone: false, every_row: false }, Time(0)).unwrap();
+        while let Some(command) = desk.next_command(Time(0)) {
+            match &command {
+                Command::Pass(order) => {
+                    desk.tidy();
+                    let said = order.answers().iter().map(|_| Said { logs: None, words: vec![Word(0)], drafts: Drafts::default() }).collect();
+                    desk.done(order.piece(), said);
+                }
+                Command::SavePages(t) | Command::LoadPages(t) => {
+                    let (mut n, mut rows) = (0, 0);
+                    layout.spans(t, |spot, _| { n += 1; rows += spot.bytes; Ok(()) }).unwrap();
+                    pieces[usize::from(matches!(command, Command::LoadPages(_)))].push((n, rows));
+                    desk.copied(t.piece, CardNo(0));
+                }
+            }
+        }
+    }
+    let [saves, fetches] = pieces;
+    assert_eq!((saves.len(), fetches.len()), (11, 1));
+    // 375 pages of the text and 33 of its window. A copy takes 64 pages at most, so 7 are the least. Nobody can do without a few more: the pool has seams.
+    for (n, rows) in saves.into_iter().chain(fetches) {
+        assert!(rows >= u64::from(TEXT) && n <= 3 * 7, "{n} pieces for {rows} rows");
+    }
+}

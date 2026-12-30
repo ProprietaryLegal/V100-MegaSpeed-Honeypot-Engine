@@ -37,8 +37,16 @@
    "file": "../../round/qwen_layers.cu",
    "what": "what the cards told of the gains is not cleared",
    "where": "card",
-   "old": "if (t < Cards * turn.rows) heard.from[t % Cards].gains[t / Cards] = 0.f;",
-   "new": "if (t < Cards * turn.rows) heard.from[t % Cards].gains[t / Cards] *= 1.f;"
+   "old": "*told = 0.f;",
+   "new": "*told *= 1.f;"
+  },
+  {
+   "name": "gains-of-half",
+   "file": "../../round/qwen_layers.cu",
+   "what": "the launch behind a walk without a last mixer gets its gains from half of what the cards told",
+   "where": "card",
+   "old": "2.f / (1.f + expf(-.25f * __uint_as_float(look(told))));",
+   "new": "2.f / (1.f + expf(-.125f * __uint_as_float(look(told))));"
   },
   {
    "name": "counts-stay",
@@ -71,6 +79,14 @@
    "where": "card",
    "old": "static_cast<::half*>(d.taps) + d.tap * Hidden;",
    "new": "static_cast<::half*>(d.taps) + 0 * d.tap * Hidden;"
+  },
+  {
+   "name": "last-before-the-next",
+   "file": "../../links/qwen_moe.cuh",
+   "what": "a company's block that goes on with last matrices fetches those before the ones it has",
+   "where": "card",
+   "old": "      look_for(0);\n      const Where from = weights(then, 0, ups);",
+   "new": "      look_for(0);\n      const Where from = weights(max(then - 1, ups), 0, ups);"
   }
  ]
 }

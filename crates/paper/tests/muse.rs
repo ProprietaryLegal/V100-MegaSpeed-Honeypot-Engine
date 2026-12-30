@@ -127,6 +127,7 @@ fn read(chats: &[Arc<[Word]>], from: usize, size: usize) -> Order {
             page = end;
             Chunk::Read(Prompt {
         pictures: Default::default(),
+        shown: vec![],
                 scores: None,
                 words: words.clone(),
                 no: ChunkNo((from + i) as u64),

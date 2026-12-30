@@ -25,19 +25,19 @@ pub(crate) struct Rails<'id> {
 
 /// A device-local packet is on loan to the copy queue between these
 /// two records. Reuse only waits at the next pack of this packet.
-pub(super) struct Buffer<'id> {
-    pub(super) spot: Spot,
+struct Buffer<'id> {
+    spot: Spot,
     packed: card::Event<'id>,
     copied: card::Event<'id>,
     busy: std::cell::Cell<bool>,
 }
 
 impl<'id> Buffer<'id> {
-    pub(super) fn new(card: &Card<'id>, spot: Spot) -> Done<Self> {
+    fn new(card: &Card<'id>, spot: Spot) -> Done<Self> {
         Ok(Self { spot, packed: card.event()?, copied: card.event()?, busy: false.into() })
     }
 
-    pub(super) fn lend(&self, main: &Queue<'id>, copy: &Queue<'id>, pack: impl FnOnce() -> Done, send: impl FnOnce() -> Done) -> Done {
+    fn lend(&self, main: &Queue<'id>, copy: &Queue<'id>, pack: impl FnOnce() -> Done, send: impl FnOnce() -> Done) -> Done {
         if self.busy.get() {
             main.after(&self.copied)?;
         }
@@ -268,6 +268,8 @@ impl<'id> Rails<'id> {
                     self.between_prompts()?;
                     true
                 }
+                // It stays on the first board.
+                Order::See { .. } => true,
                 Order::Write { .. } | Order::Guess { .. } => false,
             },
             Errand::Probe(_) => false,

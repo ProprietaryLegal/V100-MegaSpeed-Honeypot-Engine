@@ -1,15 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Binary bridge for the independent Pillow / Transformers comparisons.
-use images::{Filter, Limits, decode, muse, scale};
+use images::{Filter, Limits, decode, deepseek, muse, scale};
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     time::Instant,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.get(1).is_some_and(|what| what == "deepseek-grids") {
+        // sizes in, lines and columns of patches out
+        let mut sizes = vec![];
+        io::stdin().read_to_end(&mut sizes)?;
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for pair in sizes.as_chunks::<8>().0 {
+            let [width, height] = [0, 4].map(|at| u32::from_le_bytes(pair[at..at + 4].try_into().unwrap()) as usize);
+            let grid = deepseek::grid(width, height);
+            for n in [grid.lines, grid.columns] {
+                out.write_all(&(n as u32).to_le_bytes())?;
+            }
+        }
+        return Ok(());
+    }
     let file = std::fs::read(args.first().ok_or("missing image path")?)?;
-    let mut pic = decode(&file, Limits::default())?;
+    let limits = match args.get(1).map(String::as_str) {
+        Some("deepseek") => Limits { max_bytes: 1 << 30, max_pixels: 1 << 26, max_side: 1 << 20 },
+        _ => Limits::default(),
+    };
+    let mut pic = decode(&file, limits)?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     match args.get(1).map(String::as_str) {
         Some("bench") => {
@@ -48,6 +66,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     out.write_all(&c.to_le_bytes())?;
                 }
             }
+            return Ok(());
+        }
+        Some("deepseek") => {
+            let (grid, patches) = deepseek::prepare(&pic)?;
+            for n in [grid.lines, grid.columns] {
+                out.write_all(&(n as u32).to_le_bytes())?;
+            }
+            out.write_all(patches.as_flattened())?;
             return Ok(());
         }
         Some(method) => {

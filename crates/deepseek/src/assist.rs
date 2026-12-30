@@ -273,6 +273,7 @@ impl Pass<'_> {
                     }
                     .into(),
                 );
+                self.pictures(out);
                 return self.read_layers([false; 2], out);
             }
             1 => {

@@ -102,7 +102,7 @@ class World:
         self.rows = {"wide": room(COMPANIES * MOST, STREAMS, HIDDEN), "gains": room(COMPANIES * MOST, STREAMS), "hidden": room(COMPANIES * MOST, HIDDEN, kind=HALF)}
         self.taps = room(COMPANIES * MOST, 5, HIDDEN, kind=HALF)
         self.own = [{"post": room(POST.itemsize, kind=np.uint8), "mix_work": room(MIX.itemsize // 4), "states": room(delta.WORK.itemsize // 4, kind=np.uint32), "work": room(352, kind=np.uint32),
-                     "scores": room(MOST, 3, 32, 4), "jobs": room(129, 16), "middle": room(129, 16, 16, 8, kind=HALF), "sums": room(64, MOST, 32, 2, kind=np.uint32)} for _ in range(COMPANIES)]
+                     "scores": room(MOST, 3, 32, 4), "middle": room(129, 16, 16, 8, kind=HALF)} for _ in range(COMPANIES)]
         self.of = {i: {"before": Room(card, start["before"]), "tail": Room(card, start["tail"]), "tapes": room(SLOTS, STRIDE, kind=np.uint8)} for kind, i in weights.of if kind == "state"}
         self.list, self.counts = room(256, 48, kind=np.uint32), room(256, kind=np.uint32)
 
@@ -118,25 +118,29 @@ class World:
     def begin(self, rows: np.ndarray, wide: np.ndarray, gains: np.ndarray, pending: np.ndarray) -> None:
         for room, value in ((self.rows["hidden"], rows), (self.rows["wide"], wide), (self.rows["gains"], gains), (self.pending, pending)):
             room.put(np.ascontiguousarray(value))
-        for own in self.own:  # numbers of the experts that only their own turn reads
-            for room in (own["jobs"], own["middle"]):
-                room.put(np.zeros_like(room.get()))
 
     def place(self, name: str, company: int) -> int:
         """Where a company's rows begin."""
         room = {**self.rows, "taps": self.taps}[name]
         return room.at + company * MOST * {"wide": STREAMS * HIDDEN * 4, "gains": STREAMS * 4, "hidden": HIDDEN * 2, "taps": 5 * HIDDEN * 2}[name]
 
-    def call(self, libs: Libraries, kind: str, layer: int, chats: list[tuple[int, int]], company: int = 0) -> Call:
-        """`chats`: each one's slot and how many rows."""
+    def call(self, libs: Libraries, kind: str, layer: int, chats: list[tuple[int, int]], company: int = 0, bare: bool = False) -> Call:
+        """`chats`: each one's slot and how many rows. `bare`: experts without the mixer behind them."""
         rows, own = sum(n for _, n in chats), self.own[company]
         common = {"rank": self.weights.rank, "rows": rows, "state": self.state, "mix_work": own["mix_work"], **{k: self.place(k, company) for k in self.rows}, **self.posts(company), "mixed": None,
                   **self.weights.of[kind, layer]}
         if kind == "experts":
-            return libs.form("experts_qwen_moe", **common, **{k: own[k] for k in ("work", "scores", "jobs", "middle", "sums")})
+            common |= {k: None for k in common if bare and k.startswith("mix_") and k != "mix_work"}
+            return libs.form("experts_qwen_moe", **common, **{k: own[k] for k in ("work", "scores", "middle")})
         full = lambda a: tuple(a) + (0,) * (CHATS - len(a))  # noqa: E731
         assert rows <= MOST
         return libs.form("state_qwen_delta", **common, **self.of[layer], work=own["states"], pending=self.pending, slots=SLOTS, which=full([s for s, _ in chats]), counts=full([n for _, n in chats]), stride=STRIDE)
+
+    def mixer(self, libs: Libraries, layer: int, rows: int, company: int = 0) -> Call:
+        """The one that belongs behind a layer's bare experts, as a launch of its own."""
+        of = self.weights.of["experts", layer]
+        return libs.form("state_qwen_mixer", rank=self.weights.rank, rows=rows, incoming=1, seen=None, matrix=None, state=self.state, work=self.own[company]["mix_work"],
+                         **{k: self.place(k, company) for k in self.rows}, **self.posts(company), **{k: of[f"mix_{k}"] for k in ("norm", "down", "up", "block")})
 
     def tap(self, libs: Libraries, number: int, rows: int, company: int = 0) -> Call:
         return libs.form("draft_sized_tap", hidden=HIDDEN, rows=rows, tap=number, input=self.place("hidden", company), taps=self.place("taps", company))
@@ -158,13 +162,10 @@ class World:
         return many
 
 
-def alike(one: World, other: World, what: str, other_program: list[int]) -> None:
-    """`other_program`: the companies whose launches are for eight rows while the walk is for sixteen, so that the experts' own numbers lie in other places."""
+def alike(one: World, other: World, what: str) -> None:
     assert not one.state.get().any(), f"{what}: a fault in the launches"
     assert not other.state.get().any(), f"{what}: a fault in the walk"
     for (name, a), b in zip(one.rooms().items(), other.rooms().values()):
-        if name in {f"{k} of company {i}" for k in ("jobs", "middle") for i in other_program}:
-            continue
         x, y = a.get(), b.get()
         if not same(x, y):
             at = np.flatnonzero(np.ascontiguousarray(x).view(np.uint32).ravel() != np.ascontiguousarray(y).view(np.uint32).ravel())
@@ -175,7 +176,7 @@ def rounds(card: Card, libs: Libraries, weights: Weights, start: dict[str, np.nd
     dice = np.random.default_rng(11 + weights.rank)
     worlds = [World(card, weights, start) for _ in range(2)]
     halves = [(kind, i) for i in LAYERS for kind in ("state", "experts")]
-    words, met = {s: FRESH + 16 for s in PLACES}, set()
+    words, met, without = {s: FRESH + 16 for s in PLACES}, set(), set()
     for number in range(many):
         # Each company: whose rows it has, the half layers that it goes through, and after which of them the drafter takes its rows.
         free, companies = dice.permutation(CHATS).tolist(), []
@@ -198,12 +199,14 @@ def rounds(card: Card, libs: Libraries, weights: Weights, start: dict[str, np.nd
         for slot, _ in (chat for chats, *_ in companies for chat in chats):
             pending[slot, 0] = words[slot]
         pick = dice.permutation(len(text))[: COMPANIES * MOST]
-        for w in worlds:
+        # The last experts of a company may leave their mixer to a launch behind them: in one of the two worlds, so that this is as good as with it.
+        bare = {company: int(dice.integers(0, 2)) for company, (_, cut, taps) in enumerate(companies) if cut[-1][0] == "experts" and len(cut) - 1 not in taps and dice.integers(0, 2)}
+        for k, w in enumerate(worlds):
             w.begin(text[pick], wide[pick % len(wide)], gains[pick % len(gains)], pending)
             calls = []
             for company, (chats, cut, taps) in enumerate(companies):
                 for at, (kind, layer) in enumerate(cut):
-                    calls.append(w.call(libs, kind, layer, chats, company))
+                    calls.append(w.call(libs, kind, layer, chats, company, at == len(cut) - 1 and bare.get(company) == k))
                     if at in taps:
                         calls.append(w.tap(libs, taps[at], sum(n for _, n in chats), company))
             if w is worlds[0]:
@@ -212,10 +215,14 @@ def rounds(card: Card, libs: Libraries, weights: Weights, start: dict[str, np.nd
                 card.wait()
             else:
                 assert w.walk(libs, calls) == 1, "what follows each other is one walk"
-        small = [sum(n for _, n in chats) <= ROWS for chats, *_ in companies]
-        alike(*worlds, f"rank {weights.rank}, round {number}: " + ", and ".join(f"chats {chats}, {len(cut)} half layers from {cut[0]} on, taps {sorted(taps)}" for chats, cut, taps in companies),
-              [i for i, of in enumerate(small) if of and not all(small)])
+            for company, world in bare.items():
+                chats, cut, _ = companies[company]
+                if world == k:
+                    libs.go(w.mixer(libs, cut[-1][1], sum(n for _, n in chats), company))
+            card.wait()
+        alike(*worlds, f"rank {weights.rank}, round {number}: " + ", and ".join(f"chats {chats}, {len(cut)} half layers from {cut[0]} on, taps {sorted(taps)}" for chats, cut, taps in companies))
         met |= {(len(chats), sum(n for _, n in chats), cut[0][0], len(taps), len(companies)) for chats, cut, taps in companies}
+        without |= set(bare.values())
         # So many of the rows stay, and those of a chat that has gone on are in the other tape. A chat whose layers were not all in the round begins afresh.
         for chats, cut, _ in companies:
             for slot, n in chats:
@@ -223,6 +230,7 @@ def rounds(card: Card, libs: Libraries, weights: Weights, start: dict[str, np.nd
     for some in range(1, COMPANIES + 1):
         of = {m for m in met if m[-1] == some}
         assert {r for _, r, *_ in of} >= {1, ROWS, MOST} and {k for _, _, k, *_ in of} == {"state", "experts"} and {t for *_, t, _ in of} >= {0, 1, 2}, "the dice left something out"
+    assert without == {0, 1}, "the dice left something out"
     print(f"rank {weights.rank}: {many} rounds leave what the launches leave, to the last bit", flush=True)
     for w in worlds:
         for r in (*w.rooms().values(), w.list, w.counts, w.pending):
@@ -250,6 +258,10 @@ def lists(card: Card, libs: Libraries, weights: Weights, start: dict[str, np.nda
                                         ("a chat twice", [other(s(1, two), which=(C.c_int32 * 8)(3, 3, 0, 0, 0, 0, 0, 0)), e(1, two)], 0, 8)):
         taken, _ = libs.join(calls)
         assert (taken.launches, taken.rows, taken.heads) == (launches, rows, 0) and taken.steps == 2 * sum(c[0] != "draft_sized_tap" for c in calls[:launches]), (what, taken.launches, taken.steps, taken.rows)
+    bare = w.call(libs, "experts", 1, one, 0, True)
+    for what, calls, launches in (("experts without a mixer end it", [s(1), bare, s(2)], 2), ("alone", [bare], 1), ("a tap behind them", [s(1), bare, tap], 2)):
+        taken, _ = libs.join(calls)
+        assert (taken.launches, taken.steps, taken.heads) == (launches, 2 * launches, 0), (what, taken.launches, taken.steps)
     taken, _ = libs.join([s(1), e(1), s(2)], 5)
     assert (taken.launches, taken.steps) == (2, 4), "a list with room for two half layers"
     # Two companies. What one of them has of the other's ends the walk, and so does a third one.
@@ -259,7 +271,6 @@ def lists(card: Card, libs: Libraries, weights: Weights, start: dict[str, np.nda
                                                 ("three companies", a + b + a, 5, 6, 16), ("of a chat of the first one", [*a, s(1, one, 1)], 3, 0, 8), ("the other one's letters", [*a, other(b[0], **w.posts(0))], 3, 0, 8),
                                                 ("the other one's mixer", [*a, other(b[0], mix_work=near["mix_work"])], 3, 0, 8), ("the other one's state layer", [*a, other(b[0], work=near["states"])], 3, 0, 8),
                                                 ("the other one's plan", [*a, b[0], other(b[1], work=near["work"])], 4, 6, 16), ("the other one's middle", [*a, b[0], other(b[1], middle=near["middle"])], 4, 6, 16),
-                                                ("the other one's sums", [*a, b[0], other(b[1], sums=near["sums"])], 4, 6, 16),
                                                 ("rows of the first one", [*a, other(b[0], hidden=hidden + 7 * 4096)], 3, 0, 8), ("rows right behind them", [*a, other(b[0], hidden=hidden + 8 * 4096)], 4, 6, 16),
                                                 ("streams of the first one", [*a, other(b[0], wide=wide + 7 * 32768)], 3, 0, 8)):
         taken, _ = libs.join(calls)

@@ -5,6 +5,7 @@
 # so give them one PCIe switch if there is one.
 # It builds the engine, fetches DeepSeek's weights at a fixed revision, checks every file, makes one file for each card and starts the server on 127.0.0.1.
 # What is already there is neither made nor fetched again, unless its source has changed. Nothing is installed outside HONEYPOT_HOME.
+# Version 4 serves DeepSeek text. The picture reader missed the target for scanned pages.
 #   HONEYPOT_HOME  where all of it goes (out/ in this folder): 510 GB for the weights and 540 GB for the pack. When the pack is made the weights may go
 #   CUDA           the CUDA 12.8 toolkit (/usr/local/cuda-12.8)
 #   PORT           8000
@@ -19,6 +20,10 @@ source scripts/common.sh
 home=$(realpath -m "${HONEYPOT_HOME:-out}")
 engine=$home/build/release weights=$home/weights/deepseek source=$home/weights/deepseek-ready pack=$home/packs/deepseek-12
 
+if [[ -e $pack/pictures.hpk || -L $pack/pictures.hpk ]]; then
+  echo "DeepSeek version 4 needs a text pack. Found $pack/pictures.hpk. Set HONEYPOT_HOME to a fresh folder." >&2
+  exit 1
+fi
 cards=()
 for card in "$@"; do
   IFS=, read -r bus name memory used < <(nvidia-smi -i "$card" --query-gpu=pci.bus_id,name,memory.total,memory.used --format=csv,noheader,nounits)

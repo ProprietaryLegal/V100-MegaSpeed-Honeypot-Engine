@@ -53,9 +53,15 @@ class Door(BaseHTTPRequestHandler):
             self.server.left += 1
 
 
+class TimingServer(ThreadingHTTPServer):
+    # All eight callers can connect before the server thread first runs.
+    # The default queue of five can drop a connection and delay the whole crowd.
+    request_queue_size = 8
+
+
 class Callers(unittest.TestCase):
     def setUp(self):
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Door)
+        self.server = TimingServer(("127.0.0.1", 0), Door)
         self.server.left = 0
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.answers = []

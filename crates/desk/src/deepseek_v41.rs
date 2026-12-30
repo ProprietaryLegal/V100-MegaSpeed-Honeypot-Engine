@@ -65,6 +65,33 @@ impl DeepSeekV41 {
         DeepSeekV41 { stages: vec![layers(14, 29.0), layers(14, 30.0), layers(12, 34.0)], lag: vec![1, 2], lends: true }
     }
 
+    /// Keep the same row boundaries and skipped layers as the three-board
+    /// read. Only the split into parts depends on the boards present.
+    pub fn next_chunk_with_staged_rows(&self, r: &Reading) -> Cut {
+        let whole = r.end.since(r.began).0;
+        // Below two thousand rows the split was priced on equal
+        // quarters. Keep a ragged single pass whole on that path.
+        if !r.every_row && (whole >= ONE_CHUNK_BELOW || whole.is_multiple_of(4)) {
+            self.cut(r, staged_rows(r.end.since(r.at).0, whole), EXACT_TAIL)
+        } else {
+            self.ordinary_chunk(r)
+        }
+    }
+
+    fn ordinary_chunk(&self, r: &Reading) -> Cut {
+        self.cut(r, chunk_rows(r.end.since(r.at).0, r.end.since(r.began).0), TAIL)
+    }
+
+    fn cut(&self, r: &Reading, rows: u32, tail: u32) -> Cut {
+        let to = r.at.0 + rows;
+        let skipped = !r.every_row && to + tail <= r.end.0;
+        let depth = if skipped { Depth::First { layers: LAYERS_WHEN_SKIPPED } } else { Depth::All };
+        let chunks = to / CHUNK;
+        let edge = skipped && r.from_edge && rows == CHUNK && to.is_multiple_of(CHUNK) && (chunks <= 4 || chunks.is_multiple_of(8));
+        let save = if to == r.end.0 { Some(Save::Prompt) } else { edge.then_some(Save::Place) };
+        Cut { rows: Rows(rows), depth, parts: self.parts(rows, depth), save }
+    }
+
     fn parts(&self, rows: u32, depth: Depth) -> Vec<u8> {
         // round.rs uses the writing kernels for a read of up to six rows.
         // Even the whole six-row round fits a 30 ms part on the three boards.
@@ -154,22 +181,11 @@ impl Model for DeepSeekV41 {
     }
 
     fn next_chunk(&self, r: &Reading) -> Cut {
-        let (left, whole) = (r.end.since(r.at).0, r.end.since(r.began).0);
-        // Below two thousand rows the split was priced on equal
-        // quarters. Keep a ragged single pass whole on that path.
-        let staged = self.stages.len() == 3 && !r.every_row && (whole >= ONE_CHUNK_BELOW || whole.is_multiple_of(4));
-        let (rows, tail) = if staged {
-            (staged_rows(left, whole), EXACT_TAIL)
+        if self.stages.len() == 3 {
+            self.next_chunk_with_staged_rows(r)
         } else {
-            (chunk_rows(left, whole), TAIL)
-        };
-        let to = r.at.0 + rows;
-        let skipped = !r.every_row && to + tail <= r.end.0;
-        let depth = if skipped { Depth::First { layers: LAYERS_WHEN_SKIPPED } } else { Depth::All };
-        let chunks = to / CHUNK;
-        let edge = skipped && r.from_edge && rows == CHUNK && to.is_multiple_of(CHUNK) && (chunks <= 4 || chunks.is_multiple_of(8));
-        let save = if to == r.end.0 { Some(Save::Prompt) } else { edge.then_some(Save::Place) };
-        Cut { rows: Rows(rows), depth, parts: self.parts(rows, depth), save }
+            self.ordinary_chunk(r)
+        }
     }
 
     fn unused(&self) -> Memory {

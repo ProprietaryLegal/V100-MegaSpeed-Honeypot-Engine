@@ -21,6 +21,7 @@ const ASSISTANT: &str = "<｜Assistant｜>";
 const START: &str = "<think>";
 const END: &str = "</think>";
 const DSML: &str = "｜DSML｜";
+pub(super) const PICTURE: &str = "<｜deepseek_image｜>";
 const GROUND: [&str; 8] = [
     "<｜/polygon｜>",
     "<｜polygon｜>",
@@ -68,6 +69,7 @@ pub(super) fn open(tok: Tokenizer) -> Result<ChatForm, Unreadable> {
         (START, 128821),
         (END, 128822),
         (DSML, 128825),
+        (PICTURE, 129264),
     ] {
         if tok.added_word(s) != Some(Word(n)) {
             return Err(bad(
@@ -153,11 +155,28 @@ impl Prompt {
     fn marked(&mut self, s: &str, marks: &[&'static str]) {
         let base = self.text.len();
         self.text.push_str(s);
+        if marks.is_empty() {
+            return;
+        }
         for (at, _) in s.match_indices(['<', '｜']) {
             if let Some(&mark) = marks.iter().find(|m| s[at..].starts_with(**m)) {
                 self.marks.push((base + at, mark));
             }
         }
+    }
+    /// The blocks of a turn or of a tool's result, a line apart. Only a picture's block becomes the word for pictures: whoever types its text gets ordinary words.
+    fn blocks(&mut self, parts: &[Part], marks: &[&'static str]) -> Result<(), Unreadable> {
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                self.text.push_str("\n\n");
+            }
+            match part {
+                Part::Text(s) => self.marked(s, marks),
+                Part::Picture(_) => self.mark(PICTURE),
+                Part::Video(_) => return Err(bad("messages", "DeepSeek takes text and pictures")),
+            }
+        }
+        Ok(())
     }
     fn format(&mut self, v: &Value) {
         write!(self.text,"\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n{}",dump(v,Layout::Spaced)).unwrap();
@@ -216,25 +235,6 @@ impl Prompt {
     }
 }
 
-fn literal(s: &str) -> Result<&str, Unreadable> {
-    if s.contains("<｜deepseek_image｜>") || s.contains("<image>") {
-        return Err(bad("messages", "DeepSeek text packs cannot read images"));
-    }
-    Ok(s)
-}
-fn text(p: &Part) -> Result<&str, Unreadable> {
-    match p {
-        Part::Text(s) => literal(s),
-        _ => Err(bad("messages", "DeepSeek takes text only")),
-    }
-}
-fn joined(parts: &[Part]) -> Result<String, Unreadable> {
-    Ok(parts
-        .iter()
-        .map(text)
-        .collect::<Result<Vec<_>, _>>()?
-        .join("\n\n"))
-}
 fn user(m: &Message) -> bool {
     matches!(
         m,
@@ -245,17 +245,32 @@ fn system(m: &Message) -> bool {
     matches!(m, Message::System { .. } | Message::Instruction { .. })
 }
 
+/// The turns between two answers. Results of tools come in the sequence of their calls, and what the user says stays in its place.
+fn sorted<'a>(group: &'a [Message], calls: &[crate::Call]) -> impl Iterator<Item = &'a Message> {
+    let said = |m: &Message| matches!(m, Message::User { .. });
+    let mut tools: Vec<_> = group.iter().filter(|m| !said(m)).collect();
+    tools.sort_by_key(|m| {
+        let id = if let Message::Tool { call, .. } = m { call } else { "" };
+        calls.iter().position(|c| c.id == id).unwrap_or(0)
+    });
+    let mut tools = tools.into_iter();
+    group.iter().map(move |m| if said(m) { m } else { tools.next().expect("one for each") })
+}
+
+/// The files of the pictures, one after the other as their words stand in the prompt.
+pub(super) fn files(c: &Conversation) -> Vec<&Arc<[u8]>> {
+    let (mut files, mut calls) = (vec![], [].as_slice());
+    for group in c.messages.chunk_by(|a, b| user(a) && user(b)) {
+        files.extend(sorted(group, calls).flat_map(Message::files));
+        let own = super::calls(&group[0]);
+        if !own.is_empty() {
+            calls = own;
+        }
+    }
+    files
+}
+
 fn results(out: &mut Prompt, group: &[Message], order: &[crate::Call]) -> Result<(), Unreadable> {
-    let mut tools: Vec<_> = group
-        .iter()
-        .filter_map(|m| match m {
-            Message::Tool { call, parts } => Some((call.as_str(), parts)),
-            Message::NamedTool { parts, .. } => Some(("", parts)),
-            _ => None,
-        })
-        .collect();
-    tools.sort_by_key(|(id, _)| order.iter().position(|c| c.id == *id).unwrap_or(0));
-    let mut sorted = tools.into_iter();
     let mut first = true;
     let mut separate = |s: &mut String| {
         if !first {
@@ -263,16 +278,17 @@ fn results(out: &mut Prompt, group: &[Message], order: &[crate::Call]) -> Result
         }
         first = false;
     };
-    for m in group {
+    for m in sorted(group, order) {
         if let Message::User { parts } = m {
-            for part in parts {
+            if !parts.is_empty() {
                 separate(&mut out.text);
-                out.text.push_str(text(part)?);
+                out.blocks(parts, &[])?;
             }
         } else {
             separate(&mut out.text);
-            let (_, parts) = sorted.next().unwrap();
-            write!(out.text, "<tool_result>{}</tool_result>", joined(parts)?).unwrap();
+            out.text.push_str("<tool_result>");
+            out.blocks(m.parts(), &[])?;
+            out.text.push_str("</tool_result>");
         }
     }
     Ok(())
@@ -316,6 +332,32 @@ fn concurrent_histories() {
     }
 }
 
+#[test]
+#[ignore = "needs VOCAB, the publisher's tokenizer.json"]
+fn a_saved_chat_goes_on_with_its_pictures_and_without_their_files() {
+    use crate::{Choice, Form};
+    let form = open(Tokenizer::load(std::env::var("VOCAB").unwrap()).unwrap()).unwrap();
+    let file: Arc<[u8]> = Arc::from([7; 100]);
+    let said = |text: &str| Message::User { parts: vec![Part::Text(text.into()), Part::Picture(file.clone())] };
+    let mut chat = Conversation {
+        messages: vec![said(&"Antarctica. ".repeat(800))],
+        tools: vec![],
+        choice: Choice::Free,
+        thinking: Thinking::Off,
+        own: Default::default(),
+    };
+    for turn in 1..4 {
+        let words = form.prompt(&chat).unwrap();
+        assert_eq!(words, render(&chat).unwrap().encode(&form.tokenizer), "turn {turn}");
+        assert_eq!(words.iter().filter(|w| **w == Word(129264)).count(), turn);
+        assert_eq!(form.history.0.lock().unwrap().len(), 1);
+        chat.messages.push(Message::Assistant { thinking: None, text: "Yes.".into(), calls: vec![] });
+        chat.messages.push(said("And here?"));
+    }
+    drop(chat);
+    assert_eq!(Arc::strong_count(&file), 1);
+}
+
 /// Keep up to sixteen chats or 64 MiB of prompt text. Compare the original
 /// turns so literal delimiters cannot be confused with control words.
 #[derive(Default)]
@@ -338,8 +380,24 @@ struct Pass {
     groups: Vec<Group>,
     words: Vec<Word>,
 }
+/// No word of a prompt depends on what its pictures show, and a saved chat would hold their files. None: it has none.
+fn without_files(c: &Conversation) -> Option<Conversation> {
+    let picture = |p: &Part| matches!(p, Part::Picture(_));
+    if !c.messages.iter().any(|m| m.parts().iter().any(picture)) {
+        return None;
+    }
+    let mut c = c.clone();
+    for m in &mut c.messages {
+        if let Message::User { parts } | Message::Tool { parts, .. } | Message::NamedTool { parts, .. } | Message::Instruction { parts, .. } = m {
+            parts.iter_mut().filter(|p| picture(p)).for_each(|p| *p = Part::Picture(Arc::default()));
+        }
+    }
+    Some(c)
+}
 impl History {
     pub(super) fn encode(&self, c: &Conversation, t: &Tokenizer) -> Result<Vec<Word>, Unreadable> {
+        let bare = without_files(c);
+        let c = bare.as_ref().unwrap_or(c);
         let old = self
             .0
             .lock()
@@ -505,8 +563,8 @@ fn build(
                 out.mark(SYSTEM);
             }
             match m {
-                Message::System { text } => out.text.push_str(literal(text)?),
-                Message::Instruction { parts, .. } => out.text.push_str(&joined(parts)?),
+                Message::System { text } => out.text.push_str(text),
+                Message::Instruction { parts, .. } => out.blocks(parts, &[])?,
                 _ => unreachable!(),
             }
             if i == 0
@@ -528,8 +586,8 @@ fn build(
                 out.mark(END);
             }
             match a.body {
-                Body::Text(s) => out.marked(literal(s)?, &GROUND),
-                Body::Parts(v) => out.marked(&joined(v)?, &GROUND),
+                Body::Text(s) => out.marked(s, &GROUND),
+                Body::Parts(v) => out.blocks(v, &GROUND)?,
             }
             out.calls(a.calls);
             if !a.calls.is_empty() {

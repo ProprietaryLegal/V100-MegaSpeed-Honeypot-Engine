@@ -177,41 +177,42 @@ impl Pass<'_> {
         arrays.end();
         let (up, up_scale) = panels(w("up"), 384, 1152 * 2560);
         let (down, down_scale) = panels(w("down"), 384, 5120 * 288);
-        out.push(
-            experts::SixMoe {
-                status: m.boxes[m.rank.index() % 4].part(0, 4),
-                rows,
-                hidden: m.hidden,
-                router: w("router"),
-                bias: w("bias"),
-                sums: f.sums,
-                half: w("ffn"),
-                pre: v.pre,
-                mix: m.mix,
-                up,
-                up_scale,
-                down,
-                down_scale,
-                codes0,
-                high0,
-                scale0,
-                codes1,
-                high1,
-                scale1,
-                low,
-                step,
-                top,
-                scores: f.scores,
-                weights: f.weights,
-                ids: f.ids,
-                jobs: f.jobs,
-                work: f.work,
-                middle: f.middle,
-                routes: f.routes,
-                shared: m.result,
-            }
-            .into(),
-        );
+        let moe = experts::SixMoe {
+            status: m.boxes[m.rank.index() % 4].part(0, 4),
+            rows,
+            hidden: m.hidden,
+            router: w("router"),
+            bias: w("bias"),
+            sums: f.sums,
+            half: w("ffn"),
+            pre: v.pre,
+            mix: m.mix,
+            up,
+            up_scale,
+            down,
+            down_scale,
+            codes0,
+            high0,
+            scale0,
+            codes1,
+            high1,
+            scale1,
+            low,
+            step,
+            top,
+            scores: f.scores,
+            weights: f.weights,
+            ids: f.ids,
+            jobs: f.jobs,
+            work: f.work,
+            middle: f.middle,
+            routes: f.routes,
+            shared: m.result,
+        };
+        match m.caches.get(&i) {
+            Some(cache) => cache.write(moe, m.temp, out),
+            None => out.push(moe.into()),
+        }
         let next = if last { w("attn") } else { m.span(&format!("{}.attn", i + 1)) };
         out.push(self.settle(f, m.result, m.mix, true, next));
     }
@@ -372,6 +373,14 @@ impl Pass<'_> {
         }
     }
 
+    /// Where a chunk's words have just been looked up: the rows of its pictures.
+    pub(crate) fn pictures(&self, out: &mut Vec<Step>) {
+        if self.r.seen {
+            let tower = self.m.tower.as_ref().expect("a picture's rows on a board that has none");
+            out.push(tower.over(self.m, self.r.rows, self.v.wide));
+        }
+    }
+
     fn run(&self, share: &Share, out: &mut Vec<Step>) {
         let Self { m, r, v } = *self;
         let rows = r.rows;
@@ -388,6 +397,7 @@ impl Pass<'_> {
                     }
                     .into(),
                 );
+                self.pictures(out);
             } else {
                 out.push(self.stage(false));
             }
@@ -448,6 +458,12 @@ pub(crate) fn steps(share: &Share, shape: &Shape) -> Vec<Step> {
                 );
             }
         }
+    }
+    if m.stage == Stage::Only {
+        out.push(Step::Copy {
+            to: m.plan.answer.part(14 * 4, 16),
+            from: m.boxes[m.rank.index()].part(0, 16),
+        });
     }
     out
 }

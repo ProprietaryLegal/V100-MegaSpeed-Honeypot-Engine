@@ -14,6 +14,66 @@ fn checkpoint() -> json::Object {
         .clone()
 }
 
+#[test]
+fn only_one_team_can_map_the_host_experts() {
+    let source = checkpoint();
+    let sizes = pack::deepseek::Sizes::read(&source).unwrap();
+    let digest = include_str!("index.sha256").trim();
+    for cards in [4, 8, 12] {
+        let heads: Vec<_> = (0..cards).map(|index| {
+            let rank = pack::Rank::new(index, cards).unwrap();
+            let image = deepseek::Image::with_planes(&sizes, rank).unwrap();
+            image.reserved_head(source.clone(), digest).unwrap()
+        }).collect();
+        let family = DeepSeek::read(&heads.iter().collect::<Vec<_>>()).unwrap();
+        assert!(family.check_cards(0).is_err());
+        assert!(family.check_cards(cards - 1).is_err());
+        family.check_cards(cards).unwrap();
+        if cards == 12 {
+            family.check_cards(24).unwrap();
+        } else {
+            assert!(family.check_cards(2 * cards).unwrap_err().contains("host experts"));
+        }
+    }
+    let resident = DeepSeek::with_choices(&source, 8, &pack::deepseek::Choices::mia()).unwrap();
+    resident.check_cards(16).unwrap();
+}
+
+#[test]
+fn a_picture_pack_can_warm_a_text_only_round() {
+    let model = DeepSeek::with_planes(&checkpoint()).unwrap().planning_pictures();
+    for longest in [6, 2, 7] {
+        let wishes = Wishes { longest: Some(Pos(longest)), chats: Some(1), ..Wishes::default() };
+        let fit = model.fit(31998 << 20, &wishes).unwrap();
+        for part in fit.parts {
+            // Two text passes on every rank. Picture warmup needs the wide dispatch.
+            let warm = part.others();
+            assert_eq!(warm.len(), if longest <= 6 { 2 } else { 4 });
+            for shape in warm {
+                part.plan().audit(&part.steps(&shape)).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_missing_picture_target_is_not_a_text_pack() {
+    use pack::deepseek_eyes::{FILE, open};
+    let source = checkpoint();
+    let sizes = pack::deepseek::Sizes::read(&source).unwrap();
+    let rank = deepseek::Image::with_planes(&sizes, pack::Rank::new(0, 12).unwrap()).unwrap();
+    let head = rank.reserved_head(source, include_str!("index.sha256").trim()).unwrap();
+    let folder = std::env::temp_dir().join(format!("honeypot-tower-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    assert!(open(&folder, &head).unwrap().is_none());
+    let link = folder.join(FILE);
+    std::os::unix::fs::symlink("experts/pictures.hpk", &link).unwrap();
+    let result = open(&folder, &head);
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_dir(folder).unwrap();
+    assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::NotFound && e.to_string().contains(FILE)));
+}
+
 // Independent byte accounting from config and header dimensions. Include
 // the padding of *each* small scale plane, vector and EXL marker.
 fn weight_bytes(cards: usize, board: usize) -> u64 {

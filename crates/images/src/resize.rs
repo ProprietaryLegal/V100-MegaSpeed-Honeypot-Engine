@@ -75,30 +75,51 @@ impl Axis {
         let taps = weights
             .into_iter()
             .map(|(x, row)| {
-                let q = row
+                let q: Vec<_> = row
                     .into_iter()
                     .map(|w| (w * f64::from(1 << shift)).round() as i32)
                     .collect();
+                let most: i64 = q.iter().map(|&q| i64::from(q).abs() * 255).sum();
+                assert!(most + (1 << (shift - 1)) <= i64::from(i32::MAX), "a sum that 32 bits do not hold");
                 (x, q)
             })
             .collect();
         Self { taps, shift }
     }
 
-    fn apply(&self, line: &[u8], step: usize, i: usize, out: &mut [u8]) {
-        let (start, coeff) = &self.taps[i];
-        let mut sums = [1 << (self.shift - 1); 3];
-        for (j, &q) in coeff.iter().enumerate() {
-            let p = (start + j) * step;
-            for k in 0..3 {
-                sums[k] += q * i32::from(line[p + k])
+    /// Lines of `stride` bytes in, lines of `stride` bytes out. A tap goes over a whole line, so the processor works on many bytes at once; the sums fit, as `new` has seen.
+    fn apply(&self, lines: &[u8], stride: usize) -> Vec<u8> {
+        let (mut out, mut sums) = (vec![0; stride * self.taps.len()], vec![0i32; stride]);
+        for ((start, coeff), out) in self.taps.iter().zip(out.chunks_exact_mut(stride)) {
+            sums.fill(1 << (self.shift - 1));
+            for (line, &q) in lines[start * stride..].chunks_exact(stride).zip(coeff) {
+                for (sum, &x) in sums.iter_mut().zip(line) {
+                    *sum = sum.wrapping_add(q.wrapping_mul(i32::from(x)))
+                }
+            }
+            for (out, sum) in out.iter_mut().zip(&sums) {
+                *out = (sum >> self.shift).clamp(0, 255) as u8
             }
         }
-        for k in 0..3 {
-            out[k] = (sums[k] >> self.shift).clamp(0, 255) as u8
-        }
+        out
     }
 }
+
+/// Its columns as lines, sixteen lines at a time so that what is written stays near.
+fn turned(rgb: &[u8], width: usize) -> Vec<u8> {
+    let pixels = rgb.as_chunks::<3>().0;
+    let height = pixels.len() / width;
+    let mut out = vec![[0; 3]; pixels.len()];
+    for (block, lines) in pixels.chunks(16 * width).enumerate() {
+        for (y, line) in lines.chunks_exact(width).enumerate() {
+            for (pixel, column) in line.iter().zip(out.chunks_exact_mut(height)) {
+                column[16 * block + y] = *pixel
+            }
+        }
+    }
+    out.into_flattened()
+}
+
 pub(crate) fn resize(
     pic: &Picture,
     width: usize,
@@ -121,44 +142,17 @@ pub(crate) fn resize(
         let first = resize(pic, pic.width, height, filter, precision)?;
         return resize(&first, width, height, filter, precision);
     }
-    let mut intermediate = vec![];
-    let stride = 3 * width;
-    let pixels = if width == pic.width {
-        pic.rgb()
-    } else {
+    let mut rgb = None;
+    if width != pic.width {
         limits.check(width, pic.height)?;
-        let x = Axis::new(pic.width, width, filter, precision);
-        intermediate.resize(stride * pic.height, 0);
-        for (src, dst) in pic
-            .rgb
-            .chunks_exact(3 * pic.width)
-            .zip(intermediate.chunks_exact_mut(stride))
-        {
-            for (i, rgb) in dst.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-                x.apply(src, 3, i, rgb)
-            }
-        }
-        intermediate.as_slice()
-    };
-    if pic.height == height {
-        return Ok(if width == pic.width {
-            pic.clone()
-        } else {
-            Picture {
-                width,
-                height,
-                rgb: intermediate,
-            }
-        });
+        let columns = Axis::new(pic.width, width, filter, precision).apply(&turned(pic.rgb(), pic.width), 3 * pic.height);
+        rgb = Some(turned(&columns, pic.height));
     }
-    let y = Axis::new(pic.height, height, filter, precision);
-    let mut rgb = vec![0; stride * height];
-    for (i, row) in rgb.chunks_exact_mut(stride).enumerate() {
-        for (j, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            y.apply(&pixels[3 * j..], stride, i, px)
-        }
+    if height != pic.height {
+        let lines = rgb.as_deref().unwrap_or(pic.rgb());
+        rgb = Some(Axis::new(pic.height, height, filter, precision).apply(lines, 3 * width));
     }
-    Ok(Picture { width, height, rgb })
+    Ok(Picture { width, height, rgb: rgb.unwrap_or_else(|| pic.rgb().to_vec()) })
 }
 
 /// Pillow RGB8, antialiased, rounded after each axis.

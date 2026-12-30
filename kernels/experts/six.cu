@@ -34,7 +34,9 @@
 #include "../common/warp.cuh"
 #include "../include/experts_doors.h"
 
+#include "placed.cuh"
 #include <climits>
+#include <type_traits>
 
 namespace {
 using namespace honeypot;
@@ -142,11 +144,21 @@ __device__ __forceinline__ int self() {
 __device__ __forceinline__ int line_of(int lane) { return (lane & 3) + (lane >> 4) * 4; }
 
 // A warp's part of a tile of a chosen expert's gate and up, one matrix of 1,152 columns: 640 of the 5,120 places.
-__device__ __forceinline__ Tile routed_up(const experts_six_moe_t& a, const Job& job, int tile) {
+__device__ __forceinline__ Tile routed_up(const auto& a, const Job& job, int tile) {
   constexpr int Groups = Hidden / 16;
-  const int t = self(), lane = t & 31, warp = t >> 5, n = job.expert * Ups + tile;
-  const uint2* codes = at<uint2>(a.up) + (n * Groups + warp * 40) * 32 + lane;
-  const uint8_t* scales = at<uint8_t>(a.up_scale) + (n * (Groups / 2) + warp * 20) * 32 + lane;
+  const int t = self(), lane = t & 31, warp = t >> 5;
+  const uint2* codes = at<uint2>(a.up);
+  const uint8_t* scales = at<uint8_t>(a.up_scale);
+  int expert = job.expert;
+  uint8_t* save = nullptr;
+  if constexpr (std::is_same_v<decltype(a), const experts_placed_six_t&>) {
+    const int id = placed::slot(a, expert);
+    if (id >= 0) placed::planes<false>(a, codes, scales), expert = id;
+    else save = placed::carry(a, job.first);
+  }
+  const int n = expert * Ups + tile;
+  codes += (n * Groups + warp * 40) * 32 + lane;
+  scales += (n * (Groups / 2) + warp * 20) * 32 + lane;
   const uint4* x = at<uint4>(a.hidden) + job.row_of(line_of(lane)) * (Hidden / 8) + warp * 80;
   Tile sum;
   sum.clear();
@@ -157,6 +169,9 @@ __device__ __forceinline__ Tile routed_up(const experts_six_moe_t& a, const Job&
     uint4 in[4];
 #pragma unroll
     for (int i = 0; i < 2; ++i) v[i] = __ldcs(codes + j * 64 + i * 32);
+    if constexpr (std::is_same_v<decltype(a), const experts_placed_six_t&>) {
+      if (save) placed::retain<placed::Gate>(save, tile * Groups + warp * 40 + j * 2, lane, v, scale);
+    }
 #pragma unroll
     for (int i = 0; i < 4; ++i) in[i] = x[4 * j + i];
     const half2 s = scale_of(scale);
@@ -172,7 +187,7 @@ __device__ __forceinline__ Tile routed_up(const experts_six_moe_t& a, const Job&
 struct Halves {
   Tile lower, upper;
 };
-__device__ __forceinline__ Halves shared_up(const experts_six_moe_t& a, int tile) {
+__device__ __forceinline__ Halves shared_up(const auto& a, int tile) {
   constexpr int Groups = Hidden / 128, Half = Groups / 2, Own = Groups / Warps;
   const int t = self(), lane = t & 31, warp = t >> 5, second = tile >= Ups / 2;
   const five::Plane plane{at<uint4>(second ? a.codes1 : a.codes0), at<uint4>(second ? a.high1 : a.high0), at<uint4>(second ? a.scale1 : a.scale0)};
@@ -251,6 +266,10 @@ struct RoutedDown {
   static constexpr int Groups = Middle / 16, Steps = 5;
   const uint2* codes;
   const uint8_t* scales;
+#ifdef HONEYPOT_KEEP_SIX
+  uint8_t* save;
+  int base;
+#endif
   struct Five {
     uint2 code[Steps];
     uint32_t scale[Steps / 2 + 1];  // each is two steps', and every other sum begins with the second of the two
@@ -266,12 +285,28 @@ struct RoutedDown {
 #pragma unroll
       for (int i = 1; i <= Steps / 2; ++i) f.scale[i] = __ldcs(scale + i * 32);
     }
+#ifdef HONEYPOT_KEEP_SIX
+    if (save) placed::retain_down(save, base + begin, threadIdx.x & 31, f.code, f.scale, begin + 1 < Groups);
+#endif
     return f;
   }
-  __device__ __forceinline__ void ask(const experts_six_moe_t& a, int expert, int tile) {
+#ifdef HONEYPOT_KEEP_SIX
+  __device__ __forceinline__ void ask(const auto& a, int expert, int tile, int first) {
+#else
+  __device__ __forceinline__ void ask(const auto& a, int expert, int tile) {
+#endif
+    codes = at<uint2>(a.down);
+    scales = at<uint8_t>(a.down_scale);
+    if constexpr (std::is_same_v<decltype(a), const experts_placed_six_t&>) {
+      const int id = placed::slot(a, expert);
+      if (id >= 0) placed::planes<true>(a, codes, scales), expert = id;
+#ifdef HONEYPOT_KEEP_SIX
+      else save = placed::carry(a, first) + placed::GateBytes, base = tile * Groups;
+#endif
+    }
     const int lane = threadIdx.x & 31, n = expert * (Hidden / Panel) + tile;
-    codes = at<uint2>(a.down) + n * Groups * 32 + lane;
-    scales = at<uint8_t>(a.down_scale) + n * (Groups / 2) * 32 + lane;
+    codes += n * Groups * 32 + lane;
+    scales += n * (Groups / 2) * 32 + lane;
     held[0] = asked(0), held[1] = asked(Steps);
   }
   __device__ __forceinline__ Tile sum(const uint4* in) {
@@ -326,7 +361,7 @@ struct SharedDown {
     const float2 s = __ldcs(step + group * 32);
     return {{l.x, l.y, l.z, l.w, __ldcs(top + group * 32)}, s.x, s.y};
   }
-  __device__ __forceinline__ void ask(const experts_six_moe_t& a, int tile) {
+  __device__ __forceinline__ void ask(const auto& a, int tile) {
     const int place = tile * Groups * 32 + (threadIdx.x & 31);
     low = at<uint4>(a.low) + place, step = at<float2>(a.step) + place, top = at<uint32_t>(a.top) + place;
 #pragma unroll
@@ -411,7 +446,7 @@ static_assert(sizeof(Before) <= sizeof(Parts));
 // A fifth of twelve experts' sums for all rows. A thread has a chain of eight places, and six experts one after the other. It asks for the
 // weights of the expert after the next one only when it begins with one: with all of them asked for at once the program's own next lines
 // would wait behind 4 MB of weights.
-__device__ __forceinline__ void score(const experts_six_moe_t& a, float (&sums)[Scored][Rows][Set / 32], int task) {
+__device__ __forceinline__ void score(const auto& a, float (&sums)[Scored][Rows][Set / 32], int task) {
   constexpr int Per = Scored / Sets, Chain = 8;
   const int t = threadIdx.x, lane = t & 31, set = t / Set, place = t % Set, fifth = task / (Crew / Fifths), first = task % (Crew / Fifths) * Scored;
   const uint4* from = at<uint4>(a.hidden) + fifth * Set + place;
@@ -453,7 +488,7 @@ __device__ __forceinline__ void score(const experts_six_moe_t& a, float (&sums)[
 }
 
 // The six best of 384 for two rows, and their weights; on a tie the lowest expert. A warp has a third of a row's experts, a lane four.
-__device__ __forceinline__ void choose(const experts_six_moe_t& a, decltype(Before::choosing)& in, int from) {
+__device__ __forceinline__ void choose(const auto& a, decltype(Before::choosing)& in, int from) {
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, row = warp / Thirds, third = warp % Thirds;
   const int first = third * (Experts / Thirds) + lane * Own;
   if (warp < Pair * Thirds) {
@@ -529,7 +564,7 @@ __device__ __forceinline__ void choose(const experts_six_moe_t& a, decltype(Befo
 
 // Who has which rows: a stable sort of the routes by expert. A route's place is the number of smaller keys; those that a short round has
 // not got lie behind all others.
-__device__ __forceinline__ void plan(const experts_six_moe_t& a, decltype(Before::plan)& in) {
+__device__ __forceinline__ void plan(const auto& a, decltype(Before::plan)& in) {
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5, routes = a.rows * Picks;
   if (t < Routes) in.key[t] = ((t < routes ? static_cast<const volatile int*>(a.ids)[t] : Experts) << 6) + t;
   __syncthreads();
@@ -562,7 +597,8 @@ __device__ __forceinline__ void plan(const experts_six_moe_t& a, decltype(Before
   __syncthreads();
 }
 
-__global__ void __launch_bounds__(Threads, Crew / 80) moe(const __grid_constant__ experts_six_moe_t a) {
+template<class A>
+__global__ void __launch_bounds__(Threads, Crew / 80) moe(const __grid_constant__ A a) {
   __shared__ Hall hall;
   Before& before = *reinterpret_cast<Before*>(&hall.parts);
   const int t = threadIdx.x, lane = t & 31;
@@ -643,7 +679,11 @@ __global__ void __launch_bounds__(Threads, Crew / 80) moe(const __grid_constant_
       inputs.ask(middle + job.first * Middle, job.rows);
       RoutedDown chosen{};
       SharedDown shared{};
+#ifdef HONEYPOT_KEEP_SIX
+      if (routed) chosen.ask(a, job.expert, tile, job.first);
+#else
       if (routed) chosen.ask(a, job.expert, tile);
+#endif
       else shared.ask(a, tile);
       inputs.put(hall.in, job.rows);
       __syncthreads();
@@ -664,12 +704,17 @@ __global__ void __launch_bounds__(Threads, Crew / 80) moe(const __grid_constant_
     for (int i = 0; i < Counts; ++i) work[i] = 0;
 }
 
+#ifdef HONEYPOT_KEEP_SIX
+}  // namespace
+#include "placed_six.cuh"
+#else
 __global__ void __launch_bounds__(32 * Rows) balance(experts_six_balance_t a) {
   streams::coefficients(at<float>(a.sums), a.half, static_cast<float*>(a.pre), static_cast<float*>(a.mix), a.rows);
 }
 
-honeypot::Kernels brought(moe, balance);
+honeypot::Kernels brought(moe<experts_six_moe_t>, balance);
 }  // namespace
 
-int32_t experts_six_moe(const experts_six_moe_t* d, void* queue) { return honeypot::launch_together(__func__, moe, Crew, Threads, *d, queue); }
+int32_t experts_six_moe(const experts_six_moe_t* d, void* queue) { return honeypot::launch_together(__func__, moe<experts_six_moe_t>, Crew, Threads, *d, queue); }
 int32_t experts_six_balance(const experts_six_balance_t* d, void* queue) { return honeypot::launch(__func__, balance, 1, 32 * Rows, *d, queue); }
+#endif

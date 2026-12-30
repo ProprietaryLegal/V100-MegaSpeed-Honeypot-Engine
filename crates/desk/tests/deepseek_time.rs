@@ -140,7 +140,7 @@ impl Boards {
                 }
                 done
             }
-            Order::Guess { .. } => panic!("this page has no writer alone"),
+            Order::Guess { .. } | Order::See { .. } => panic!("this page has no writer alone, and no picture"),
         }
     }
 }
@@ -560,7 +560,7 @@ fn leave_halfway_through_the_public_read() {
                     }
                     work[0].as_ref().map(|w| &w.chunk)
                 }
-                Order::Write { .. } | Order::Guess { .. } => panic!("left before writing"),
+                Order::Write { .. } | Order::Guess { .. } | Order::See { .. } => panic!("left before writing"),
             };
             assert!(order.answers().is_empty());
             if let Some(p) = entering {
@@ -615,7 +615,7 @@ fn visits(visits: &[Visit]) -> (Vec<Vec<Time>>, Vec<(ChatNo, bool)>) {
             let whose = match &order {
                 Order::Write { rounds, .. } => (rounds[0].chat, false),
                 Order::Read { chunks, .. } => (chunks[0].chat(), true),
-                Order::Part { .. } => panic!("a short question in parts"),
+                Order::Part { .. } | Order::See { .. } => panic!("a short question in parts"),
                 // The last board guesses on at once, as nothing else is there. No round is begun early: that is another test's.
                 Order::Guess { .. } => {
                     flight.push_front((now, order));

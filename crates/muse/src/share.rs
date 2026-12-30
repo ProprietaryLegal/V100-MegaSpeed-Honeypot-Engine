@@ -12,8 +12,6 @@ use std::cell::Cell;
 use std::sync::Arc;
 use units::{ChatNo, Pos, SlotNo, Word};
 
-#[path = "relay.rs"]
-pub(crate) mod relay;
 
 /// The pages of the chat that has a slot.
 #[derive(Clone, Debug)]
@@ -26,7 +24,6 @@ struct Chat {
 }
 
 pub struct Share {
-    loan: Option<relay::Space>,
     sizes: Sizes,
     memory: Memory,
     chats: Vec<Option<Chat>>,
@@ -121,7 +118,7 @@ fn chain(rows: usize) -> Vec<i32> {
 
 impl Share {
     pub(crate) fn new(sizes: Sizes, memory: Memory, slots: usize, angles: Arc<Angles>, draft: Option<draft::Policy>) -> Self {
-        Share { sizes, memory, chats: vec![None; slots], visits: 0, moves: Cell::default(), angles, draft, loan: None }
+        Share { sizes, memory, chats: vec![None; slots], visits: 0, moves: Cell::default(), angles, draft }
     }
 
     pub(crate) fn limits(&self, limit: Option<units::Rows>) -> Vec<units::Rows> {
@@ -351,7 +348,7 @@ impl Part for Share {
     fn answer_bytes(&self, shape: &Shape) -> u64 {
         let drafts = shape.drafts();
         match shape {
-            Shape::Relay { base, .. } | Shape::Pictures { base, .. } => self.answer_bytes(base),
+            Shape::Pictures { base, .. } => self.answer_bytes(base),
             Shape::Scored { logs, .. } if *logs > 0 => self.memory.extra.logs.at - self.memory.best.at + 168 * *logs as u64,
             _ if drafts.steps() > 0 => self.memory.best.bytes + doors::draft::Propose::answer_bytes(drafts.chats(), drafts.steps()).unwrap(),
             _ => self.memory.best.bytes,
@@ -446,13 +443,7 @@ impl Part for Share {
     }
 
     fn steps(&self, shape: &Shape) -> Vec<Step> {
-        match shape {
-            Shape::Relay { base, slice } => {
-                let transfer = relay::Transfer::new(slice, self.loan.as_ref().expect("a relay plan"), base.rows(), self.sizes.width, self.memory.mesh.as_ref());
-                crate::round::between(&self.sizes, &self.memory, base, Some(transfer))
-            }
-            _ => steps(&self.sizes, &self.memory, shape),
-        }
+        steps(&self.sizes, &self.memory, shape)
     }
 
     fn blank(&self, shape: &Shape, letter: &mut Letter) {
@@ -471,7 +462,7 @@ impl Part for Share {
         let rows = shape.rows() as usize;
         let mut note = Note { word: vec![-1; rows], common: vec![-1; rows], window: vec![-1; rows], places: vec![Pos(0); rows], ..Note::default() };
         match shape {
-            Shape::Relay { .. } | Shape::Tower(_) | Shape::Pictures { .. } | Shape::Scored { .. } => unreachable!(),
+            Shape::Tower(_) | Shape::Pictures { .. } | Shape::Scored { .. } => unreachable!(),
             Shape::Alone { .. } => note.group(0, Pos(rows as u32), &chain(rows)),
             Shape::Groups { groups, .. } => (0..*groups).for_each(|_| note.group(0, Pos(rows as u32 / *groups as u32), &chain(rows / *groups as usize))),
             Shape::Pass { chats, .. } => note.length = chats.iter().map(|chat| chat.length).collect(),
@@ -514,11 +505,8 @@ impl Part for Share {
                 Chunk::Write(round) => write(round),
             }).collect(),
             Order::Write { rounds, .. } => rounds.iter().map(write).collect(),
-            Order::Part { work, told_by, .. } if work.len() == 2 => {
-                return self.lending(work[told_by.0 as usize].as_ref().expect("this team's part"), letter);
-            }
             Order::Part { work, .. } => return crate::eyes::stage(&self.memory, work[0].as_ref().unwrap(), letter),
-            Order::Guess { .. } => panic!("Muse has one stage"),
+            Order::Guess { .. } | Order::See { .. } => panic!("Muse has one stage, and sees in its passes"),
         };
         let base = self.write(&rows, letter);
         crate::eyes::place_order(&self.memory, order, base, letter)
@@ -533,11 +521,7 @@ impl Part for Share {
                 Chunk::Read(p) => p.last.map(|_| ((1, p.scores.as_ref().and_then(|s| s.top)), None)),
                 Chunk::Write(r) => Some((writing(r), Some(r))),
             }).collect(),
-            Order::Part { work, out: Some(no), .. } => work.iter().flatten().filter_map(|w| {
-                let p = &w.chunk;
-                (p.no == *no && p.last.is_some()).then(|| ((1, p.scores.as_ref().and_then(|s| s.top)), None))
-            }).collect(),
-            Order::Part { out: None, .. } | Order::Guess { .. } => vec![],
+            Order::Part { .. } | Order::Guess { .. } | Order::See { .. } => vec![],
         };
         let mut total = 0;
         let mut requests = vec![];
@@ -609,6 +593,7 @@ mod copies {
             piece: PieceNo(1),
             chunks: vec![Chunk::Read(Prompt {
                 pictures: Default::default(),
+                shown: vec![],
                 words: [Word(1)].into(),
                 no: ChunkNo(1),
                 chat: ChatNo(1),

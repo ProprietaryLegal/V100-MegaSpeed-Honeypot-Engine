@@ -7,7 +7,7 @@ use crate::round::{Batch, Shape};
 use crate::weights::{Experts, Mix, Projection, Read};
 use doors::attention::QwenHeads;
 use doors::experts::QwenMoe;
-use doors::state::{QwenDelta, QwenSettle};
+use doors::state::{QwenDelta, QwenFeatures, QwenLexed, QwenMixer, QwenSettle};
 use doors::{On, attention, experts, links, state};
 use model::{Lay, Spot, Step};
 use pack::{Head, Rank};
@@ -39,26 +39,27 @@ struct Places {
     parts: Spot,
     counts: Spot,
     scores: Spot,
-    jobs: Spot,
     middle: Spot,
-    sums: Spot,
     layer: Spot,
+    /// What the cards tell each other for the n-gram update, and this card's stream's keys.
+    lexed: Spot,
+    keys: Spot,
 }
 
 impl Places {
     fn new(lay: &mut Lay) -> Self {
-        let [post, parts, counts, scores, jobs, middle, sums, layer] = [
+        let [post, parts, counts, scores, middle, layer, lexed, keys] = [
             QwenMoe::post0_bytes(),
             QwenMoe::mix_work_bytes(),
             QwenMoe::work_bytes(),
             QwenMoe::scores_bytes(),
-            QwenMoe::jobs_bytes(),
             QwenMoe::middle_bytes(),
-            QwenMoe::sums_bytes(),
             QwenDelta::work_bytes(),
+            QwenLexed::mail0_bytes(),
+            QwenLexed::keys_bytes(TOGETHER.0 as i32),
         ]
         .map(|bytes| lay.fit(bytes));
-        Self { post, parts, counts, scores, jobs, middle, sums, layer }
+        Self { post, parts, counts, scores, middle, layer, lexed, keys }
     }
 }
 
@@ -88,6 +89,10 @@ impl Company<'_> {
     /// This company's rows of a place that has them all.
     fn of(&self, spot: Spot, bytes: u64) -> Spot {
         spot.part(self.first * bytes, self.rows() * bytes)
+    }
+    /// Something of each of its chats, as launches have it.
+    fn each(&self, of: fn(&Shape) -> usize) -> [i32; TOGETHER.1] {
+        std::array::from_fn(|i| self.chats.get(i).map_or(0, |chat| of(chat) as i32))
     }
 }
 
@@ -173,8 +178,8 @@ impl Mesh {
         kept.extend((0..rank.count()).flat_map(|i| [Some(mailbox), shares].into_iter().flatten().map(move |spot| (i, spot))).map(|(i, spot)| mesh.on(i, spot)));
         if let Some(quick) = &mesh.quick {
             let [one, two] = quick.own;
-            kept.extend((0..rank.count()).flat_map(|i| [one.post, two.post, quick.far].map(|spot| mesh.on(i, spot))));
-            kept.extend(quick.own.iter().flat_map(|own| [own.parts, own.counts, own.sums, own.layer]));
+            kept.extend((0..rank.count()).flat_map(|i| [one.post, two.post, one.lexed, two.lexed, quick.far].map(|spot| mesh.on(i, spot))));
+            kept.extend(quick.own.iter().flat_map(|own| [own.parts, own.counts, own.scores, own.middle, own.layer]));
             kept.push(quick.heads);
         }
         Some(mesh)
@@ -219,14 +224,13 @@ impl Mesh {
             unreachable!("letters are for matrices of halves")
         };
         let (rank, w) = (self.rank.index() as u64, &m.work);
-        let each = |of: fn(&Shape) -> usize| std::array::from_fn(|i| company.chats.get(i).map_or(0, |chat| of(chat) as i32));
         let of_heads = |spot: Spot| spot.part(rank * 16, 16);
         QwenDelta {
             rank: rank as i32,
             rows: company.rows() as i32,
             slots: m.sheets.len() as i32,
-            which: each(|chat| chat.slot),
-            counts: each(|chat| chat.rows()),
+            which: company.each(|chat| chat.slot),
+            counts: company.each(|chat| chat.rows()),
             stride: matrices.after.bytes as i32,
             state: self.state,
             post0: self.on(0, own.post),
@@ -267,14 +271,13 @@ impl Mesh {
             unreachable!("letters are for matrices of halves")
         };
         let (w, sheet) = (&m.work, &m.sheets[0]);
-        let each = |of: fn(&Shape) -> usize| std::array::from_fn(|i| company.chats.get(i).map_or(0, |chat| of(chat) as i32));
         let within = |spot: Spot| (spot.at - m.letters.at) as i32;
         QwenHeads {
             rank: self.rank.index() as i32,
             rows: company.rows() as i32,
             slots: m.sheets.len() as i32,
-            which: each(|chat| chat.slot),
-            counts: each(|chat| chat.rows()),
+            which: company.each(|chat| chat.slot),
+            counts: company.each(|chat| chat.rows()),
             room: m.slots,
             stride: (m.letters.bytes / m.sheets.len() as u64) as i32,
             first: within(sheet.first),
@@ -316,21 +319,19 @@ impl Mesh {
         .into()
     }
 
-    /// A layer up to its experts.
-    fn half(&self, m: &Memory, layer: &Layer, company: &Company) -> Step {
-        match layer.mixer {
-            Operator::Delta { .. } => self.delta(m, layer, company),
-            Operator::Indexed { .. } => self.indexed(m, layer, company),
-        }
-    }
-
-    /// All layers of a written round but the first one. What is between two layers of heads goes company by company, so that one walk (kernels/round/qwen_layers.cu) has the
-    /// same half layers of both: neither takes much longer beside the other than alone.
-    pub fn written(&self, steps: &mut Vec<Step>, m: &Memory, batch: &Batch) {
+    /// All layers of a written round. What is between two layers of heads goes company by company, so that one walk (kernels/round/qwen_layers.cu) has the
+    /// same half layers of both: neither takes much longer beside the other than alone. The sums of the first layer's experts go to the n-gram update, which is a launch of its own.
+    pub fn written(&self, steps: &mut Vec<Step>, m: &Memory, batch: &Batch, scale: f32) {
         for companies in side_by_side(batch) {
+            steps.extend(companies.iter().map(|company| self.features(m, company, scale)));
+            steps.extend(companies.iter().map(|company| self.streams(m, company)));
             let mut ways: Vec<Vec<Step>> = companies.iter().map(|_| vec![]).collect();
-            for (i, layer) in m.layers.iter().enumerate().skip(1) {
+            for (i, layer) in m.layers.iter().enumerate() {
                 let of_heads = matches!(layer.mixer, Operator::Indexed { .. });
+                if i == 1 {
+                    steps.extend(ways.iter_mut().flat_map(std::mem::take));
+                    steps.extend(companies.iter().map(|company| self.lexed(m, company, &layer.read)));
+                }
                 for (way, company) in ways.iter_mut().zip(&companies) {
                     if let Some(draft) = &m.draft {
                         draft.tap(way, i, company.first, company.rows() as i32, m.work.hidden);
@@ -343,7 +344,7 @@ impl Mesh {
                     steps.extend(ways.iter_mut().flat_map(std::mem::take));
                     steps.extend(companies.iter().map(|company| self.indexed(m, layer, company)));
                 }
-                let next = m.layers.get(i + 1).map_or(&m.last, |next| &next.read);
+                let next = (i > 0).then(|| m.layers.get(i + 1).map_or(&m.last, |next| &next.read));
                 for (way, company) in ways.iter_mut().zip(&companies) {
                     way.push(self.chosen(company, &m.work, &layer.experts, next));
                 }
@@ -352,10 +353,101 @@ impl Mesh {
         }
     }
 
-    /// A layer's experts, then the mixer behind them.
-    fn chosen(&self, company: &Company, w: &Work, e: &Experts, next: &Mix) -> Step {
+    /// What the n-grams of the rows stand for: this card's quarter.
+    fn features(&self, m: &Memory, company: &Company, scale: f32) -> Step {
         let own = &self.quick.as_ref().expect("a round that goes by letters").own[company.places];
+        QwenFeatures {
+            rank: self.rank.index() as i32,
+            rows: company.rows() as i32,
+            slots: m.sheets.len() as i32,
+            which: company.each(|chat| chat.slot),
+            counts: company.each(|chat| chat.rows()),
+            stride: (m.letters.bytes / m.sheets.len() as u64) as i32,
+            first: (m.sheets[0].features.at - m.letters.at) as i32,
+            scale,
+            letters: m.letters,
+            key: m.lexical.key,
+            value: m.lexical.value,
+            keys: own.keys,
+            mail0: self.on(0, own.lexed),
+            mail1: self.on(1, own.lexed),
+            mail2: self.on(2, own.lexed),
+            mail3: self.on(3, own.lexed),
+        }
+        .into()
+    }
+
+    /// The first mixer of all, to which nothing comes from a half layer before it.
+    fn streams(&self, m: &Memory, company: &Company) -> Step {
+        let own = &self.quick.as_ref().expect("a round that goes by letters").own[company.places];
+        let (w, mix) = (&m.work, &m.layers[0].read);
+        let Read::Rows(block) = mix.read else { unreachable!("letters are for plain mixers") };
+        QwenMixer {
+            rank: self.rank.index() as i32,
+            rows: company.rows() as i32,
+            incoming: 0,
+            seen: None,
+            matrix: None,
+            state: self.state,
+            post0: self.on(0, own.post),
+            post1: self.on(1, own.post),
+            post2: self.on(2, own.post),
+            post3: self.on(3, own.post),
+            wide: company.of(w.wide, 4 * 2048 * 4),
+            norm: mix.norm,
+            down: mix.down,
+            up: mix.up,
+            block,
+            hidden: company.of(w.hidden, 4096),
+            gains: company.of(w.gains, 4 * 4),
+            work: own.parts,
+        }
+        .into()
+    }
+
+    /// The n-gram update of the streams, behind the first layer's experts, and the mixer behind it.
+    fn lexed(&self, m: &Memory, company: &Company, next: &Mix) -> Step {
+        let own = &self.quick.as_ref().expect("a round that goes by letters").own[company.places];
+        let (w, lex) = (&m.work, &m.lexical);
         let Read::Rows(mix_block) = next.read else { unreachable!("letters are for plain mixers") };
+        QwenLexed {
+            rank: self.rank.index() as i32,
+            rows: company.rows() as i32,
+            slots: m.sheets.len() as i32,
+            which: company.each(|chat| chat.slot),
+            counts: company.each(|chat| chat.rows()),
+            state: self.state,
+            post0: self.on(0, own.post),
+            post1: self.on(1, own.post),
+            post2: self.on(2, own.post),
+            post3: self.on(3, own.post),
+            mail0: self.on(0, own.lexed),
+            mail1: self.on(1, own.lexed),
+            mail2: self.on(2, own.lexed),
+            mail3: self.on(3, own.lexed),
+            hidden: company.of(w.hidden, 4096),
+            keys: own.keys,
+            nk: lex.nk,
+            nq: lex.nq,
+            nc: lex.nc,
+            conv: lex.conv,
+            past: m.of_slots(m.lexical_tail.before),
+            history: m.of_slots(m.lexical_tail.after),
+            wide: company.of(w.wide, 4 * 2048 * 4),
+            mix_norm: next.norm,
+            mix_down: next.down,
+            mix_up: next.up,
+            mix_block,
+            gains: company.of(w.gains, 4 * 4),
+            mix_work: own.parts,
+        }
+        .into()
+    }
+
+    /// A layer's experts, then the mixer behind them; without one their sums stay with the cards.
+    fn chosen(&self, company: &Company, w: &Work, e: &Experts, next: Option<&Mix>) -> Step {
+        let own = &self.quick.as_ref().expect("a round that goes by letters").own[company.places];
+        let mix_block = next.and_then(|next| if let Read::Rows(block) = next.read { block } else { unreachable!("letters are for plain mixers") });
         let size = e.gate.bytes / self.rank.count() as u64;
         let stripe = |s: Spot| s.part(self.rank.index() as u64 * size, size);
         QwenMoe {
@@ -379,16 +471,14 @@ impl Mesh {
             s2: e.w2.scales,
             g2: e.w2.globals,
             scores: own.scores,
-            jobs: own.jobs,
             middle: own.middle,
-            sums: own.sums,
             work: own.counts,
             wide: company.of(w.wide, 4 * 2048 * 4),
             gains: company.of(w.gains, 4 * 4),
             mixed: None,
-            mix_norm: next.norm,
-            mix_down: next.down,
-            mix_up: next.up,
+            mix_norm: next.map(|next| next.norm),
+            mix_down: next.map(|next| next.down),
+            mix_up: next.map(|next| next.up),
             mix_block,
             mix_work: own.parts,
         }
@@ -400,10 +490,6 @@ impl Mesh {
         let cards = self.rank.count() as i32;
         let rows = batch.rows() as i32;
         let w = &m.work;
-        if self.quick(reading) {
-            steps.extend(companies(batch).iter().map(|company| self.half(m, layer, company)));
-            return;
-        }
         let (hidden, projected) = (w.hidden, w.projected);
         let width = match layer.mixer {
             Operator::Delta { .. } => 12352 / cards,
@@ -809,29 +895,34 @@ fn local_heads() {
                 ("state_qwen_mix", 0, 0),
                 ("links_qwen_first_mix", 2, 0),
                 ("links_qwen_long_mix", 77, 0),
-                // The first layer's experts go into the n-gram update.
-                ("experts_qwen_route", 0, 1),
+                ("experts_qwen_route", 0, 0),
                 ("experts_route", 40, 0),
                 ("experts_qwen_short_gate", 40, 0),
-                ("experts_qwen_send", 0, 1),
+                ("experts_qwen_send", 0, 0),
                 ("links_qwen_share_experts", 40, 0),
                 ("state_qwen_delta", 0, 30 * sixteens),
                 ("attention_qwen_heads", 0, 10 * sixteens),
-                ("experts_qwen_moe", 0, 39 * sixteens),
+                ("experts_qwen_moe", 0, 40 * sixteens),
+                ("state_qwen_features", 0, sixteens),
+                ("state_qwen_mixer", 0, sixteens),
+                ("state_qwen_lexed", 0, sixteens),
             ] {
                 assert_eq!(count(door), if writes { written } else { read }, "{door} at {rows} rows");
             }
             let m = &part.memory;
-            // All chats but the last one have eight rows: two of them make a launch. All pairs go through the first layer, whose experts are a step of their
-            // own. Then two pairs at a time go through all others, by turns: three state layers of the one, those of the other, the heads of both.
+            // All chats but the last one have eight rows: two of them make a launch. Two pairs at a time go through all layers, by turns: three state layers of the one, those of
+            // the other, the heads of both. Behind the first layer of both comes the n-gram update.
             let pairs: Vec<_> = batch.0.chunks(2).collect();
             let order = |in_four: std::ops::Range<usize>| {
                 let mut order = vec![];
                 for two in (0..pairs.len()).step_by(2) {
+                    let both = two..(two + 2).min(pairs.len());
+                    let of = |layers: std::ops::Range<usize>| both.clone().flat_map(move |pair| layers.clone().map(move |layer| (pair, layer)));
+                    if in_four.start == 0 {
+                        order.extend(of(0..1));
+                    }
                     for four in 0..10 {
-                        for pair in two..(two + 2).min(pairs.len()) {
-                            order.extend(in_four.clone().map(|i| (pair, 4 * four + i)).filter(|&(_, layer)| layer != 0));
-                        }
+                        order.extend(of((4 * four + in_four.start).max(1)..4 * four + in_four.end));
                     }
                 }
                 order
@@ -840,8 +931,7 @@ fn local_heads() {
             let mut places = std::collections::BTreeSet::new();
             let [states, tails, tapes] = m.states();
             let launches = steps.iter().filter_map(|s| if let Step::Run(model::Launch::StateQwenDelta(d)) = s { Some(d) } else { None });
-            let expected = (0..pairs.len()).map(|pair| (pair, 0)).chain(order(0..3));
-            for (launch, (pair, layer)) in launches.zip(expected) {
+            for (launch, (pair, layer)) in launches.zip(order(0..3)) {
                 let (first, chats, layer) = (16 * pair as u64, pairs[pair], layer - layer / 4);
                 places.insert((pair % 2, "states", [launch.post0.at, launch.mix_work.at, launch.work.at]));
                 let two = |of: fn(&Shape) -> usize| [of(&chats[0]) as i32, chats.get(1).map_or(0, of) as i32, 0, 0, 0, 0, 0, 0];

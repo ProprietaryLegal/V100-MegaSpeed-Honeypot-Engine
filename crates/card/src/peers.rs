@@ -3,8 +3,7 @@
 //! the descriptions of permanent card mappings. A Place never changes threads.
 
 mod boards;
-pub use boards::{Crossings, Packet, Pair, Passes};
-pub(crate) use boards::Pairs;
+pub use boards::{Crossings, Packet, Passes};
 use boards::Path;
 use crate::driver::Access;
 use crate::{At, Card, Done, Fault, Fill, Library, Orders, Place, Queue, Sort, What};
@@ -22,6 +21,64 @@ struct Block {
     bytes: u64,
     host: u64,
     span: u64,
+    fill: Option<(u64, u64)>,
+}
+
+fn check_blocks(all: &[Block], span: u64, trial: bool) -> Done {
+    for (rank, block) in all.iter().enumerate() {
+        let Some((start, end)) = block.fill else { continue };
+        if start >= end || end > span {
+            return Err(Fault::refused(format!("rank {rank} host load {start}..{end} outside {span} bytes or empty")));
+        }
+        for (other, previous) in all[..rank].iter().enumerate() {
+            if let Some((lo, hi)) = previous.fill && start < hi && lo < end {
+                return Err(Fault::refused(format!("rank {other} host load {lo}..{hi} overlaps rank {rank} at {start}..{end}")));
+            }
+        }
+    }
+    if all.iter().enumerate().any(|(i,b)| {
+        b.span != span || all[..i].iter().enumerate().any(|(j, a)| {
+            let shared = trial && (i < 4) == (j < 4);
+            (a.device == b.device) != shared || (a.base < b.base + b.bytes && b.base < a.base + a.bytes)
+        })
+    }) {
+        return Err(Fault::refused("inconsistent host extent or duplicate device in peer group"));
+    }
+    Ok(())
+}
+
+/// Page ownership follows the rank that fills the bytes. Include the rail
+/// prefix with the first writer. A page straddling two loads goes with the
+/// later one. Even with gaps, each page gets registered exactly once.
+fn registration(all: &[Block], rank: usize) -> std::ops::Range<u64> {
+    let Some((at, _)) = all[rank].fill else { return 0..0 };
+    let mut start = 0;
+    let mut end = all[rank].span;
+    for (other, _) in all.iter().filter_map(|block| block.fill) {
+        if other < at {
+            start = at & !4095;
+        } else if other > at {
+            end = end.min(other & !4095);
+        }
+    }
+    start..end
+}
+
+fn pin_ranges(owned: std::ops::Range<u64>) -> impl Iterator<Item = std::ops::Range<u64>> {
+    // One registration can hold the driver's lock against all other cards.
+    // Bound that call without changing page ownership or card addresses.
+    const GIB: usize = 1 << 30;
+    let end = owned.end;
+    owned.step_by(GIB).map(move |at| at..at + (end - at).min(GIB as u64))
+}
+
+// Each rank starts its own sequence, possibly between two GiB marks.
+// Copies on any queue must respect the boundaries of all those sequences.
+fn pin_ends(all: &[Block]) -> Vec<u64> {
+    let mut ends: Vec<_> = (0..all.len()).flat_map(|rank| pin_ranges(registration(all, rank)))
+        .map(|r| all[0].host + r.end).collect();
+    ends.sort_unstable();
+    ends
 }
 
 /// Each meeting is consumed once. A failed thread drops its senders, waking
@@ -207,13 +264,32 @@ impl Port {
     /// A multi-board model shares one permanent host region. All parts
     /// describe the same region, including any disjoint mailbox slots.
     pub fn fabric<'id>(self, card: &Card<'id>, queue: &Queue<'id>, here: Place<'id>, span: u64) -> Done<Fabric<'id>> {
+        self.fabric_for_load(card, queue, here, span, None)
+    }
+
+    fn check_span(&self, span: u64, load: bool) -> Done {
+        if (self.passes.is_some() || load) != (span > 0) {
+            return Err(Fault::refused(format!(
+                "shared host extent {span} inconsistent with stages {} and host load {load}", self.passes.is_some()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Exchange the initial writers with the mappings. No rank can begin a
+    /// load until everyone has declared which bytes they will write.
+    pub fn fabric_for_load<'id>(
+        self, card: &Card<'id>, queue: &Queue<'id>, here: Place<'id>, span: u64, fill: Option<std::ops::Range<u64>>,
+    ) -> Done<Fabric<'id>> {
         let me = self.rank;
         let count = self.blocks.give.len();
-        if self.passes.is_some() != (span > 0) {
-            return Err(Fault::refused("a staged group needs a shared host extent, a single board has none"));
-        }
+        self.check_span(span, fill.is_some())?;
         let host = if span > 0 && me == 0 {
-            card.near(span.try_into().map_err(|_| Fault::refused("host extent too large"))?)?.place().address()
+            if fill.is_some() {
+                crate::memory::shared_pages(span)?
+            } else {
+                card.near(span.try_into().map_err(|_| Fault::refused("host extent too large"))?)?.place().address()
+            }
         } else {
             0
         };
@@ -231,6 +307,7 @@ impl Port {
             bytes: here.bytes(),
             host,
             span,
+            fill: fill.map(|r| (r.start, r.end)),
         };
         let all = self.blocks.join(me, mine, START)?;
         let trial = match self.placement {
@@ -238,15 +315,18 @@ impl Port {
             #[cfg(feature = "rail-trial")]
             Placement::Pair => true,
         };
-        if all.iter().enumerate().any(|(i,b)| {
-            b.span != span || all[..i].iter().enumerate().any(|(j, a)| {
-                let shared = trial && (i < 4) == (j < 4);
-                (a.device == b.device) != shared || (a.base < b.base + b.bytes && b.base < a.base + a.bytes)
-            })
-        }) {
-            return Err(Fault::refused("inconsistent host extent or duplicate device in peer group"));
+        check_blocks(&all, span, trial)?;
+        if all[0].fill.is_some() {
+            for pages in pin_ranges(registration(&all, me)) {
+                crate::memory::pin_shared(card.driver, all[0].host + pages.start, pages.end - pages.start)
+                    .at(|| format!("rank {me} registering shared host pages {pages:?}"))?;
+            }
         }
-        let shared = (span != 0).then(|| Place::new(all[0].host, span, Sort::Host));
+        let shared = (span != 0).then(|| {
+            // The map and this small index both live for the process.
+            let ends = if all[0].fill.is_some() { pin_ends(&all).leak() } else { &[][..] };
+            Place::shared(all[0].host, span, ends)
+        });
         let driver = Library::open("libcuda.so.1")?;
         let mut peers = Vec::new();
         for (rank, other) in all.into_iter().enumerate() {
@@ -361,6 +441,17 @@ pub fn check(rank: usize, header: &[u8]) -> Done {
     if fault == 0 {
         return Ok(());
     }
+    // These faults belong to the local expert table. The low bits do not name a peer.
+    let local = match fault {
+        22 => Some("invalid expert number"),
+        23 => Some("invalid expert tile height"),
+        26 => Some("expert placement is inconsistent"),
+        27 => Some("expert admission failed"),
+        _ => None,
+    };
+    if let Some(why) = local {
+        return Err(Fault::refused(format!("card {rank}: {why}")));
+    }
     if fault >= 256 {
         let detail = u32::from_le_bytes(header[4..8].try_into().unwrap());
         let peer = detail & 15;
@@ -393,6 +484,78 @@ pub fn check(rank: usize, header: &[u8]) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_board_host_experts_need_no_stage_rails() {
+        let bytes = 40 * 384 * 4 * 4_700_160u64;
+        for port in ports(4).unwrap() {
+            assert!(port.passes.is_none());
+            port.check_span(bytes, true).unwrap();
+            port.check_span(0, false).unwrap();
+            assert!(port.check_span(bytes, false).is_err());
+            assert!(port.check_span(0, true).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_pins_cover_the_four_and_eight_card_maps_in_gib_or_less() {
+        let experts = 40 * 384 * 4 * 4_700_160u64;
+        for (ranks, rails) in [(4, 0), (8, 1_481_044_480u64.next_multiple_of(4096))] {
+            let chunk = experts / ranks;
+            let mut at = 0;
+            for rank in 0..ranks {
+                let stop = rails + (rank + 1) * chunk;
+                let start = if rank == 0 { 0 } else { rails + rank * chunk };
+                for pages in pin_ranges(start..stop) {
+                    assert_eq!(pages.start, at);
+                    assert!(!pages.is_empty() && pages.end - pages.start <= 1 << 30, "{pages:?}");
+                    assert!(pages.end.is_multiple_of(4096));
+                    at = pages.end;
+                }
+                assert_eq!(at, stop);
+            }
+            assert_eq!(at, rails + experts);
+        }
+        assert!(pin_ranges(0..0).next().is_none());
+    }
+
+    #[test]
+    fn disjoint_host_loads_before_any_rank_fills() {
+        // Eight TP4 ranks, 20 layers apiece, 384 quarters of 4,700,160 bytes.
+        let first = 1_481_044_480u64.next_multiple_of(4096);
+        let bytes = 20 * 384 * 4_700_160u64;
+        let span = first + 8 * bytes;
+        let mut team: [Block; 8] = std::array::from_fn(|rank| {
+            let at = first + rank as u64 * bytes;
+            Block { device: rank as i32, base: 0x1000_0000_0000 + ((rank as u64) << 40),
+                bytes: 32 << 30, host: 0, span, fill: Some((at, at + bytes)) }
+        });
+        check_blocks(&team, span, false).unwrap();
+        let pins = pin_ends(&team);
+        assert!(pins.contains(&76_896_731_136));
+        assert!(pins.contains(&(1 << 30)));
+        assert_eq!(pins.last(), Some(&span));
+        assert!(pins.windows(2).all(|p| p[0] < p[1] && p[1] - p[0] <= 1 << 30));
+        let mut end = 0;
+        for rank in 0..8 {
+            let pages = registration(&team, rank);
+            assert_eq!(pages.start, end);
+            assert_eq!(pages.end, first + (rank as u64 + 1) * bytes);
+            assert!(pages.end.is_multiple_of(4096));
+            end = pages.end;
+        }
+        assert_eq!(end, span);
+        team[7].fill = Some((span - bytes - 1, span));
+        let why = check_blocks(&team, span, false).unwrap_err().to_string();
+        assert!(why.contains("host") && why.contains("rank 6") && why.contains("rank 7"), "{why}");
+        for bad in [(span, span + 1), (span, span), (span, first)] {
+            team[7].fill = Some(bad);
+            let why = check_blocks(&team, span, false).unwrap_err().to_string();
+            assert!(why.contains("host") && why.contains("rank 7"), "{why}");
+        }
+        team[7].fill = None;
+        check_blocks(&team, span, false).unwrap();
+    }
 
     #[test]
     fn a_slow_first_loader_cannot_hide_a_later_failure() {

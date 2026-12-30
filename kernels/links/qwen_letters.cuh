@@ -51,6 +51,7 @@ __device__ __forceinline__ unsigned shown(float value) {
   const unsigned bits = __float_as_uint(value);
   return bits ? bits : 0x80000000u;
 }
+__device__ __forceinline__ uint4 shown(float4 v) { return make_uint4(shown(v.x), shown(v.y), shown(v.z), shown(v.w)); }
 __device__ __forceinline__ bool there(unsigned v) { return v != 0; }
 __device__ __forceinline__ bool there(uint2 v) { return v.x && v.y; }
 __device__ __forceinline__ bool there(uint4 v) { return v.x && v.y && v.z && v.w; }

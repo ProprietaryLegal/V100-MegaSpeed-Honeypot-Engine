@@ -1,0 +1,135 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "draft",
+  "qwen_past.cu",
+  "features.cu",
+  "qwen_history.cu",
+  "incoai.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "the-other-head",
+   "file": "../../draft/qwen_past.cu",
+   "what": "the second and third card keep the head that the others' queries look at",
+   "where": "card",
+   "old": "  const int column = d.rank / 2 * Narrow + b % Lot * 8;",
+   "new": "  const int column = d.rank % 2 * Narrow + b % Lot * 8;"
+  },
+  {
+   "name": "turned-like-the-first",
+   "file": "../../draft/qwen_past.cu",
+   "what": "every row's key is turned as if it were its chat's first",
+   "where": "card",
+   "old": "return as<float>(sheet + d.angles) + nth * Narrow;",
+   "new": "return as<float>(sheet + d.angles) + 0 * Narrow;"
+  },
+  {
+   "name": "ring-of-2048",
+   "file": "../../draft/qwen_past.cu",
+   "what": "the ring begins again eight words too early",
+   "where": "card",
+   "old": "(*as<int>(sheet + d.first) + nth) % Slots",
+   "new": "(*as<int>(sheet + d.first) + nth) % Window"
+  },
+  {
+   "name": "an-eighth-for-another",
+   "file": "../../draft/qwen_past.cu",
+   "what": "a row's length has one part of its places twice and another not at all",
+   "where": "card",
+   "old": "sums[0] = (squares[0] + squares[1]) + (squares[2] + squares[3]);",
+   "new": "sums[0] = (squares[0] + squares[0]) + (squares[2] + squares[3]);"
+  },
+  {
+   "name": "length-of-the-weighed",
+   "file": "../../draft/qwen_past.cu",
+   "what": "a row's length is that of its numbers times the norm's weights",
+   "where": "card",
+   "old": "squares[i] = fmaf(a.x, a.x, fmaf(a.y, a.y, squares[i]));",
+   "new": "squares[i] = fmaf(a.x * w.x, a.x * w.x, fmaf(a.y * w.y, a.y * w.y, squares[i]));"
+  },
+  {
+   "name": "squares-in-any-order",
+   "file": "../../draft/qwen_past.cu",
+   "what": "in which order the squares are added hangs on the block and on the number of rows",
+   "where": "card",
+   "old": "return t / Lines + (first + (i ^ turn)) * Apart;",
+   "new": "return t / Lines + (first + (i + turn) % 4) * Apart;"
+  },
+  {
+   "name": "a-warp-left-out",
+   "file": "../../draft/qwen_past.cu",
+   "what": "the last 640 numbers of a row are not counted",
+   "where": "card",
+   "old": "    const float2 v = total<Warps>(room, 0, 0, row, t % 4);",
+   "new": "    const float2 v = total<Warps - 1>(room, 0, 0, row, t % 4);"
+  },
+  {
+   "name": "the-first-again",
+   "file": "../../draft/qwen_past.cu",
+   "what": "a warp's last numbers of a row are its first ones again",
+   "where": "card",
+   "old": "x[e][i % 4] = rows[e][4 * (i + 4)];",
+   "new": "x[e][i % 4] = rows[e][4 * ((i + 4) % 16)];"
+  },
+  {
+   "name": "three-cards-told",
+   "file": "../../draft/qwen_past.cu",
+   "what": "the last card is not told anything",
+   "where": "card",
+   "old": "for (int card = 0; card < Cards; ++card) tell(",
+   "new": "for (int card = 0; card < Cards - 1; ++card) tell("
+  },
+  {
+   "name": "page-left",
+   "file": "../../draft/qwen_past.cu",
+   "what": "half of the page of the turn before is not emptied",
+   "where": "card",
+   "old": "i < sizeof(mine.told[0]) / 16)",
+   "new": "i < sizeof(mine.told[0]) / 32)"
+  },
+  {
+   "name": "key-left",
+   "file": "../../draft/qwen_past.cu",
+   "what": "a key that was read is still there",
+   "where": "card",
+   "old": "    *from = {};\n",
+   "new": ""
+  },
+  {
+   "name": "length-of-the-first",
+   "file": "../../draft/qwen_past.cu",
+   "what": "every row is brought to its length by the first row's",
+   "where": "card",
+   "old": "__floats2half2_rn(v.x * room.factors[row], v.y * room.factors[row])",
+   "new": "__floats2half2_rn(v.x * room.factors[0], v.y * room.factors[0])"
+  },
+  {
+   "name": "values-by-the-keys",
+   "file": "../../draft/qwen_past.cu",
+   "what": "the keys' matrix makes the values too",
+   "where": "card",
+   "old": "values.ask(Strip::at(w.values[column], Hidden, 0, warp * Part));",
+   "new": "values.ask(Strip::at(w.keys[column], Hidden, 0, warp * Part));"
+  },
+  {
+   "name": "all-to-the-first-chat",
+   "file": "../../draft/qwen_past.cu",
+   "what": "every row goes into the ring of the first row's chat",
+   "where": "card",
+   "old": "size_t(d.which[row]) * d.stride), nth(d.nth[row])",
+   "new": "size_t(d.which[0]) * d.stride), nth(d.nth[row])"
+  }
+ ]
+}

@@ -23,6 +23,8 @@ struct Seen {
     put_back: usize,
     put_back_reader: usize,
     oldest_advanced: usize,
+    /// Somebody was not asked again.
+    vain: usize,
 }
 
 /// Derive the reference counts from all the live page tables independently.
@@ -251,7 +253,7 @@ fn inspect(before: &State, after: &State, order: &Order, seen: &mut Seen) {
             }
             assert!(rows <= 4);
         }
-        Order::Part { .. } | Order::Guess { .. } => panic!("stages in a single pass"),
+        Order::Part { .. } | Order::Guess { .. } | Order::See { .. } => panic!("stages in a single pass"),
     }
     assert!(rows > 0);
     assert_eq!(order.answers(), replies);
@@ -278,7 +280,7 @@ fn walk(asks: &[Ask], plan: Batching, ahead: Rows, seen: &mut Seen) {
     let mut visited = HashSet::new();
     while let Some((d, arrived)) = todo.pop() {
         let mut h = Wide(1);
-        (arrived, &d.waiting, &d.running, &d.slots, &d.flight, d.reader_was_last, d.given, &d.books).hash(&mut h);
+        (arrived, &d.waiting, &d.running, &d.slots, &d.flight, d.reader_was_last, d.given, &d.books, d.vain).hash(&mut h);
         if !visited.insert(h.0) {
             continue;
         }
@@ -339,6 +341,11 @@ fn walk(asks: &[Ask], plan: Batching, ahead: Rows, seen: &mut Seen) {
             seen.ends += 1;
         } else {
             let order = then.next(Time(0)).expect("stalled with no outstanding order");
+            // Whoever found no way in is not asked again while the chats only write. Asked all the same it would hear the same.
+            let mut anew = d.clone();
+            anew.vain = Default::default();
+            assert_eq!(anew.next(Time(0)).as_ref(), Some(&order), "{:?} was not asked again", d.vain);
+            seen.vain += usize::from(d.vain != Default::default());
             requeued(&d, &then, seen);
             inspect(&d, &then, &order, seen);
             seen.pressure += usize::from(!then.waiting.is_empty() && then.running.len() < 2);
@@ -425,7 +432,7 @@ fn every_small_batch() {
         cast(&[ask(1, 35, 2), ask(1, 16, 2)], 4, mixed, &mut seen);
     }
     println!("{seen:?}");
-    assert!(seen.reads > 0 && seen.writes > 0 && seen.mixed > 0 && seen.pressure > 0 && seen.ends > 0 && seen.rolled_back > 0);
+    assert!(seen.reads > 0 && seen.writes > 0 && seen.mixed > 0 && seen.pressure > 0 && seen.ends > 0 && seen.rolled_back > 0 && seen.vain > 0);
     assert!(seen.shared.into_iter().chain(seen.forks).all(|n| n > 0));
     assert!(seen.put_back > seen.put_back_reader && seen.put_back_reader > 0 && seen.oldest_advanced > 0);
 }

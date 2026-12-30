@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "../common/door.hpp"
+#include "../links/exchange.cuh"
 #include "nano_read.cuh"
 #include "../state/nano_read_gdp.cuh"
 
@@ -105,6 +106,51 @@ __global__ __launch_bounds__(kWholeThreads, 1) void beside(Together d) {
   }
 }
 
+// A long pass by rows (nano_pass_mix): each card keeps a quarter of the rows, the first cards one more, and gets what the others made of them straight into its memory.
+struct Mix {
+  experts_nano_pass_mix_t d;
+  links::Group g;
+  uint4 shape;
+  int firsts[4];
+
+  __device__ int owner(int row) const { return (row >= firsts[1]) + (row >= firsts[2]) + (row >= firsts[3]); }
+  __device__ static half* one(void* a, void* b, void* c, void* e, int k) { return static_cast<half*>(k < 2 ? (k == 0 ? a : b) : (k == 2 ? c : e)); }
+};
+
+__global__ void met(Mix a) {
+  if (threadIdx.x == 0) links::meet(a.g, a.shape, 0, 1);
+}
+
+// `sum` and `finish` with another place for what comes out. On the test's one card all rows stay where they are.
+__global__ void sum_out(Mix a) {
+  const auto& d = a.d;
+  const int row = blockIdx.x, card = d.cards == 1 ? d.rank : a.owner(row), local = row - a.firsts[card], most = (d.rows + 3) / 4;
+  if (d.cards == 1 && a.owner(row) != card) return;
+  const auto* w = static_cast<const float*>(d.gains) + 10 * row;
+  const auto* parts = static_cast<const half2*>(d.mid) + 384 * 10 * row;
+  auto* to = reinterpret_cast<half2*>(Mix::one(d.shares0, d.shares1, d.shares2, d.shares3, card)) + (size_t(d.rank) * most + local) * 384;
+#pragma unroll
+  for (int k = threadIdx.x; k < 384; k += 128) {
+    float x = 0.f, y = 0.f;
+#pragma unroll
+    for (int j = 0; j < 10; ++j) {
+      float2 z = __half22float2(parts[j * 384 + k]);
+      x = fmaf(w[j], z.x, x);
+      y = fmaf(w[j], z.y, y);
+    }
+    to[k] = __floats2half2_rn(x, y);
+  }
+}
+__global__ void finish_out(Mix a) {
+  const auto& d = a.d;
+  const int row = blockIdx.x, head = blockIdx.y, card = d.cards == 1 ? d.rank : a.owner(row);
+  if (d.cards == 1 && a.owner(row) != card) return;
+  auto* to = reinterpret_cast<half2*>(Mix::one(d.mixed0, d.mixed1, d.mixed2, d.mixed3, card)) + size_t(row - a.firsts[card]) * 768 + d.rank * 192;
+  to[head * 32 + threadIdx.x] = nano_gdp::finished(static_cast<const int*>(d.banked)[2] >= 0, static_cast<const float2*>(d.gated), static_cast<const half2*>(d.projected),
+                                                   static_cast<const half2*>(d.norm), row, head, threadIdx.x);
+}
+
+static Kernels long_pass(met, sum_out, finish_out);
 static Kernels mixer(nano_gdp::convolve, nano_gdp::prepare, nano_gdp::finish);
 static Kernels prepare(group, shifts, activation, plan_whole48, sum);
 static Kernels whole(kWholeSharedBytes, pf_whole48, beside);
@@ -142,4 +188,56 @@ int32_t experts_nano_read_beside(const experts_nano_read_beside_t* d, void* queu
   if (int rc = launch(name, beside, 48 + whole_tiles_max(d->rows * 10), kWholeThreads, Together{g,e}, queue)) return rc;
   if (int rc = launch(name, sum, d->rows, 128, e, queue)) return rc;
   return launch(name, gdp::finish, dim3(d->rows, 6), 32, g, queue);
+}
+
+int32_t experts_nano_pass_mix(const experts_nano_pass_mix_t* d, void* queue) {
+  using namespace honeypot::nano_read;
+  namespace gdp = honeypot::nano_gdp;
+  namespace links = honeypot::links;
+  using honeypot::launch;
+  constexpr char name[] = "experts_nano_pass_mix";
+  if (d->cards != 1 && d->cards != 4) return honeypot::refuse(name, "one card or four");
+  const bool recurs = d->projected, routes = d->x;
+  const void* const of_recurrence[] = {d->banked, d->taps, d->decay, d->bias, d->norm, d->tail, d->state, d->conv, d->gated, d->wy};
+  const void* const of_experts[] = {d->ids, d->gains, d->w1, d->s1, d->w2, d->s2, d->mid};
+  void* const mixed[] = {d->mixed0, d->mixed1, d->mixed2, d->mixed3};
+  void* const shares[] = {d->shares0, d->shares1, d->shares2, d->shares3};
+  bool whole = recurs || routes;
+  for (const void* p : of_recurrence) whole = whole && recurs == !!p;
+  for (const void* p : of_experts) whole = whole && routes == !!p;
+  for (int k = 0; k < 4; ++k) {
+    const bool there = d->cards == 4 || k == d->rank;
+    whole = whole && !!mixed[k] == (there && recurs) && !!shares[k] == (there && routes);
+  }
+  if (!whole) return honeypot::refuse(name, "a recurrence, experts or both, each with all its places");
+  Mix a{*d, {}, {}, {}};
+  for (int k = 1; k < 4; ++k) a.firsts[k] = a.firsts[k - 1] + d->rows / 4 + (k - 1 < d->rows % 4);
+  if (d->cards > 1 && routes) {
+    if (auto why = links::invalid(*d, 16)) return honeypot::refuse(name, why);
+    a.g = links::group(*d);
+    a.shape = links::described(a.g, {links::Job::Stage, d->rows, 768, 4096, 11});
+    if (int rc = launch(name, met, 1, 32, a, queue)) return rc;
+  }
+  const int tiles = (d->rows + 15) / 16;
+  const state_nano_read_t g{d->rows, d->slots, d->banked, d->projected, d->taps, d->decay, d->bias, d->norm, d->tail, d->state, nullptr, d->conv, d->gated, d->wy};
+  const experts_nano_read_t e{d->rows, d->x, d->ids, d->gains, d->w1, d->s1, d->w2, d->s2, d->mid, nullptr};
+  if (recurs) {
+    if (int rc = launch(name, gdp::convolve, dim3(33, tiles), 128, g, queue)) return rc;
+    if (int rc = launch(name, gdp::prepare, dim3(tiles, 6), 128, g, queue)) return rc;
+  }
+  if (routes) {
+    if (int rc = launch(name, group, 1, 512, e, queue)) return rc;
+    if (int rc = launch(name, shifts, dim3(512, 2), 256, e, queue)) return rc;
+    if (int rc = launch(name, activation, 256, 256, e, queue)) return rc;
+    if (int rc = launch(name, plan_whole48, 1, kWholePlanThreads, e, queue)) return rc;
+  }
+  const int of_heads = recurs ? 48 : 0, of_tiles = routes ? whole_tiles_max(d->rows * 10) : 0;
+  if (recurs) {
+    if (int rc = launch(name, beside, of_heads + of_tiles, kWholeThreads, Together{g, e}, queue)) return rc;
+  } else {
+    if (int rc = launch(name, pf_whole48, of_tiles, kWholeThreads, e, queue)) return rc;
+  }
+  if (routes)
+    if (int rc = launch(name, sum_out, d->rows, 128, a, queue)) return rc;
+  return recurs ? launch(name, finish_out, dim3(d->rows, 6), 32, a, queue) : 0;
 }

@@ -8,12 +8,13 @@ use model::Step;
 // Small page tables use the original selection without a score sheet.
 const SMALL_TABLE: i32 = 4096;
 
-pub(crate) fn search_bytes(rows: i32, pages: i32) -> u64 {
+/// `by_rows`: the attention of a long pass goes by rows, each card with a sheet for its own.
+pub(crate) fn search_bytes(rows: i32, pages: i32, by_rows: bool) -> u64 {
+    let own = if by_rows { attention::NanoPass::sheet_bytes((rows + 3) / 4, pages).unwrap() } else { 0 };
     if rows < 512 || pages <= SMALL_TABLE {
-        return 0;
+        return own;
     }
-    attention::NanoReadLong::scratch_bytes(rows).unwrap()
-        + attention::NanoReadLong::sheet_bytes(rows, pages).unwrap()
+    own.max(attention::NanoReadLong::scratch_bytes(rows).unwrap() + attention::NanoReadLong::sheet_bytes(rows, pages).unwrap())
 }
 
 impl Share {
@@ -587,7 +588,7 @@ mod tests {
         };
         let fit = nano.fit(33_775_157_248, &wishes)?;
         assert_eq!(fit.batching.common, 65_496);
-        for part in fit.parts {
+        for mut part in fit.parts {
             for rows in [64, 511, 512, 1024, 2048, 4095, 4096] {
                 let steps = part.steps(&Shape {
                     rows,
@@ -633,6 +634,27 @@ mod tests {
                     })
                     .count();
                 assert_eq!(first, if local { 32 } else { 0 });
+                assert_eq!(calls("attention_nano_pass"), 0, "the cards' quarters of the queries are not there yet");
+            }
+            // With the matrices of all four cards a long pass of one chat goes by rows, whatever their number: a launch from mixer to mixer, and one for each recurrence and each layer's experts, of which
+            // twenty go together.
+            part.bind_heads(&root)?;
+            assert_eq!(part.fold_asks().len(), 8);
+            for (rows, groups) in [(64, 1), (65, 1), (984, 1), (1024, 1), (3718, 1), (4093, 1), (4096, 1), (4096, 2)] {
+                let steps = part.steps(&Shape { rows, groups, asks: 0, guesses: 0, choices: vec![] });
+                part.plan().audit(&steps)?;
+                let calls = |name| steps.iter().filter(|s| matches!(s, Step::Run(d) if d.name() == name)).count();
+                let by_rows = rows > 64 && groups == 1;
+                let count = |n| if by_rows { n } else { 0 };
+                assert_eq!(calls("state_nano_between"), count(41));
+                assert_eq!(calls("experts_nano_pass_mix"), count(32 + 28 - 20));
+                assert_eq!(calls("attention_nano_pass"), count(8));
+                assert_eq!((calls("state_nano_words"), calls("state_nano_final")), (count(1), count(1)));
+                for name in ["experts_nano_read", "state_nano_read", "state_nano_read_own", "state_nano_read_share", "links_nano_wide", "attention_nano_read_long"] {
+                    assert!(!by_rows || calls(name) == 0, "{name} in a pass by rows");
+                }
+                let owned = steps.iter().find_map(|s| if let Step::Run(Launch::StateNanoBetween(a)) = s { Some(a.own) } else { None });
+                assert_eq!(owned, by_rows.then(|| rows / 4 + i32::from((part.rank.index() as i32) < rows % 4)));
             }
         }
         Ok(())

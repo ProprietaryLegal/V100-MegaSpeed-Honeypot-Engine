@@ -25,6 +25,17 @@ pub enum End {
     Verify,
 }
 
+/// What the drafter does with a chat's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Drafter {
+    /// It keeps what it needs of them, and guesses behind the last one that asks.
+    Guesses,
+    /// It keeps what it needs and guesses nothing: the chat copies its own text.
+    Keeps,
+    /// It wants nothing of them: when it guesses again its window holds none of these words.
+    Rests,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Shape {
     pub slot: usize,
@@ -34,14 +45,13 @@ pub struct Shape {
     pub changes: i32,
     pub masks: i32,
     pub logs: i32,
-    /// The drafter keeps what it needs of these rows and guesses nothing behind them: the chat copies its own text.
-    pub rests: bool,
+    pub drafter: Drafter,
 }
 
 impl Shape {
     pub fn new(rows: usize, end: End) -> Self {
         assert!((1..=crate::memory::PASS as usize).contains(&rows) && (end != End::Verify || rows <= 8));
-        Self { slot: 0, count: rows as u16, end, route: Route::Greedy, changes: 0, masks: 0, logs: 0, rests: false }
+        Self { slot: 0, count: rows as u16, end, route: Route::Greedy, changes: 0, masks: 0, logs: 0, drafter: Drafter::Guesses }
     }
     pub fn rows(self) -> usize {
         self.count.into()
@@ -54,7 +64,7 @@ impl Shape {
     }
     /// A round that copies, as long as copies are.
     pub fn copying() -> Self {
-        Self { rests: true, ..Self::new(8, End::Verify) }
+        Self { drafter: Drafter::Keeps, ..Self::new(8, End::Verify) }
     }
     pub fn all() -> Vec<Self> {
         (1..=8)
@@ -146,7 +156,10 @@ pub fn steps(m: &Memory, batch: &Batch, scale: f32) -> Vec<Step> {
         None => add_mix(weights),
     };
     let inject = Step::from(state::Inject { rows, gains: w.gains, result: w.result, wide: w.wide });
-    for (i, layer) in m.layers.iter().enumerate() {
+    if let (Some(mesh), true) = (split, quick) {
+        mesh.written(&mut steps, m, batch, scale);
+    }
+    for (i, layer) in m.layers.iter().enumerate().take(if quick { 0 } else { m.layers.len() }) {
         // The lexical update also consumes the complete residual.
         if i == 1 {
             if let Some(mesh) = split {
@@ -159,14 +172,12 @@ pub fn steps(m: &Memory, batch: &Batch, scale: f32) -> Vec<Step> {
         // The first layer's experts go to the n-gram update, all others' into the mixer behind them.
         if i <= 1 {
             steps.push(mix(&layer.read));
-        } else if !quick {
+        } else {
             steps.push(receive(&layer.read));
         }
-        if let (Some(mesh), true) = (split, quick && i == 1) {
-            mesh.written(&mut steps, m, batch);
-            break;
-        }
-        if let Some(draft) = &m.draft {
+        if let Some(draft) = &m.draft
+            && batch.0.iter().any(|shape| shape.drafter != Drafter::Rests)
+        {
             draft.tap(&mut steps, i, 0, rows, w.hidden);
         }
         if let Some(mesh) = split {

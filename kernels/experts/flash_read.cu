@@ -22,6 +22,7 @@
 #include "../common/door.hpp"
 #include "../common/warp.cuh"
 #include "../include/experts_doors.h"
+#include "ahead.cuh"
 
 namespace {
 using honeypot::as_bits;
@@ -58,14 +59,38 @@ struct Work {
   Tile tile[MaxTiles];
 };
 
+// The result buffer is dead until down. Its prefix holds the replacement
+// list, then two disjoint lists of gate tiles. Down uses the original plan.
+using Prefetch = experts_prefetch_read_t;
+struct Pending {
+  keeper::Batch moves;
+  Work resident, rest;
+};
+static_assert(sizeof(Pending) <= 7 * TOP * H * sizeof(half));
+
+__host__ __device__ inline keeper::Request admission(const Prefetch& a) {
+  return {a.status, a.rows, a.ids, a.slots, a.places, a.history, a.output, a.cache,
+          a.gate, a.gate_scale, a.down, a.down_scale};
+}
+
+// Each block either copies one stripe of the arrivals or multiplies
+// untouched slots. There is no in-kernel wait on any other block.
+constexpr int CopyThreads = 2048;
+__device__ __forceinline__ void load_arrivals(const Prefetch& a) {
+  const auto* pending = static_cast<const Pending*>(a.output);
+  const int at = blockIdx.x * blockDim.x + threadIdx.x;
+  for (int i = 0; i < pending->moves.count; ++i)
+    keeper::copy(admission(a), pending->moves.list[i], at, CopyThreads);
+}
+
 // What a block works on, in its shared memory: a tile's strip of columns; part below 0: nothing is left.
 struct Item {
   int expert, first, rows, part;
 };
 
 // The routes of native experts in the order of their experts, and the tiles they make: one block of 1,024 threads.
-template <int Tall>
-__global__ void __launch_bounds__(1024) native_plan(const __grid_constant__ experts_flash_read_t a) {
+template <int Tall, class A = experts_flash_read_t>
+__global__ void __launch_bounds__(1024) native_plan(const __grid_constant__ A a) {
   const auto* ids = static_cast<const int*>(a.ids);
   auto* work = static_cast<Work*>(a.plan);
   auto* perm = static_cast<Route*>(a.order);
@@ -83,6 +108,15 @@ __global__ void __launch_bounds__(1024) native_plan(const __grid_constant__ expe
     invalid |= s < routes && static_cast<unsigned>(key[u]) >= E;
   }
   if (t < E) size[t] = 0;
+  // Both gate launches are recorded even when this piece is rejected.
+  // Neither list may take its count from a previous product in output.
+  if constexpr (std::is_same_v<A, Prefetch>) {
+    if (!t) {
+      auto* stage = static_cast<Pending*>(a.output);
+      stage->resident.tiles = stage->resident.next[0] = 0;
+      stage->rest.tiles = stage->rest.next[0] = 0;
+    }
+  }
   // A real -1 is a bad expert too. Reject the piece before indexing even the counts.
   if (__syncthreads_or(invalid)) {
     if (!t) {
@@ -125,6 +159,21 @@ __global__ void __launch_bounds__(1024) native_plan(const __grid_constant__ expe
       const int at = atomicAdd(&cursor[key[u]], 1);
       perm[at] = static_cast<Route>(u * 1024 + t);
     }
+  if constexpr (std::is_same_v<A, Prefetch>) {
+    auto* stage = static_cast<Pending*>(a.output);
+    __syncthreads();
+    for (int i = t; i < work->tiles; i += blockDim.x) {
+      Tile tile = work->tile[i];
+      const int slot = placed::slot(a, tile.expert);
+      if (slot >= 0) {
+        // No directory lookup while the other slots are being filled.
+        tile.expert = slot;
+        stage->resident.tile[atomicAdd(&stage->resident.tiles, 1)] = tile;
+      } else {
+        stage->rest.tile[atomicAdd(&stage->rest.tiles, 1)] = tile;
+      }
+    }
+  }
 }
 
 __device__ __forceinline__ void mma(float (&c)[8], uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1) {
@@ -379,17 +428,27 @@ __device__ __forceinline__ void down_tile(const uint2* code, const uint8_t* scal
 
 // The blocks take items until none is left: of the first multiply two strips of a tile's columns, gate and up, of the second, whose strips are
 // short, four times four.
-template <bool Chunk, bool Second>
-__global__ void __launch_bounds__(Shape<Chunk>::Threads, (Chunk || Second) ? OnUnit : 3)
-    native_strips(experts_flash_read_t a) {
-  const auto* __restrict__ code = static_cast<const uint2*>(Second ? a.down : a.gate);
-  const auto* __restrict__ scale = static_cast<const uint8_t*>(Second ? a.down_scale : a.gate_scale);
+template <bool Chunk, bool Second, class A = experts_flash_read_t>
+__global__ void __launch_bounds__(Shape<Chunk>::Threads,
+    (Second && std::is_base_of_v<experts_placed_read_t, A>) ? 3 : (Chunk || Second) ? OnUnit : 3)
+    native_strips(A a) {
+  if constexpr (std::is_same_v<A, Prefetch>) {
+    static_assert(!Second);
+    if (blockIdx.x < CopyThreads / Shape<Chunk>::Threads) return load_arrivals(a);
+  }
+  if constexpr (std::is_same_v<A, ahead::Read>) {
+    if (blockIdx.x < ahead::CopyThreads / Shape<Chunk>::Threads) return ahead::send<Second>(a);
+  }
+  __shared__ bool cached;
   const void* __restrict__ in = Second ? a.mid : a.hidden;
   auto* __restrict__ out = static_cast<half*>(Second ? a.output : a.mid);
   const auto* __restrict__ perm = static_cast<const Route*>(a.order);
   auto* work = static_cast<Work*>(a.plan);
   using S = Shape<Chunk>;
-  constexpr int Step = Second ? 4 : 1, Parts = Second ? Down::N / 128 / Step : INTER / 64;
+  // A 40-row placed tile needs its registers for the accumulators. Take
+  // one strip so the two panel pointers need not live past that strip.
+  constexpr int Step = Second && !(Chunk && std::is_base_of_v<experts_placed_read_t, A>) ? 4 : 1;
+  constexpr int Parts = Second ? Down::N / 128 / Step : INTER / 64;
   __shared__ Shared<S, std::conditional_t<Second, Down, Up>> shared;
   __shared__ Item item;
   const volatile Item& now = item;
@@ -400,10 +459,29 @@ __global__ void __launch_bounds__(Shape<Chunk>::Threads, (Chunk || Second) ? OnU
       if (item.part >= 0) {
         const Tile tile = work->tile[number / Parts];
         item.expert = tile.expert, item.first = tile.first, item.rows = tile.rows;
+        if constexpr (std::is_base_of_v<experts_placed_read_t, A>) {
+          const int id = placed::slot(a, tile.expert);
+          cached = id >= 0;
+          if (cached) item.expert = id;
+          else if constexpr (std::is_same_v<A, ahead::Read>) {
+            const int where = a.current->at[tile.expert];
+            if (unsigned(where) >= unsigned(a.transfer.slots)) {
+              atomicCAS(static_cast<unsigned*>(a.status), 0u, placed::BadPlacement);
+              item.part = -1;
+            } else item.expert = where;
+          }
+        }
       }
     }
     __syncthreads();
     if (now.part < 0) return;
+    const auto* code = static_cast<const uint2*>(Second ? a.down : a.gate);
+    const auto* scale = static_cast<const uint8_t*>(Second ? a.down_scale : a.gate_scale);
+    if constexpr (std::is_base_of_v<experts_placed_read_t, A>) {
+      if (cached) placed::planes<Second>(a, code, scale);
+    } else if constexpr (std::is_same_v<A, Prefetch>) {
+      placed::planes<false>(a, code, scale);
+    }
     const auto* x = static_cast<const uint4*>(in);
     auto run = [&](auto groups) {
       constexpr int G = decltype(groups)::value;
@@ -435,15 +513,17 @@ static_assert(sizeof(Work) == 1153 * 16);
 honeypot::Kernels brought(native_plan<32>, native_plan<40>, native_strips<false, false>, native_strips<false, true>,
                           native_strips<true, false>, native_strips<true, true>);
 
-template <bool Chunk>
-int32_t run(const char* name, const experts_flash_read_t& a, void* queue) {
+template <bool Chunk, class A = experts_flash_read_t>
+int32_t run(const char* name, const A& a, void* queue) {
   constexpr int Blocks = Units * OnUnit, Threads = Shape<Chunk>::Threads;
-  if (int err = honeypot::launch(name, native_plan<Shape<Chunk>::Tall>, 1, 1024, a, queue)) return err;
-  if (int err = honeypot::launch(name, native_strips<Chunk, false>, Blocks, Threads, a, queue)) return err;
-  return honeypot::launch(name, native_strips<Chunk, true>, Blocks, Threads, a, queue);
+  if (int err = honeypot::launch(name, native_plan<Shape<Chunk>::Tall, A>, 1, 1024, a, queue)) return err;
+  if (int err = honeypot::launch(name, native_strips<Chunk, false, A>, Blocks, Threads, a, queue)) return err;
+  return honeypot::launch(name, native_strips<Chunk, true, A>, Blocks, Threads, a, queue);
 }
 }  // namespace
 
 int32_t experts_flash_read(const experts_flash_read_t* a, void* queue) {
-  return (a->rows < ChunkFrom ? run<false> : run<true>)(__func__, *a, queue);
+  return (a->rows < ChunkFrom ? run<false, experts_flash_read_t> : run<true, experts_flash_read_t>)(__func__, *a, queue);
 }
+
+#include "placed_read.cuh"

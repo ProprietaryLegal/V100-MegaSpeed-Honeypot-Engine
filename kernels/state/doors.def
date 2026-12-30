@@ -132,6 +132,110 @@ door nano_read_own "TP4 whole projection and three-stream update on the rank's q
   norm maybe in half [3072]
   output maybe out half [rows/4][3072]
 
+door nano_between "From one mixer of a long pass to the next, on the card that keeps a row: output product, streams, feed-forward, router and the next recurrence's product in one launch"
+  rank i32 0..=3
+  cards i32 1..=4                  # one: a test on one card, where what the others send lies there already
+  stride i32 16..=1073741824
+  box0 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 65..=4096               # of one chat, side by side, cut in four; the first cards have one more
+  first i32 0..=4095
+  own i32 1..=1024
+  blocks i32 1..=320               # so many take tiles from the line
+  heads i32 64..=4096              # what the mixer made of a row: 1536 numbers of a recurrence, 4096 of an attention, or the 3072 of a word
+  inner i32 0..=12288              # columns of w1; 0: no feed-forward product
+  mixed in half [own][heads] @16
+  out maybe in half [3072][heads] @16   # none: `mixed` are the words' numbers, with which the streams begin
+  write maybe in half [3]
+  keep maybe in half [3]
+  streams maybe inout half [own][3][3072] @16
+  begun maybe out half [own][3][3072] @16   # in place of `streams` where they begin
+  feed_read maybe in half [3]
+  feed_norm maybe in half [3072] @16
+  w1 maybe in half [inner][3072] @16
+  w2 maybe in half [3072][inner] @16
+  feed_write maybe in half [3]
+  feed_keep maybe in half [3]
+  shares maybe in half [4][up(rows, 4) / 4][768] @16  # the experts' sums of the four cards for this card's rows
+  shares_norm maybe in half [768] @16
+  up maybe in half [3072][768] @16
+  next_read in half [3]            # the read of the next mixer, or of the end
+  next_norm in half [3072] @16
+  short_read maybe in half [3]     # the next layer's shortcut to its router
+  short_norm maybe in half [3072] @16
+  gate maybe in half [512][3072] @16
+  bias maybe in f32 [512]
+  down maybe in half [768][3072] @16
+  project maybe in half [4632][3072] @16   # the next recurrence's matrix
+  projected maybe out half [rows][4632] @16
+  fed maybe work half [own][3072] @16
+  fed_sizes maybe work f32 [own][32] @16
+  hidden maybe work half [own][inner] @16
+  summed maybe work half [own][768] @16
+  shortcut maybe work half [own][3072] @16
+  short_sizes maybe work f32 [own][32] @16
+  logits maybe work f32 [own][512] @16
+  seen0 maybe inout half [rows][3072] @16  # on card 0: the next mixer's input before its norm
+  seen1 maybe inout half [rows][3072] @16  # on card 1: the next mixer's input before its norm
+  seen2 maybe inout half [rows][3072] @16  # on card 2: the next mixer's input before its norm
+  seen3 maybe inout half [rows][3072] @16  # on card 3: the next mixer's input before its norm
+  sizes0 maybe inout f32 [rows][32] @16  # on card 0: its squares in 24 parts
+  sizes1 maybe inout f32 [rows][32] @16  # on card 1: its squares in 24 parts
+  sizes2 maybe inout f32 [rows][32] @16  # on card 2: its squares in 24 parts
+  sizes3 maybe inout f32 [rows][32] @16  # on card 3: its squares in 24 parts
+  latent0 maybe inout half [rows][768] @16  # on card 0: what the experts take
+  latent1 maybe inout half [rows][768] @16  # on card 1: what the experts take
+  latent2 maybe inout half [rows][768] @16  # on card 2: what the experts take
+  latent3 maybe inout half [rows][768] @16  # on card 3: what the experts take
+  ids0 maybe inout i32 [rows][10] @8
+  ids1 maybe inout i32 [rows][10] @8
+  ids2 maybe inout i32 [rows][10] @8
+  ids3 maybe inout i32 [rows][10] @8
+  gains0 maybe inout f32 [rows][10] @8
+  gains1 maybe inout f32 [rows][10] @8
+  gains2 maybe inout f32 [rows][10] @8
+  gains3 maybe inout f32 [rows][10] @8
+  desk0 maybe inout i32 [256] @16
+  desk1 maybe inout i32 [256] @16
+  desk2 maybe inout i32 [256] @16
+  desk3 maybe inout i32 [256] @16
+
+door nano_words "The numbers of a long pass's words go to the cards that keep their rows, once all cards are through with the pass before"
+  rank i32 0..=3
+  cards i32 4..=4
+  stride i32 16..=1073741824
+  box0 inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 65..=4096
+  entries i32 1..=65536            # of the words' table on a card
+  tokens in i32 [rows]
+  shard in half [entries][3072] @16
+  mixed0 inout half [up(rows, 4) / 4][3072] @16
+  mixed1 inout half [up(rows, 4) / 4][3072] @16
+  mixed2 inout half [up(rows, 4) / 4][3072] @16
+  mixed3 inout half [up(rows, 4) / 4][3072] @16
+
+door nano_final "The last read of a long pass, after its norm, of all rows on every card"
+  rank i32 0..=3
+  cards i32 1..=4
+  stride i32 16..=1073741824
+  box0 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box1 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box2 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3 maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows i32 65..=4096
+  first i32 0..=4095
+  own i32 1..=1024
+  sizes in f32 [rows][32] @16
+  seen0 maybe inout half [rows][3072] @16
+  seen1 maybe inout half [rows][3072] @16
+  seen2 maybe inout half [rows][3072] @16
+  seen3 maybe inout half [rows][3072] @16
+
 door nano_read_share "Gather four normalized quarters for the next Nano mixer"
   rank i32 0..=3
   cards i32 4..=4
@@ -414,6 +518,55 @@ door qwen_delta "All of a state layer that comes before its experts, for up to s
   gains inout f32 [rows][4]
   mix_work inout f32 [147664] @16
   work inout u32 [123456] @16
+
+door qwen_features "What the n-grams of up to sixteen rows stand for, one of four cards' part: its stream's keys, and a quarter of the values, which all are told"
+  rank i32 0..=3
+  rows i32 1..=16                      # one chat's stand together
+  slots i32 1..=64
+  which i32 x8 0..=63                  # each chat's slot
+  counts i32 x8 0..=8                  # each chat's rows; 0 behind the last one
+  stride i32 16..=67108864             # bytes from a slot's letters to those of the next one; this and the next one are multiples of 16
+  first i32 0..=67108848               # where in a slot's letters its rows' features stand, as qwen_lexical has them: 2,048 bytes a row
+  scale f32                            # 0.005126953125
+  letters in u8 [slots][stride] @16
+  key in half [8192][2048] @16         # read is this card's quarter of both
+  value in half [2048][2048] @16
+  keys out f32 [rows][2048] @16
+  mail0 inout u8 [131328] @16          # links/qwen_lexed.cuh
+  mail1 inout u8 [131328] @16
+  mail2 inout u8 [131328] @16
+  mail3 inout u8 [131328] @16
+
+door qwen_lexed "The n-gram update of up to sixteen rows on one of four cards, behind the first layer's experts, and the mixer behind it"
+  rank i32 0..=3
+  rows i32 1..=16
+  slots i32 1..=64
+  which i32 x8 0..=63
+  counts i32 x8 0..=8
+  state inout u8 [256]
+  post0 inout u8 [1010944]
+  post1 inout u8 [1010944]
+  post2 inout u8 [1010944]
+  post3 inout u8 [1010944]
+  mail0 inout u8 [131328] @16          # as qwen_features has filled them; zero behind this
+  mail1 inout u8 [131328] @16
+  mail2 inout u8 [131328] @16
+  mail3 inout u8 [131328] @16
+  hidden out half [rows][2048]
+  keys in f32 [rows][2048] @16
+  nk in half [4][2048] @16             # these five as qwen_lexical has them
+  nq in half [4][2048] @16
+  nc in half [4][2048] @16
+  conv in half [8192][4] @16
+  past in half [slots][9][8192] @16
+  history inout half [slots][8][9][8192] @16 # behind each of a chat's rows
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048]
+  mix_down in half [256][8192]
+  mix_up in half [8192][256]
+  mix_block maybe in half [4][8192]
+  gains inout f32 [rows][4]
+  mix_work inout f32 [147664] @16
 
 door qwen_settle "Bring the rows of a chat's last written round that stayed into the states of all its state layers"
   layers i32 1..=48

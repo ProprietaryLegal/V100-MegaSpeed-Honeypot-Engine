@@ -305,7 +305,7 @@ fn steps(d: &State, wishes: &[Wish; 3], mut step: impl FnMut(State, Event)) {
         Some(Order::Write { rounds, .. }) => rounds.iter().fold(0, |m, r| m | mover(r.chat)),
         Some(Order::Read { chunks, .. }) => chunks.iter().fold(0, |m, c| m | mover(c.chat())),
         Some(Order::Part { work, .. }) => work.iter().flatten().fold(0, |m, w| m | mover(w.chunk.chat)),
-        Some(Order::Guess { .. }) => panic!("nobody here guesses on"),
+        Some(Order::Guess { .. } | Order::See { .. }) => panic!("nobody here guesses on, or sees"),
     };
     step(next, Event { moves, asked: true, ..Event::default() });
     // an order is done

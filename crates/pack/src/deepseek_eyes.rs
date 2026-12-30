@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! All that DeepSeek needs to see, in one file beside a pack's cards: the tower, the two layers from it to the text model, and for every layer of the text the bias with which
 //! a picture's rows choose their experts. The files of the cards stay as they are, so a pack of 333 GB learns to see with 0.97 GB more, and the same file serves any number of
-//! cards. The three biases of the drafter's layers stay out: the maker's own code drafts without them. The server does not take pictures for
-//! DeepSeek yet; it only makes room for them.
+//! cards. The three biases of the drafter's layers stay out: the maker's own code drafts without them.
 use crate::layout::{Piece, Split::Whole};
 use crate::plan::{Plan, Source};
 use crate::safetensors::Dtype;
-use crate::{ALIGN, Crc32c, Head, Layout, Pack, Rank, Weight, integer, invalid, wrong};
+use crate::{ALIGN, Crc32c, Head, Layout, Pack, Rank, STEP, Weight, integer, invalid, wrong};
 use json::At;
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
@@ -65,6 +64,18 @@ fn weights() -> Vec<(String, Layout, Vec<usize>)> {
     all.extend(["image_start", "image_newline", "image_end"].map(|name| half(name, &[H])));
     all.extend((0..LAYERS).map(|layer| (bias(layer), Layout::Fp32, vec![EXPERTS])));
     all
+}
+
+/// Where each weight lies in the file's data, and how long that is. `open` takes no other file, so a card can be planned before there is one.
+pub fn places() -> (Vec<Weight>, usize) {
+    let mut end = 0usize;
+    let all = weights().into_iter().map(|(name, layout, shape)| {
+        let bytes = layout.bytes(&shape).expect("a weight of the tower has a size");
+        let offset = end.next_multiple_of(ALIGN);
+        end = offset + bytes;
+        Weight { name, layout, shape, offset, bytes }
+    });
+    (all.collect(), end.next_multiple_of(STEP))
 }
 
 fn plan(source: &Source) -> Result<Plan<'_>> {
@@ -130,18 +141,20 @@ fn belongs(source: &Source, first: &Pack) -> Result<()> {
 pub fn open(folder: &Path, pack: &Head) -> Result<Option<Pack>> {
     let path = folder.join(FILE);
     let said = |e: Error| Error::new(e.kind(), format!("{}: {e}", path.display()));
-    let file = match Pack::open(&path) {
+    // A cut may link to the original tower. A broken link still names a required file.
+    match path.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        file => file.map_err(said)?,
-    };
+        Err(e) => return Err(said(e)),
+        Ok(_) => (),
+    }
+    let file = Pack::open(&path).map_err(said)?;
     let head = file.head();
     let right = head.family == crate::deepseek::FAMILY && head.pictures && head.drafter.is_none() && head.rank == Rank::new(0, 1)?;
     if !right || head.fingerprint != pack.fingerprint {
         return Err(said(invalid("not this pack's pictures")));
     }
-    let has: Vec<_> = head.tensors.iter().map(|w| (w.name.clone(), w.layout, w.shape.clone())).collect();
-    if has != weights() {
-        return Err(said(invalid("other weights than this engine's tower has")));
+    if (&head.tensors, head.data_bytes) != (&places().0, places().1) {
+        return Err(said(invalid("other weights than this engine's tower has, or in other places")));
     }
     Ok(Some(file))
 }

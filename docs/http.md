@@ -54,7 +54,7 @@ Check the stop reason before executing a call. Discard partial arguments.
   presence, frequency and repetition penalties. Supply one of `max_tokens`
   and `max_completion_tokens`. Context space also limits the answer.
 * DeepSeek draws at a temperature with `top_p` 1, `top_k` 0 and `min_p` 0 only, and refuses edits of
-  scores, constraints, pictures and log probabilities.
+  scores, constraints and log probabilities.
 * Chat supports `logprobs:true` and `top_logprobs` from 0 to 20. Completions
   takes a numeric `logprobs` from 0 to 5. `return_tokens_as_token_ids` names
   scores by ID. `return_token_ids:true` adds prompt and generated IDs.
@@ -85,10 +85,12 @@ Check the stop reason before executing a call. Discard partial arguments.
 responses, Responses streaming or history, non-auto service tiers, cache keys
 or retention settings, audio, video, remote images and unknown request fields.
 
-**Pictures.** Muse answers about PNG, JPEG, GIF and WebP files when its pack
-was made with `--pictures`. Send them inside the request, as a `data:` address
-in Chat or as base64 in Messages. Counts and `/tokenize` include the rows of
-each picture. A pack without picture weights refuses them by name.
+**Pictures.** Use `--pictures` when packing Muse to ask about PNG, JPEG, GIF
+and WebP files. DeepSeek ships with text input only in this release.
+Send pictures inside the request, as a `data:` address
+in Chat or as base64 in Messages, in a user's turn or in a tool's result. Counts
+and `/tokenize` include the rows of each picture. A pack without picture weights
+refuses them by name.
 
 ## Reading a reply
 

@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::share::HostFiles;
+use crate::share::{Experts, HostFiles};
 use crate::read::assist;
 use crate::sight::{Eyes, Sight};
+use crate::tower::{self, Tower};
 use crate::{Image, Policy, Share, Sizes, Stage};
 use desk::Settings;
 use model::{Family, Fit, Lay, On, Plan, Spot, Wishes};
 use pack::{Head, Rank, deepseek::Choices};
+use pack::deepseek::{QUARTER, ROUTED, recut::LAYER};
+use crate::places::{Cache, DIRECTORY, Staging};
 use std::{collections::BTreeMap, sync::Arc};
 use units::Pos;
 
 pub struct DeepSeek {
     pub sizes: Sizes,
     images: Vec<Image>,
+    // Only the recut packs need to bind another file for each rank.
+    panel_heads: Vec<Arc<Head>>,
     host: Arc<HostFiles>,
     eyes: Eyes,
 }
@@ -27,6 +32,10 @@ const BANK: u64 = (RAIL + 255) & !255;
 const FRAME: u64 = (64 + 6 * 22621 + 255) & !255;
 const RECEIPTS: u64 = 4 * 4 * BANK;
 pub(crate) const SHUTTLES: u64 = RECEIPTS + 8 * 2 * 64;
+const PANELS: u64 = (RECEIPTS + 4 * 2 * 64).next_multiple_of(4096);
+
+#[cfg(test)]
+mod sweep_tests;
 
 impl DeepSeek {
     /// Inspect the memory cost before writing any weights. Family::read
@@ -55,6 +64,7 @@ impl DeepSeek {
         Ok(Self {
             sizes,
             images,
+            panel_heads: Vec::new(),
             host: Arc::new(HostFiles::new(config.clone())),
             eyes: Eyes::None,
         })
@@ -68,15 +78,39 @@ impl DeepSeek {
     pub fn planning_pictures(self) -> Self {
         Self { eyes: Eyes::Planned, ..self }
     }
+    /// Whether it reads pictures.
+    pub fn sees(&self) -> bool {
+        !matches!(self.eyes, Eyes::None)
+    }
     /// Begins to lock and check the 203 GB of host shards while the cards
     /// load. All teams of this pack settle on the same checked open files.
     pub fn prepare_host(&self, folder: &std::path::Path) -> Result<(), String> {
         self.host.begin(folder)
     }
 
+    /// Each team pins its own expert panels. Every card maps them all,
+    /// and the memory plan reserves page tables for exactly one copy.
+    pub fn check_cards(&self, cards: usize) -> Result<(), String> {
+        let ranks = self.images.len();
+        if self.images[0].offloaded() && cards != ranks {
+            return Err(format!("DeepSeek host experts need one team of {ranks} cards, got {cards}"));
+        }
+        if cards == 0 || !cards.is_multiple_of(ranks) {
+            return Err(format!("expected a multiple of {ranks} cards"));
+        }
+        Ok(())
+    }
+
     /// Common pinned address space for stage traffic and receipts.
     pub fn host_bytes(&self) -> u64 {
         let cards = self.images.len();
+        if cards == 4 {
+            return 0;
+        }
+        if self.images[0].offloaded() {
+            // The host table 'routed' already accounts for the weights after the stage buffers.
+            return RECEIPTS + 4 * 2 * 64;
+        }
         if self.images[0].planes { SHUTTLES + assist::HOST } else { RECEIPTS + (cards as u64 - 4) * 2 * 64 }
     }
 }
@@ -91,7 +125,7 @@ impl Family<Policy> for DeepSeek {
         let first = heads.first().ok_or("missing heads")?;
         Policy::new(heads.len())?;
         let choices = Choices::from_heads(heads).map_err(|e| e.to_string())?;
-        let this = Self::of(&first.sizes, heads.len(), |sizes, rank| {
+        let mut this = Self::of(&first.sizes, heads.len(), |sizes, rank| {
             Image::of_head(sizes, heads[rank.index()], &choices)
         })?;
         for (img, head) in this.images.iter().zip(heads) {
@@ -105,6 +139,9 @@ impl Family<Policy> for DeepSeek {
                 return Err("1214 ranks describe different packs".into());
             }
             img.verify(head).map_err(|e| e.to_string())?;
+            if img.offloaded() {
+                this.panel_heads.push(Arc::new((**head).clone()));
+            }
         }
         Ok(this)
     }
@@ -124,7 +161,10 @@ impl Family<Policy> for DeepSeek {
         let mut parts = Vec::new();
         for img in &self.images {
             let from = (img.planes && img.stage == Stage::P).then(|| &self.images[img.rank.index() % 4]);
-            let m = Memory::new(img, longest.0, slots, from, !matches!(self.eyes, Eyes::None));
+            let mut m = Memory::new(img, longest.0, slots, from, self.sees());
+            if img.offloaded() {
+                m.place(room, false)?;
+            }
             if m.plan.here > room {
                 return Err(format!(
                     "rank {} needs {} bytes for {slots} chats at {} tokens, have {room}",
@@ -133,13 +173,19 @@ impl Family<Policy> for DeepSeek {
                     longest.0
                 ));
             }
-            let share = Share::new(m, slots, &self.host, self.eyes.clone());
+            let experts = if img.offloaded() {
+                let head = self.panel_heads.get(img.rank.index()).ok_or("missing checked expert pack head")?;
+                Experts::Waiting(head.clone())
+            } else {
+                Experts::Resident
+            };
+            let share = Share::new(m, slots, &self.host, self.eyes.clone(), experts);
             share.audit_shapes()?;
             parts.push(share);
         }
         Ok(Fit {
             parts,
-            batching: Policy::new(self.images.len())?.lending(self.images[0].planes),
+            batching: Policy::new(self.images.len())?.lending(self.images[0].planes).seeing(self.sees()),
             settings: Settings {
                 slots,
                 longest,
@@ -307,10 +353,11 @@ impl Fast {
         let asks = first(16, &|_| 0);
         let boxes = 12 * u64::from(cap).next_multiple_of(512);
         let search = four(first(boxes + 196864, &|at| if at < boxes { 0xff } else { 0 }));
-        let score = if stage == Stage::P { 3 * 1280 } else { 0 };
+        let last = stage.layers().end == 40;
+        let score = if last { 3 * 1280 } else { 0 };
         let score = four(first(score, &|at| if (16..1040).contains(&(at % 1280)) { empty } else { 0 }));
         let settle = four(first(FAST_MAIL, &|_| empty));
-        let guesses = (stage == Stage::P).then(|| {
+        let guesses = last.then(|| {
             let mail = four(first(GUESS_MAIL, &|_| empty));
             (mail, first(4, &|_| 0), first(50 * 256, &|_| 0))
         });
@@ -325,7 +372,7 @@ impl Fast {
         Self {
             board: crate::attend::Board { split, asks, search },
             score,
-            few: (stage == Stage::P).then(|| Few { panel: l.take(1010 * 80 * 1344), miss: l.take(32320 * 4) }),
+            few: last.then(|| Few { panel: l.take(1010 * 80 * 1344), miss: l.take(32320 * 4) }),
             guesses: guesses.map(|(mail, count, told)| Guesses { mail, count, told, sums: l.take(5 * 80 * 32 * 4), logits: l.take(5 * 128 * 4) }),
             gather,
             settle,
@@ -362,6 +409,10 @@ pub(crate) struct Five {
 }
 
 pub(crate) struct Memory {
+    pub panels: Option<Spot>,
+    pub sweep: Option<Spot>,
+    pub caches: BTreeMap<usize, Cache>,
+    pub preload: Vec<model::Step>,
     /// Only where the pack has planes.
     pub fast: Option<Fast>,
     /// Of `desk::Order::Guess`, on board P: the last of the words that are being checked, and four places to fill.
@@ -372,6 +423,8 @@ pub(crate) struct Memory {
     pub cap: u32,
     pub borrow: Option<crate::borrow::Borrow>,
     pub sight: Option<Sight>,
+    /// On the first board, where the pack has its pictures.
+    pub tower: Option<Tower>,
     pub assist: Option<assist::Space>,
     pub slots: Vec<Slot>,
     pub read: Live,
@@ -424,6 +477,7 @@ impl Memory {
         let mut fixed = Vec::new();
         let four = |spot: Spot| boxes.map(|b| Spot { on: b.on, ..spot });
         let fast = image.planes.then(|| Fast::new(&mut l, four, stage, cap, &mut fixed));
+        let shared = (pictures && stage.layers().start == 0).then(|| tower::Shared::new(&mut l, four));
         let weight = l.take(image.bytes() as u64);
         let mut weights: BTreeMap<_, _> = image
             .spans
@@ -449,18 +503,19 @@ impl Memory {
         let write = Live::new(&mut l, stage, 6, 0);
         kept.extend([read.wide, read.pre, read.chosen, read.blocks, read.kinds, write.wide, write.pre, write.blocks]);
         kept.extend(read.taps);
-        if image.planes {
+        if image.planes && !image.offloaded() {
             // Every card maps the same extent, including Y which does not
             // issue shuttles. The stage and receipt offsets stay unchanged.
             kept.push(Spot { on: On::Host, at: SHUTTLES, bytes: assist::HOST });
         }
-        let assist = (image.planes && stage != Stage::Y)
+        let assist = (image.planes && matches!(stage, Stage::X | Stage::P))
             .then(|| assist::Space::new(stage, cap, read, &mut slots, &mut l, &mut kept));
         let head = l.take(48);
         let (meta, dice) = (head.part(0, 32), head.part(32, 16));
         let ids = l.take(PASS * 4);
         let features = std::array::from_fn(|_| l.take(if stage.layers().start == 0 { PASS * FEATURES } else { 0 }));
-        let answer = l.take(14 * 4);
+        // Unstaged teams return the local status with the fourteen report words.
+        let answer = l.take(14 * 4 + u64::from(stage == Stage::Only) * 16);
         kept.extend([head, ids, answer, features[0], features[1]]);
         let onward = (stage == Stage::P && fast.is_some()).then(|| Five { meta: l.take(32), words: l.take(20) });
         kept.extend(onward.iter().flat_map(|five| [five.meta, five.words]));
@@ -493,21 +548,27 @@ impl Memory {
             }
         }
         let sight = pictures.then(|| Sight::new(stage.layers(), &mut l, &mut weights, &mut kept));
+        let tower = shared.map(|shared| Tower::new(shared, &mut l, &mut kept));
         kept.retain(|s| s.bytes != 0);
         let plan = Plan {
             here: l.used(),
             weights: weight,
             fixed,
             kept,
-            letter: 64 + ids.bytes + features[0].bytes * 2 + u64::from(assist.is_some()) * 96 + read.kinds.bytes.next_multiple_of(16),
+            letter: 64 + ids.bytes + features[0].bytes * 2 + u64::from(assist.is_some()) * 96 + read.kinds.bytes.next_multiple_of(16) + tower.as_ref().map_or(0, Tower::letter).next_multiple_of(16),
             answer,
         };
         Self {
+            panels: None,
+            sweep: None,
+            caches: BTreeMap::new(),
+            preload: Vec::new(),
             fast,
             onward,
             plan,
             borrow,
             sight,
+            tower,
             assist,
             rank,
             stage,
@@ -535,6 +596,90 @@ impl Memory {
             mails,
             weights,
         }
+    }
+
+    /// Divide the remaining quarters across layers. Each cache has
+    /// complete quarters. A miss reads the same planes at their original address.
+    fn place(&mut self, room: u64, grouped: bool) -> Result<(), String> {
+        let rank = self.rank.index();
+        let layers = self.stage.layers();
+        let width = LAYER as u64;
+        let bytes = layers.len() as u64 * width;
+        let single = self.stage == Stage::Only;
+        let all = Spot { on: On::Host, at: if single { 0 } else { PANELS }, bytes: ROUTED as u64 };
+        let mine = all.part(rank as u64 * bytes, bytes);
+        // runner::rails::extent adds one packet and four Engram rooms on the first board.
+        // ESTIMATE: one device address per 4 KiB host page, rounded up to
+        // a 64 MiB slab. Each card sees the whole host range. The original
+        // 256 MiB for alignment and recorded launches alone ran out on X+P.
+        let maps = (all.end().div_ceil(4096) * 8).next_multiple_of(64 << 20);
+        let tables = if rank < 4 { 4 * (PASS * FEATURES).next_multiple_of(256) } else { 0 };
+        let start = self.plan.here.next_multiple_of(256);
+        let runner = if single { 0 } else { BANK + tables };
+        let count = layers.len() as u64;
+        let base = start + runner + maps + (256 << 20);
+        let stage = if grouped && self.stage == Stage::First {
+            Staging::reserve(start, room.saturating_sub(base), count)
+        } else {
+            Staging::None
+        };
+        let sweep = stage.span();
+        let next = sweep.map_or(start, |s| s.end());
+        let fixed = base + (next - start);
+        let unit = QUARTER as u64;
+        // All grouped layers use the same temporary panel. Each needs
+        // its own directory and at least one resident slot.
+        let needed = fixed + if sweep.is_some() { count * (unit + DIRECTORY) } else { 0 };
+        if room < needed {
+            return Err(format!(
+                "rank {rank} needs {needed} bytes for {} chats at {} tokens, short by {} bytes",
+                self.slots.len(), self.cap, needed - room
+            ));
+        }
+        let free = room - fixed;
+        let directories = (free / (unit + DIRECTORY)).min(count);
+        let total = if directories < count {
+            directories
+        } else {
+            ((free - count * DIRECTORY) / unit).min(384 * count)
+        };
+        let hot = total * unit;
+        self.panels = Some(mine);
+        self.sweep = sweep;
+        stage.begin(&mut self.plan);
+        self.plan.kept.push(all);
+        self.plan.here = next;
+        let places = stage.allocation(layers.clone(), total);
+        for (n, i) in layers.enumerate() {
+            let panel = mine.part(n as u64 * width, width);
+            let here = places[i];
+            if here > 0 {
+                let cache = Cache::make(i, here, panel, stage, &mut self.plan, &mut self.preload);
+                if n > 0 && matches!(stage, Staging::Pair { .. }) {
+                    self.caches.get_mut(&(i - 1)).expect("preceding grouped layer").followed_by(cache);
+                }
+                self.caches.insert(i, cache);
+            }
+            let down = 2 * (width / 3);
+            self.weights.insert(format!("{i}.up"), panel.part(0, down));
+            self.weights.insert(format!("{i}.down"), panel.from(down));
+        }
+        if rank.is_multiple_of(4) {
+            let cold = bytes - hot;
+            // PLI-Host, docs/v100/sources/pcie. One complete read of
+            // the four ranks' missing quarters on one board by itself.
+            let ms = (cold * 4).div_ceil(26_500_000);
+            eprintln!(
+                "1214 ranks {rank}..={} each use {fixed} fixed bytes including {maps} estimated for mappings, \
+                 {} ({} bytes), {hot} bytes cached in {total} places, {} bytes for directories, \
+                 {cold} bytes over PCIe on demand, {bytes} bytes pinned. ESTIMATE {ms} ms for one full transfer \
+                 on this board alone at 26.5 GB/s",
+                rank + 3, stage.name(), next - start, directories * DIRECTORY,
+            );
+            let range = self.stage.layers();
+            eprintln!("1214 places by layer {}..={} {:?}", range.start, range.end - 1, &places[range.clone()]);
+        }
+        Ok(())
     }
 
     pub fn span(&self, k: &str) -> Spot {

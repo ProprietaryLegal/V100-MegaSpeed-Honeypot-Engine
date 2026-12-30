@@ -143,10 +143,12 @@ __global__ void __launch_bounds__(Panel) scan(const __grid_constant__ draft_spar
       eight<0>(sum, from, low.x, high, scale), eight<1>(sum, from, low.y, high, scale), eight<2>(sum, from, low.z, high, scale), eight<3>(sum, from, low.w, high, scale);
     }
   }
-  const float2 v[4] = {{sum.v0, sum.v1}, {sum.v2, sum.v3}, {sum.v4, sum.v5}, {sum.v6, sum.v7}};
+  float2 v[4] = {{sum.v0, sum.v1}, {sum.v2, sum.v3}, {sum.v4, sum.v5}, {sum.v6, sum.v7}};
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
     const int line = seat.row + 2 * (i & 1), word = blockIdx.x * Panel + seat.column + 4 * (i >> 1);
+    if (word == a.barred) v[i].x = -INFINITY;
+    if (word + 1 == a.barred) v[i].y = -INFINITY;
     if (line < a.rows) *reinterpret_cast<half2*>(at<half>(a.output) + line * Words + word) = __float22half2_rn(v[i]);
   }
 }

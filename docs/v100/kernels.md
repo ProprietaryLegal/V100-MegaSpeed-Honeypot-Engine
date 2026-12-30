@@ -286,7 +286,16 @@ Use Systems for CPU gaps, copies and synchronization. Use Compute for achieved o
 - **Some of the scale's four bits are told, the others read:** 4.06 bits 8 to 9 % faster, 4.13 bits 7 to 8 %. All four read, 4.25 bits, 3 to 5 %. A second small stream costs more than its bytes.
 - **The same bytes in whole lines,** four scales to a load: no gain. Nor from asking for the whole window at once instead of half by half.
 
-In the engine (22:44 to 22:57 UTC, same card and clocks, scales → bases): a layer in a walk 391 → 348 µs at one row, 451 → 404 at eight. One card's share of four 208 → 187 and 223 → 201, sixteen rows 273 → 258. The drafter's layer 269 → 248. Programs for more rows still read the scales.
+In the engine (22:44 to 22:57 UTC, same card and clocks, scales → bases): a layer in a walk 391 → 348 µs at one row, 451 → 404 at eight. One card's share of four 208 → 187 and 223 → 201, sixteen rows 273 → 258. The drafter's layer 269 → 248.
+
+**More than 16 rows** (**MEASURED** · PLI, 2026-12-30 01:33 and 01:53 UTC, one V100-SXM2-32GB, 185 W, memory at 877 MHz, seven paired laps per trial, identical output bits). From about 24 rows on the card stands at its power limit: the time follows the instructions and the bytes, and a run warms the card, so only pairs of one lap compare.
+
+- **One card, 24 rows:** with bases, four groups asked for and done in one turn of the loop, a layer is 6 % faster than by reading the scales, in every lap. Head 7, gate and up 6, O 6, down 4.
+- **One card, 32 rows, lost:** that loop has 904 instructions and does not fit the first cache for them (768). O, down and the head 5 to 8 % slower. Cut into two groups a turn, 439 instructions, it does as many for the same work as with scales and is still 1 to 4 % slower.
+- **Several cards, 24 and 32 rows, lost:** the exchange with bases 0 to 1.6 % slower, `multiply/gather.cuh` no faster. They read the scales.
+- **For every quant, too few blocks:** `gather.cuh` puts all four parts of eight panels into one block, so one card's Q, gate, K and V are 34 blocks for 80 processors. `multiply/crew.cuh`, 80 blocks whose parts meet in the card's memory, takes 128 → 78 µs at 24 rows, 129 → 90 at 32, 126 → 110 at 40, and 2 to 4 % longer from 48 on. A layer 8, 7 and 3 % faster. On two and four cards, where gather has blocks enough, the crew takes 9 to 98 % longer. A count of blocks and tiles alone had foretold a gain there too.
+
+**MEASURED** · PLI, 2026-12-30 03:44 UTC. Two laps of whole Muse rounds on one V100-SXM2-32GB at 185 W with memory at 877 MHz, with 1,000 words of history and bases for all 52 layers and the head. One chat took 23.65 ms for one row and 26.25 ms for eight. Two chats of eight rows took 32.18 ms, three of seven took 39.35 ms and four of eight took 49.26 ms. With bases in the drafter too (test pack, two laps at 02:26 UTC), one chat took 23.89 ms for one row and 26.47 ms for eight.
 
 ## Not known, and how to find out
 

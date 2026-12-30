@@ -10,18 +10,26 @@ pub struct Policy {
     desk: DeepSeekV41,
     /// Board P has the drafter in one launch a step, which can guess on behind guesses.
     onward: bool,
+    /// Where the pack has its pictures.
+    tower: Option<desk::Tower>,
 }
 
 impl Policy {
     pub fn new(cards: usize) -> Result<Self, String> {
         match cards {
-            12 => Ok(Self { desk: DeepSeekV41::three_stages(), onward: true }),
+            4 => Ok(Self {
+                desk: DeepSeekV41 { stages: vec![Layers { count: 40, full_ms: 34. }], lag: vec![], lends: false },
+                onward: false,
+                tower: None,
+            }),
+            12 => Ok(Self { desk: DeepSeekV41::three_stages(), onward: true, tower: None }),
             // Estimate from the same desk at 30 and 34 ms/layer.
             8 => Ok(Self {
                 desk: DeepSeekV41 { stages: vec![Layers { count: 20, full_ms: 30. }, Layers { count: 20, full_ms: 34. }], lag: vec![2], lends: false },
                 onward: false,
+                tower: None,
             }),
-            _ => Err("expected two or three four-card boards".into()),
+            _ => Err("expected one, two or three four-card boards".into()),
         }
     }
 
@@ -30,6 +38,11 @@ impl Policy {
         self.desk.lends &= planes;
         self.onward &= planes;
         self
+    }
+
+    /// The first board looks at pictures.
+    pub fn seeing(self, pictures: bool) -> Self {
+        Self { tower: pictures.then_some(crate::tower::TURNS), ..self }
     }
 }
 
@@ -48,8 +61,11 @@ impl Model for Policy {
     fn guesses_on(&self) -> bool {
         self.onward
     }
+    fn tower(&self) -> Option<desk::Tower> {
+        self.tower
+    }
     fn next_chunk(&self, r: &Reading) -> Cut {
-        let mut cut = self.desk.next_chunk(r);
+        let mut cut = self.desk.next_chunk_with_staged_rows(r);
         // A separate store is not bound. Do not advertise interior saves.
         if cut.save == Some(desk::Save::Place) {
             cut.save = None;
@@ -92,6 +108,42 @@ pub fn verify(inputs: &[Word], target: &[Word]) -> Result<Rows, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use desk::Depth;
+
+    // The legal and law1 prompts from served.jsonl first diverged at
+    // tokens 31 and 32 when read with the old equal-thirds ending.
+    #[test]
+    fn legal_and_law1_follow_the_twelve_card_cuts() {
+        let mut law1 = vec![4092; 12];
+        law1.extend([2747, 1216, 896, 448]);
+        for (len, cuts) in [(6695, vec![3879, 1408, 960, 448]), (54411, law1)] {
+            for cards in [12, 8, 4] {
+                let policy = Policy::new(cards).unwrap();
+                let mut read = Reading {
+                    began: Pos(0),
+                    at: Pos(0),
+                    end: Pos(len),
+                    every_row: false,
+                    from_edge: true,
+                };
+                for &rows in &cuts {
+                    let cut = policy.next_chunk(&read);
+                    let end = read.at.0 + rows;
+                    let depth = if len - end >= 2560 { Depth::First { layers: 21 } } else { Depth::All };
+                    assert_eq!((cut.rows, cut.depth), (Rows(rows), depth), "{cards} cards, {len} rows at {}", read.at.0);
+                    assert_eq!(cut.parts.len(), cards / 4);
+                    assert!(cut.parts.iter().all(|n| *n > 0));
+                    if cards == 8 && depth != Depth::All {
+                        assert_eq!(cut.parts[1], 1, "only layer 20 remains on board P");
+                    }
+                    assert_eq!(cut.save, (end == len).then_some(desk::Save::Prompt));
+                    read.at = Pos(end);
+                }
+                assert_eq!(read.at, read.end);
+            }
+        }
+    }
+
     #[test]
     fn first_disagreement_is_the_next_anchor() {
         // Two public prompts with a common beginning, then the next real word.

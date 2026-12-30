@@ -10,7 +10,8 @@ kind multiply
 # with fewer as many as make about 624 warps: 4 for Q, gate, K and V, 6 for O and down.
 # More than one part needs `sums`, and `met`: zero when it is used for the first time, and written by nobody else. Every launch leaves it zero.
 # These three count on scales that are positive normal numbers of E4M3, or 0 over sixteen codes of 0: in Muse's packs all are (docs/formats.md).
-# A matrix may bring `bases`, a byte a column: then its scales can be told from its codes (docs/formats.md, "Bases"), and for up to sixteen rows they are not read. The bits are the same.
+# A matrix may bring `bases`, a byte a column: then its scales can be told from its codes (docs/formats.md, "Bases"). Up to sixteen rows never read them then, 17 to 24 do not where
+# crew.cuh multiplies them, and more rows always do. The bits are the same.
 
 door plain "One matrix, the rows of a round"
   rows       i32 1..=512

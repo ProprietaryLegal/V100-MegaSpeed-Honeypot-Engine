@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::draw::Drawing;
+use crate::heads::ByRows;
 use crate::proposal::{Coded, Proposal, Reduced, Words};
 use crate::slot::Slot;
 use crate::{FAMILY, Mixer, Sizes};
@@ -40,6 +41,12 @@ pub struct Nano {
     // Only the first of each contiguous group of expert matrices is addressed.
     weights: Arc<HashMap<String, Spot>>,
     read_weights: ReadWeights,
+}
+
+impl Nano {
+    pub(crate) fn weight(&self, name: &str) -> Spot {
+        self.weights[name]
+    }
 }
 
 impl Family for Nano {
@@ -249,6 +256,8 @@ pub struct Share {
     pub(crate) sizes: Sizes,
     pub(crate) weights: Arc<HashMap<String, Spot>>,
     pub(crate) read_weights: ReadWeights,
+    /// The attention of a long pass by rows, on four cards whose packs have the row matrices.
+    pub(crate) by_rows: Option<ByRows>,
     pub(crate) rank: Rank,
     pub(crate) stride: i32,
     pub(crate) mailbox: Spot,
@@ -344,7 +353,9 @@ impl Share {
         let projected = lay.take(n * heads * 772 * 2);
         let conv = lay.take(n * heads * 704 * 2);
         let gated = lay.take(n * heads * 64 * 4);
-        let mixed = lay.take(n * (4096 / cards) * 2);
+        // A long pass cuts its rows in four, and the first cards have one more.
+        let quartered = n.next_multiple_of(4);
+        let mixed = lay.take(quartered * (4096 / cards) * 2);
         let kv = lay.take(n * 512 * 2);
         let raw = lay.take(n * 132 * 2);
         let iq = lay.take(n * 512 * 2);
@@ -353,18 +364,19 @@ impl Share {
         let list_bytes = n * 2048 * 4;
         // A walk has more of a row than the single launches, but of few rows.
         let walked = |each: u64| doors::NANO_ROWS as u64 * each;
-        let score_bytes = list_bytes.max(walked(doors::NANO_SCORES));
+        let whole = cards == 4 && matches!(model.read_weights, ReadWeights::Whole(_));
+        let score_bytes = list_bytes.max(walked(doors::NANO_SCORES)).max(if whole { ByRows::LISTS } else { 0 });
         let mixer_work = lay.take(list_bytes + score_bytes);
         let picked = mixer_work.part(0, list_bytes);
         let scores = mixer_work.part(list_bytes, score_bytes);
         let ids = lay.take(n * 10 * 4);
         let gains = lay.take(n * 10 * 4);
         let latent = lay.take(n * 768 * 2);
-        let totals = lay.take(n * 768 * 2);
+        let totals = lay.take(quartered * 768 * 2);
         let normed = lay.take(n * 768 * 2);
         let expert = n * 10 * (4096 / cards) * 2;
         let search = if cards == 4 {
-            crate::read::search_bytes(read as i32, columns as i32)
+            crate::read::search_bytes(read as i32, columns as i32, whole)
         } else {
             0
         };
@@ -406,6 +418,8 @@ impl Share {
                 predictions: Vec::new(),
             }
         });
+        let by_rows = whole.then(|| ByRows::new(&mut lay, model));
+        kept.extend(by_rows.iter().flat_map(ByRows::made));
         let best = lay.take(count * 8 * 4);
         if let Some(m) = &mut draft {
             m.predictions = (0..drafter.expect("a drafter").0).map(|_| lay.take(count * 4)).collect();
@@ -442,6 +456,7 @@ impl Share {
             sizes: model.sizes.clone(),
             weights: model.weights.clone(),
             read_weights: model.read_weights.clone(),
+            by_rows,
             stride,
             mailbox,
             wide_mail,
@@ -490,8 +505,10 @@ impl Share {
         let boxes = (0..rank.count()).map(|i| part.peer(i)).collect::<Vec<_>>();
         part.plan.kept.extend(boxes);
         let post = if let Words::Planned(coded) = &part.words { Some(coded.post) } else { None };
+        // What a card finds in its own memory from the others in a long pass.
+        let from_others = if part.by_rows.is_some() { [part.cache.clone(), vec![input, latent, ids, gains, kv, mixed, totals]].concat() } else { vec![] };
         for i in 0..rank.count() {
-            for plane in [wide_mail, latent_mail].into_iter().chain(post) {
+            for plane in [wide_mail, latent_mail].into_iter().chain(post).chain(from_others.iter().copied()) {
                 part.plan.kept.push(Spot {
                     on: part.peer(i).on,
                     ..plane

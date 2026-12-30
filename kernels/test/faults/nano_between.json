@@ -1,0 +1,100 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "state",
+  "nano_between.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "stream-writes-half",
+   "file": "../../state/nano_between.cuh",
+   "what": "what a product adds to a stream has half its weight",
+   "where": "card",
+   "old": "const float write = 2.f * sigmoid(float(writes[s]))",
+   "new": "const float write = sigmoid(float(writes[s]))"
+  },
+  {
+   "name": "keep-turned",
+   "file": "../../state/nano_between.cuh",
+   "what": "what a stream keeps of its old numbers hangs on the turned gate",
+   "where": "card",
+   "old": "keep = 1.f - .1f * sigmoid(-float(keeps[s]));",
+   "new": "keep = 1.f - .1f * sigmoid(float(keeps[s]));"
+  },
+  {
+   "name": "size-without-four",
+   "file": "../../state/nano_between.cuh",
+   "what": "a row's size leaves out four of its 24 parts",
+   "where": "card",
+   "old": "all += v.x + v.y + v.z + v.w;",
+   "new": "all += i == Parts - 4 ? 0.f : v.x + v.y + v.z + v.w;"
+  },
+  {
+   "name": "experts-alone",
+   "file": "../../state/nano_between.cuh",
+   "what": "the experts' up product loses the shared product it should add to",
+   "where": "card",
+   "old": "nano_tiles::add_up(sum, s, first, start, s.width / 32, room);",
+   "new": "if (i == 1) sum.clear();\n      nano_tiles::add_up(sum, s, first, start, s.width / 32, room);"
+  },
+  {
+   "name": "not-squared",
+   "file": "../../state/nano_between.cuh",
+   "what": "the activation is not squared",
+   "where": "card",
+   "old": "v[k] = bent * bent;",
+   "new": "v[k] = bent;"
+  },
+  {
+   "name": "last-sum-zero",
+   "file": "../../state/nano_between.cuh",
+   "what": "a product loses its bottom right sums",
+   "where": "card",
+   "old": "nano_tiles::add_up(sum, s, first, start, s.width / 32, room);",
+   "new": "nano_tiles::add_up(sum, s, first, start, s.width / 32, room);\n      sum.of[3][3].clear();"
+  },
+  {
+   "name": "two-cards-twice",
+   "file": "../../state/nano_between.cuh",
+   "what": "of the four cards' experts two count twice",
+   "where": "card",
+   "old": "sum[i][k] += v[k];",
+   "new": "sum[i][k] += (card & 1 ? 0.f : 2.f) * v[k];"
+  },
+  {
+   "name": "last-column-zero",
+   "file": "../../state/nano_between.cuh",
+   "what": "the next recurrence's last eight numbers are zero",
+   "where": "card",
+   "old": "if (c < Asked) *reinterpret_cast<uint4*>(h(d.projected) + size_t(r) * Asked + c) = lines::close(v);",
+   "new": "if (c < Asked) *reinterpret_cast<uint4*>(h(d.projected) + size_t(r) * Asked + c) = c == Asked - 8 ? uint4{} : lines::close(v);"
+  },
+  {
+   "name": "latent-odd",
+   "file": "../../state/nano_between.cuh",
+   "what": "the latent numbers of the odd rows have the opposite sign",
+   "where": "card",
+   "old": "*reinterpret_cast<uint4*>(a.latent(d.rank) + size_t(a.firsts[d.rank] + r) * Latent + c - Scored) = lines::close(v);",
+   "new": "if (r & 1) for (int k = 0; k < 8; ++k) v[k] = -v[k];\n        *reinterpret_cast<uint4*>(a.latent(d.rank) + size_t(a.firsts[d.rank] + r) * Latent + c - Scored) = lines::close(v);"
+  },
+  {
+   "name": "choice-without-bias",
+   "file": "../../experts/nano_choose.cuh",
+   "what": "the ten experts are chosen without the bias",
+   "where": "card",
+   "old": "score[i] = sigmoid(logits[id]) + bias[id];",
+   "new": "score[i] = sigmoid(logits[id]) + 0.f * bias[id];"
+  }
+ ]
+}

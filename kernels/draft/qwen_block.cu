@@ -16,56 +16,17 @@
 
 #include "../common/count.cuh"
 #include "../include/draft_doors.h"
-#include "../links/qwen_tiles.cuh"
+#include "qwen_strip.cuh"
 #include "silu.cuh"
 
 namespace honeypot::drafting {
 namespace {
-using qwen::add_groups;
-using qwen::await;
-using qwen::Cards;
-using qwen::eight;
-using qwen::first_sign;
-using qwen::here;
-using qwen::Hidden;
-using qwen::look;
-using qwen::look2;
-using qwen::Most;
-using qwen::Piece;
-using qwen::Rows;
-using qwen::seen_all;
-using qwen::self;
-using qwen::shown;
-using qwen::tell;
-using qwen::there;
-using qwen::turned_place;
-
-constexpr int Halves = 10, Blocks = 80, Warps = 16, Threads = 32 * Warps, Part = Hidden / Warps;  // half layers; a warp has so many places of a row
-constexpr int Team = 64, Share = Hidden / Team;                                                   // blocks that keep channels of the streams, and how many
-constexpr int Narrow = 128, Heads = 4, Own = Heads * Narrow;                                      // a head's width; heads of queries on a card
-constexpr int Taps = 4, Fine = Hidden / 16, Deltas = Taps * Fine;                                 // of the filters: two of the first, two of the second
-constexpr int Asked = Own + 2 * Narrow, Inner = 6144 / Cards;
-constexpr int Window = 2048, Slots = Window + 8, Keys = 32, Shares = Window / Keys;  // of the ring; the last share is the block's own rows
+constexpr int Halves = 2 * Layers;               // half layers
+constexpr int Team = 64, Share = Hidden / Team;  // blocks that keep channels of the streams, and how many
+constexpr int Asked = Own + 2 * Narrow;
+constexpr int Keys = 32, Shares = Window / Keys;  // of the ring's words; the last share is the block's own rows
 constexpr int Masked = 248077;
 
-// As the pack has it, but for the two matrices with this card's columns. What comes in twos is for the attention and for the gated product.
-struct Filter {
-  half base[Taps][Hidden], side[Deltas][Hidden];
-};
-struct Layer {
-  half norms[2][Hidden];
-  Filter filters[2];
-  half query_norm[Narrow], key_norm[Narrow];
-  half keys[2 * Narrow][Hidden], values[2 * Narrow][Hidden], queries[Own][Hidden];
-  half output[Hidden][Own];
-  half gate[Inner][Hidden], up[Inner][Hidden];
-  half down[Hidden][Inner];
-};
-static_assert(sizeof(Layer) == 29401600);
-
-// Eight places of all rows, together as a tile takes them: so the threads of a warp find what they bring side by side, in memory and in the block's own.
-template <int Eights>
-using Places = half[Rows * Eights][8];
 // What a card's blocks tell each other in a layer.
 template <int Eights>
 struct Step {
@@ -101,17 +62,6 @@ struct Post {
   half sums[Halves][Cards][Most][Hidden];
 };
 static_assert(sizeof(Post) == 2621440);
-
-template <class T>
-__device__ __forceinline__ const T* as(const void* at) {
-  return static_cast<const T*>(at);
-}
-__device__ __forceinline__ float2 floats2(uint2 v) { return make_float2(__uint_as_float(v.x), __uint_as_float(v.y)); }
-__device__ __forceinline__ uint2 halves(float4 v) { return make_uint2(as_bits(__floats2half2_rn(v.x, v.y)), as_bits(__floats2half2_rn(v.z, v.w))); }
-__device__ __forceinline__ float4 floats(uint2 v) {
-  const float2 a = as_floats(v.x), b = as_floats(v.y);
-  return make_float4(a.x, a.y, b.x, b.y);
-}
 
 // A look back at the words of one chat, for all of its rows and the card's four heads.
 struct Reading {
@@ -155,77 +105,6 @@ struct Chat {
     return *as<int>(d.guessed[chat] ? sheet + d.anchor : as<char>(d.answers) + size_t(d.which[chat]) * d.answered);
   }
 };
-
-// The rows' next `Count` times eight places, as soon as they are there. Every block begins at another place.
-template <int Count, int Eights>
-__device__ __forceinline__ void hear(Hall<Eights>& room, const draft_qwen_block_t& d, const Places<Eights>* from) {
-  constexpr int Lines = Rows * Eights, Apart = Threads / Lines, Steps = Count / Apart, Each = Steps % 4 == 0 ? 4 : Steps % 3 == 0 ? 3 : Steps;
-  const int t = self(), row = t % Lines, turn = blockIdx.x;
-#pragma unroll 1
-  for (int first = 0; first < Steps; first += Each) {
-    const auto place = [&](int i) { return t / Lines + (first + (i + turn) % Each) * Apart; };
-    uint4 got[Each]{};
-    await([&] { return seen_all(got, [&](int i) { return row < d.rows ? from[place(i)][row] : nullptr; }); }, d.state);
-#pragma unroll
-    for (int i = 0; i < Each; ++i) room.x[place(i)][turned(row, place(i))] = got[i];
-  }
-  __syncthreads();
-}
-
-// 128 places of eight columns, which are rows of the matrix: sixteen bytes a thread and step.
-struct Strip {
-  uint4 w[4];
-  __device__ __forceinline__ static const uint4* at(const half* matrix, int width, int column, int place) {
-    const Seat seat(self() & 31);
-    return reinterpret_cast<const uint4*>(matrix + size_t(column + seat.line) * width + place) + seat.group;
-  }
-  // The warp's part of it into the second cache, 64 bytes a lane: whoever asks for it later does not wait for the memory. A strip of every block is 2.6 MB, and that is
-  // what the cache keeps: MEASURED 2026-12-29, of two that nobody has asked for yet it has 62 % left, of three 47 %.
-  __device__ __forceinline__ static void soon(const half* matrix, int width, int column, int place) {
-    const int lane = self() & 31;
-    asm volatile("prefetch.global.L2 [%0];" :: "l"(matrix + size_t(column + lane / 4) * width + place + lane % 4 * 32));
-  }
-  __device__ __forceinline__ void ask(const uint4* from) {
-#pragma unroll
-    for (int i = 0; i < 4; ++i) w[i] = __ldcs(from + 4 * i);
-  }
-};
-// The rows, whose 128 places begin at `x`, times these. As the weights are used, those at `next` are asked for.
-template <int Eights>
-__device__ __forceinline__ void multiply(Tile (&sum)[Eights], const uint4 (*x)[Rows * Eights], Strip& s, const uint4* next) {
-  const Seat seat(self() & 31);
-#pragma unroll
-  for (int i = 0; i < 4; ++i) {
-#pragma unroll
-    for (int e = 0; e < Eights; ++e) eight(sum[e], x[seat.group + 4 * i][e * Rows + turned(seat.line, seat.group)], s.w[i]);
-    if (next) s.w[i] = __ldcs(next + 4 * i);
-  }
-}
-template <int Eights>
-__device__ __forceinline__ void clear(Tile (&sum)[Eights]) {
-#pragma unroll
-  for (int e = 0; e < Eights; ++e) sum[e].clear();
-}
-template <int Eights>
-__device__ __forceinline__ void put(Hall<Eights>& room, Tile (&sum)[Eights], int first = 0) {
-  const int t = self();
-#pragma unroll
-  for (int e = 0; e < Eights; ++e) {
-    add_groups(sum[e]);
-    if (!(t & 12)) qwen::put_group(room.pieces[t >> 5][first + e], sum[e]);
-  }
-}
-// A row's pair of columns, of `Many` warps from `from` on.
-template <int Many, int Eights>
-__device__ __forceinline__ float2 total(const Hall<Eights>& room, int from, int piece, int row, int pair) {
-  float2 v{};
-#pragma unroll
-  for (int i = 0; i < Many; ++i) {
-    const float2 p = room.pieces[from + i][piece + row / Rows][row % Rows][pair];
-    v.x += p.x, v.y += p.y;
-  }
-  return v;
-}
 
 // Eight columns of all rows with all their places, by the whole block. They go out as halves, each row's times `by(row)`, to `to[row * apart]`.
 template <int Eights, class By>
@@ -345,21 +224,6 @@ __device__ __forceinline__ void filter(Hall<Eights>& room, const draft_qwen_bloc
     return make_float2(x.x * w.x * by, x.y * w.y * by);
   });
   tell(reinterpret_cast<half2*>(to[b * (Share / 8) + pair / 4][row]) + pair % 4, shown(as_bits(__floats2half2_rn(v.x * scale, v.y * scale))));
-}
-
-// A warp's vector of 128 numbers, four a lane: brought to a mean square of 1, weighed, and turned by its word's place.
-__device__ __forceinline__ uint2 settled(uint2 raw, const half* weights, const float* turns) {
-  const int lane = self() & 31;
-  float4 v = floats(raw);
-  const float by = rsqrtf(warp_sum(fmaf(v.x, v.x, fmaf(v.y, v.y, fmaf(v.z, v.z, v.w * v.w)))) / Narrow + 1e-6f);
-  const float4 w = floats(as<uint2>(weights)[lane]);
-  v = make_float4(v.x * by * w.x, v.y * by * w.y, v.z * by * w.z, v.w * by * w.w);
-  const auto other = [](float x) { return __shfl_xor_sync(~0u, x, 16); };
-  const float4 u = make_float4(other(v.x), other(v.y), other(v.z), other(v.w));
-  const float4 cosine = as<float4>(turns)[lane & 15], sine = as<float4>(turns)[16 + (lane & 15)];
-  const float sign = lane < 16 ? -1.f : 1.f;
-  const auto turn = [&](float x, float y, float c, float s) { return fmaf(x, c, sign * (y * s)); };
-  return halves(make_float4(turn(v.x, u.x, cosine.x, sine.x), turn(v.y, u.y, cosine.y, sine.y), turn(v.z, u.z, cosine.z, sine.z), turn(v.w, u.w, cosine.w, sine.w)));
 }
 
 // Where a word of the ring lies, of those of a share: the one of the last 2,048 that has this place in them. Its share does not hang on who else is in the launch.

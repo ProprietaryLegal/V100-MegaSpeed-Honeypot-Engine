@@ -101,6 +101,18 @@ impl ChatForm {
 impl Form for ChatForm {
     fn tokenizer(&self) -> Option<&Tokenizer> { Some(&self.tokenizer) }
     fn muse(&self) -> bool { self.dialect == Dialect::Muse }
+    fn picture(&self) -> Option<Word> {
+        let mark = match self.dialect {
+            Dialect::Muse => muse::PICTURE,
+            Dialect::DeepSeek => deepseek::PICTURE,
+            Dialect::Inkling | Dialect::Nano => return None,
+        };
+        self.tokenizer.added_word(mark)
+    }
+    fn files<'a>(&self, chat: &'a Conversation) -> Vec<&'a Arc<[u8]>> {
+        if self.dialect == Dialect::DeepSeek { return deepseek::files(chat); }
+        chat.messages.iter().flat_map(Message::files).collect()
+    }
     fn prompt(&self, chat: &Conversation) -> Result<Vec<Word>, Unreadable> {
         if self.dialect == Dialect::DeepSeek { return self.history.encode(chat, &self.tokenizer); }
         if self.dialect == Dialect::Nano { return Ok(nano::render(&self.tokenizer, chat)?.words); }

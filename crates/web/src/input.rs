@@ -305,7 +305,7 @@ pub(crate) fn prepare(path: &str, model: &Model, root: At<'_>, serial: u64) -> R
             }
             let prompt = crate::pictures::prompt(model, &conversation(&root, true, model.deepseek)?.0, false)?.0;
             return Ok(if ids {
-                Work::Words("ids", prompt.into_iter().map(talk::pictures::vocabulary).collect(), longest)
+                Work::Words("ids", prompt, longest)
             } else {
                 Work::Json(object! { "input_tokens" => prompt.len() })
             });
@@ -389,7 +389,7 @@ pub(crate) fn prepare(path: &str, model: &Model, root: At<'_>, serial: u64) -> R
     if let Some(check) = model.check {
         check(&question).map_err(Problem::bad)?;
     }
-    let prompt_ids = return_ids.then(|| question.prompt.iter().copied().map(talk::pictures::vocabulary).collect());
+    let prompt_ids = return_ids.then(|| question.prompt.iter().copied().map(crate::pictures::told(model)).collect());
     Ok(Work::Answer(Box::new(Turn {
         id: format!("{prefix}{:x}-{serial:x}", stamp.as_nanos()),
         created: stamp.as_secs(),

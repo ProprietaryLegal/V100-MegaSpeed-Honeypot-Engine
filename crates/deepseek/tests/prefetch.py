@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: Apache-2.0
+"""prefetch.py LIB CAPTURES LAYER PANEL ROUTES [--times]
+
+Run one recorded round's states against the public V-4 dialogue's actual
+routes. Compare a read with concurrent transfers and the two-step read
+against the unmodified twelve-card kernel. Time cold reads on Volta only.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import statistics
+import sys
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mapped import Card, Host, Kind, Room, equal
+
+
+def main() -> None:
+    lib, data, layer, path, routes, *options = sys.argv[1:]
+    assert options in ([], ["--times"])
+    card = Card(0)
+    experts = Kind(card, Path(lib), "experts")
+    print(card.name, "layer", layer, flush=True)
+    if options:
+        assert "V100" in card.name
+    header, *docs = (Path(routes) / "routes.docs").read_text().splitlines()
+    first = next(int(a) for a, b, split, kind in map(str.split, docs)
+                 if split == "judge" and kind == "dialogue" and int(b) - int(a) == 4000)
+    ids = np.memmap(Path(routes) / "routes.ids", "<u2", "r", shape=(40, int(header.split()[0]), 6))
+    picks = ids[int(layer), first:first+4000].astype(np.int32)
+    with np.load(Path(data) / f"layer{layer}.npz") as d:
+        states = d["hidden"]
+    priority = Path(__file__).resolve().parents[1] / "src/priority.bin"
+    rank = np.fromfile(priority, "<u2").reshape(40, 384)[int(layer)]
+    places, left = divmod(5848 if int(layer) < 20 else 5092, 20)
+    hot = np.flatnonzero(rank < places + (int(layer) % 20 < left))
+    directory = np.full(384, -1, np.int32)
+    directory[hot] = np.arange(len(hot))
+    panel = Host(card, Path(path))
+    cache = np.concatenate([plane[hot].ravel() for plane in panel.views.values()])
+    slots = dict(slots=len(hot), places=Room(card, directory), cache=Room(card, cache))
+
+    def zeros(*shape: int, dtype: type = np.float16) -> Room:
+        return Room(card, np.zeros(shape, dtype))
+
+    status, history = zeros(1, dtype=np.uint32), zeros(384, dtype=np.uint32)
+    moves = zeros(385, 4, dtype=np.uint32)
+    for n in (7, 877, 1535, 1536, 4000):
+        leaves = dict(ids=Room(card, picks[:n]), hidden=Room(card, states[np.arange(n) % len(states)]),
+                      plan=zeros(1153, 4, dtype=np.uint32), order=zeros(n, 6, dtype=np.uint16),
+                      mid=zeros(n*6, 576), output=zeros(n*6, 5120))
+        read = dict(status=status, rows=n, **leaves, gate=panel.fields["up"],
+                    gate_scale=panel.fields["up_scale"], down=panel.fields["down"],
+                    down_scale=panel.fields["down_scale"])
+        experts.door("flash_read", **read)()
+        card.wait()
+        assert status.get()[0] == 0
+        reference = leaves["output"].get()
+        assert np.isfinite(reference).all() and np.any(reference)
+        keep = experts.door("keep", status=status, rows=n, ids=leaves["ids"], moves=moves,
+                            history=history, **slots, **panel.fields)
+        use = experts.door("placed_read", **slots, **read)
+
+        def serial() -> None:
+            keep()
+            use()
+
+        def reset() -> None:
+            slots["places"].put(directory)
+            slots["cache"].put(cache)
+            history.put(np.zeros(384, np.uint32))
+            # A missing tile in either multiply must be visible.
+            for name in ("mid", "output"):
+                leaves[name].put(np.full(leaves[name].shape, np.nan, np.float16))
+
+        reset()
+        serial()
+        card.wait()
+        assert status.get()[0] == 0
+        equal(f"serial {n}", leaves["output"].get(), reference)
+        expected = slots["places"].get()
+        scores = history.get()
+        changes = int(np.sum((directory < 0) & (expected >= 0)))
+        together = experts.door("prefetch_read", history=history, **slots, **read)
+        reset()
+        together()
+        card.wait()
+        assert status.get()[0] == 0
+        equal(f"overlapped {n}", leaves["output"].get(), reference)
+        equal("history", history.get(), scores)
+        equal("directory", slots["places"].get(), expected)
+        by_slot = np.flatnonzero(expected >= 0)
+        by_slot = by_slot[expected[by_slot].argsort()]
+        assert len(by_slot) == len(hot)
+        offset = 0
+        for name, plane in panel.views.items():
+            for group in np.array_split(by_slot, 8):
+                want = plane[group]
+                at = slots["cache"].at + offset
+                equal(name, slots["cache"]._down(at, np.empty_like(want)), want)
+                offset += want.nbytes
+        assert offset == cache.size
+        print("matched", n, "rows", len(hot), "slots", changes, "transfers", flush=True)
+        if options:
+            times = {serial: [], together: []}
+            for i in range(5):
+                for method in list(times)[::1 if i % 2 == 0 else -1]:
+                    reset()
+                    times[method].append(card.microseconds(method, 1) / 1000)
+                    assert status.get()[0] == 0
+            for tag, values in zip(("serial", "overlap"), times.values()):
+                print(tag, n, "ms", np.round(values, 3), "median", round(statistics.median(values), 3), flush=True)
+        if n in (7, 1536):
+            # The two strips and the mover still launch on rejection. Seed
+            # their lists from the real pass, keeping every address valid.
+            plan = leaves["plan"].get()
+            tiles = plan[1:1+int(plan[0, 0])]
+            hit = next(i for i, tile in enumerate(tiles) if expected[tile[0]] >= 0)
+            other = (hit + 1) % len(tiles)
+            assert other != hit
+            prior = moves.get()
+            assert prior[0, 0] > 0
+            resident, rest = len(prior), len(prior) + len(plan)
+            pending = np.zeros(leaves["output"].shape, np.float16).view(np.uint32).reshape(-1, 4)
+            pending[:resident] = prior
+            pending[[resident, rest], 0] = 1
+            pending[resident+1] = tiles[hit]
+            pending[resident+1, 0] = expected[tiles[hit, 0]]
+            pending[rest+1] = tiles[other]
+            leaves["output"].put(pending)
+            leaves["mid"].put(np.zeros(leaves["mid"].shape, np.float16))
+            bad = picks[:n].copy()
+            bad[-1, -1] = -1
+            leaves["ids"].put(bad)
+            together()
+            card.wait()
+            assert status.get()[0] == 27  # withdraw rejects the pick first
+            remaining = leaves["output"].get().view(np.uint32).reshape(-1, 4)[[0, resident, rest], 0]
+            assert not remaining.any(), ("moves, resident, rest", remaining)
+            assert not leaves["plan"].get()[0, 0]
+            assert not leaves["mid"].get().any()
+            equal("rejected history", history.get(), scores)
+            equal("rejected directory", slots["places"].get(), expected)
+            print("rejected", n, "rows, no moves or gate tiles ran", flush=True)
+            status.put(np.zeros(1, np.uint32))
+        for item in leaves.values():
+            item.free()
+
+
+if __name__ == "__main__":
+    main()

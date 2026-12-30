@@ -111,7 +111,7 @@ fn run(args: &[String]) -> Result<()> {
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: pack build CHECKPOINT NEW_DIR CARDS THREADS [DRAFTER] [--pictures | --qwen-panels | --qwen-dual] | ranks CHECKPOINT NEW_DIR CARDS FIRST THREADS | pictures CHECKPOINT PACK THREADS (DeepSeek's, which the server does not read yet) | nano-rows TP4 NEW_DIR | list CHECKPOINT | head FILE | check FILE THREADS",
+            "usage: pack build CHECKPOINT NEW_DIR CARDS THREADS [DRAFTER] [--pictures | --qwen-panels | --qwen-dual] | ranks CHECKPOINT NEW_DIR CARDS FIRST THREADS | pictures CHECKPOINT PACK THREADS (DeepSeek's sight, one file beside its cards) | nano-rows TP4 NEW_DIR | list CHECKPOINT | head FILE | check FILE THREADS",
         )),
     }
 }

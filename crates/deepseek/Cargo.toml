@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 desk.workspace = true
 doors.workspace = true
+images = { path = "../images" }
 json.workspace = true
 model.workspace = true
 pack.workspace = true

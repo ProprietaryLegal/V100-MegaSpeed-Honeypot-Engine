@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// A matrix in NVFP4 panels times the rows of a round, in one program: crew.cuh, and gather.cuh for 17 to 64 rows whose parts have room in a block.
+// A matrix in NVFP4 panels times the rows of a round, in one program: crew.cuh, or gather.cuh for 17 to 64 rows whose parts have room in a block, if there are blocks enough then.
 #include "crew.cuh"
 #include "gather.cuh"
 
@@ -106,12 +106,16 @@ const Gatherers<false, G<2, 2, 1, 8, 4>, G<2, 3, 1, 8, 2>, G<2, 4, 1, 8, 2>, G<3
 const Gatherers<true, G<4, 3, 1, 8, 1>, G<4, 4, 1, 8, 1>, G<2, 5, 2, 4, 1>, G<2, 6, 2, 4, 1>, G<2, 7, 2, 4, 1>, G<2, 8, 2, 4, 1>, G<4, 3, 2, 4, 1>,
                 G<4, 4, 2, 4, 1>> silu_gatherers;
 
+// With four parts a block of gather.cuh does eight panels: Q, gate, K and V of Muse on one card are 34 blocks, for 80 processors. There the crew takes 39 % less time at 24 rows, 30 at 32
+// and 13 at 40, and 2 to 4 % more from 48 on. Where gather has more blocks, on two and four cards, the crew takes 9 to 98 % more at 24 to 64 rows. MEASURED on a V100, 2026-12-30.
+constexpr bool too_few_to_gather(int rows, int panels, int parts) { return rows <= 40 && parts == 4 && panels / 8 <= crew::Units / 2; }
+
 template <bool Silu, class Door>
 int32_t go(const char* door, const Door& d, int columns, const Parts& to, float up, void* queue) {
   Program a{{matrix(d.codes, d.scales, d.width, d.bases), static_cast<const half*>(d.input), static_cast<uint4*>(d.sums), static_cast<uint32_t*>(d.met), d.rows,
              columns / Panel, d.parts},
             to, up};
-  if (d.rows > 16 && d.rows <= 64 && d.parts <= d.width / 64) {
+  if (d.rows > 16 && d.rows <= 64 && d.parts <= d.width / 64 && (Silu || !too_few_to_gather(d.rows, a.task.panels, d.parts))) {
     Gathering b{{a.task.matrix, a.task.input, d.rows, a.task.panels, d.parts}, to, up};
     int32_t said;
     if constexpr (Silu) {

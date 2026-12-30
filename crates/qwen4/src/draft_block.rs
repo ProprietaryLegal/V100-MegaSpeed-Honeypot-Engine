@@ -1,27 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The drafter's five layers over four cards in one launch for up to sixteen rows (`kernels/draft/qwen_block.cu`).
+//! The drafter over four cards in two launches for up to sixteen rows: what it keeps of a round's rows (`kernels/draft/qwen_past.cu`), and its five layers (`kernels/draft/qwen_block.cu`).
 //!
-//! It reads the planes where the pack's bytes lie. Two of a layer's matrices stand behind what the cards have shared out among them, the heads and the gated columns: of these a card
+//! The layers read the planes where the pack's bytes lie. Two of a layer's matrices stand behind what the cards have shared out among them, the heads and the gated columns: of these a card
 //! wants all rows and the columns that belong to its own part, where the pack gives it some rows with all columns. That is as many bytes, so [`bind`] puts them in the same place.
-use super::{Draft, Planes, round::Writer};
-use crate::memory::Memory;
-use doors::draft::QwenBlock;
+use super::{Draft, Planes, TAP_BYTES, round::Writer};
+use crate::{memory::Memory, round::Shape};
+use doors::draft::{QwenBlock, QwenPast};
 use model::{Lay, Spot, Step};
 use pack::Pack;
 use std::{fs::File, os::unix::fs::FileExt, path::Path};
 
 /// Rows of a launch.
-const ROWS: i32 = 16;
+pub(super) const ROWS: i32 = 16;
 const CARDS: usize = 4;
 /// Rows of a matrix that one card's pack has.
 const QUARTER: usize = 512;
 
 pub(super) struct Together {
     layers: Spot,
-    post: Spot,
-    work: Spot,
+    /// For the launch of the layers, and for the one before it that keeps the rows: what the cards tell each other, and what a card's blocks do.
+    letters: [Letters; 2],
     /// The pack's name of each matrix that lies by columns, and its place.
     turned: Vec<(String, Spot)>,
+}
+
+#[derive(Clone, Copy)]
+struct Letters {
+    post: Spot,
+    work: Spot,
+}
+
+impl Letters {
+    /// This card's post or another's.
+    fn on(&self, rank: pack::Rank, card: usize) -> Spot {
+        let on = if card == rank.index() { doors::On::Here } else { doors::On::Peer(card as u8) };
+        Spot { on, ..self.post }
+    }
+
+    fn posts(&self, rank: pack::Rank) -> [Spot; CARDS] {
+        std::array::from_fn(|card| self.on(rank, card))
+    }
 }
 
 impl Together {
@@ -37,26 +55,60 @@ impl Together {
             .collect();
         // What `fixed` holds is written behind the pack's planes. The plan names the places here, and `bind`, which has the packs, fills them.
         fixed.extend(turned.iter().map(|(_, plane)| (*plane, vec![0; plane.bytes as usize])));
-        Ok(Self { layers, post: lay.fit(QwenBlock::post0_bytes()), work: lay.fit(QwenBlock::work_bytes()), turned })
+        let letters = [(QwenBlock::post0_bytes(), QwenBlock::work_bytes()), (QwenPast::post0_bytes(), QwenPast::work_bytes())];
+        Ok(Self { layers, letters: letters.map(|(post, work)| Letters { post: lay.fit(post), work: lay.fit(work) }), turned })
     }
 
     pub fn bytes() -> u64 {
-        [QwenBlock::post0_bytes(), QwenBlock::work_bytes()].map(|bytes| bytes.expect("sixteen rows")).iter().sum()
+        [QwenBlock::post0_bytes(), QwenBlock::work_bytes(), QwenPast::post0_bytes(), QwenPast::work_bytes()].map(|bytes| bytes.expect("sixteen rows")).iter().sum()
     }
 
-    /// What stays from round to round: this card's post and the others', and what its blocks have told each other.
+    /// What stays from round to round: this card's posts and the others', and what its blocks have told each other.
     pub fn kept(&self, rank: pack::Rank) -> impl Iterator<Item = Spot> {
-        (0..CARDS).map(move |card| self.on(rank, card)).chain([self.work])
+        self.letters.into_iter().flat_map(move |letters| letters.posts(rank).into_iter().chain([letters.work]))
     }
 
-    fn on(&self, rank: pack::Rank, card: usize) -> Spot {
-        let on = if card == rank.index() { doors::On::Here } else { doors::On::Peer(card as u8) };
-        Spot { on, ..self.post }
+    /// Of all rows of these chats, one behind the other in `taps`, the keys and values that this card's queries look at go into the rings. No chat has more rows than a launch.
+    pub fn keep(&self, m: &Memory, draft: &Draft, weights: &Planes, shapes: &[Shape], taps: Spot) -> Vec<Step> {
+        let rows: Vec<_> = shapes.iter().flat_map(|shape| (0..shape.rows()).map(|nth| (shape.slot as i32, nth as i32))).collect();
+        assert_eq!(rows.len() as u64 * TAP_BYTES, taps.bytes);
+        let (sheet, slots) = (&draft.sheets[0], draft.sheets.len());
+        let within = |spot: Spot| (spot.at - draft.all.at) as i32;
+        let [post0, post1, post2, post3] = self.letters[1].posts(m.rank);
+        let (rank, whole) = (m.rank.index(), weights["fc.weight"]);
+        let quarter = whole.bytes / CARDS as u64;
+        let launch = |(i, rows): (usize, &[(i32, i32)])| {
+            let of = |what: fn(&(i32, i32)) -> i32| std::array::from_fn(|k| rows.get(k).map_or(0, what));
+            QwenPast {
+                rank: rank as i32,
+                rows: rows.len() as i32,
+                slots: slots as i32,
+                which: of(|row| row.0),
+                nth: of(|row| row.1),
+                stride: (draft.all.bytes / slots as u64) as i32,
+                first: within(sheet.first),
+                angles: within(sheet.angles),
+                ring: within(sheet.ring),
+                state: m.mesh.as_ref().expect("four cards have a mesh").state(),
+                post0,
+                post1,
+                post2,
+                post3,
+                work: self.letters[1].work,
+                taps: taps.part((i * ROWS as usize) as u64 * TAP_BYTES, rows.len() as u64 * TAP_BYTES),
+                matrix: whole.part(rank as u64 * quarter, quarter),
+                norm: weights["hidden_norm.weight"],
+                layers: self.layers,
+                sheets: draft.all,
+            }
+            .into()
+        };
+        rows.chunks(ROWS as usize).enumerate().map(launch).collect()
     }
 
     /// `block` rows of every chat that writes, into the target's rows.
     pub fn steps(&self, m: &Memory, draft: &Draft, writers: &[Writer<'_>], block: i32) -> Vec<Step> {
-        let post = std::array::from_fn::<_, CARDS, _>(|card| self.on(m.rank, card));
+        let [post0, post1, post2, post3] = self.letters[0].posts(m.rank);
         let slots = draft.sheets.len();
         let within = |spot: Spot| (spot.at - draft.all.at) as i32;
         let sheet = &draft.sheets[0];
@@ -79,11 +131,11 @@ impl Together {
                 turns: within(sheet.turns),
                 ring: within(sheet.ring),
                 state,
-                post0: post[0],
-                post1: post[1],
-                post2: post[2],
-                post3: post[3],
-                work: self.work,
+                post0,
+                post1,
+                post2,
+                post3,
+                work: self.letters[0].work,
                 embed: m.embed,
                 layers: self.layers,
                 sheets: draft.all,

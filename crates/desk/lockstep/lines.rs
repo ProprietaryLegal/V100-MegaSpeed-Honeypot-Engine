@@ -127,6 +127,7 @@ fn line(chats: &Chats, order: &Order) -> String {
             format!("write {} s{} {}+{}", chats.name(r.chat), r.slot.0, r.from.0, r.rows.0)
         }
         Order::Guess { chat, slot, from, .. } => format!("guess {} s{} {}+6", chats.name(*chat), slot.0, from.0),
+        Order::See { .. } => panic!("the desk of today sees nothing"),
         Order::Read { chunks, .. } => format!("read {}", chunk(chats, prompt(chunks))),
         Order::Part { work, out, told_by, .. } => {
             let stage = |w: &Option<Work>| w.as_ref().map_or("-".to_string(), |w| format!("{}@{}:{}-{}/{}", chats.name(w.chunk.chat), w.chunk.from.0, w.first, w.end, w.of));

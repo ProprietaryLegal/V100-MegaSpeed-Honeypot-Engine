@@ -183,7 +183,7 @@ enum Muse {
 }
 
 fn pressure(family: Muse, common: u32, ahead: Rows) -> Stats {
-    // One-card estimates from Muse::fit at 8860ebc and 0e36706.
+    // Eight handles up to 8 rows. Grouped reads up to 4096 rows and writes up to 64.
     // Both comparisons use sixteen windows, sixteen slots and no drafts.
     let mut plan = Batching {
         company: vec![],
@@ -274,7 +274,7 @@ fn run(plan: Batching, settings: BatchSettings, jobs: &[Job], limit: Limit) -> S
                 }
                 &plan.write
             }
-            Order::Part { .. } | Order::Guess { .. } => panic!("not a single-stage pass"),
+            Order::Part { .. } | Order::Guess { .. } | Order::See { .. } => panic!("not a single-stage pass"),
         };
         out.elapsed += cost(table, rows);
         let said = returns

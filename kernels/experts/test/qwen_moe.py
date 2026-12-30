@@ -128,18 +128,17 @@ class Moe(Rank):
     def __init__(self, card: Card, experts: Kind, rank: int, x: np.ndarray, wide: np.ndarray, gains: np.ndarray, w: dict[str, Room], mix: dict[str, Room]) -> None:
         super().__init__(card, rank, wide, gains, "mixed")
         self.hidden = Room(card, np.concatenate([x, np.full((LINES - len(x), HIDDEN), 5, HALF)]))
-        room = lambda *shape, kind=FLOAT: Room(card, np.full(shape, 77, kind))  # noqa: E731
         self.kind, self.w, self.mix = experts, w, {f"mix_{k}": v for k, v in mix.items()}
-        self.counts, self.sums = Room(card, np.zeros(352, np.uint32)), Room(card, np.zeros((64, 16, 32, 2), np.uint32))
-        self.between = {"scores": room(16, 3, 32, 4), "jobs": room(129, 16), "middle": room(129, 16, 16, 8, kind=HALF)}
+        zeros = lambda *shape, kind=FLOAT: Room(card, np.zeros(shape, kind))  # noqa: E731
+        self.between = {"work": zeros(352, kind=np.uint32), "scores": zeros(16, 3, 32, 4), "middle": zeros(129, 16, 16, 8, kind=HALF)}
 
     def door(self, rows: int, posts: dict[str, object], w: dict[str, Room] | None = None) -> Callable[[], None]:
-        return self.kind.door("qwen_moe", rank=self.rank, rows=rows, state=self.state, hidden=self.hidden, work=self.counts, sums=self.sums, mix_work=self.work, **posts, **self.has, **self.between,
+        return self.kind.door("qwen_moe", rank=self.rank, rows=rows, state=self.state, hidden=self.hidden, mix_work=self.work, **posts, **self.has, **self.between,
                               **{**self.w, **self.mix, **(w or {})})
 
     def run(self, rows: int, page: int, others: Said) -> Said:
         said = self.go(self.door(rows, self.names()), rows, page, others, True)
-        assert not self.counts.get().any() and not self.sums.get().any(), "the counts or the sums were left behind"
+        assert not any(room.get().view(np.uint8).any() for room in self.between.values()), "what the blocks have told each other was left behind"
         return said
 
 
@@ -197,9 +196,6 @@ def right(card: Card, experts: Kind, old: Kind, x: np.ndarray, wide: np.ndarray,
             few = r.run(rows, rows % 3, others)
             for k, v in few.items():
                 assert same(v, said[r.rank][k][:rows]), f"rank {r.rank}, {rows} rows: other bits in {k} than with {len(x)}"
-            chosen, lines = np.unique(ids[:rows]), ROWS if rows <= ROWS else LINES
-            counts = r.between["jobs"].get().ravel()[: len(chosen) * lines].reshape(-1, lines)[:, :rows] != 0
-            assert (counts == (ids[:rows] == chosen[:, None, None]).any(2)).all(), "the choice"
         print(f"rank {r.rank}: rows {len(x)} to 1 with the same bits, {len(np.unique(ids))} experts, share's error {errors(said[r.rank]['sums'], exact[r.rank])[0]:.3e}", flush=True)
     for held in (*each, rooms):
         for v in held.values():

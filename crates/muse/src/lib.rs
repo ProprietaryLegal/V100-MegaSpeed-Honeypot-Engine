@@ -40,7 +40,6 @@ mod memory;
 mod mesh;
 mod round;
 mod share;
-pub use share::relay::Slice;
 // The assistant constructor takes the legal widths before a card is warm. They depend only
 // on the room in a round, including the waiting word, never on the number of ranks.
 mod times {
@@ -196,39 +195,6 @@ impl Family for Muse {
     }
 
     fn fit(&self, room: u64, wishes: &Wishes) -> Result<Fit<Share>, String> {
-        self.local_fit(room, wishes)
-    }
-}
-
-/// The paired fit adds the private suffix and carries the desk port in
-/// its batching plan. Reading a pack never registers process-wide state.
-pub struct Lending(Muse);
-
-impl Family for Lending {
-    type Part = Share;
-    type Policy = Batching;
-    fn policy(batching: Batching) -> Self::Policy { batching }
-    fn read(heads: &[&Head]) -> Result<Self, String> { Muse::read(heads).map(Self) }
-    fn fit(&self, room: u64, wishes: &Wishes) -> Result<Fit<Share>, String> {
-        self.0.lending(room, wishes)
-    }
-}
-
-/// A pass over so many rows, and what the desk is told that it takes. ESTIMATE from the reference on one V100 at 200 W: a round of a group takes 30 ms, and a prompt goes at 1,300
-/// words a second a card. What was measured is in the tests; it lies within a tenth.
-///
-/// Four cards read 4,350 to 4,560 words a second in passes of 1,024 and only 4,470 to 4,680 in passes of 2,048. For that nobody who writes need wait half a second instead of a
-/// quarter while one prompt is read. When several wait for each other it counts for the last of them. One card would lose an eighth of its speed with 256 words instead of 512.
-fn reading(rows: u32, cards: usize) -> Pass {
-    let pass = Pass::new(rows, 30_000 + u64::from(rows) * 770 / cards as u64);
-    if cards > 1 && pass.cost > Time(300_000) { pass.for_several() } else { pass }
-}
-
-/// So long may who writes wait for the next word because others read.
-const BETWEEN_TWO_WORDS: Time = Time(600_000);
-
-impl Muse {
-    fn local_fit(&self, room: u64, wishes: &Wishes) -> Result<Fit<Share>, String> {
         let chats = wishes.chats.unwrap_or(16);
         if !(1..=memory::ROUND as u8).contains(&chats) {
             return Err(format!("{chats} chats at the same time; a round has room for 1 to {}", memory::ROUND));
@@ -264,6 +230,19 @@ impl Muse {
         Ok(Fit { parts, batching, settings, words: self.sizes.words as u32 })
     }
 }
+
+/// A pass over so many rows, and what the desk is told that it takes. ESTIMATE from the reference on one V100 at 200 W: a round of a group takes 30 ms, and a prompt goes at 1,300
+/// words a second a card. What was measured is in the tests; it lies within a tenth.
+///
+/// Four cards read 4,350 to 4,560 words a second in passes of 1,024 and only 4,470 to 4,680 in passes of 2,048. For that nobody who writes need wait half a second instead of a
+/// quarter while one prompt is read. When several wait for each other it counts for the last of them. One card would lose an eighth of its speed with 256 words instead of 512.
+fn reading(rows: u32, cards: usize) -> Pass {
+    let pass = Pass::new(rows, 30_000 + u64::from(rows) * 770 / cards as u64);
+    if cards > 1 && pass.cost > Time(300_000) { pass.for_several() } else { pass }
+}
+
+/// So long may who writes wait for the next word because others read.
+const BETWEEN_TWO_WORDS: Time = Time(600_000);
 
 #[cfg(test)]
 mod tests {

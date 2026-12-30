@@ -183,17 +183,16 @@ pub(crate) fn conversation(root: &At<'_>, anthropic: bool, deepseek: bool) -> Re
         }
     }
     // The HTTP converter collapses text blocks before the publisher sees them.
-    // Distinct turns are still separated by the form itself.
+    // Distinct turns are still separated by the form itself, and so are the
+    // blocks beside a picture, as the publisher has them.
     if deepseek {
         for m in &mut messages {
             if let Message::User { parts } | Message::Tool { parts, .. } = m
                 && parts.len() > 1 {
-                let mut lines = Vec::with_capacity(parts.len());
-                for p in parts.iter() {
-                    let Part::Text(s) = p else { return Err(field.wrong("DeepSeek takes text blocks only")); };
-                    lines.push(s.as_str());
+                let texts = parts.iter().map(|part| if let Part::Text(s) = part { Some(s.as_str()) } else { None });
+                if let Some(lines) = texts.collect::<Option<Vec<_>>>() {
+                    *parts = vec![Part::Text(lines.join("\n"))];
                 }
-                *parts = vec![Part::Text(lines.join("\n"))];
             }
         }
     }

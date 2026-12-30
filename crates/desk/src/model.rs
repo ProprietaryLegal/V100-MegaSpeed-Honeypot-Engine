@@ -48,6 +48,15 @@ pub struct Cut {
     pub save: Option<Save>,
 }
 
+/// The first board has a tower that looks at pictures in orders of its own (`Order::See`), and a gallery for what it has seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tower {
+    /// So many rows of pictures lie there. The oldest make room for the next.
+    pub gallery: Rows,
+    /// For a picture with so many rows the tower takes about as long as a part of a chunk, 30 ms.
+    pub part: Rows,
+}
+
 pub trait Model {
     /// What the cards hold of a slot besides its rows.
     type Memory: Clone + Debug + PartialEq + Eq + Hash;
@@ -74,6 +83,8 @@ pub trait Model {
     /// The last stage answers for layers of the first one, so that a shared run (`Overlap`) can go piece by piece. Without it the first stage does a whole chunk of
     /// such a run at once.
     fn lends(&self) -> bool { false }
+    /// None: a model of words alone, or one that sees a picture in the pass that reads its rows (`picture_cut.rs`).
+    fn tower(&self) -> Option<Tower> { None }
     fn next_chunk(&self, reading: &Reading) -> Cut;
 
     /// A slot nobody has used.

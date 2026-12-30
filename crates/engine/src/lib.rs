@@ -262,14 +262,19 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
                     None => return,
                 }
             };
-            let gots = self.take(event, now());
+            let mut gots = self.take(event, now());
             while let Some(command) = if overlap {
                 self.desk.next_pipeline(now())
             } else {
                 self.desk.next_command(now())
             } {
+                // Behind a pass the desk is only asked for what to copy, and to plan that for a long text takes it some milliseconds.
+                let tell = matches!((&command, &self.cards), (Command::Pass(_), Cards::Stored(..)));
                 if !self.order(command) {
                     return;
+                }
+                if tell {
+                    gots.drain(..).for_each(|got| self.tell(got));
                 }
             }
             // The cards have work again: now there is time to tell the clients.
@@ -460,7 +465,7 @@ fn begins(order: &Order) -> impl Iterator<Item = (ChatNo, Pos)> {
     let prompts: Vec<_> = match order {
         Order::Read { chunks, .. } => chunks.iter().filter_map(|chunk| if let desk::Chunk::Read(prompt) = chunk { Some(prompt) } else { None }).collect(),
         Order::Part { work, .. } => work.iter().flatten().map(|work| &work.chunk).collect(),
-        Order::Write { .. } | Order::Guess { .. } => vec![],
+        Order::Write { .. } | Order::Guess { .. } | Order::See { .. } => vec![],
     };
     prompts.into_iter().filter_map(|prompt| prompt.start.map(|start| (prompt.chat, start.at())))
 }

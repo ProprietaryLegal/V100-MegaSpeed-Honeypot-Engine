@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! DeepSeek's server without its cards: the real door, engine, watch and desk, and in place of the twelve cards a clock that says after about the time of each order what a
-//! text known beforehand says. `pretend TOKENIZER.json PORT [CHATS [LONGEST [FASTER [UNEVEN [DICE]]]]]`, then ask it over HTTP like any server. Whatever comes over HTTP can be
+//! text known beforehand says. `pretend TOKENIZER.json PORT [CHATS [LONGEST [FASTER [UNEVEN [DICE]]]]]`, then ask it over HTTP like any server. Pictures are taken, and nobody looks at them. Whatever comes over HTTP can be
 //! counted, and what breaks off here is no card's fault. The times are ESTIMATES and no measurement of anything.
 use desk::{Chance, Drafts, Order, Pos, Said, Settings, Word};
 use runner::{Errand, Receipt};
@@ -29,6 +29,7 @@ fn answer(order: &Order) -> Vec<Said> {
     let said = |words: Vec<Word>, drafts| Said { words, drafts, logs: None };
     match order {
         Order::Guess { from, .. } => vec![said(vec![], drafts(from.0 + 5))],
+        Order::See { .. } => vec![],
         Order::Write { rounds, .. } => rounds.iter().map(|r| {
             if r.words[0] != text(r.from.0) {
                 return said(vec![VOID], drafts(r.from.0));
@@ -71,6 +72,7 @@ impl Boards {
         let costs = match order {
             Order::Write { .. } => [0.0042, 0.0037, 0.0046],
             Order::Guess { .. } => [0., 0., 0.0015],
+            Order::See { .. } => [0.03, 0., 0.],
             Order::Read { chunks, .. } => {
                 let rows = chunks.iter().map(|c| c.rows().0).sum();
                 [14., 14., 12.].map(|layers| layers * layer(rows))
@@ -86,7 +88,7 @@ impl Boards {
             }
         };
         // A board waits for the one before it, unless each has a chunk of its own.
-        let in_turn = !matches!(order, Order::Part { .. } | Order::Guess { .. });
+        let in_turn = !matches!(order, Order::Part { .. } | Order::Guess { .. } | Order::See { .. });
         let mut ready = now;
         std::array::from_fn(|board| {
             let cost = if costs[board] > 0. { self.cost(costs[board]) } else { 0. };
@@ -172,12 +174,12 @@ fn main() {
     let watch = watch::Watch::start((CARDS as u8).try_into().unwrap(), engine::UNDER_WAY.try_into().unwrap(), Duration::from_secs(10)).expect("a watch");
     let (send, take): (Vec<_>, Vec<_>) = (0..CARDS).map(|_| channel()).unzip();
     let settings = Settings { slots, longest, company_us: 60_000_000 };
-    let (running, teller, work) = engine::open(facts, deepseek::Policy::new(CARDS).expect("twelve cards"), settings, send, watch);
+    let (running, teller, work) = engine::open(facts, deepseek::Policy::new(CARDS).expect("twelve cards").seeing(true), settings, send, watch);
     std::thread::Builder::new().name("desk".into()).spawn(move || work.run()).expect("a thread");
     let boards = Boards { free: [0.; 3], uneven: number(5, 0.), dice: number(6, 1.) as u64 };
     std::thread::spawn(move || cards(take, teller, faster, boards));
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port is free");
     eprintln!("pretend: answers on http://127.0.0.1:{port}, {} chats", settings.slots);
-    let model = web::Model::new(Arc::new(running), form).with_deepseek_messages();
+    let model = web::Model::new(Arc::new(running), form).with_deepseek_messages().with_pictures(pack::sha256, true);
     web::Door::new(vec![model]).expect("a door").serve(listener).expect("a listener");
 }

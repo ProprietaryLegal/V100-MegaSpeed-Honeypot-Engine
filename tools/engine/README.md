@@ -4,11 +4,11 @@ Two servers with the same model on the same cards differ in what their own progr
 
 | Command | What it tells | Needs |
 |---|---|---|
-| `measure.py run URL --out FILE` | processor time (idle, 1, 4, 16 and 64 writers, a long read), first words of a short question beside a long read and of short and long known conversations, 200 open lines, a slow reader, one who hangs up, five minutes of mixed load, memory | the server on this machine |
-| `measure.py start --out FILE --url URL [--cold PATH ...] -- COMMAND` | command to first answered word, signal to free cards | the same; `--cold` makes the system forget the weights first |
-| `rounds.py URL --out FILE` | what lies between two rounds of 1, 4 and 16 writers, words a round, the driver's calls, what the next turn of a known conversation costs before the first launch | root, `bpftrace` |
-| `rounds.py URL --out FILE --cards LINES` | the same by the cards' own clocks, a long read too | the server started with `cards.so` |
-| `measure.py table THEIRS OURS` | two records beside each other, and where the second is behind | |
+| `python3 tools/engine/measure.py run URL --out FILE` | processor time (idle, 1, 4, 16 and 64 writers, a long read), first words of a short question beside a long read, of new questions and of short and long known conversations, 200 open lines, a slow reader, one who hangs up, five minutes of mixed load, memory | the server on this machine |
+| `python3 tools/engine/measure.py start --out FILE --url URL [--cold PATH ...] -- COMMAND` | command to first answered word, signal to free cards | the same; `--cold` makes the system forget the weights first |
+| `python3 tools/engine/rounds.py URL --out FILE` | what lies between two rounds of 1, 4 and 16 writers, words a round, the driver's calls, what the next turn of a known conversation costs before the first launch | root, `bpftrace` |
+| `python3 tools/engine/rounds.py URL --out FILE --cards LINES` | the same by the cards' own clocks, a long read too | the server started with `cards.so` |
+| `python3 tools/engine/measure.py table THEIRS OURS` | two records beside each other, and where the second is behind | |
 
 `cards.so` is built from `cards.c` (its first lines say how) and loaded by CUDA itself: start the server with `CUDA_INJECTION64_PATH=/path/cards.so CARDS_OUT=/path/lines`. It costs a few microseconds a round, so take speeds from a server without it. On some cards the driver has no time for a recorded round as one piece; `rounds.py` then says so, and `CARDS_LAUNCHES=1` beside the other two has every launch of it looked at. A copy of less than 5 us is an order on its way and no work: a card that waits for its orders stands still.
 

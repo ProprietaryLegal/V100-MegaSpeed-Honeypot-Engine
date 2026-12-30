@@ -162,7 +162,7 @@ fn four_slots_really_fill_and_the_other_four_wait() {
                     );
                     None
                 }
-                Order::Guess { .. } => panic!("only a writer alone is guessed on for"),
+                Order::Guess { .. } | Order::See { .. } => panic!("only a writer alone is guessed on for, and nobody shows a picture"),
             };
             if let Some(p) = entering {
                 assert_eq!(p.chat, next);
@@ -274,7 +274,7 @@ fn admission(order: &Order) -> Option<&Prompt> {
             _ => panic!("expected a staged read"),
         },
         Order::Part { work, .. } => work[0].as_ref().filter(|w| w.first == 0).map(|w| &w.chunk),
-        Order::Write { .. } | Order::Guess { .. } => None,
+        Order::Write { .. } | Order::Guess { .. } | Order::See { .. } => None,
     }
 }
 

@@ -2,8 +2,8 @@
 //! DeepSeek 1214 text. Preserve the publisher's codes and scales. Four
 //! neighbouring ranks share a layer. The expert selection is independent
 //! of placement. Only the EXL3 experts require a second checkpoint.
-//! With the published experts on twelve cards a pack also holds the arrays of
-//! the fast round (planes.rs), and its experts lie in panels.
+//! The fast round (planes.rs) uses published panels. A two-board cut keeps
+//! the target panels in the original twelve files, separate from the card images.
 use crate::planes::{Bundle, Published, Quarters};
 use crate::safetensors::{Checkpoint, Dtype, Tensor};
 use crate::{ALIGN, Head, Rank, STEP, invalid, wrong};
@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 use std::io::Result;
 use std::ops::Range;
 
+pub mod recut;
+
 pub const FAMILY: &str = "deepseek_v41";
 pub const TABLES: [usize; 2] = [384006168, 384016682];
 pub const VOCAB: usize = 129280;
@@ -19,6 +21,10 @@ const H: usize = 5120;
 const I: usize = 2304;
 const OWNERS: [usize; 4] = [2, 8, 14, 20];
 const INDEX: [usize; 8] = [2, 8, 14, 20, 24, 28, 32, 36];
+
+/// One TP4 lane, with one scale per 32 columns. Two matrices go up and one down.
+pub const QUARTER: usize = 3 * H * (I / 4) * 17 / 32;
+pub const ROUTED: usize = 40 * 384 * 4 * QUARTER;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attention {
@@ -408,6 +414,7 @@ pub fn host_tables() -> Object {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
+    Only,
     X,
     Y,
     P,
@@ -418,16 +425,18 @@ pub enum Stage {
 impl Stage {
     pub fn of(rank: Rank) -> Result<Self> {
         match (rank.count(), rank.index() / 4) {
+            (4, 0) => Ok(Self::Only),
             (12, 0) => Ok(Self::X),
             (12, 1) => Ok(Self::Y),
             (12, 2) => Ok(Self::P),
             (8, 0) => Ok(Self::First),
             (8, 1) => Ok(Self::Last),
-            _ => Err(invalid("1214 needs two or three boards of four")),
+            _ => Err(invalid("1214 needs one, two or three boards of four")),
         }
     }
     pub fn layers(self) -> Range<usize> {
         match self {
+            Self::Only => 0..40,
             Self::X => 0..14,
             Self::Y => 14..28,
             Self::P => 28..40,
@@ -600,11 +609,16 @@ pub struct Image {
     pub stripes: Vec<Stripe>,
     pub spans: BTreeMap<String, Range<usize>>,
     pub banks: BTreeMap<usize, Vec<ExpertLine>>,
-    /// It has the arrays of the fast round, and its experts are the spans `{i}.up` and `{i}.down` instead of lines in the bank.
+    /// The fast round uses panels for the target and the drafter.
     pub planes: bool,
     lookup: BTreeMap<String, usize>,
 }
 impl Image {
+    /// One or two boards with planes keep the target panels in host memory.
+    pub fn offloaded(&self) -> bool {
+        self.planes && matches!(self.rank.count(), 4 | 8)
+    }
+
     fn end(&self) -> usize {
         self.stripes.last().map_or(0, |s| s.offset + s.bytes())
     }
@@ -661,7 +675,11 @@ impl Image {
             config.set("planes", 1);
         }
         config.set("expert_lines", lines);
-        config.set("host_tables", host_tables());
+        let mut tables = host_tables();
+        if self.offloaded() {
+            tables.set("routed", ROUTED);
+        }
+        config.set("host_tables", tables);
     }
     pub fn verify(&self, head: &Head) -> Result<()> {
         let mut expected = head.sizes.clone();
@@ -882,8 +900,10 @@ impl Image {
         if !self.planes {
             return;
         }
-        self.panels(&format!("{i}.up"), &p, experts, &matrices[..2]);
-        self.panels(&format!("{i}.down"), &p, experts, &matrices[2..]);
+        if i >= 40 || !self.offloaded() {
+            self.panels(&format!("{i}.up"), &p, experts, &matrices[..2]);
+            self.panels(&format!("{i}.down"), &p, experts, &matrices[2..]);
+        }
         if i >= 40 {
             self.made(Bundle::Guess(i));
             self.made(Bundle::Open(i));
@@ -904,11 +924,8 @@ impl Image {
         Self::with_choices(sizes, rank, &Choices::published())
     }
 
-    /// The published experts in panels, and the arrays of the fast round. Three boards only.
+    /// The twelve-card layout or the resident part of a smaller cut.
     pub fn with_planes(sizes: &Sizes, rank: Rank) -> Result<Self> {
-        if rank.count() != 12 {
-            return Err(invalid("the fast round's arrays are for twelve cards"));
-        }
         Self::describe(sizes, rank, &Choices::published(), true)
     }
 
@@ -928,6 +945,9 @@ impl Image {
 
     fn describe(sizes: &Sizes, rank: Rank, choices: &Choices, planes: bool) -> Result<Self> {
         let stage = Stage::of(rank)?;
+        if stage == Stage::Only && !planes {
+            return Err(invalid("four-card 1214 requires the native panels of a recut pack"));
+        }
         let mut s = Self {
             rank,
             stage,

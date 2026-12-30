@@ -17,7 +17,6 @@ pub struct Pass {
     pub cost: Time,
     price: Price,
     several: bool,
-    pub(crate) relay: Option<relay::Port>,
 }
 
 #[derive(Clone, Debug)]
@@ -53,7 +52,7 @@ impl Drafter {
 
 impl Pass {
     pub const fn new(rows: u32, micros: u64) -> Self {
-        Self { rows: Rows(rows), cost: Time(micros), price: Price::Fixed, several: false, relay: None }
+        Self { rows: Rows(rows), cost: Time(micros), price: Price::Fixed, several: false }
     }
 
     /// Beside writers only while several prompts are to be read. One alone gains less by so long a pass than whoever writes loses.
@@ -138,10 +137,6 @@ pub struct Batching {
 }
 
 impl Batching {
-    pub fn relay(&self) -> Option<&relay::Port> {
-        self.read.last()?.relay.as_ref()
-    }
-
     /// One pool per pass. Every supported vocabulary fits even if every word changes.
     pub const CHANGES: usize = 1 << 20;
 
@@ -210,7 +205,7 @@ impl Batching {
             Price::Draft { greedy, .. } | Price::Measured { greedy, .. } => *greedy,
             Price::Measure | Price::Fixed => None,
         };
-        self.write = vec![Pass { rows, cost, price: Price::Measured { times: times.into(), greedy }, several: false, relay: None }];
+        self.write = vec![Pass { rows, cost, price: Price::Measured { times: times.into(), greedy }, several: false }];
         self.company.clear();
         if self.beside_writer(self.drafts.len() as u8, 1) == Rows(0) {
             return Err(format!("a write of {} us leaves no room for a read within {} us", cost.0, self.max_wait.0));
@@ -440,31 +435,28 @@ impl<M: Model> Desk<M> {
                 let roots: Vec<_> = group.iter().map(|w| (w.chat, w.rows)).collect();
                 if books.grow(&roots) { return group }
             }
-            assert!(!books.saving() && !books.loading(), "a transfer consumed a writer's reservation");
+            // Nobody goes back for pages that are held only while they are copied.
+            if books.copying() {
+                return vec![];
+            }
             self.put_back_newest();
         }
     }
 
-    /// Only a contiguous borrowed prefix can follow an outstanding pass.
     /// Never plan behind a speculative result.
     pub(crate) fn next_batch(&mut self) -> Option<Order> {
         if !self.flight.is_empty() {
-            return self.next_prefix();
+            return None;
         }
         let piece = PieceNo(self.given.pieces + 1);
-        if let Some(port) = self.model.batching().unwrap().relay()
-            && let Some(order) = port.take(self.is_idle(), piece)
-        {
-            return Some(self.send(order));
-        }
         let residents = self.running.len();
         let writers = self.writers();
         let admit = self.running.len() == residents;
         let plan = self.model.batching().unwrap();
         let n = writers.iter().map(|w| w.rows.0).sum::<u32>();
-        let budget = if n == 0 { plan.max_read().0 } else {
-            plan.beside_writer(self.settings.slots, self.prompts()).0
-        };
+        // Whoever waits for pages from the host, or to write on, is not to wait for the longest pass.
+        let nobody_waits = !self.running.iter().any(Running::can_write) && !self.books.as_ref().unwrap().loading();
+        let budget = if nobody_waits { plan.max_read().0 } else { plan.beside_writer(self.settings.slots, self.prompts()).0 };
         // A cheaper width can make mixing possible after a pure read.
         // The previous read already spent this turn's entire read allowance.
         let mixed = plan.mixed && n > 0 && n < budget && !self.reader_was_last;
@@ -567,17 +559,25 @@ impl<M: Model> Desk<M> {
             chunks.extend(rounds.into_iter().map(Chunk::Write));
             Order::Read { piece, chunks }
         };
-        let loan = if n == 0 && self.open() == 1 && !self.store_busy() {
-            self.model.batching().unwrap().relay().and_then(|port| port.offer(&order))
-        } else { None };
-        Some(self.send(loan.unwrap_or(order)))
+        Some(self.send(order))
+    }
+
+    fn admit_first(&mut self) -> Option<Entry> {
+        let first = self.waiting.first().map(|w| w.chat.no)?;
+        if self.vain.enter == Some(first) {
+            return None;
+        }
+        let entry = self.way_in();
+        if entry.is_none() {
+            self.vain.enter = Some(first);
+        }
+        entry
     }
 
     /// Keep the line in arrival order under pressure. An earlier prompt is
     /// the sole producer of any common page that has not yet been committed.
-    fn admit_first(&mut self) -> Option<Entry> {
-        let books = self.books.as_ref().unwrap();
-        if books.loading() || books.saving() && !self.running.is_empty() {
+    fn way_in(&mut self) -> Option<Entry> {
+        if self.books.as_ref().unwrap().loading() {
             return None;
         }
         let waiting = self.waiting.first()?;
@@ -595,7 +595,7 @@ impl<M: Model> Desk<M> {
         let plan = self.model.batching().unwrap();
         let need = Need::of(ask, self).expect("admitted request changed");
         let books = self.books.as_mut().unwrap();
-        let need = if books.saving() { need } else { need.initial(Pos::of(ask.question.prompt.len()), books.ahead) };
+        let need = need.initial(Pos::of(ask.question.prompt.len()), books.ahead);
         let mut hit = books.find(&ask.question.prompt, need);
         let outstanding = |r: &Running| {
             !r.writes() && shared(&r.chat.ask.question.prompt, &ask.question.prompt) / PAGE as usize > hit.common.0 as usize / PAGE as usize
@@ -645,11 +645,12 @@ impl<M: Model> Desk<M> {
                 start = Start::Store { at: offer.at, entry: offer.entry, of: offer.of };
             }
         }
-        // Only the head waiter gets a load decision between passes. Avoid
-        // spending spare rows on a cold read of the next host hit before
-        // its turn. Ordinary readers can still share the same pass.
-        if !ask.every_row && self.running.iter().any(|r| !r.writes())
-            && books.better_on_host(&ask.question.prompt, need, start.at())
+        // One text is fetched at a time, that of the head of the line. The next one waits for its turn, and is not read from its beginning.
+        if !ask.every_row && books.can_fetch_beside(&self.running, &ask.question.prompt)
+            && match self.vain.fetch {
+                Some((first, lacks_room)) if first == chat => lacks_room,
+                _ => books.fetch(&ask.question.prompt, need, plan, start.at()).is_some(),
+            }
         {
             return None;
         }

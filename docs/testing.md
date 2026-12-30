@@ -33,7 +33,28 @@ OUT/release/examples/cut "$HONEYPOT_PACKS/tp1/rank0.hpk" "$HONEYPOT_PACKS/muse-c
 
 For the [picture test](../crates/images/tests/README.md), set `HONEYPOT_PICTURE` to the 256-cell directory containing `ids` and `images` and run `./build.sh OUT test -p desk`. Missing settings mark the corresponding tests ignored. A bad path fails.
 
-The optional Python checks run with `python3` on `PATH`. The seeded draw check uses NumPy and the 12-layer pack. The [recorded prompts](../tools/witness/reference.md) need `tokenizers` and `HONEYPOT_STDLIB` pointing at the original Python 3.12 sources. Comparing the first eight layers with Meta’s decoder also requires PyTorch, NumPy, safetensors and Transformers with Muse support.
+The optional Python checks run with `python3` on `PATH`. Run the optional Muse comparisons with `./build.sh OUT test -p paper --release --test muse -- --ignored --nocapture --test-threads=1`. To run only the seeded draw check, put `seeded_head` after `--ignored`. It uses NumPy and the 12-layer pack. The [recorded prompts](../tools/witness/reference.md) need `tokenizers` and `HONEYPOT_STDLIB` pointing at the original Python 3.12 sources. Comparing the first eight layers with Meta’s decoder also requires PyTorch, NumPy, safetensors and Transformers with Muse support.
+
+## With DeepSeek's files
+
+Set `MODEL` to the absolute path of the folder of [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) with `encoding`, `inference` and `tokenizer.json`. Its own code, with PyTorch, NumPy, Pillow and `tokenizers`, says which words 150 conversations with pictures become, and both APIs have to make the same of them.
+
+```sh
+mkdir -p OUT
+python3 crates/web/tests/deepseek_pictures.py "$MODEL" OUT/rows.jsonl
+VOCAB="$MODEL/tokenizer.json" ROWS="$PWD/OUT/rows.jsonl" ./build.sh OUT test -p web --test deepseek_pictures -- --ignored
+```
+
+## Before a card
+
+Run these checks on the CPU before using a card. They run the kernels with tables exactly as large as each door promises and check every access.
+
+```sh
+CUDA=/usr/local/cuda-12.8 python3 kernels/test/on_processor.py            # the rounds' multiplies with Muse's matrices: about ten minutes on 16 threads
+CUDA=/usr/local/cuda-12.8 python3 kernels/test/on_processor.py --faults   # ten wrong lines, each of which has to be caught
+```
+
+It takes only the headers of CUDA, g++ 13 or later and an x86-64 processor. `kernels/test/processor/card.h` plays the card, its barriers, shuffles and tensor steps included, so the results are checked as well. What it cannot show is how a V100 orders two blocks that meet in the card's memory, or how fast anything is.
 
 ## With a card
 

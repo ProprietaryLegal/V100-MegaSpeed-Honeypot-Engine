@@ -133,13 +133,12 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
             givers.push(give);
             let (watch, bus, tell_room, tell_ready, me) = (watch.clone(), bus.clone(), tell_room.clone(), tell_ready.clone(), CardNo(k as u8));
             let ordinal = u8::try_from(team * cards + k).map_err(|_| "too many cards for one process")?;
-            let relay = options.relay;
             threads.push(thread(format!("card {ordinal}"), move || {
                 let mine = watch.clone();
                 let bus = bus.as_str();
                 let served: Done = machine.on(bus, ordinal as u32, move |card| {
                     mine.drive(me, || {
-                        let bare = Bare::new(card, me, kernels)?.with_relay(relay);
+                        let bare = Bare::new(card, me, kernels)?;
                         // the main thread waits for both of these, or has ended with the program
                         let _ = tell_room.send(bare.room()?);
                         let Ok(Given { part, pack, store, warm, trial, serve }) = given.recv() else { return Ok(()) };
@@ -193,7 +192,6 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
                 return Err(format!("{} parts for {cards} cards", fit.parts.len()));
             }
             let facts = Facts { name: options.name.clone(), longest: fit.settings.longest, words: fit.words };
-            let port = fit.batching.batching().and_then(desk::Batching::relay).cloned();
             let capacity = match fit.batching.batching() {
                 Some(plan) => u64::from(plan.common) * u64::from(units::PAGE),
                 None => u64::from(fit.settings.slots) * u64::from(fit.settings.longest.0),
@@ -241,7 +239,7 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
                 for (send, errands) in service.into_iter().zip(takers) {
                     send.send((errands, teller.clone())).map_err(|_| "a card left before serving".to_string())?;
                 }
-                Ok(((running, port), work, capacity, stages))
+                Ok((running, work, capacity, stages))
             })
         });
         let stop = |_: &String| watches.iter().for_each(|watch| drop(watch.end()));

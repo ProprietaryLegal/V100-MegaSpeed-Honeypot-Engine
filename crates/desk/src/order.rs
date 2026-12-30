@@ -4,7 +4,7 @@
 use ::units::*;
 use std::sync::Arc;
 
-pub use talk::{pictures, Draw, Log, Logs, Question};
+pub use talk::{pictures, Draw, Log, Logs, More, Question};
 
 /// For one asking row. Changes are unique and ordered by word.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,10 +90,22 @@ impl Default for Pages {
     }
 }
 
+/// Where the gallery of the first board has the rows of a picture (`Model::tower`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Shown {
+    /// Of its first row in the prompt.
+    pub at: Pos,
+    pub rows: Rows,
+    /// Of the same row in the gallery.
+    pub place: u32,
+}
+
 /// Some rows of a prompt. Save any slot-local state on a prompt save.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prompt {
     pub pictures: Arc<[pictures::Named]>,
+    /// Every picture that some of these rows belong to, where the model has a tower. Otherwise none.
+    pub shown: Vec<Shown>,
     /// The complete prompt. This pass reads words[from..from + rows].
     pub words: Arc<[Word]>,
     pub no: ChunkNo,
@@ -233,6 +245,9 @@ pub enum Order {
     /// The last stage guesses on while the stages before it are at a round whose guesses nobody has checked yet. `words`: that round's, the first at `from`. The answer
     /// is no word of the chat, only what may follow them.
     Guess { piece: PieceNo, chat: ChatNo, slot: SlotNo, from: Pos, words: [Word; 6], draw: Draw },
+    /// The tower on the first board looks at a picture: part `part` of the `of` that it takes, about 30 ms each. With the last one the picture's rows lie in the gallery from `place` on.
+    /// Nobody gets an answer by it, and the other boards have nothing to do.
+    See { piece: PieceNo, picture: pictures::Named, place: u32, part: u8, of: u8 },
 }
 
 impl Order {
@@ -240,6 +255,7 @@ impl Order {
     pub fn answers(&self) -> Vec<ChatNo> {
         match self {
             Self::Guess { chat, .. } => vec![*chat],
+            Self::See { .. } => vec![],
             Self::Write { rounds, .. } => rounds.iter().map(|r| r.chat).collect(),
             Self::Read { chunks, .. } => chunks.iter().filter_map(|c| match c {
                 Chunk::Read(p) => p.last.map(|_| p.chat),
@@ -252,13 +268,22 @@ impl Order {
 
     pub fn piece(&self) -> PieceNo {
         match self {
-            Order::Write { piece, .. } | Order::Read { piece, .. } | Order::Part { piece, .. } | Order::Guess { piece, .. } => *piece,
+            Order::Write { piece, .. } | Order::Read { piece, .. } | Order::Part { piece, .. } | Order::Guess { piece, .. } | Order::See { piece, .. } => *piece,
         }
     }
 
-    /// A pass over a prompt, whole or in parts.
+    /// A pass over a prompt, whole or in parts, or over a picture of one.
     pub fn reads(&self) -> bool {
-        matches!(self, Self::Read { .. } | Self::Part { .. })
+        matches!(self, Self::Read { .. } | Self::Part { .. } | Self::See { .. })
+    }
+
+    /// The last board alone guesses on, and the first alone has a tower. The others are through with such an order before it begins.
+    pub fn passes_by(&self, card: usize, cards: usize) -> bool {
+        match self {
+            Self::Guess { .. } => card + 4 < cards,
+            Self::See { .. } => card >= 4,
+            Self::Write { .. } | Self::Read { .. } | Self::Part { .. } => false,
+        }
     }
 
     /// Of so many cards the one that says what came of it. Only the last stage works at a guess, and the first one is still at the round before it: that would tell it late.
@@ -271,7 +296,7 @@ impl Order {
     pub fn is_short(&self) -> bool {
         let parts = |work: &[Option<Work>]| work.iter().flatten().map(|w| u32::from(w.end - w.first)).sum::<u32>();
         match self {
-            Self::Write { .. } | Self::Guess { .. } => true,
+            Self::Write { .. } | Self::Guess { .. } | Self::See { .. } => true,
             Self::Read { .. } => false,
             Self::Part { work, .. } => {
                 let (first, behind) = work.split_at(if work.len() == 5 { 3 } else { 1 });

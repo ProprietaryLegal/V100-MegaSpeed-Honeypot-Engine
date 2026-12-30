@@ -265,8 +265,11 @@ impl<M: Model> Desk<M> {
             return None;
         }
         let piece = PieceNo(self.given.pieces + 1);
-        let enter = self.running.iter().find(|r| self.at_ending(r)).map(|r| r.chat.no);
-        let next = enter.map(|chat| self.read_rows(Reader::Here(chat), piece, Rows(576)).0);
+        let enter = self.running.iter().find(|r| self.at_ending(r)).map(|r| Reader::Here(r.chat.no));
+        if let Some(see) = enter.as_ref().and_then(|reader| self.see_first(reader)) {
+            return Some(Command::Pass(self.send(see)));
+        }
+        let next = enter.map(|reader| self.read_rows(reader, piece, Rows(576)).0);
         let [y, p] = *self.lanes.ending.take().unwrap_or_default();
         let out = p.as_ref().map(|p| p.no);
         if next.is_some() || y.is_some() {
@@ -277,6 +280,9 @@ impl<M: Model> Desk<M> {
     }
 
     fn ordinary_part(&mut self, enter: Option<Reader>, parts: Parts) -> Option<Command> {
+        if let Some(see) = enter.as_ref().and_then(|reader| self.see_first(reader)) {
+            return Some(Command::Pass(self.send(see)));
+        }
         let piece = PieceNo(self.given.pieces + 1);
         let next = enter.map(|reader| self.read_rows(reader, piece, self.model.sizes().chunk));
         let (work, out) = self.lanes.advance(next, parts, self.model.lag());
@@ -284,6 +290,9 @@ impl<M: Model> Desk<M> {
     }
 
     fn shared_part(&mut self, enter: Option<Reader>, parts: Parts) -> Option<Command> {
+        if let Some(see) = enter.as_ref().and_then(|reader| self.see_first(reader)) {
+            return Some(Command::Pass(self.send(see)));
+        }
         let piece = PieceNo(self.given.pieces + 1);
         let next = enter.map(|reader| self.read_rows(reader, piece, self.model.sizes().chunk).0);
         let (work, out) = self.lanes.share(next, parts, self.model.lag());
@@ -428,6 +437,9 @@ impl<M: Model> Desk<M> {
             }
             if self.open() == 1 && !self.cutting(now) {
                 return self.next_command(now);
+            }
+            if let Some(see) = self.see_first(&reader) {
+                return Some(Command::Pass(self.send(see)));
             }
             let piece = PieceNo(self.given.pieces + 1);
             let (chunk, _) = self.read_rows(reader, piece, Rows(4092));

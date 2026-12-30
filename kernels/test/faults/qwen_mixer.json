@@ -45,8 +45,8 @@
    "file": "../../links/qwen_mixer.cuh",
    "what": "a stream is brought to size with the next one's",
    "where": "card",
-   "old": "y = fmaf(in.size[s], of(2 * s) + of(2 * s + 1), y);",
-   "new": "y = fmaf(in.size[s ^ 1], of(2 * s) + of(2 * s + 1), y);"
+   "old": "return fmaf(size.w, of.w, fmaf(size.z, of.z, fmaf(size.y, of.y, fmaf(size.x, of.x, 0.f))));",
+   "new": "return fmaf(size.z, of.w, fmaf(size.w, of.z, fmaf(size.x, of.y, fmaf(size.y, of.x, 0.f))));"
   },
   {
    "name": "left-behind",

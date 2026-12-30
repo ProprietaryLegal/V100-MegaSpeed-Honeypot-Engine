@@ -42,7 +42,7 @@ fn counting(errands: Receiver<Errand>, teller: engine::Teller, step: u32, mut wa
                 }
                 said(words)
             }).collect(),
-            Order::Part { .. } | Order::Guess { .. } => panic!("no stages here"),
+            Order::Part { .. } | Order::Guess { .. } | Order::See { .. } => panic!("no stages here"),
         };
         round.done(CardNo(0), round.number()).unwrap();
         teller.done(order.piece(), answers);

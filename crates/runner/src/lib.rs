@@ -22,7 +22,6 @@ mod mail;
 mod pace;
 pub mod pipeline;
 mod rails;
-mod relay;
 use beat::{Beat, Sleeps};
 use graphs::{Graphs, Joined, LISTS};
 use mail::{State, Tick};
@@ -86,7 +85,6 @@ const NAP: Duration = Duration::from_micros(500);
 
 /// A card with the kernels on it and nothing else.
 pub struct Bare<'c, 'id> {
-    relay: desk::relay::Mode,
     store: Option<(PageLayout, Coming<'id>)>,
     card: &'c Card<'id>,
     me: CardNo,
@@ -100,12 +98,7 @@ impl<'c, 'id> Bare<'c, 'id> {
         let queue = card.queue(0, 0)?;
         kernels.prepare(&queue).at(|| "the kernels, on this card".into())?;
         queue.finish(START)?;
-        Ok(Bare { card, me, kernels, queue, relay: desk::relay::Mode::Off, store: None })
-    }
-
-    pub fn with_relay(mut self, mode: desk::relay::Mode) -> Self {
-        self.relay = mode;
-        self
+        Ok(Bare { card, me, kernels, queue, store: None })
     }
 
     /// A store on the host. The driver pins its memory from now on, while the weights come: 24 GB take five seconds.
@@ -129,8 +122,8 @@ impl<'c, 'id> Bare<'c, 'id> {
     /// group takes it from the local box separately, including at warm-up.
     /// The address belongs to the process-wide ordinal. Every team starts
     /// over at rank zero, even when several teams share the process.
-    pub fn lay_with<P: Part>(self, part: P, pack: &Pack, port: Option<peers::Port>, ordinal: u8) -> Done<Runner<'c, 'id, P>> {
-        let Bare { card, me, kernels, queue, relay, mut store } = self;
+    pub fn lay_with<P: Part>(self, mut part: P, pack: &Pack, port: Option<peers::Port>, ordinal: u8) -> Done<Runner<'c, 'id, P>> {
+        let Bare { card, me, kernels, queue, mut store } = self;
         let rank = pack.head().rank;
         if rank.index() != usize::from(me.0) || (rank.count() > 1) != port.is_some() {
             return Err(Fault::refused(format!("wrong pack or peer group for card {}", me.0)));
@@ -153,10 +146,11 @@ impl<'c, 'id> Bare<'c, 'id> {
         space.lay(base, &[&card.pages(bytes)?])?;
         let block = space.place(base, bytes).expect("laid just now");
         let plan = part.plan();
-        let span = if rank.count() > 4 { rails::span(plan)? } else { 0 };
-        let (peers, ready, mut host, passes) = match port {
+        let fill = part.host_range();
+        let span = if rank.count() > 4 || fill.is_some() { rails::span(plan)? } else { 0 };
+        let (peers, ready, host, passes) = match port {
             Some(port) => {
-                let peers::Fabric { peers, ready, host, passes } = port.fabric(card, &queue, block, span)?;
+                let peers::Fabric { peers, ready, host, passes } = port.fabric_for_load(card, &queue, block, span, fill.clone())?;
                 if peers.len() != rank.count() || peers[rank.index()].address() != base || answer.bytes < 16 {
                     return Err(Fault::refused("peer group or reply does not fit the pack"));
                 }
@@ -164,7 +158,14 @@ impl<'c, 'id> Bare<'c, 'id> {
             }
             None => (vec![], None, None, None),
         };
-        let relay = relay::Mode::open(relay, card, plan, rank, ordinal, &mut host)?;
+        if let Some(range) = fill {
+            let slice = host.and_then(|h| h.part(range.start, range.end - range.start))
+                .ok_or_else(|| Fault::refused(format!("rank {} has no host mapping for {range:?}", rank.index())))?;
+            // SAFETY: fabric checked the nonempty, disjoint ranges in the same
+            // meeting. Only this rank can touch its own range before Ready.
+            let bytes = unsafe { slice.on_host() }.ok_or_else(|| Fault::refused("load destination is not host memory"))?;
+            part.fill_host(bytes).map_err(|why| Fault::refused(format!("rank {} host load {range:?}: {why}", rank.index())))?;
+        }
         // so much of the host's memory for each order in line: its letter, then its answer
         let letter = letter.next_multiple_of(4096) + LISTS;
         let rails = passes.map(|p| rails::Rails::new(card, p, &part)).transpose()?;
@@ -177,6 +178,7 @@ impl<'c, 'id> Bare<'c, 'id> {
 
         queue.fill(block, Fill::Bytes(0))?;
         load(card, &queue, pack, ground.place(weights)?)?;
+        part.beside().iter().try_for_each(|(pack, spot)| load(card, &queue, pack, ground.place(*spot)?))?;
         let loaded = Instant::now();
         for (spot, bytes) in fixed {
             // Like the card's block, these constants survive even a failed startup with copies pending.
@@ -202,7 +204,7 @@ impl<'c, 'id> Bare<'c, 'id> {
         let times = std::env::var_os("HONEYPOT_TRACE_LINE").filter(|_| rails.is_some());
         let times = times.map(|_| times::Times::new(card, me, &queue)).transpose()?;
         let stages = Stages { loaded, recorded, warm: recorded };
-        let mut runner = Runner { stages, trace, times, card, me, kernels, queue, ground, part, rounds, desks, rails, relay, line: VecDeque::new(), pace: Pace::default(), beat: Beat::new(), turn: Turn::default(), sleeps: Sleeps::default(), store: None };
+        let mut runner = Runner { stages, trace, times, card, me, kernels, queue, ground, part, rounds, desks, rails, line: VecDeque::new(), pace: Pace::default(), beat: Beat::new(), turn: Turn::default(), sleeps: Sleeps::default(), store: None };
         // The host's tables first, and no card goes on before they are there, also one that has none: from a slow drive they can come minutes after the weights. While 32
         // threads still read and lock them the driver waits for them, and at a first run cards already wait for each other, but not for ever. The same for a store's memory.
         let mut settled = || -> Done {
@@ -308,7 +310,6 @@ pub struct Runner<'c, 'id, P: Part> {
     rounds: Graphs<'id, P::Shape>,
     desks: Vec<Desk<'id>>,
     rails: Option<rails::Rails<'id>>,
-    relay: relay::Mode<'id>,
     line: VecDeque<InLine<'id>>,
     pace: Pace,
     beat: Beat,
@@ -411,11 +412,6 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         }
         self.post(desk, parts, copies)?;
         self.rounds.run(&self.part, &self.queue, self.kernels, &self.ground, shape).at(|| format!("{shape:?}"))?;
-        self.report(desk, shape)
-    }
-
-    fn report(&self, desk: usize, shape: &P::Shape) -> Done<Tick<'id>> {
-        let answer = &self.desks[desk].answer;
         let from = self.part.plan().answer;
         let (start, bytes) = if self.ground.peers.is_empty() {
             (0, self.part.answer_bytes(shape))
@@ -571,13 +567,9 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         }
         let used: Vec<_> = self.line.iter().map(|one| one.desk).collect();
         let desk = (0..AHEAD).find(|desk| !used.contains(desk)).expect("no more errands are taken than there are desks");
-        if let Errand::Order(order, _) = &errand && matches!(**order, Order::Guess { .. }) && usize::from(self.me.0) + 4 < self.ground.peers.len() {
-            // Only the last board has anything to do, and the round behind it is not to wait for a letter that says nothing.
+        if let Errand::Order(order, _) = &errand && order.passes_by(self.me.0.into(), self.ground.peers.len()) {
+            // Only one board has anything to do, and the round behind it is not to wait for a letter that says nothing.
             self.line.push_back(InLine::new(errand, State::Answered, desk, begun));
-            return Ok(());
-        }
-        if let Errand::Order(order, _) = &errand && let Some(tick) = self.paired(desk, order)? {
-            self.line.push_back(InLine::new(errand, State::OnCard(tick), desk, begun));
             return Ok(());
         }
         // SAFETY: nothing in line has this desk, so the card is through with it.
@@ -675,7 +667,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             one.state.observe(main, back, || self.desks[one.desk].status(self.me))?;
         }
         let head = self.line.front_mut().unwrap();
-        if !head.state.ready(head.errand.piece(), |bytes| self.desks[head.desk].put(bytes))? || !self.relay.ready(head.desk)? {
+        if !head.state.ready(head.errand.piece(), |bytes| self.desks[head.desk].put(bytes))? {
             head.seen = now;
             return Ok(None);
         }

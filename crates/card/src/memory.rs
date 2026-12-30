@@ -66,12 +66,30 @@ pub struct Place<'id> {
     at: u64,
     bytes: u64,
     sort: Sort,
+    // Exclusive ends of the registrations of a shared mapping. A
+    // subrange keeps these absolute addresses, even across many cuts.
+    pins: &'id [u64],
     brand: Brand<'id>,
 }
 
-impl Place<'_> {
+impl<'id> Place<'id> {
     pub(crate) fn new(at: u64, bytes: u64, sort: Sort) -> Self {
-        Self { at, bytes, sort, brand: PhantomData }
+        Self { at, bytes, sort, pins: &[], brand: PhantomData }
+    }
+    pub(crate) fn shared(at: u64, bytes: u64, pins: &'id [u64]) -> Self {
+        Self { pins, ..Self::new(at, bytes, Sort::Host) }
+    }
+    pub(crate) fn has_pins(&self) -> bool {
+        !self.pins.is_empty()
+    }
+    pub(crate) fn registered(&self, offset: u64) -> u64 {
+        let left = self.bytes - offset;
+        if !self.has_pins() || left == 0 {
+            return left;
+        }
+        let start = self.at + offset;
+        let i = self.pins.partition_point(|&end| end <= start);
+        left.min(self.pins[i] - start)
     }
     pub fn address(self) -> u64 {
         self.at
@@ -176,6 +194,27 @@ impl<'id> Space<'id> {
 }
 
 const ON_A_CARD: c_int = 1;
+
+/// A single Linux shmem object, mapped for the life of the process. The
+/// rank threads register their parts after exchanging the load ranges.
+pub(crate) fn shared_pages(bytes: u64) -> Done<u64> {
+    const ANONYMOUS: c_int = 0x20;
+    if bytes == 0 || !bytes.is_multiple_of(4096) || bytes > isize::MAX as u64 {
+        return Err(Fault::refused(format!("invalid shared host extent of {bytes} bytes")));
+    }
+    // SAFETY: fresh page-aligned mapping. MAP_SHARED uses the kernel's
+    // temporary file system, with no pathname or second copy to manage.
+    let host = unsafe { mmap(ptr::null_mut(), bytes as usize, READ_WRITE, SHARED | ANONYMOUS, -1, 0) };
+    if host as isize == -1 {
+        return Err(Fault::refused(format!("map {bytes} shared bytes: {}", std::io::Error::last_os_error())));
+    }
+    Ok(host as u64)
+}
+
+/// All ranks address the same shared mapping, including the exchange boxes.
+pub(crate) fn pin_shared(driver: &Driver, at: u64, bytes: u64) -> Done {
+    pin(driver, at, bytes, Reach::EveryCard)
+}
 
 /// Which cards reach pinned memory. The driver lays its pages out for each of them, one after the other.
 #[derive(Clone, Copy)]

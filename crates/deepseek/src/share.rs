@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::family::{FEATURES, Memory, PASS};
 use crate::sight::{self, Eyes, FILLER};
+use crate::tower::See;
 use crate::{Lexicon, Table, Wanted, verify};
 use desk::{Chance, Chunk, Depth, Drafts, Draw, Order, Overlap, Prompt, Save, Start};
 use model::{Letter, Part, Plan, Said, Step, numbers};
@@ -19,6 +20,12 @@ pub struct Shape {
     tick: Option<crate::read::assist::Tick>,
     /// Board P guesses on in this slot.
     pub(crate) onward: Option<usize>,
+    /// The first board looks at a picture.
+    pub(crate) see: Option<See>,
+}
+impl Shape {
+    /// Nothing to do.
+    const NONE: Self = Self { run: None, receipt: None, tick: None, onward: None, see: None };
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Run {
@@ -87,8 +94,16 @@ enum Binding {
     Ready(Arc<Lexicon>),
 }
 
+pub(crate) enum Experts {
+    Resident,
+    Waiting(Arc<pack::Head>),
+    Open(pack::deepseek::recut::Panels),
+    Loaded,
+}
+
 pub struct Share {
     pub(crate) m: Memory,
+    experts: Experts,
     tables: Binding,
     // Position tags stop a missing input from being treated as padding.
     recent: Vec<[Option<(u32, Word)>; 256]>,
@@ -112,7 +127,7 @@ pub(crate) fn prompt(order: &Order, board: usize) -> Option<(&Prompt, usize, usi
             };
             Some((p, 0, 1, 1))
         }
-        Order::Write { .. } | Order::Guess { .. } => None,
+        Order::Write { .. } | Order::Guess { .. } | Order::See { .. } => None,
     }
 }
 
@@ -195,13 +210,14 @@ pub fn plain(draw: &Draw) -> bool {
 }
 
 impl Share {
-    pub(crate) fn new(m: Memory, slots: u8, files: &Arc<HostFiles>, eyes: Eyes) -> Self {
+    pub(crate) fn new(m: Memory, slots: u8, files: &Arc<HostFiles>, eyes: Eyes, experts: Experts) -> Self {
         let tables = if m.stage.layers().start == 0 {
             Binding::Waiting(files.clone())
         } else {
             Binding::OtherBoard
         };
         Self {
+            experts,
             m,
             tables,
             recent: vec![[None; 256]; slots as usize],
@@ -229,6 +245,9 @@ impl Share {
         let mut steps = vec![];
         if let Some(tick) = &s.tick {
             tick.steps(&self.m, &mut steps);
+        }
+        if let (Some(tower), Some(see)) = (&self.m.tower, &s.see) {
+            tower.steps(&self.m, see, &mut steps);
         }
         steps.extend(crate::round::steps(self, s));
         // An intermediate tail can still need Y's layers while nothing
@@ -320,13 +339,21 @@ impl Share {
         if let Order::Guess { slot, .. } = order {
             return self.guess(slot.0.into());
         }
+        if let Some(see) = See::of(order) {
+            return self.see(see);
+        }
         let receipt = (!order.answers().is_empty()).then_some(order.piece().0 as usize % 2);
-        Shape { run, receipt, tick, onward: None }
+        Shape { run, receipt, tick, ..Shape::NONE }
     }
 
     /// Board P guesses on in this slot, and tells the host itself. The other boards have nothing to do with it.
     fn guess(&self, slot: usize) -> Shape {
-        Shape { run: None, receipt: None, tick: None, onward: self.m.onward.map(|_| slot) }
+        Shape { onward: self.m.onward.map(|_| slot), ..Shape::NONE }
+    }
+
+    /// The first board has the tower. The others have nothing to do with it.
+    fn see(&self, see: See) -> Shape {
+        Shape { see: self.m.tower.as_ref().map(|_| see), ..Shape::NONE }
     }
 
     /// Board P's letter for that. `word` stands at `at`: the last of a round that nobody has checked yet.
@@ -344,6 +371,20 @@ impl Share {
         letter.numbers(self.m.plan.answer, [lo, hi, 1].into_iter().chain([NONE; 6]).chain([UNWRITTEN; 5]));
     }
 
+    /// The first board's letter for a part of the tower's work.
+    fn look(&self, piece: PieceNo, see: &See, samples: Option<&[u8]>, letter: &mut Letter) {
+        let [lo, hi] = pair(piece.0);
+        letter.numbers(self.m.head, [1, see.place as i32, 0, 0, lo, hi, 0, see.grid.rows() as i32].into_iter().chain(dice(Draw::Greedy, ROW)));
+        if see.begins() {
+            self.m.tower.as_ref().expect("a tower").told(self.m.rank.index() % 4, see, samples, letter);
+        }
+    }
+
+    // A short chat can only take the text dispatch, even with a tower in the pack.
+    fn warms_pictures(&self) -> bool {
+        self.m.sight.is_some() && self.m.cap > 6
+    }
+
     fn warm(&self, job: Job, n: i32, slot: usize, parity: usize, seen: bool) -> Shape {
         let n = n.min(self.m.cap as i32);
         let mut layers = self.m.stage.layers();
@@ -351,8 +392,6 @@ impl Share {
             layers.end = layers.start.max(layers.end.min(21));
         }
         Shape {
-            tick: None,
-            onward: None,
             run: Some(Run {
                 slot,
                 rows: n,
@@ -366,6 +405,7 @@ impl Share {
                 seen,
             }),
             receipt: (job != Job::Short).then_some(parity),
+            ..Shape::NONE
         }
     }
 
@@ -381,16 +421,27 @@ impl Share {
                 .map_err(|e| format!("rank {} {s:?}: {e}", self.m.rank.index()))
         };
         for receipt in [None, Some(0), Some(1)] {
-            audit(Shape { run: None, receipt, tick: None, onward: None })?;
+            audit(Shape { receipt, ..Shape::NONE })?;
         }
-        let seen = if self.m.sight.is_some() { &[false, true][..] } else { &[false] };
+        for see in See::all().filter(|_| self.m.tower.is_some()) {
+            audit(self.see(see))?;
+        }
+        // Uneven quarters take a different transfer path from a full
+        // pass. At 9 rows the last rank owns none. At 23 (served bread)
+        // all four own rows and the single board must use no rail.
+        for rows in [9, 23] {
+            if rows <= self.m.cap as i32 {
+                audit(self.warm(Job::Last { save: true }, rows, 0, 0, false))?;
+            }
+        }
+        let seen = if self.warms_pictures() { &[false, true][..] } else { &[false] };
         for slot in 0..self.m.slots.len() {
             if self.m.onward.is_some() {
-                audit(Shape { run: None, receipt: None, tick: None, onward: Some(slot) })?;
+                audit(self.guess(slot))?;
             }
             if self.m.assist.is_some() {
                 for tick in seen.iter().flat_map(|&seen| crate::read::assist::Tick::check(self.m.cap, self.m.stage, slot, seen)) {
-                    audit(Shape { run: None, receipt: None, tick: Some(tick), onward: None })?;
+                    audit(Shape { tick: Some(tick), ..Shape::NONE })?;
                 }
             }
             for n in 1..=6.min(self.m.cap as i32) {
@@ -448,13 +499,32 @@ fn word(id: i32) -> Result<Word, String> {
 impl Part for Share {
     type Shape = Shape;
     fn bind(&mut self, folder: &Path) -> Result<(), String> {
+        match &self.experts {
+            Experts::Resident => (),
+            Experts::Waiting(checked) => {
+                let rank = self.m.rank.index();
+                let path = folder.join(format!("rank{rank}.hpk"));
+                let resident = pack::Pack::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                if checked.rank != self.m.rank || resident.head().json() != checked.json() {
+                    return Err(format!("rank {rank} resident pack head changed before binding target experts"));
+                }
+                self.experts = Experts::Open(pack::deepseek::recut::Panels::open(folder, checked)
+                    .map_err(|e| format!("rank {rank} target experts: {e}"))?);
+            }
+            Experts::Open(_) | Experts::Loaded => return Err("target experts already bound".into()),
+        }
         if let Some(borrow) = &self.m.borrow {
             borrow.bind(folder, &mut self.m.plan.fixed)?;
             self.m.borrow = None;
         }
         match (&self.m.sight, std::mem::replace(&mut self.eyes, Eyes::Planned)) {
             (None, _) => {}
-            (Some(sight), Eyes::File(file)) => sight.read(&file, &mut self.m.plan.fixed)?,
+            (Some(sight), Eyes::File(file)) => {
+                sight.read(&file, &mut self.m.plan.fixed)?;
+                if let Some(tower) = &mut self.m.tower {
+                    tower.bind(file);
+                }
+            }
             (Some(_), _) => return Err("a plan with pictures, and no file of them, or one already bound".into()),
         }
         match &self.tables {
@@ -464,7 +534,24 @@ impl Part for Share {
         }
         Ok(())
     }
+    fn host_range(&self) -> Option<Range<u64>> {
+        self.m.panels.map(|s| s.at..s.end())
+    }
+    fn fill_host(&mut self, into: &mut [u8]) -> Result<(), String> {
+        let Experts::Open(panels) = &mut self.experts else {
+            return Err("no bound target panels to load".into());
+        };
+        panels.fill(into).map_err(|e| e.to_string())?;
+        self.experts = Experts::Loaded;
+        Ok(())
+    }
+    fn beside(&self) -> Vec<(Arc<pack::Pack>, model::Spot)> {
+        self.m.tower.iter().filter_map(crate::tower::Tower::beside).collect()
+    }
     fn settle(&mut self) -> Result<(), String> {
+        if !matches!(self.experts, Experts::Resident | Experts::Loaded) {
+            return Err("target experts were not loaded".into());
+        }
         if let Binding::Coming(files, folder) = &self.tables {
             self.tables = Binding::Ready(files.get(folder)?);
         }
@@ -481,7 +568,7 @@ impl Part for Share {
             let matrix = self.m.span("six.head");
             doors::draft::SparkPanel { matrix, room: self.m.read.wide.part(0, matrix.bytes), panel: f.panel, miss: f.miss }.into()
         };
-        few.map(make).into_iter().collect()
+        self.m.preload.iter().copied().chain(few.map(make)).collect()
     }
     fn recorded(&self) -> Vec<Shape> {
         // The widest first. A round has as many rows as its guesses are worth.
@@ -489,13 +576,13 @@ impl Part for Share {
         let all = slots.clone().flat_map(|slot| (0..2).map(move |parity| (slot, parity)));
         let rounds = all.flat_map(|(slot, parity)| (1..=6).rev().map(move |rows| self.warm(Job::Write, rows, slot, parity, false)));
         // As many on each board, though only the last one has anything to do: at the start all cards begin every round together.
-        rounds.chain(slots.filter(|_| self.m.fast.is_some()).map(|slot| self.guess(slot))).collect()
+        rounds.chain(slots.filter(|_| self.m.fast.is_some() && self.m.panels.is_none()).map(|slot| self.guess(slot))).collect()
     }
     fn others(&self) -> Vec<Shape> {
-        vec![
-            self.warm(Job::Last { save: true }, 7, 0, 0, false),
-            self.warm(Job::Short, 7, 0, 0, false),
-        ]
+        let words = [Job::Last { save: true }, Job::Short].map(|job| self.warm(job, 7, 0, 0, false));
+        // As many on each board: all cards begin together. The tower's programs, and those that take a picture's rows.
+        let pictures = self.warms_pictures().then(|| [self.see(See::least()), self.warm(Job::Short, 7, 0, 0, true)]);
+        words.into_iter().chain(pictures.into_iter().flatten()).collect()
     }
     fn steps(&self, s: &Shape) -> Vec<Step> {
         let steps = self.program(s);
@@ -505,12 +592,19 @@ impl Part for Share {
         steps
     }
     fn blank(&self, s: &Shape, letter: &mut Letter) {
+        if let Some(see) = &s.see {
+            self.look(PieceNo(0), see, None, letter);
+            return;
+        }
         let Some(r) = &s.run else {
             self.guess_on(PieceNo(0), Pos(0), s.onward.unwrap_or(0), Word(0), Draw::Greedy, letter);
             return;
         };
         letter.numbers(self.m.head, [1, 0, 0, 0, 0, 0, r.slot as i32, r.rows].into_iter().chain(dice(Draw::Greedy, ROW)));
         letter.put(self.m.ids.part(0, r.rows as u64 * 4)).fill(0);
+        if let Some(tower) = self.m.tower.as_ref().filter(|_| r.seen) {
+            tower.no_sources(r.rows, letter);
+        }
         for (take, spot) in self.engram(r).into_iter().zip(self.m.features) {
             if take {
                 letter.put(spot.part(0, r.rows as u64 * FEATURES)).fill(0);
@@ -539,6 +633,7 @@ impl Part for Share {
                     letter.numbers(self.m.ids, sight::told(ids));
                     if sight::any(ids) {
                         sight::kinds(ids, letter.put(space.rows[w.chunk.no.0 as usize % 3].kinds));
+                        self.m.tower.as_ref().expect("a tower").sources(&w.chunk, letter);
                     }
                 }
                 for (of, dest) in needed(&step).into_iter().zip(self.m.features) {
@@ -553,6 +648,10 @@ impl Part for Share {
         }
         if let Order::Guess { piece, from, words, draw, slot, .. } = order {
             self.guess_on(*piece, from.plus(Rows(5)), slot.0.into(), words[5], *draw, letter);
+            return s;
+        }
+        if let (Order::See { piece, picture, .. }, Some(see)) = (order, &s.see) {
+            self.look(*piece, see, Some(picture.picture.samples()), letter);
             return s;
         }
         let Some(r) = &s.run else {
@@ -606,6 +705,9 @@ impl Part for Share {
         // They lie there until this board is through with the chunk.
         if r.begin && r.seen {
             sight::kinds(ids, letter.put(self.m.read.kinds.part(0, r.rows as u64)));
+            if let Some(tower) = &self.m.tower {
+                tower.sources(text.expect("a round of writing has no pictures"), letter);
+            }
         }
         for ((take, spot), table) in self
             .engram(r)

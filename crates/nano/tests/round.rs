@@ -27,6 +27,7 @@ fn read(chats: u8) -> Order {
                     words: TEXT.map(Word)[..5].into(),
                     start: Some(Start::Empty),
                     pictures: Default::default(),
+                    shown: vec![],
                     depth: Depth::All,
                     save: Some(Save::Prompt),
                     last: Some(Draw::Greedy),
