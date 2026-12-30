@@ -107,7 +107,11 @@ fn chunk(chats: &Chats, c: &Prompt) -> String {
         Some(Start::Slot { at, from_copy }) => format!("{}:{}", if from_copy { "copy" } else { "slot" }, at.0),
         Some(Start::Store { at, entry, of }) => format!("store:{}:{}:{}", at.0, entry.0, save(Some(of))),
     };
-    let depth = if let Depth::First { layers } = c.depth { format!("first{layers}") } else { "all".to_string() };
+    let depth = match c.depth {
+        Depth::All => "all".to_string(),
+        Depth::First { layers } => format!("first{layers}"),
+        Depth::Alone { from } => format!("alone{from}"),
+    };
     let end = if c.last.is_some() { "last" } else { "more" };
     format!("{} s{} {}+{} {start} {depth} {end} {}", chats.name(c.chat), c.slot.0, c.from.0, c.rows.0, save(c.save))
 }

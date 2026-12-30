@@ -28,7 +28,7 @@ impl From<&desk::Prompt> for Chunk {
 fn final_handoff(old: Chunk, next: &Work, downstream: &[Option<Work>]) -> bool {
     let last = |w: &Work| {
         let p = &w.chunk;
-        (w.first, w.end, w.of) == (0, 1, 1) && p.last.is_some() && p.depth == Depth::All
+        (w.first, w.end, w.of) == (0, 1, 1) && p.last.is_some() && matches!(p.depth, Depth::All | Depth::Alone { .. })
             && p.start.is_none() && (1..=576).contains(&p.rows.0)
             && p.from.0 as usize + p.rows.0 as usize == p.words.len()
     };

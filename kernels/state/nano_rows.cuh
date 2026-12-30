@@ -128,11 +128,14 @@ __device__ __forceinline__ void correct_column(state_gdp_t a, int group, int col
   }
 }
 
-__device__ inline void normalize(state_gdp_t a, int i) {
-  int off = i * 64 + lane(), j = off % (a.heads * 64);
-  float x = f(a.gated)[off], y = f(a.gated)[off + 32];
+__device__ inline void normalize_to(const float* values, const half* norm, half* out) {
+  float x = values[lane()], y = values[lane() + 32];
   float gain = rsqrtf(warp_sum(x * x + y * y) / 64.f + 1.e-5f);
-  h(a.output)[off] = x * gain * float(h(a.norm)[j]);
-  h(a.output)[off + 32] = y * gain * float(h(a.norm)[j + 32]);
+  out[lane()] = x * gain * float(norm[lane()]);
+  out[lane() + 32] = y * gain * float(norm[lane() + 32]);
+}
+
+__device__ inline void normalize(state_gdp_t a, int i) {
+  normalize_to(f(a.gated) + i * 64, h(a.norm) + (i % a.heads) * 64, h(a.output) + i * 64);
 }
 }  // namespace honeypot::nano::state

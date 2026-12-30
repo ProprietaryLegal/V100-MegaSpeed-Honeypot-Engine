@@ -44,10 +44,16 @@ __device__ void change(Request a, Move& m, Phase next) {
   m.phase = next;
 }
 
+struct Demand {
+  Request request;
+  const unsigned* processor;
+};
+
 // Score in fixed point, identical on the four ranks. The weights decay by
 // 3/1024 per row. Break a tie in favour of the resident then the smaller id.
 template<bool Writing>
-__global__ void choose(Request a) {
+__global__ void choose(Demand demand) {
+  const Request a = demand.request;
   const int id = threadIdx.x;
   auto* batch = static_cast<Batch*>(a.moves);
   auto* history = static_cast<unsigned*>(a.history);
@@ -106,6 +112,11 @@ __global__ void choose(Request a) {
     score = score - ((3 * score + 1023) >> 10) + (used ? 65536u : 0u);
   }
   history[id] = score;
+  // A processor visit counts in the chat but saves no card tiles this
+  // round. A later card request still competes with its full history.
+  if constexpr (!Writing) {
+    if (demand.processor && demand.processor[id]) visits = 0;
+  }
   // flash_read.cu reads all four planes once per tile. A new slot
   // costs one such read. First save as many transfers as possible,
   // then follow the chat. The score stays below 2^25 by the decay.
@@ -187,8 +198,9 @@ __global__ void publish(Request a) {
 honeypot::Kernels brought(choose<true>, choose<false>, transfer<true>, transfer<false>, publish);
 }  // namespace
 
-int32_t keeper::withdraw(const char* name, const Request& a, void* queue) {
-  return honeypot::launch(name, choose<false>, 1, Count, a, queue);
+int32_t keeper::withdraw(const char* name, const Request& a, void* queue, const void* processor) {
+  const Demand demand{a, static_cast<const unsigned*>(processor)};
+  return honeypot::launch(name, choose<false>, 1, Count, demand, queue);
 }
 
 int32_t keeper::finish(const char* name, const Request& a, void* queue) {
@@ -204,7 +216,7 @@ int32_t experts_keep(const Request* a, void* queue) {
 int32_t experts_keep_six(const experts_keep_six_t* a, void* queue) {
   const Request r{a->status, a->rows, a->ids, a->slots, a->places, a->history, a->moves, a->cache,
                   nullptr, nullptr, nullptr, nullptr};
-  if (int e = honeypot::launch(__func__, choose<true>, 1, Count, r, queue)) return e;
+  if (int e = honeypot::launch(__func__, choose<true>, 1, Count, Demand{r, nullptr}, queue)) return e;
   const Transfer t{r, static_cast<const uint8_t*>(a->carried)};
   if (int e = honeypot::launch(__func__, transfer<true>, 160, 128, t, queue)) return e;
   return keeper::finish(__func__, r, queue);

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from draft_doors(): the engine refuses one that was built for other doors. */
-#define DRAFT_DOORS 0x8ed4a3892607d934ull
+#define DRAFT_DOORS 0x12a9554bc5bd8f55ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -1285,6 +1285,49 @@ typedef struct draft_qwen_join_t {
 DOORS_CHECK(sizeof(draft_qwen_join_t) == 64, "layout");
 DOORS_CHECK(offsetof(draft_qwen_join_t, output) == 56, "layout");
 int32_t draft_qwen_join(const draft_qwen_join_t* d, void* queue);
+
+/* Qwen4 drafts a chain for each writer from up to sixteen masks on four cards */
+typedef struct draft_qwen_pick_t {
+  int32_t rank; /* 0..=3 */
+  int32_t chats; /* 1..=16 */
+  int32_t steps; /* 1..=7 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[16]; /* 0..=63 */
+  int32_t guessed[16]; /* 0..=1 */
+  int32_t stride; /* 4..=1073741824 */
+  int32_t anchor; /* 0..=1073741820 */
+  int32_t extra; /* 0..=1073741820 */
+  int32_t pitch; /* 32..=1073741824 */
+  int32_t dice; /* 0..=1073741792 */
+  int32_t answered; /* 144..=1048576 */
+  float sharp;
+  float luck;
+  float tail;
+  float miss;
+  float warm;
+  float deeper;
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [1087488], at a multiple of 16 */
+  void* post1; /* read and written: u8 [1087488], at a multiple of 16 */
+  void* post2; /* read and written: u8 [1087488], at a multiple of 16 */
+  void* post3; /* read and written: u8 [1087488], at a multiple of 16 */
+  void* work; /* read and written: u8 [4352], at a multiple of 16 */
+  const void* input; /* read: half [chats][steps + 1][2048], at a multiple of 16 */
+  const void* matrix; /* read: half [62080][2048], at a multiple of 16 */
+  const void* signs; /* read: u8 [62080][128], at a multiple of 16 */
+  const void* means; /* read: f32 [62080], at a multiple of 16 */
+  const void* codes; /* read: u8 [62080][1024], at a multiple of 16 */
+  const void* scales; /* read: f32 [62080], at a multiple of 16 */
+  const void* projection; /* read: half [64][2048], at a multiple of 16 */
+  const void* before; /* read: half [62080][256], at a multiple of 16 */
+  const void* after; /* read: half [62080][256], at a multiple of 16 */
+  const void* sheets; /* read: u8 [slots][stride], at a multiple of 4 */
+  const void* letters; /* read: u8 [slots][pitch], at a multiple of 4 */
+  void* answers; /* read and written: u8 [slots][answered], at a multiple of 4 */
+} draft_qwen_pick_t;
+DOORS_CHECK(sizeof(draft_qwen_pick_t) == 336, "layout");
+DOORS_CHECK(offsetof(draft_qwen_pick_t, answers) == 328, "layout");
+int32_t draft_qwen_pick(const draft_qwen_pick_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

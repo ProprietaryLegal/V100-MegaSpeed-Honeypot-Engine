@@ -37,6 +37,9 @@ use round::block;
 #[path = "draft_screen.rs"]
 mod screen;
 
+#[path = "draft_pick.rs"]
+mod pick;
+
 /// What is made at the start out of the pack's planes.
 pub(crate) fn bind(m: &mut Memory, folder: &std::path::Path) -> Result<(), String> {
     screen::bind(m, folder)?;
@@ -106,17 +109,17 @@ pub fn reserve(head: &Head, pass: u32, chats: u8) -> u64 {
     // Taps, per-slot angle letters and two rings.
     let rows = u64::from(pass.min(WINDOW));
     let beside = u64::from(tap_rows(pass, chats)) * TAP_BYTES
-        + u64::from(chats) * (2 * RING + rows * 516 + 16384)
-        + if head.rank.count() == 4 { screen::Screen::bytes() } else { 0 };
+        + u64::from(chats) * (2 * RING + rows * 516 + 16384);
     if Mesh::by_letters(head) {
-        // The five layers' launch. Then for each writer his candidates' rows in the peer boxes, and what the head's launches hand on.
-        beside + together::Together::bytes() + u64::from(chats) * (640 << 10)
+        // A single set of posts serves successive groups of writers.
+        beside + together::Together::bytes() + pick::Pick::bytes()
     } else {
         // A reserve for the block, peer boxes and alignment. Each extra writer needs two
         // banks of three gate/up stripes and local rows for all five layers.
         // Without letters the first group also holds one set of softmax sums
         // per writer.
-        beside + (8 << 20) + u64::from(chats - 1) * (2 << 20) + u64::from(chats.min(round::RINGS) - 1) * d::Causal::sums_bytes(8).unwrap()
+        let screen = if head.rank.count() == 4 { screen::Screen::bytes() } else { 0 };
+        beside + screen + (8 << 20) + u64::from(chats - 1) * (2 << 20) + u64::from(chats.min(round::RINGS) - 1) * d::Causal::sums_bytes(8).unwrap()
     }
 }
 
@@ -200,7 +203,7 @@ impl Draft {
             panels: w.panels.map(|p| p.doors),
             taps,
             all,
-            screen: (head.rank.count() == 4).then(|| screen::Screen::new(lay, &mut w.fixed)),
+            screen: (head.rank.count() == 4 && program.pick().is_none()).then(|| screen::Screen::new(lay, &mut w.fixed)),
             sheets,
             peers: head.rank.count() > 1,
             program,

@@ -16,6 +16,27 @@ use std::{
 };
 use units::Word;
 
+#[path = "drive.rs"]
+mod drive;
+#[path = "room.rs"]
+mod room;
+pub use room::EngramChoice;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Engram {
+    #[default]
+    Memory,
+    Drive,
+}
+
+fn shard_name(shard: usize) -> String {
+    format!("model-{shard:05}-of-00048.safetensors")
+}
+
+#[cfg(test)]
+#[path = "drive_test.rs"]
+mod drive_test;
+
 const PRIMES: [[usize; 24]; 2] = [
     [
         16000057, 16000079, 16000081, 16000097, 16000121, 16000129, 16000133, 16000183, 16000189, 16000207, 16000211, 16000253, 16000277,
@@ -83,7 +104,7 @@ const READERS: usize = 32;
 
 /// Both shards, in memory for good, each piece against its sum in the head, in the packer's order: piece after piece of the first shard, then of the second.
 fn load(host: &Path, sums: &[u32], piece: usize, crc: Crc32c) -> io::Result<[Held; 2]> {
-    let open = |shard| Held::map(&File::open(host.join(format!("model-{shard:05}-of-00048.safetensors")))?);
+    let open = |shard| Held::map(&File::open(host.join(shard_name(shard)))?);
     let shards = [open(47)?, open(48)?];
     shards.iter().try_for_each(Held::stay)?;
     let pieces: Vec<_> = [47, 48].into_iter().zip(&shards).flat_map(|(shard, held)| (0..held.len()).step_by(piece).map(move |at| (shard, held, at))).collect();
@@ -118,6 +139,7 @@ struct Place {
 }
 
 enum Rows {
+    Drive(Box<drive::Drive>),
     /// A checkpoint's own files, for checks on the processor: a row takes as long as the drive likes.
     Files(Checkpoint),
     /// Both shards in the machine's memory for good. A round asks for 288 rows from anywhere in them while the next board already waits, a few seconds at most: a row
@@ -147,6 +169,10 @@ fn words(raw: &[u8]) -> io::Result<Vec<u32>> {
 impl Lexicon {
     /// Check a built pack before sharing the two tables among the first four ranks.
     pub fn open(dir: &Path, config: &json::Object) -> io::Result<Self> {
+        Self::open_at(dir, config, Engram::Memory, &dir.join("engram"))
+    }
+
+    pub fn open_at(dir: &Path, config: &json::Object, mode: Engram, tables: &Path) -> io::Result<Self> {
         let map = fs::read(dir.join("token-map.bin"))?;
         let crc = Crc32c::new()?;
         let cfg = json::Value::Object(config.clone());
@@ -155,7 +181,12 @@ impl Lexicon {
             return Err(bad("Engram map CRC mismatch"));
         }
         let sums = field("host_crc32c")?.list().map_err(bad)?.into_iter().map(|sum| sum.whole().map_err(bad)).collect::<io::Result<Vec<u32>>>()?;
-        let shards = load(&dir.join("engram"), &sums, PIECE, crc)?;
+        let map = words(&map)?;
+        if mode == Engram::Drive {
+            let drive = drive::Drive::open(tables, &sums, crc)?;
+            return Ok(Self::with(map, Rows::Drive(Box::new(drive)), HELPERS));
+        }
+        let shards = load(tables, &sums, PIECE, crc)?;
         let headers = [Shard::parse(&shards[0])?, Shard::parse(&shards[1])?];
         let place = |table: Table| {
             let of = |tail| headers.iter().enumerate().find_map(|(i, shard)| Some((i, shard.get(&table.name(tail)).ok()?.0))).ok_or_else(|| bad("missing Engram matrix"));
@@ -167,7 +198,7 @@ impl Lexicon {
             Ok(Place { shard, codes: codes.offset, scales: scales.offset })
         };
         let places = [place(Table::BeforeOne)?, place(Table::BeforeFourteen)?];
-        Ok(Self::with(words(&map)?, Rows::Memory { shards, places }, HELPERS))
+        Ok(Self::with(map, Rows::Memory { shards, places }, HELPERS))
     }
     /// Processor check directly on a checkpoint, before the pack is written.
     pub fn from_source(raw: &[u8], weights: Checkpoint) -> io::Result<Self> {
@@ -206,6 +237,7 @@ impl Lexicon {
         }
         let mut past = past.map(said);
         match &self.rows {
+            Rows::Drive(drive) => drive.gather(&self.map, table, past, words, into)?,
             Rows::Memory { shards, places } => {
                 let Place { shard, codes, scales } = places[table.index()];
                 let whole: &[u8] = &shards[shard];

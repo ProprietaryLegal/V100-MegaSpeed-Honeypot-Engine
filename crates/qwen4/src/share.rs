@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::Sizes;
 use crate::memory::{Memory, Operator};
+use crate::positions::token;
+use crate::tower::{See, Tower};
 use crate::round::{Batch, Drafter, End, Shape, steps};
 use crate::slot::{Boundary, Context, Lexicon, Recent, Slot};
 use desk::{Chunk, Depth, Draw, Order, Pages, Save, Start};
@@ -13,6 +15,7 @@ use std::sync::{Arc, OnceLock};
 use units::{ChatNo, PAGE, Pos, Word};
 
 pub struct Share {
+    pub(crate) tower: Option<Tower>,
     pub(crate) angles: Arc<layers::Angles>,
     pub(crate) sizes: Sizes,
     pub(crate) memory: Memory,
@@ -22,6 +25,7 @@ pub struct Share {
 }
 
 struct Input<'a> {
+    prompt: Option<&'a desk::Prompt>,
     slot: usize,
     chat: ChatNo,
     start: Option<Start>,
@@ -44,6 +48,7 @@ fn inputs(order: &Order) -> Vec<Input<'_>> {
                 assert!(matches!(p.save, None | Some(Save::Prompt)), "store checkpoints require a named state copy");
                 let at = p.from.0 as usize;
                 Input {
+                    prompt: Some(p),
                     slot: usize::from(p.slot.0),
                     chat: p.chat,
                     start: p.start,
@@ -53,7 +58,7 @@ fn inputs(order: &Order) -> Vec<Input<'_>> {
                     draw: p.last.unwrap_or(Draw::Greedy),
                     scores: p.scores.as_slice(),
                     end: End::Prompt { last: p.last.is_some(), save: p.save.is_some() },
-                    // Nothing takes up again in the middle of a prompt (policy.rs), and at its end the drafter looks back at the last words only.
+                    // A replay of the final pass ends at the same word. Only the drafter's last window matters.
                     drafter: if p.words.len() - at - p.rows.0 as usize >= WINDOW as usize { Drafter::Rests } else { Drafter::Guesses },
                 }
             })
@@ -64,6 +69,7 @@ fn inputs(order: &Order) -> Vec<Input<'_>> {
                 assert!(r.parents.is_empty(), "Qwen4 verifies chains only");
                 assert_eq!(r.words.len(), r.rows.0 as usize);
                 Input {
+                    prompt: None,
                     slot: usize::from(r.slot.0),
                     chat: r.chat,
                     start: None,
@@ -77,7 +83,7 @@ fn inputs(order: &Order) -> Vec<Input<'_>> {
                 }
             })
             .collect(),
-        Order::Part { .. } | Order::Guess { .. } | Order::See { .. } => panic!("Qwen4 has one stage, and no eyes"),
+        _ => panic!("expected a Qwen4 read or write"),
     }
 }
 
@@ -98,10 +104,6 @@ fn join(index: usize, slot: &mut Slot, pages: &Pages, m: &Memory, letter: &mut L
         let to = m.sheets[index].table.part(u64::from(pages.first.0 / PAGE) * 4, pages.add.len() as u64 * 4);
         letter.numbers(to, pages.add.iter().map(|p| p.0 as i32));
     }
-}
-
-fn angles(letter: &mut Letter, to: Spot, from: u32, angles: &layers::Angles, rows: usize) {
-    angles.put(letter, to, (from..from + rows as u32).flat_map(|p| [Pos(p), Pos(p - p % 4)]));
 }
 
 fn requests(scores: &[Scores]) -> Vec<dice::Request> {
@@ -127,7 +129,13 @@ impl Part for Share {
     fn plan(&self) -> &Plan {
         &self.memory.plan
     }
+    fn beside(&self) -> Vec<(Arc<pack::Pack>, Spot)> {
+        self.tower.iter().map(Tower::beside).collect()
+    }
     fn answer_bytes(&self, batch: &Batch) -> u64 {
+        if matches!(batch.0[0].end, End::See(_)) {
+            return 0;
+        }
         batch
             .0
             .iter()
@@ -179,6 +187,7 @@ impl Part for Share {
                         .collect(),
                 )
             }))
+            .chain(self.tower.iter().map(|_| See::warm().batch()))
             .collect()
     }
     fn shorter(&self, batch: &Batch, rows: u32) -> Option<Batch> {
@@ -186,10 +195,25 @@ impl Part for Share {
         (matches!(shape.end, End::Prompt { .. }) && (9..shape.rows()).contains(&(rows as usize))).then(|| Batch(vec![Shape::new(rows as usize, shape.end)]))
     }
     fn steps(&self, shape: &Batch) -> Vec<Step> {
-        steps(&self.memory, shape, self.sizes.scale)
+        let end = shape.0[0].end;
+        if let End::See(see) = end {
+            return self.tower.as_ref().expect("pictures.hpk").steps(see);
+        }
+        let mut out = steps(&self.memory, shape, self.sizes.scale);
+        if let Some(tower) = &self.tower && matches!(end, End::Prompt { .. }) {
+            tower.over(self.memory.work.words, &mut out);
+        }
+        out
     }
 
     fn blank(&self, batch: &Batch, letter: &mut Letter) {
+        if let Some(tower) = &self.tower {
+            match batch.0[0].end {
+                End::See(see) => return tower.tell(see, None, letter),
+                End::Prompt { .. } => tower.sources(letter, batch.rows(), std::iter::empty()),
+                End::Verify => (),
+            }
+        }
         letter.numbers(self.memory.work.words.part(0, batch.rows() as u64 * 4), std::iter::repeat_n(-1, batch.rows()));
         for shape in &batch.0 {
             let s = &self.memory.sheets[shape.slot];
@@ -222,13 +246,22 @@ impl Part for Share {
         }
     }
     fn letter(&mut self, order: &Order, letter: &mut Letter) -> Batch {
+        if let Order::See { picture, .. } = order {
+            let see = See::of(order).unwrap();
+            self.tower.as_ref().expect("pictures.hpk").tell(see, Some(picture.picture.samples()), letter);
+            return see.batch();
+        }
         let groups = inputs(order);
-        let words = groups.iter().flat_map(|g| g.words.iter().map(|w| w.0 as i32));
+        let words = groups.iter().flat_map(|g| g.words.iter().map(|&w| token(w).0 as i32));
         let rows: usize = groups.iter().map(|g| g.words.len()).sum();
+        if let Some(tower) = &self.tower && groups[0].prompt.is_some() {
+            tower.sources(letter, rows, groups.iter().map(|g| g.prompt));
+        }
         letter.numbers(self.memory.work.words.part(0, rows as u64 * 4), words);
         Batch(groups.into_iter().map(|row| self.put(row, letter)).collect())
     }
     fn said(&self, order: &Order, answer: &[u8]) -> Result<Vec<Said>, String> {
+        if matches!(order, Order::See { .. }) { return Ok(vec![]); }
         let mut all = Vec::new();
         for row in inputs(order) {
             let offset = row.slot * self.memory.reply_bytes as usize;
@@ -257,6 +290,7 @@ impl Share {
         assert!(row.from.0 as usize + shape.rows() <= m.slots as usize);
         let (source, mut context) = match row.start {
             Some(start) => {
+                slot.positions.begin(row.prompt.expect("a chat begins with a prompt"));
                 assert_eq!(start.at(), row.from);
                 slot.pages = layers::Held::default();
                 match start {
@@ -335,6 +369,7 @@ impl Share {
         let n = shape.rows() as u64;
         let bytes = letter.put(s.features.part(0, n * 2048));
         for (i, &word) in row.words.iter().enumerate() {
+            let word = token(word);
             assert!(word.0 < crate::WORDS, "Qwen4 token outside vocabulary");
             table.gather(context.indices(word, &self.sizes), &mut bytes[2048 * i..2048 * (i + 1)]);
             context = context.push(word, self.sizes.eos);
@@ -345,13 +380,13 @@ impl Share {
         }
         slot.recent = Some(Recent { chat: row.chat, from: row.from, incoming, rows: shape.rows(), tails, tape });
         if m.draft.is_some() {
-            letter.numbers(s.words.part(0, n * 4), row.words.iter().map(|w| w.0 as i32));
+            letter.numbers(s.words.part(0, n * 4), row.words.iter().map(|&w| token(w).0 as i32));
         }
         let places =
             (row.from.0..row.from.0 + n as u32).map(|pos| if pos < row.pages.read_only.0 { -1 } else { slot.pages.place(Pos(pos)) });
         letter.numbers(s.places.part(0, n * 4), places);
         letter.numbers(s.first, [row.from.0 as i32]);
-        angles(letter, s.angles.part(0, n * 512), row.from.0, &self.angles, shape.rows());
+        slot.positions.put(letter, s.angles.part(0, n * 512), row.from.0, &self.angles, shape.rows());
         shape
     }
 

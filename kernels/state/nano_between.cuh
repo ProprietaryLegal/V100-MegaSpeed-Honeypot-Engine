@@ -72,6 +72,7 @@ struct Job {
   // The product whose tiles write the streams last, before the next layer reads them.
   __device__ Kind last() const { return d.inner ? Back : Out; }
 
+  template <bool Packed>
   __device__ Place place(int task) const {
     int kind = 0;
     while (task >= from[kind + 1]) ++kind;
@@ -81,6 +82,13 @@ struct Job {
       case Inner: return {Inner, i / (d.inner / Tile), i % (d.inner / Tile), d.rank};
       case Route: return {Route, i / ((Scored + Latent) / Tile), i % ((Scored + Latent) / Tile), d.rank};
       case Ask: {
+        if constexpr (Packed) {
+          // The projection reads every row. Give it one 128-row grid
+          // across the pass, starting at this card's first whole tile.
+          const int n = (d.rows + Tile - 1) / Tile;
+          const int c = i / n, r = i - c * n + (d.first + Tile - 1) / Tile;
+          return {Ask, r >= n ? r - n : r, c, 0};
+        }
         // The card's own rows first. Tiles beside each other in the line share their columns.
         int rest = i, card = d.rank;
         constexpr int across = (Asked + Tile - 1) / Tile;
@@ -109,12 +117,13 @@ __device__ inline bool until(const Job& a, const int& counter, int wanted) {
 }
 
 // One thread takes the next task and waits for what it needs. -1: there is none, or something is wrong.
+template <bool Packed>
 __device__ inline int take_task(const Job& a) {
   Desk& desk = a.desk(a.d.rank);
   if (a.d.cards > 1 && *const_cast<volatile unsigned*>(&a.g.here()->fault)) return -1;
   const int task = atomicAdd(&desk.next, 1);
   if (task >= a.from[Kinds]) return -1;
-  const Place p = a.place(task);
+  const Place p = a.place<Packed>(task);
   const auto ready = [&](Kind kind, int pieces) { return until(a, desk.through[kind][p.tile], pieces); };
   bool good = true;
   switch (p.kind) {
@@ -123,7 +132,24 @@ __device__ inline int take_task(const Job& a) {
     case Route: case Give: good = ready(a.last(), Parts); break;
     case Choose: good = ready(Route, (Scored + Latent) / Tile); break;
     case Ask:
-      if (p.card == a.d.rank) {
+      if constexpr (Packed) {
+        // Every producer was issued before the first Ask. Local rows
+        // become ready 128 at a time, peer rows arrive 32 at a time.
+        int r = p.tile * Tile;
+        const int end = min(r + Tile, a.d.rows);
+#pragma unroll 1
+        while (good && r < end) {
+          const int k = (r >= a.firsts[1]) + (r >= a.firsts[2]) + (r >= a.firsts[3]);
+          const int offset = r - a.firsts[k], tile = offset / Tile;
+          const bool here = k == a.d.rank;
+          if (here)
+            good = until(a, desk.through[a.last()][tile], Parts);
+          else if (a.d.cards > 1)
+            good = until(a, desk.came[k][tile][offset % Tile / Few], 1);
+          const int next = here ? (tile + 1) * Tile : (offset / Few + 1) * Few;
+          r = a.firsts[k] + min(a.owns[k], next);
+        }
+      } else if (p.card == a.d.rank) {
         good = ready(a.last(), Parts);
       } else if (a.d.cards > 1) {
 #pragma unroll 1
@@ -132,7 +158,7 @@ __device__ inline int take_task(const Job& a) {
       break;
     default: break;
   }
-  if (p.kind == Ask && p.card != a.d.rank)
+  if (p.kind == Ask && (Packed || p.card != a.d.rank))
     asm volatile("fence.acq_rel.sys;" ::: "memory");
   else
     asm volatile("fence.acq_rel.gpu;" ::: "memory");
@@ -140,7 +166,10 @@ __device__ inline int take_task(const Job& a) {
 }
 
 // What a tile's rows are made of, and where.
-__device__ inline Sides sides(const Job& a, const Place& p, int part) {
+// Keep the per-card bound here. Passing end for both schedules
+// changes the generated code for long reads on sm_70.
+template <bool Packed>
+__device__ inline Sides sides(const Job& a, const Place& p, int part, int end) {
   const auto& d = a.d;
   switch (p.kind) {
     case Out: return {d.own, Width, d.heads, Width, h(d.mixed), h(d.out), nullptr};
@@ -149,7 +178,7 @@ __device__ inline Sides sides(const Job& a, const Place& p, int part) {
       if (part == 1) return {d.own, Width, Latent, Width, h(d.summed), h(d.up), nullptr};
       return {d.own, Width, d.inner, Width, h(d.hidden), h(d.w2), nullptr};
     case Route: return {d.own, Scored + Latent, Width, Scored, h(d.shortcut), h(d.gate), h(d.down)};
-    default: return {a.firsts[p.card] + a.owns[p.card], Asked, Width, Asked, a.seen(d.rank), h(d.project), nullptr};
+    default: return {Packed ? end : a.firsts[p.card] + a.owns[p.card], Asked, Width, Asked, a.seen(d.rank), h(d.project), nullptr};
   }
 }
 
@@ -230,10 +259,11 @@ __device__ __forceinline__ void into_streams(const Job& a, bool back, int row, i
 }
 
 // One tile of 128 rows by 128 columns.
+template <bool Packed>
 __device__ __forceinline__ void product(const Job& a, const Place& p, uint4* room, float* gain) {
   const auto& d = a.d;
-  const int t = threadIdx.x, first = (p.kind == Ask ? a.firsts[p.card] : 0) + p.tile * Tile, start = p.piece * Tile;
-  const int end = p.kind == Ask ? a.firsts[p.card] + a.owns[p.card] : d.own;
+  const int t = threadIdx.x, first = (!Packed && p.kind == Ask ? a.firsts[p.card] : 0) + p.tile * Tile, start = p.piece * Tile;
+  const int end = p.kind == Ask ? (Packed ? d.rows : a.firsts[p.card] + a.owns[p.card]) : d.own;
   tiles::Sixteen sum{};
   if (d.out || p.kind != Out) {
     if (p.kind == Inner || p.kind == Route || p.kind == Ask) {
@@ -243,7 +273,7 @@ __device__ __forceinline__ void product(const Job& a, const Place& p, uint4* roo
     const int more = p.kind == Back && d.up ? 2 : 1;
 #pragma unroll 1
     for (int i = 0; i < more; ++i) {
-      const Sides s = sides(a, p, i);
+      const Sides s = sides<Packed>(a, p, i, end);
       nano_tiles::add_up(sum, s, first, start, s.width / 32, room);
     }
   }

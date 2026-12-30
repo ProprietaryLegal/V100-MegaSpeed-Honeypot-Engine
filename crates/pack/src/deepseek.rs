@@ -327,8 +327,10 @@ impl Choices {
     /// family regenerates and checks every row and address on all ranks.
     pub fn from_heads(heads: &[&Head]) -> Result<Self> {
         use std::fmt::Write;
-        if heads.iter().any(|h| has_planes(h)) {
-            return Ok(Self::published());
+        for head in heads {
+            if Arrays::of(head)? != Arrays::Published {
+                return Ok(Self::published());
+            }
         }
         let mut text = String::new();
         for h in heads.iter().step_by(4) {
@@ -397,8 +399,31 @@ impl ExpertLine {
     }
 }
 
-fn has_planes(head: &Head) -> bool {
-    head.sizes.get("planes").is_some()
+/// In which form a rank's file has the weights that are no routed expert's: as published, for the programs that every faster one is
+/// compared with, or as the fast round reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrays {
+    Published,
+    Both,
+    Fast,
+}
+
+impl Arrays {
+    fn of(head: &Head) -> Result<Self> {
+        let Some(number) = head.sizes.get("planes") else { return Ok(Self::Published) };
+        match number.at("planes").whole::<u32>().map_err(wrong)? {
+            1 => Ok(Self::Both),
+            2 => Ok(Self::Fast),
+            other => Err(invalid(format!("this pack has its arrays in form {other}, this program knows 1 and 2"))),
+        }
+    }
+    fn describe(self, config: &mut Object) {
+        match self {
+            Self::Published => {}
+            Self::Both => config.set("planes", 1),
+            Self::Fast => config.set("planes", 2),
+        }
+    }
 }
 
 pub fn host_tables() -> Object {
@@ -609,14 +634,18 @@ pub struct Image {
     pub stripes: Vec<Stripe>,
     pub spans: BTreeMap<String, Range<usize>>,
     pub banks: BTreeMap<usize, Vec<ExpertLine>>,
-    /// The fast round uses panels for the target and the drafter.
-    pub planes: bool,
+    pub arrays: Arrays,
     lookup: BTreeMap<String, usize>,
 }
 impl Image {
+    /// Whether the fast round can run. It takes the routed experts as panels, the target's and the drafter's.
+    pub fn planes(&self) -> bool {
+        self.arrays != Arrays::Published
+    }
+
     /// One or two boards with planes keep the target panels in host memory.
     pub fn offloaded(&self) -> bool {
-        self.planes && matches!(self.rank.count(), 4 | 8)
+        self.planes() && matches!(self.rank.count(), 4 | 8)
     }
 
     fn end(&self) -> usize {
@@ -671,9 +700,7 @@ impl Image {
                 .unwrap();
             }
         }
-        if self.planes {
-            config.set("planes", 1);
-        }
+        self.arrays.describe(config);
         config.set("expert_lines", lines);
         let mut tables = host_tables();
         if self.offloaded() {
@@ -789,6 +816,48 @@ impl Image {
                 s.add(&format!("{p}.{part}_norm.weight"), BF16, &[H], Whole);
             });
         }
+        let published = self.arrays != Arrays::Fast;
+        if published {
+            self.published_attention(i, &p, kind);
+        }
+        let experts = if i < 40 { 384 } else { 128 };
+        let matrices = [("w1", I, H, Rows), ("w3", I, H, Rows), ("w2", H, I, Cols)];
+        // The drafter's fast router lies in `spark_open`'s bundle.
+        if published || i < 40 {
+            self.group(&format!("{i}.router"), |s| {
+                s.add(&format!("{p}.ffn.gate.weight"), BF16, &[experts, H], Whole)
+            });
+            self.group(&format!("{i}.bias"), |s| {
+                s.add(&format!("{p}.ffn.gate.bias"), F32, &[experts], Whole)
+            });
+        }
+        if published {
+            self.published_experts(i, &p, matrices, choices);
+        }
+        if !self.planes() {
+            return;
+        }
+        if i >= 40 || !self.offloaded() {
+            self.panels(&format!("{i}.up"), &p, experts, &matrices[..2]);
+            self.panels(&format!("{i}.down"), &p, experts, &matrices[2..]);
+        }
+        if i >= 40 {
+            self.made(Bundle::Guess(i));
+            self.made(Bundle::Open(i));
+            return;
+        }
+        self.made(Bundle::Latent(i));
+        self.made(Bundle::Out(i));
+        self.made(Bundle::Shared(i));
+        if OWNERS.contains(&i) {
+            self.made(Bundle::Compress(i));
+        }
+        if INDEX.contains(&i) {
+            self.made(Bundle::Index(i));
+        }
+    }
+
+    fn published_attention(&mut self, i: usize, p: &str, kind: Attention) {
         let a = format!("{p}.attn");
         self.group(&format!("{i}.latent"), |s| {
             s.f(&format!("{a}.wq_a"), 1280, H, Whole);
@@ -836,21 +905,18 @@ impl Image {
                 );
             });
         }
+    }
+
+    /// The shared expert, and the others where no panels hold them.
+    fn published_experts(&mut self, i: usize, p: &str, matrices: [(&str, usize, usize, Cut); 3], choices: &Choices) {
         let experts = if i < 40 { 384 } else { 128 };
-        let matrices = [("w1", I, H, Rows), ("w3", I, H, Rows), ("w2", H, I, Cols)];
-        self.group(&format!("{i}.router"), |s| {
-            s.add(&format!("{p}.ffn.gate.weight"), BF16, &[experts, H], Whole)
-        });
-        self.group(&format!("{i}.bias"), |s| {
-            s.add(&format!("{p}.ffn.gate.bias"), F32, &[experts], Whole)
-        });
         self.group(&format!("{i}.bank"), |s| {
             let bank = s.end().next_multiple_of(ALIGN);
             let mut lines = Vec::with_capacity(experts);
             for (w, n, k, cut) in matrices {
                 s.f(&format!("{p}.ffn.shared_experts.{w}"), n, k, cut);
             }
-            if s.planes {
+            if s.planes() {
                 return;
             }
             for e in 0..experts {
@@ -897,54 +963,40 @@ impl Image {
             }
             assert!(s.banks.insert(i, lines).is_none());
         });
-        if !self.planes {
-            return;
-        }
-        if i >= 40 || !self.offloaded() {
-            self.panels(&format!("{i}.up"), &p, experts, &matrices[..2]);
-            self.panels(&format!("{i}.down"), &p, experts, &matrices[2..]);
-        }
-        if i >= 40 {
-            self.made(Bundle::Guess(i));
-            self.made(Bundle::Open(i));
-            return;
-        }
-        self.made(Bundle::Latent(i));
-        self.made(Bundle::Out(i));
-        self.made(Bundle::Shared(i));
-        if OWNERS.contains(&i) {
-            self.made(Bundle::Compress(i));
-        }
-        if INDEX.contains(&i) {
-            self.made(Bundle::Index(i));
-        }
     }
 
     pub fn new(sizes: &Sizes, rank: Rank) -> Result<Self> {
         Self::with_choices(sizes, rank, &Choices::published())
     }
 
-    /// The twelve-card layout or the resident part of a smaller cut.
+    /// The twelve-card layout or the resident part of a smaller cut. That part has the arrays of the fast round alone: what
+    /// they leave free on a card holds experts.
     pub fn with_planes(sizes: &Sizes, rank: Rank) -> Result<Self> {
-        Self::describe(sizes, rank, &Choices::published(), true)
+        let arrays = if rank.count() == 12 { Arrays::Both } else { Arrays::Fast };
+        Self::describe(sizes, rank, &Choices::published(), arrays)
     }
 
     pub fn with_choices(sizes: &Sizes, rank: Rank, choices: &Choices) -> Result<Self> {
-        Self::describe(sizes, rank, choices, false)
+        Self::describe(sizes, rank, choices, Arrays::Published)
     }
 
     /// As a pack is written now: with the arrays of the fast round wherever its programs can use them.
     pub fn written(sizes: &Sizes, rank: Rank, choices: &Choices) -> Result<Self> {
-        Self::describe(sizes, rank, choices, rank.count() == 12 && *choices == Choices::published())
+        let planes = rank.count() == 12 && *choices == Choices::published();
+        Self::describe(sizes, rank, choices, if planes { Arrays::Both } else { Arrays::Published })
     }
 
     /// As this head's pack was written.
     pub fn of_head(sizes: &Sizes, head: &Head, choices: &Choices) -> Result<Self> {
-        if has_planes(head) { Self::with_planes(sizes, head.rank) } else { Self::with_choices(sizes, head.rank, choices) }
+        Self::describe(sizes, head.rank, choices, Arrays::of(head)?)
     }
 
-    fn describe(sizes: &Sizes, rank: Rank, choices: &Choices, planes: bool) -> Result<Self> {
+    fn describe(sizes: &Sizes, rank: Rank, choices: &Choices, arrays: Arrays) -> Result<Self> {
         let stage = Stage::of(rank)?;
+        let (published, planes) = (arrays != Arrays::Fast, arrays != Arrays::Published);
+        if planes && *choices != Choices::published() {
+            return Err(invalid("panels hold the published experts"));
+        }
         if stage == Stage::Only && !planes {
             return Err(invalid("four-card 1214 requires the native panels of a recut pack"));
         }
@@ -955,7 +1007,7 @@ impl Image {
             lookup: BTreeMap::new(),
             spans: BTreeMap::new(),
             banks: BTreeMap::new(),
-            planes,
+            arrays,
         };
         if stage != Stage::Y {
             s.group("embed", |s| s.add("embed.weight", BF16, &[VOCAB, H], Whole));
@@ -963,11 +1015,13 @@ impl Image {
         if stage.layers().start == 0 {
             for i in [1, 14] {
                 let a = format!("layers.{i}.engram");
-                s.group(&format!("{i}.engram"), |s| {
-                    s.f(&format!("{a}.wkv"), 25600, 6144, Whole);
-                    s.add(&format!("{a}.q_weight"), BF16, &[4, H], Whole);
-                    s.add(&format!("{a}.k_weight"), BF16, &[4, H], Whole);
-                });
+                if published {
+                    s.group(&format!("{i}.engram"), |s| {
+                        s.f(&format!("{a}.wkv"), 25600, 6144, Whole);
+                        s.add(&format!("{a}.q_weight"), BF16, &[4, H], Whole);
+                        s.add(&format!("{a}.k_weight"), BF16, &[4, H], Whole);
+                    });
+                }
                 if planes {
                     s.made(Bundle::Engram(i));
                 }
@@ -977,21 +1031,25 @@ impl Image {
             s.layer(i, sizes.layers[i], choices);
         }
         if stage.layers().end == 40 {
-            s.group("norm", |s| s.add("norm.weight", BF16, &[H], Whole));
-            s.group("head", |s| s.add("head.weight", BF16, &[VOCAB, H], Whole));
-            s.group("context", |s| {
-                s.f("mtp.0.main_proj", H, H * 3, Whole);
-                s.add("mtp.0.main_norm.weight", BF16, &[H], Whole);
-            });
+            if published {
+                s.group("norm", |s| s.add("norm.weight", BF16, &[H], Whole));
+                s.group("head", |s| s.add("head.weight", BF16, &[VOCAB, H], Whole));
+                s.group("context", |s| {
+                    s.f("mtp.0.main_proj", H, H * 3, Whole);
+                    s.add("mtp.0.main_norm.weight", BF16, &[H], Whole);
+                });
+            }
             for i in 40..43 {
                 s.layer(i, Attention::Window, choices);
             }
-            s.group("markov", |s| {
-                s.add("mtp.2.norm.weight", BF16, &[H], Whole);
-                s.add("mtp.2.markov_head.embed.weight", BF16, &[VOCAB, 256], Whole);
-                s.add("mtp.2.markov_head.head.weight", BF16, &[VOCAB, 256], Whole);
-                s.add("mtp.2.confidence_head.proj.weight", BF16, &[1, 5376], Whole);
-            });
+            if published {
+                s.group("markov", |s| {
+                    s.add("mtp.2.norm.weight", BF16, &[H], Whole);
+                    s.add("mtp.2.markov_head.embed.weight", BF16, &[VOCAB, 256], Whole);
+                    s.add("mtp.2.markov_head.head.weight", BF16, &[VOCAB, 256], Whole);
+                    s.add("mtp.2.confidence_head.proj.weight", BF16, &[1, 5376], Whole);
+                });
+            }
             if planes {
                 for b in [Bundle::Context, Bundle::Head, Bundle::Norm, Bundle::Markov] {
                     s.made(b);

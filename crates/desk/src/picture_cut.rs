@@ -11,6 +11,9 @@ pub(crate) fn limit(q: &Question, at: Pos, rows: Rows) -> Rows {
     let Some(more) = q.more.as_ref().filter(|m| !m.pictures.is_empty()) else {
         return rows;
     };
+    // The inline tower maps every prompt row, including the text between
+    // pictures. Its map has 4096 entries even on an 8192-row text pass.
+    let rows = rows.min(Rows(pictures::CELLS as u32));
     let mut seen = std::collections::BTreeSet::new();
     let mut cost = 0;
     let mut i = 0;

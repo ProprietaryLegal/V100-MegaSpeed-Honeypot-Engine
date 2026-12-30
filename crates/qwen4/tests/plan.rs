@@ -12,24 +12,25 @@ fn real() -> Head {
     Pack::open(root.join("rank0.hpk")).unwrap().head().clone()
 }
 
+fn fixed_words(name: &str, key: &str) -> Vec<Word> {
+    let root = PathBuf::from(std::env::var_os("QWEN4_TEST_PACK").unwrap());
+    let raw = std::fs::read(root.parent().unwrap().join("hf-cases").join(name)).unwrap();
+    json::parse(&raw)
+        .unwrap()
+        .at("")
+        .field(key)
+        .unwrap()
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|v| Word(v.whole().unwrap()))
+        .collect()
+}
+
 #[test]
 fn copied_chains_respect_the_requested_limit() {
-    let root = PathBuf::from(std::env::var_os("QWEN4_TEST_PACK").unwrap());
-    let ids = |name: &str, key: &str| {
-        let raw = std::fs::read(root.parent().unwrap().join("hf-cases").join(name)).unwrap();
-        json::parse(&raw)
-            .unwrap()
-            .at("")
-            .field(key)
-            .unwrap()
-            .list()
-            .unwrap()
-            .into_iter()
-            .map(|v| Word(v.whole().unwrap()))
-            .collect::<Vec<_>>()
-    };
-    let prompt = ids("words.json", "prompt");
-    let output = ids("expected.json", "ids");
+    let prompt = fixed_words("words.json", "prompt");
+    let output = fixed_words("expected.json", "ids");
     let family = Qwen4::read(&[&real()]).unwrap();
     for limit in [0, 3, 7] {
         let fit = family.fit(32 << 30, &Wishes { drafts: Some(Rows(limit)), ..Default::default() }).unwrap();
@@ -291,6 +292,40 @@ fn shapes_fit_and_bad_planes_fail() {
 }
 
 #[test]
+fn an_immediate_repeat_needs_only_the_last_pass() {
+    let prompt = fixed_words("words.json", "prompt");
+    let first = fixed_words("expected.json", "ids")[0];
+    let family = Qwen4::read(&[&real()]).unwrap();
+    let fit = family.fit(32 << 30, &Wishes { pass: Some(Rows(64)), drafts: Some(Rows(0)), ..Default::default() }).unwrap();
+    let mut desk = Desk::new(Policy(fit.batching), fit.settings);
+    let ask = Ask {
+        question: Question { more: None, prompt: prompt.clone().into(), most: Rows(1), ends: vec![Word(248046)].into(), draw: Draw::Greedy },
+        alone: false, every_row: false,
+    };
+    let last = Pos::of((prompt.len() - 1) / 64 * 64);
+    assert!(last > Pos::ZERO);
+    for start in [Pos::ZERO, last, last] {
+        let chat = desk.arrive(ask.clone(), Time(0)).unwrap();
+        let mut at = start;
+        while at < Pos::of(prompt.len()) {
+            let order = desk.next(Time(0)).unwrap();
+            let desk::Order::Read { chunks, .. } = &order else { panic!("expected read") };
+            let desk::Chunk::Read(p) = &chunks[0] else { panic!("expected text") };
+            assert_eq!(p.chat, chat);
+            assert_eq!(p.from, at);
+            if at == start && at > Pos::ZERO {
+                assert_eq!(p.start, Some(Start::Slot { at, from_copy: false }));
+                assert!(p.pages.common.read_only >= at);
+            }
+            at = at.plus(p.rows);
+            let bytes = if p.last.is_some() { first.0.to_le_bytes().to_vec() } else { Vec::new() };
+            let said = fit.parts[0].said(&order, &bytes).unwrap();
+            desk.done(order.piece(), said);
+        }
+    }
+}
+
+#[test]
 fn the_desk_never_resumes_from_bare_pages() {
     let family = Qwen4::read(&[&real()]).unwrap();
     let fit = family.fit(32 << 30, &Wishes::default()).unwrap();
@@ -299,8 +334,22 @@ fn the_desk_never_resumes_from_bare_pages() {
     let prompt = [Word(248045), Word(8678), Word(198)];
     let record = Record { prompt: prompt.into(), answer: vec![Word(248046)], done: Pos(3) };
     let next = [prompt.as_slice(), &[Word(198)]].concat();
-    assert_eq!(policy.pick_up(&Some(Pos(3)), Some(&record), &next), Some(Start::Slot { at: Pos(3), from_copy: true }));
-    assert_eq!(policy.pick_up(&Some(Pos(3)), Some(&record), &prompt), None);
+    let mut state = policy.unused();
+    policy.begin(&mut state, Start::Empty, None);
+    policy.ordered(&mut state, Pos(3), &record.prompt);
+    assert_eq!(policy.pick_up(&state, Some(&record), &next), Some(Start::Slot { at: Pos(3), from_copy: true }));
+    assert_eq!(policy.pick_up(&state, Some(&record), &prompt), None);
+    policy.begin(&mut state, Start::Empty, None);
+    policy.ordered(&mut state, Pos(2), &record.prompt);
+    policy.ordered(&mut state, Pos(3), &record.prompt);
+    assert_eq!(policy.pick_up(&state, Some(&record), &prompt), Some(Start::Slot { at: Pos(2), from_copy: false }));
+    let mut changed = prompt;
+    changed.swap(0, 1);
+    assert_eq!(policy.pick_up(&state, Some(&record), &changed), None);
+    // A write can run before cancellation, even if none of its rows were kept.
+    policy.ordered(&mut state, Pos(4), &record.prompt);
+    assert_eq!(policy.pick_up(&state, Some(&record), &prompt), None);
+    assert_eq!(policy.pick_up(&state, Some(&record), &next), Some(Start::Slot { at: Pos(3), from_copy: true }));
     let mut desk = Desk::new(policy, fit.settings);
     let ask = Ask {
         question: Question { more: None, prompt: prompt.into(), most: Rows(2), ends: vec![Word(248046)].into(), draw: Draw::Greedy },

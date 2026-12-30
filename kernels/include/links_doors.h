@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from links_doors(): the engine refuses one that was built for other doors. */
-#define LINKS_DOORS 0xc6c990358ba46a38ull
+#define LINKS_DOORS 0xc56d6eaebd8a2daaull
 
 #ifdef __cplusplus
 extern "C" {
@@ -1154,6 +1154,92 @@ typedef struct links_qwen_project_t {
 DOORS_CHECK(sizeof(links_qwen_project_t) == 112, "layout");
 DOORS_CHECK(offsetof(links_qwen_project_t, output) == 104, "layout");
 int32_t links_qwen_project(const links_qwen_project_t* d, void* queue);
+
+/* Fold lag factors, queries and normalizations for a residual mix */
+typedef struct links_ink_mix_t {
+  int32_t asks; /* 1..=3 */
+  const void* taps; /* read: f32 [4][4608], at a multiple of 4 */
+  const void* query; /* read: f32 [asks][4608], at a multiple of 4 */
+  const void* gain; /* read: f32 [asks][4608], at a multiple of 4 */
+  void* table; /* written: u8 [36864 * (2 + asks)], at a multiple of 16 */
+} links_ink_mix_t;
+DOORS_CHECK(sizeof(links_ink_mix_t) == 40, "layout");
+DOORS_CHECK(offsetof(links_ink_mix_t, table) == 32, "layout");
+int32_t links_ink_mix(const links_ink_mix_t* d, void* queue);
+
+/* Settle the four expert contributions at layer 16 and mix the next three inputs */
+typedef struct links_ink_exit_16_t {
+  int32_t card; /* 0..=3 */
+  int32_t slots; /* 1..=8 */
+  uint64_t slot_bytes; /* 0..=34359738368 */
+  uint64_t limit; /* 1..=5500000000 */
+  void* head; /* read and written: i32 [16], at a multiple of 16 */
+  void* mail; /* read and written: half [4][8][4608], at a multiple of 16 */
+  void* part; /* read and written: half [8][4608], at a multiple of 16 */
+  const void* table; /* read: u8 [184320], at a multiple of 16 */
+  const void* before; /* read: half [3][4608], at a multiple of 16 */
+  void* history; /* read and written: u8 [((slots - 1) * slot_bytes) + 294912], at a multiple of 16 */
+  void* partial; /* read and written: f32 [8][4608], at a multiple of 16 */
+  const void* blocks; /* read: half [8][8][4608], at a multiple of 16 */
+  const void* scores; /* read: f32 [3][8][8], at a multiple of 4 */
+  void* x; /* written: half [3][8][4608], at a multiple of 16 */
+  void* tap; /* written: half [8][4608], at a multiple of 16 */
+  const void* next_table; /* read: u8 [110592], at a multiple of 16 */
+  void* next_scores; /* written: f32 [8][8], at a multiple of 4 */
+  void* meet; /* read and written: u8 [166272], at a multiple of 16 */
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+} links_ink_exit_16_t;
+DOORS_CHECK(sizeof(links_ink_exit_16_t) == 144, "layout");
+DOORS_CHECK(offsetof(links_ink_exit_16_t, status) == 136, "layout");
+int32_t links_ink_exit_16(const links_ink_exit_16_t* d, void* queue);
+
+/* Settle the four expert contributions at layer 32 and mix the next local input */
+typedef struct links_ink_exit_32_t {
+  int32_t card; /* 0..=3 */
+  int32_t slots; /* 1..=8 */
+  uint64_t slot_bytes; /* 0..=34359738368 */
+  uint64_t limit; /* 1..=5500000000 */
+  void* head; /* read and written: i32 [16], at a multiple of 16 */
+  void* mail; /* read and written: half [4][8][4608], at a multiple of 16 */
+  void* part; /* read and written: half [8][4608], at a multiple of 16 */
+  const void* table; /* read: u8 [110592], at a multiple of 16 */
+  const void* before; /* read: half [3][4608], at a multiple of 16 */
+  void* history; /* read and written: u8 [((slots - 1) * slot_bytes) + 294912], at a multiple of 16 */
+  void* partial; /* read and written: f32 [8][4608], at a multiple of 16 */
+  const void* blocks; /* read: half [8][8][4608], at a multiple of 16 */
+  const void* scores; /* read: f32 [1][8][8], at a multiple of 4 */
+  void* x; /* written: half [1][8][4608], at a multiple of 16 */
+  const void* next_table; /* read: u8 [110592], at a multiple of 16 */
+  void* next_scores; /* written: f32 [8][8], at a multiple of 4 */
+  void* meet; /* read and written: u8 [166272], at a multiple of 16 */
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+} links_ink_exit_32_t;
+DOORS_CHECK(sizeof(links_ink_exit_32_t) == 136, "layout");
+DOORS_CHECK(offsetof(links_ink_exit_32_t, status) == 128, "layout");
+int32_t links_ink_exit_32(const links_ink_exit_32_t* d, void* queue);
+
+/* Settle the four expert contributions at layer 47 and mix the next head input */
+typedef struct links_ink_exit_47_t {
+  int32_t card; /* 0..=3 */
+  int32_t slots; /* 1..=8 */
+  uint64_t slot_bytes; /* 0..=34359738368 */
+  uint64_t limit; /* 1..=5500000000 */
+  void* head; /* read and written: i32 [16], at a multiple of 16 */
+  void* mail; /* read and written: half [4][8][4608], at a multiple of 16 */
+  void* part; /* read and written: half [8][4608], at a multiple of 16 */
+  const void* table; /* read: u8 [110592], at a multiple of 16 */
+  const void* before; /* read: half [3][4608], at a multiple of 16 */
+  void* history; /* read and written: u8 [((slots - 1) * slot_bytes) + 294912], at a multiple of 16 */
+  void* partial; /* read and written: f32 [8][4608], at a multiple of 16 */
+  const void* blocks; /* read: half [8][8][4608], at a multiple of 16 */
+  const void* scores; /* read: f32 [1][8][8], at a multiple of 4 */
+  void* x; /* written: half [1][8][4608], at a multiple of 16 */
+  void* meet; /* read and written: u8 [166272], at a multiple of 16 */
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+} links_ink_exit_47_t;
+DOORS_CHECK(sizeof(links_ink_exit_47_t) == 120, "layout");
+DOORS_CHECK(offsetof(links_ink_exit_47_t, status) == 112, "layout");
+int32_t links_ink_exit_47(const links_ink_exit_47_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

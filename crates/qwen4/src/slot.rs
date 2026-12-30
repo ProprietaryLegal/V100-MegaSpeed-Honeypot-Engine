@@ -170,6 +170,7 @@ pub struct Recent {
 
 #[derive(Default)]
 pub struct Slot {
+    pub(crate) positions: crate::positions::Positions,
     pub recent: Option<Recent>,
     pub saved: Option<(Pos, Context)>,
     pub pages: layers::Held,

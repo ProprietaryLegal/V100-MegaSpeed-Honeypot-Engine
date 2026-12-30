@@ -41,7 +41,7 @@ fetch() { # fetch REPOSITORY REVISION FOLDER SUMS: every file that SUMS names; g
   while read -r _ file; do
     [[ -e $3/$file ]] && continue
     echo "$1: $file"
-    curl -fL --retry 5 -C - -o "$3/$file.part" "https://huggingface.co/$1/resolve/$2/$file"
+    curl -fL -C - -o "$3/$file.part" "https://huggingface.co/$1/resolve/$2/$file"
     mv "$3/$file.part" "$3/$file"
   done < "$4"
   echo "$1: checking every file"

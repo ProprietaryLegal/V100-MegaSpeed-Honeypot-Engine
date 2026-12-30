@@ -106,6 +106,12 @@ __global__ void __launch_bounds__(1024) native_plan(const __grid_constant__ A a)
     const int s = u * 1024 + t;
     key[u] = s < routes ? ids[s] : E;
     invalid |= s < routes && static_cast<unsigned>(key[u]) >= E;
+    if constexpr (std::is_same_v<A, Prefetch>) {
+      // The keeper already counted all visits. Remove these from both
+      // products without changing any route number in the permutation.
+      if (a.selected && unsigned(key[u]) < E && static_cast<const unsigned*>(a.selected)[key[u]])
+        key[u] = E;
+    }
   }
   if (t < E) size[t] = 0;
   // Both gate launches are recorded even when this piece is rejected.
@@ -357,8 +363,8 @@ __device__ __forceinline__ uint32_t swiglu(uint32_t gate, uint32_t up) {
 }
 
 // Two strips of a route's activations.
-template <class S, int G>
-__device__ __forceinline__ void up_tile(const uint2* code, const uint8_t* scale, const uint4* x, const Route* perm, half* inter, const volatile Item& tile, Shared<S, Up>& shared) {
+template <class S, int G, class Index>
+__device__ __forceinline__ void up_tile(const uint2* code, const uint8_t* scale, const uint4* x, const Index* perm, half* inter, const volatile Item& tile, Shared<S, Up>& shared) {
   constexpr int Lanes = 64;
   const int t = threadIdx.x, l = t & 31;
   const bool up = t >= Lanes;  // a warp with one strip makes gate or up
@@ -404,8 +410,9 @@ __device__ __forceinline__ void up_tile(const uint2* code, const uint8_t* scale,
 }
 
 // Four strips of a route's outputs, each row at its route's number.
-template <class S, int G>
-__device__ __forceinline__ void down_tile(const uint2* code, const uint8_t* scale, const uint4* inter, const Route* perm, half* y, const volatile Item& tile, int part, Shared<S, Down>& shared) {
+template <class S, int G, int Width = H, class Index>
+__device__ __forceinline__ void down_tile(const uint2* code, const uint8_t* scale, const uint4* inter, const Index* perm, half* y, const volatile Item& tile, int part, Shared<S, Down>& shared) {
+  static_assert(H % Width == 0 && Width % 128 == 0);
   const int t = threadIdx.x, l = t & 31, column = part * 4 + (t >> 5) * S::Strips;
   float sum[S::Strips][G][8];
   multiply<S, Down, G>(code, scale, inter, tile.expert * (Down::N / 32) + column, tile.rows, [&](int row) { return tile.first + row; }, shared, sum);
@@ -419,7 +426,7 @@ __device__ __forceinline__ void down_tile(const uint2* code, const uint8_t* scal
       for (int k = 0; k < S::Strips; ++k)
         out[k] = four(as_bits(__floats2half2_rn(sum[k][m][2 * i], sum[k][m][2 * i + 1])), as_bits(__floats2half2_rn(sum[k][m][2 * i + 4], sum[k][m][2 * i + 5])));
       if (row < tile.rows) {
-        uint2* to = reinterpret_cast<uint2*>(y) + perm[tile.first + row] * (H / 4) + column * 8 + ((l & 14) >> 1);
+        uint2* to = reinterpret_cast<uint2*>(y) + perm[tile.first + row] * (Width / 4) + (column % (Width / 32)) * 8 + ((l & 14) >> 1);
 #pragma unroll
         for (int k = 0; k < S::Strips; ++k) to[k * 8] = out[k];
       }
@@ -527,3 +534,5 @@ int32_t experts_flash_read(const experts_flash_read_t* a, void* queue) {
 }
 
 #include "placed_read.cuh"
+#include "sweep.cuh"
+#include "bank.cuh"

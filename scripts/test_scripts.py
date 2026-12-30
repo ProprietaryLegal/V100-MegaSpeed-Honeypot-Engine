@@ -49,12 +49,11 @@ class Scripts(unittest.TestCase):
         (self.top / name).write_text(text)
         return self.top / name
 
-    def start(self, script: str = "muse.sh", *cards: str, **settings: str) -> tuple[int, list[str], str]:
+    def start(self, script: str = "muse.sh", *cards: str, **more: str) -> tuple[int, list[str], str]:
         """The script's exit code, the calls it made and what it said."""
         calls = self.write("calls", "")
         env = {k: v for k, v in os.environ.items() if k not in ("HONEYPOT_HOME", "CARDS_EACH", "PICTURES", "OPTIONS", "WEIGHTS")}
-        env.update(settings)
-        env |= {"CALLS": str(calls), "PATH": f"{self.top / 'bin'}:{env['PATH']}", "BASH_FUNC_ulimit%%": "() { :; }"}
+        env |= {"ENGRAM": "memory", "CALLS": str(calls), "PATH": f"{self.top / 'bin'}:{env['PATH']}", "BASH_FUNC_ulimit%%": "() { :; }"} | more
         run = subprocess.run([self.top / "scripts" / script, *cards], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return run.returncode, calls.read_text().splitlines(), run.stdout
 
@@ -156,12 +155,35 @@ class Scripts(unittest.TestCase):
         self.assertEqual(self.start("deepseek.sh", *cards), (0, ["serve"], ""))
         shutil.rmtree(self.top / "out/weights")
         self.assertEqual(self.start("deepseek.sh", *cards), (0, ["serve"], ""))
-        # A pack with extra weights would turn picture input back on.
-        pictures = self.write("out/packs/deepseek-12/pictures.hpk", "keep")
-        code, calls, said = self.start("deepseek.sh", *cards)
+        # Pictures are made from the weights, which are gone now.
+        code, calls, said = self.start("deepseek.sh", *cards, PICTURES="1")
         self.assertEqual((code, calls), (1, []))
-        self.assertIn("pictures.hpk", said)
-        self.assertEqual(pictures.read_text(), "keep")
+        self.assertIn("the part that reads pictures is made from the weights", said)
+
+    def test_deepseek_with_pictures(self) -> None:
+        """Pictures come in a folder of their own, of links to the pack of texts, which stays as it is."""
+        self.write("bin/df", '#!/bin/sh\necho Head\ncase $1 in --output=target) echo / ;; *) echo 1051 ;; esac\n').chmod(0o755)
+        self.write("bin/honeypot", NOTE + 'note "$1 ${2##*/}"\n').chmod(0o755)
+        cards = [str(n) for n in range(12)]
+        made = ["build", "kernels", "curl shard", "pack", "pictures", "serve deepseek-12-pictures"]
+        self.assertEqual(self.start("deepseek.sh", *cards, PICTURES="1")[:2], (0, made))
+        packs = self.top / "out/packs"
+        self.assertEqual(sorted(f.name for f in packs.iterdir()), ["deepseek-12", "deepseek-12-pictures"])
+        self.assertEqual([f.name for f in (packs / "deepseek-12").iterdir()], ["rank0.hpk"])
+        self.assertTrue((packs / "deepseek-12-pictures/rank0.hpk").samefile(packs / "deepseek-12/rank0.hpk"))
+        self.assertEqual(self.start("deepseek.sh", *cards, PICTURES="1"), (0, ["serve deepseek-12-pictures"], ""))
+        for text_only in ({}, {"PICTURES": "0"}):
+            self.assertEqual(self.start("deepseek.sh", *cards, **text_only), (0, ["serve deepseek-12"], ""))
+        code, calls, said = self.start("deepseek.sh", *cards, PICTURES="yes")
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("PICTURES is 1 or 0, not yes", said)
+        # The pack of texts never turns into one with pictures by itself, whatever is asked for.
+        stray = self.write("out/packs/deepseek-12/pictures.hpk", "keep")
+        for asked in ({}, {"PICTURES": "0"}, {"PICTURES": "1"}):
+            code, calls, said = self.start("deepseek.sh", *cards, **asked)
+            self.assertEqual((code, calls), (1, []))
+            self.assertIn("Move that file away", said)
+        self.assertEqual(stray.read_text(), "keep")
 
 
 if __name__ == "__main__":

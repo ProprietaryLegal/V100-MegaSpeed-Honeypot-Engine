@@ -20,10 +20,10 @@ D, EXPERTS, LATENT, ASKED = 3072, 512, 768, 4632
 
 
 class Pack:
-    """The first card's half and FP32 planes of a pack with row matrices."""
+    """One card's half and FP32 planes of a pack with row matrices."""
 
-    def __init__(self, folder: Path) -> None:
-        self.file = folder / "rank0.hpk"
+    def __init__(self, folder: Path, rank: int = 0) -> None:
+        self.file = folder / f"rank{rank}.hpk"
         with self.file.open("rb") as file:
             lead = file.read(24)
             length = int.from_bytes(lead[12:16], "little")
@@ -254,7 +254,7 @@ def main() -> None:
     ask.add_argument("--pack", type=Path, required=True)
     ask.add_argument("--kernels", type=Path, required=True)
     ask.add_argument("--block", type=int, nargs="+", default=[-1, 0, 2, 3, 8, 39])
-    ask.add_argument("--rows", type=int, nargs="+", default=[4096, 3718, 984, 100])
+    ask.add_argument("--rows", type=int, nargs="+", default=[4096, 3718, 1214, 984, 100])
     ask.add_argument("--rank", type=int, nargs="+", default=[0, 3])
     ask.add_argument("--blocks", type=int, default=160)
     ask.add_argument("--bench", type=int, default=0, help="so many launches in a row for the clock")

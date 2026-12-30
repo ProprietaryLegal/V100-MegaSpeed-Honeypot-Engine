@@ -60,7 +60,7 @@ impl<'a> Plan<'a> {
     }
 
     /// A weight behind all others.
-    fn next(&self, name: String, layout: Layout, shape: Vec<usize>) -> Result<Weight> {
+    pub(crate) fn next(&self, name: String, layout: Layout, shape: Vec<usize>) -> Result<Weight> {
         let offset = self.end().checked_next_multiple_of(ALIGN).ok_or_else(|| invalid("weight alignment overflow"))?;
         let bytes = layout.bytes(&shape)?;
         offset.checked_add(bytes).ok_or_else(|| invalid("weight image too large"))?;

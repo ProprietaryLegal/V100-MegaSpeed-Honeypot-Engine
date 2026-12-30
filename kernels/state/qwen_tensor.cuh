@@ -288,6 +288,15 @@ __global__ __launch_bounds__(128, 1) void sweep(Job a) {
   const Plan p(a);
   const int head = blockIdx.x / 8, part = blockIdx.x % 8;
   const int w = threadIdx.x / 32, l = threadIdx.x % 32;
+  // A later value must never change how an earlier row rounds. The
+  // projection holds finite halves and SiLU cannot increase magnitude,
+  // so |v| <= 65504 times the sum of the four absolute taps. Bound all
+  // sixteen columns once, using only weights. With the incoming state's
+  // length added below, kTop / span still fits v - P S'k in a half.
+  const int channel = 1024 + head * 128 + part * 16 + l % 16;
+  const half* taps = h(a.conv) + honeypot::qwen::delta_column<4>(a.rank, channel) * 4;
+  const float gain_bound = fabsf(float(taps[0])) + fabsf(float(taps[1])) + fabsf(float(taps[2])) + fabsf(float(taps[3]));
+  const float value_span = kTop * honeypot::warp_max(gain_bound);
   const Seat seat(l);
   const int g = seat.group, down = g / 2, across = g % 2, upper = l / 16;
   // My piece of the state: twice eight values and, a group, eight keys.
@@ -387,7 +396,7 @@ __global__ __launch_bounds__(128, 1) void sweep(Job a) {
       const float unit = (length + 1e-30f) * (1.f / kTop);
       old.scale(keep[0] * unit, keep[1] * unit);
     }
-    const float span = most + length + 1e-30f;
+    const float span = value_span + length + 1e-30f;
     if (w < 2) {
       const float up = __fdividef(kTop, span);
       half* line = m.rest[row] + column;
@@ -415,6 +424,7 @@ __global__ __launch_bounds__(128, 1) void sweep(Job a) {
     if (more) mixes(block + 1);
     gather(y);
     Tile& fresh = y[0][0];
+    // Only the state for the next block may use this whole block's maximum.
     const float far = length + 32.f * most + 1e-30f, unit = span * (1.f / kTop);
     if (w < 2) {
       const float up = unit * __fdividef(kTop, far);

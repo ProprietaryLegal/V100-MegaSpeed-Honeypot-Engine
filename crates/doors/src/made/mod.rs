@@ -140,6 +140,9 @@ pub enum Launch {
     AttentionLatentPromptClock(attention::LatentPromptClock),
     AttentionQwenLongIndex(attention::QwenLongIndex),
     AttentionQwenLongInner(attention::QwenLongInner),
+    AttentionInkTable(attention::InkTable),
+    AttentionInkLocal(attention::InkLocal),
+    AttentionInkGlobal(attention::InkGlobal),
     DraftTap(draft::Tap),
     DraftFollow(draft::Follow),
     DraftShift(draft::Shift),
@@ -211,6 +214,7 @@ pub enum Launch {
     DraftNanoSearch(draft::NanoSearch),
     DraftQwenScreen(draft::QwenScreen),
     DraftQwenJoin(draft::QwenJoin),
+    DraftQwenPick(draft::QwenPick),
     DrawTiles(draw::Tiles),
     DrawChoose(draw::Choose),
     DrawPick(draw::Pick),
@@ -254,8 +258,22 @@ pub enum Launch {
     ExpertsKeep(experts::Keep),
     ExpertsKeepSix(experts::KeepSix),
     ExpertsGatherCold(experts::GatherCold),
+    ExpertsTimeRead(experts::TimeRead),
+    ExpertsSplitRead(experts::SplitRead),
     ExpertsPrefetchRead(experts::PrefetchRead),
     ExpertsAheadRead(experts::AheadRead),
+    ExpertsSplitSweep(experts::SplitSweep),
+    ExpertsSweepSend(experts::SweepSend),
+    ExpertsSweepSum(experts::SweepSum),
+    ExpertsSweep(experts::Sweep),
+    ExpertsSweepPull(experts::SweepPull),
+    ExpertsBankChoose(experts::BankChoose),
+    ExpertsBankBring(experts::BankBring),
+    ExpertsBankSweep(experts::BankSweep),
+    ExpertsSweepPost(experts::SweepPost),
+    ExpertsHostSix(experts::HostSix),
+    ExpertsHostPost(experts::HostPost),
+    ExpertsHostSum(experts::HostSum),
     HeadCapped(head::Capped),
     HeadGreedyHalf(head::GreedyHalf),
     HeadShortlist(head::Shortlist),
@@ -315,6 +333,10 @@ pub enum Launch {
     LinksQwenLexicalGather(links::QwenLexicalGather),
     LinksQwenRank(links::QwenRank),
     LinksQwenProject(links::QwenProject),
+    LinksInkMix(links::InkMix),
+    LinksInkExit16(links::InkExit16),
+    LinksInkExit32(links::InkExit32),
+    LinksInkExit47(links::InkExit47),
     MultiplyPlain(multiply::Plain),
     MultiplySplit(multiply::Split),
     MultiplySilu(multiply::Silu),
@@ -328,6 +350,10 @@ pub enum Launch {
     MultiplyNanoPanel(multiply::NanoPanel),
     MultiplyHalfRows(multiply::HalfRows),
     MultiplyQpn8(multiply::Qpn8),
+    MultiplyInkOpenLocal(multiply::InkOpenLocal),
+    MultiplyInkOpenGlobal(multiply::InkOpenGlobal),
+    MultiplyInkOpenOut(multiply::InkOpenOut),
+    MultiplyInkWide(multiply::InkWide),
     NormFirst(norm::First),
     NormSandwich(norm::Sandwich),
     NormRms(norm::Rms),
@@ -414,6 +440,13 @@ pub enum Launch {
     VisionFlashRows(vision::FlashRows),
     VisionFlashFrame(vision::FlashFrame),
     VisionFlashOver(vision::FlashOver),
+    VisionQwenPatch(vision::QwenPatch),
+    VisionQwenCenter(vision::QwenCenter),
+    VisionQwenDense(vision::QwenDense),
+    VisionQwenTurn(vision::QwenTurn),
+    VisionQwenAttend(vision::QwenAttend),
+    VisionQwenAdd(vision::QwenAdd),
+    VisionQwenOver(vision::QwenOver),
 }
 impl From<attention::RoundWindow> for Launch {
     fn from(door: attention::RoundWindow) -> Self {
@@ -950,6 +983,21 @@ impl From<attention::QwenLongInner> for Launch {
         Launch::AttentionQwenLongInner(door)
     }
 }
+impl From<attention::InkTable> for Launch {
+    fn from(door: attention::InkTable) -> Self {
+        Launch::AttentionInkTable(door)
+    }
+}
+impl From<attention::InkLocal> for Launch {
+    fn from(door: attention::InkLocal) -> Self {
+        Launch::AttentionInkLocal(door)
+    }
+}
+impl From<attention::InkGlobal> for Launch {
+    fn from(door: attention::InkGlobal) -> Self {
+        Launch::AttentionInkGlobal(door)
+    }
+}
 impl From<draft::Tap> for Launch {
     fn from(door: draft::Tap) -> Self {
         Launch::DraftTap(door)
@@ -1305,6 +1353,11 @@ impl From<draft::QwenJoin> for Launch {
         Launch::DraftQwenJoin(door)
     }
 }
+impl From<draft::QwenPick> for Launch {
+    fn from(door: draft::QwenPick) -> Self {
+        Launch::DraftQwenPick(door)
+    }
+}
 impl From<draw::Tiles> for Launch {
     fn from(door: draw::Tiles) -> Self {
         Launch::DrawTiles(door)
@@ -1520,6 +1573,16 @@ impl From<experts::GatherCold> for Launch {
         Launch::ExpertsGatherCold(door)
     }
 }
+impl From<experts::TimeRead> for Launch {
+    fn from(door: experts::TimeRead) -> Self {
+        Launch::ExpertsTimeRead(door)
+    }
+}
+impl From<experts::SplitRead> for Launch {
+    fn from(door: experts::SplitRead) -> Self {
+        Launch::ExpertsSplitRead(door)
+    }
+}
 impl From<experts::PrefetchRead> for Launch {
     fn from(door: experts::PrefetchRead) -> Self {
         Launch::ExpertsPrefetchRead(door)
@@ -1528,6 +1591,66 @@ impl From<experts::PrefetchRead> for Launch {
 impl From<experts::AheadRead> for Launch {
     fn from(door: experts::AheadRead) -> Self {
         Launch::ExpertsAheadRead(door)
+    }
+}
+impl From<experts::SplitSweep> for Launch {
+    fn from(door: experts::SplitSweep) -> Self {
+        Launch::ExpertsSplitSweep(door)
+    }
+}
+impl From<experts::SweepSend> for Launch {
+    fn from(door: experts::SweepSend) -> Self {
+        Launch::ExpertsSweepSend(door)
+    }
+}
+impl From<experts::SweepSum> for Launch {
+    fn from(door: experts::SweepSum) -> Self {
+        Launch::ExpertsSweepSum(door)
+    }
+}
+impl From<experts::Sweep> for Launch {
+    fn from(door: experts::Sweep) -> Self {
+        Launch::ExpertsSweep(door)
+    }
+}
+impl From<experts::SweepPull> for Launch {
+    fn from(door: experts::SweepPull) -> Self {
+        Launch::ExpertsSweepPull(door)
+    }
+}
+impl From<experts::BankChoose> for Launch {
+    fn from(door: experts::BankChoose) -> Self {
+        Launch::ExpertsBankChoose(door)
+    }
+}
+impl From<experts::BankBring> for Launch {
+    fn from(door: experts::BankBring) -> Self {
+        Launch::ExpertsBankBring(door)
+    }
+}
+impl From<experts::BankSweep> for Launch {
+    fn from(door: experts::BankSweep) -> Self {
+        Launch::ExpertsBankSweep(door)
+    }
+}
+impl From<experts::SweepPost> for Launch {
+    fn from(door: experts::SweepPost) -> Self {
+        Launch::ExpertsSweepPost(door)
+    }
+}
+impl From<experts::HostSix> for Launch {
+    fn from(door: experts::HostSix) -> Self {
+        Launch::ExpertsHostSix(door)
+    }
+}
+impl From<experts::HostPost> for Launch {
+    fn from(door: experts::HostPost) -> Self {
+        Launch::ExpertsHostPost(door)
+    }
+}
+impl From<experts::HostSum> for Launch {
+    fn from(door: experts::HostSum) -> Self {
+        Launch::ExpertsHostSum(door)
     }
 }
 impl From<head::Capped> for Launch {
@@ -1825,6 +1948,26 @@ impl From<links::QwenProject> for Launch {
         Launch::LinksQwenProject(door)
     }
 }
+impl From<links::InkMix> for Launch {
+    fn from(door: links::InkMix) -> Self {
+        Launch::LinksInkMix(door)
+    }
+}
+impl From<links::InkExit16> for Launch {
+    fn from(door: links::InkExit16) -> Self {
+        Launch::LinksInkExit16(door)
+    }
+}
+impl From<links::InkExit32> for Launch {
+    fn from(door: links::InkExit32) -> Self {
+        Launch::LinksInkExit32(door)
+    }
+}
+impl From<links::InkExit47> for Launch {
+    fn from(door: links::InkExit47) -> Self {
+        Launch::LinksInkExit47(door)
+    }
+}
 impl From<multiply::Plain> for Launch {
     fn from(door: multiply::Plain) -> Self {
         Launch::MultiplyPlain(door)
@@ -1888,6 +2031,26 @@ impl From<multiply::HalfRows> for Launch {
 impl From<multiply::Qpn8> for Launch {
     fn from(door: multiply::Qpn8) -> Self {
         Launch::MultiplyQpn8(door)
+    }
+}
+impl From<multiply::InkOpenLocal> for Launch {
+    fn from(door: multiply::InkOpenLocal) -> Self {
+        Launch::MultiplyInkOpenLocal(door)
+    }
+}
+impl From<multiply::InkOpenGlobal> for Launch {
+    fn from(door: multiply::InkOpenGlobal) -> Self {
+        Launch::MultiplyInkOpenGlobal(door)
+    }
+}
+impl From<multiply::InkOpenOut> for Launch {
+    fn from(door: multiply::InkOpenOut) -> Self {
+        Launch::MultiplyInkOpenOut(door)
+    }
+}
+impl From<multiply::InkWide> for Launch {
+    fn from(door: multiply::InkWide) -> Self {
+        Launch::MultiplyInkWide(door)
     }
 }
 impl From<norm::First> for Launch {
@@ -2320,6 +2483,41 @@ impl From<vision::FlashOver> for Launch {
         Launch::VisionFlashOver(door)
     }
 }
+impl From<vision::QwenPatch> for Launch {
+    fn from(door: vision::QwenPatch) -> Self {
+        Launch::VisionQwenPatch(door)
+    }
+}
+impl From<vision::QwenCenter> for Launch {
+    fn from(door: vision::QwenCenter) -> Self {
+        Launch::VisionQwenCenter(door)
+    }
+}
+impl From<vision::QwenDense> for Launch {
+    fn from(door: vision::QwenDense) -> Self {
+        Launch::VisionQwenDense(door)
+    }
+}
+impl From<vision::QwenTurn> for Launch {
+    fn from(door: vision::QwenTurn) -> Self {
+        Launch::VisionQwenTurn(door)
+    }
+}
+impl From<vision::QwenAttend> for Launch {
+    fn from(door: vision::QwenAttend) -> Self {
+        Launch::VisionQwenAttend(door)
+    }
+}
+impl From<vision::QwenAdd> for Launch {
+    fn from(door: vision::QwenAdd) -> Self {
+        Launch::VisionQwenAdd(door)
+    }
+}
+impl From<vision::QwenOver> for Launch {
+    fn from(door: vision::QwenOver) -> Self {
+        Launch::VisionQwenOver(door)
+    }
+}
 
 impl Kernels {
     /// Opens the libraries in this folder; one that was built for other doors is refused.
@@ -2465,6 +2663,9 @@ impl Kernels {
             Launch::AttentionLatentPromptClock(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionQwenLongIndex(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionQwenLongInner(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionInkTable(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionInkLocal(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionInkGlobal(door) => door.go(&self.attention, ground, on.handle()),
             Launch::DraftTap(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftFollow(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftShift(door) => door.go(&self.draft, ground, on.handle()),
@@ -2536,6 +2737,7 @@ impl Kernels {
             Launch::DraftNanoSearch(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftQwenScreen(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftQwenJoin(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftQwenPick(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DrawTiles(door) => door.go(&self.draw, ground, on.handle()),
             Launch::DrawChoose(door) => door.go(&self.draw, ground, on.handle()),
             Launch::DrawPick(door) => door.go(&self.draw, ground, on.handle()),
@@ -2579,8 +2781,22 @@ impl Kernels {
             Launch::ExpertsKeep(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsKeepSix(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsGatherCold(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsTimeRead(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSplitRead(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsPrefetchRead(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsAheadRead(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSplitSweep(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSweepSend(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSweepSum(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSweep(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSweepPull(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsBankChoose(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsBankBring(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsBankSweep(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsSweepPost(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsHostSix(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsHostPost(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsHostSum(door) => door.go(&self.experts, ground, on.handle()),
             Launch::HeadCapped(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadGreedyHalf(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadShortlist(door) => door.go(&self.head, ground, on.handle()),
@@ -2640,6 +2856,10 @@ impl Kernels {
             Launch::LinksQwenLexicalGather(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenRank(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenProject(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksInkMix(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksInkExit16(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksInkExit32(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksInkExit47(door) => door.go(&self.links, ground, on.handle()),
             Launch::MultiplyPlain(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::MultiplySplit(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::MultiplySilu(door) => door.go(&self.multiply, ground, on.handle()),
@@ -2653,6 +2873,10 @@ impl Kernels {
             Launch::MultiplyNanoPanel(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::MultiplyHalfRows(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::MultiplyQpn8(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyInkOpenLocal(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyInkOpenGlobal(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyInkOpenOut(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyInkWide(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::NormFirst(door) => door.go(&self.norm, ground, on.handle()),
             Launch::NormSandwich(door) => door.go(&self.norm, ground, on.handle()),
             Launch::NormRms(door) => door.go(&self.norm, ground, on.handle()),
@@ -2739,6 +2963,13 @@ impl Kernels {
             Launch::VisionFlashRows(door) => door.go(&self.vision, ground, on.handle()),
             Launch::VisionFlashFrame(door) => door.go(&self.vision, ground, on.handle()),
             Launch::VisionFlashOver(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionQwenPatch(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionQwenCenter(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionQwenDense(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionQwenTurn(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionQwenAttend(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionQwenAdd(door) => door.go(&self.vision, ground, on.handle()),
+            Launch::VisionQwenOver(door) => door.go(&self.vision, ground, on.handle()),
         }
     }
 }
@@ -2853,6 +3084,9 @@ impl Launch {
             Launch::AttentionLatentPromptClock(_) => attention::LatentPromptClock::NAME,
             Launch::AttentionQwenLongIndex(_) => attention::QwenLongIndex::NAME,
             Launch::AttentionQwenLongInner(_) => attention::QwenLongInner::NAME,
+            Launch::AttentionInkTable(_) => attention::InkTable::NAME,
+            Launch::AttentionInkLocal(_) => attention::InkLocal::NAME,
+            Launch::AttentionInkGlobal(_) => attention::InkGlobal::NAME,
             Launch::DraftTap(_) => draft::Tap::NAME,
             Launch::DraftFollow(_) => draft::Follow::NAME,
             Launch::DraftShift(_) => draft::Shift::NAME,
@@ -2924,6 +3158,7 @@ impl Launch {
             Launch::DraftNanoSearch(_) => draft::NanoSearch::NAME,
             Launch::DraftQwenScreen(_) => draft::QwenScreen::NAME,
             Launch::DraftQwenJoin(_) => draft::QwenJoin::NAME,
+            Launch::DraftQwenPick(_) => draft::QwenPick::NAME,
             Launch::DrawTiles(_) => draw::Tiles::NAME,
             Launch::DrawChoose(_) => draw::Choose::NAME,
             Launch::DrawPick(_) => draw::Pick::NAME,
@@ -2967,8 +3202,22 @@ impl Launch {
             Launch::ExpertsKeep(_) => experts::Keep::NAME,
             Launch::ExpertsKeepSix(_) => experts::KeepSix::NAME,
             Launch::ExpertsGatherCold(_) => experts::GatherCold::NAME,
+            Launch::ExpertsTimeRead(_) => experts::TimeRead::NAME,
+            Launch::ExpertsSplitRead(_) => experts::SplitRead::NAME,
             Launch::ExpertsPrefetchRead(_) => experts::PrefetchRead::NAME,
             Launch::ExpertsAheadRead(_) => experts::AheadRead::NAME,
+            Launch::ExpertsSplitSweep(_) => experts::SplitSweep::NAME,
+            Launch::ExpertsSweepSend(_) => experts::SweepSend::NAME,
+            Launch::ExpertsSweepSum(_) => experts::SweepSum::NAME,
+            Launch::ExpertsSweep(_) => experts::Sweep::NAME,
+            Launch::ExpertsSweepPull(_) => experts::SweepPull::NAME,
+            Launch::ExpertsBankChoose(_) => experts::BankChoose::NAME,
+            Launch::ExpertsBankBring(_) => experts::BankBring::NAME,
+            Launch::ExpertsBankSweep(_) => experts::BankSweep::NAME,
+            Launch::ExpertsSweepPost(_) => experts::SweepPost::NAME,
+            Launch::ExpertsHostSix(_) => experts::HostSix::NAME,
+            Launch::ExpertsHostPost(_) => experts::HostPost::NAME,
+            Launch::ExpertsHostSum(_) => experts::HostSum::NAME,
             Launch::HeadCapped(_) => head::Capped::NAME,
             Launch::HeadGreedyHalf(_) => head::GreedyHalf::NAME,
             Launch::HeadShortlist(_) => head::Shortlist::NAME,
@@ -3028,6 +3277,10 @@ impl Launch {
             Launch::LinksQwenLexicalGather(_) => links::QwenLexicalGather::NAME,
             Launch::LinksQwenRank(_) => links::QwenRank::NAME,
             Launch::LinksQwenProject(_) => links::QwenProject::NAME,
+            Launch::LinksInkMix(_) => links::InkMix::NAME,
+            Launch::LinksInkExit16(_) => links::InkExit16::NAME,
+            Launch::LinksInkExit32(_) => links::InkExit32::NAME,
+            Launch::LinksInkExit47(_) => links::InkExit47::NAME,
             Launch::MultiplyPlain(_) => multiply::Plain::NAME,
             Launch::MultiplySplit(_) => multiply::Split::NAME,
             Launch::MultiplySilu(_) => multiply::Silu::NAME,
@@ -3041,6 +3294,10 @@ impl Launch {
             Launch::MultiplyNanoPanel(_) => multiply::NanoPanel::NAME,
             Launch::MultiplyHalfRows(_) => multiply::HalfRows::NAME,
             Launch::MultiplyQpn8(_) => multiply::Qpn8::NAME,
+            Launch::MultiplyInkOpenLocal(_) => multiply::InkOpenLocal::NAME,
+            Launch::MultiplyInkOpenGlobal(_) => multiply::InkOpenGlobal::NAME,
+            Launch::MultiplyInkOpenOut(_) => multiply::InkOpenOut::NAME,
+            Launch::MultiplyInkWide(_) => multiply::InkWide::NAME,
             Launch::NormFirst(_) => norm::First::NAME,
             Launch::NormSandwich(_) => norm::Sandwich::NAME,
             Launch::NormRms(_) => norm::Rms::NAME,
@@ -3127,6 +3384,13 @@ impl Launch {
             Launch::VisionFlashRows(_) => vision::FlashRows::NAME,
             Launch::VisionFlashFrame(_) => vision::FlashFrame::NAME,
             Launch::VisionFlashOver(_) => vision::FlashOver::NAME,
+            Launch::VisionQwenPatch(_) => vision::QwenPatch::NAME,
+            Launch::VisionQwenCenter(_) => vision::QwenCenter::NAME,
+            Launch::VisionQwenDense(_) => vision::QwenDense::NAME,
+            Launch::VisionQwenTurn(_) => vision::QwenTurn::NAME,
+            Launch::VisionQwenAttend(_) => vision::QwenAttend::NAME,
+            Launch::VisionQwenAdd(_) => vision::QwenAdd::NAME,
+            Launch::VisionQwenOver(_) => vision::QwenOver::NAME,
         }
     }
     pub fn check(&self) -> Result<(), String> {
@@ -3238,6 +3502,9 @@ impl Launch {
             Launch::AttentionLatentPromptClock(door) => door.check(),
             Launch::AttentionQwenLongIndex(door) => door.check(),
             Launch::AttentionQwenLongInner(door) => door.check(),
+            Launch::AttentionInkTable(door) => door.check(),
+            Launch::AttentionInkLocal(door) => door.check(),
+            Launch::AttentionInkGlobal(door) => door.check(),
             Launch::DraftTap(door) => door.check(),
             Launch::DraftFollow(door) => door.check(),
             Launch::DraftShift(door) => door.check(),
@@ -3309,6 +3576,7 @@ impl Launch {
             Launch::DraftNanoSearch(door) => door.check(),
             Launch::DraftQwenScreen(door) => door.check(),
             Launch::DraftQwenJoin(door) => door.check(),
+            Launch::DraftQwenPick(door) => door.check(),
             Launch::DrawTiles(door) => door.check(),
             Launch::DrawChoose(door) => door.check(),
             Launch::DrawPick(door) => door.check(),
@@ -3352,8 +3620,22 @@ impl Launch {
             Launch::ExpertsKeep(door) => door.check(),
             Launch::ExpertsKeepSix(door) => door.check(),
             Launch::ExpertsGatherCold(door) => door.check(),
+            Launch::ExpertsTimeRead(door) => door.check(),
+            Launch::ExpertsSplitRead(door) => door.check(),
             Launch::ExpertsPrefetchRead(door) => door.check(),
             Launch::ExpertsAheadRead(door) => door.check(),
+            Launch::ExpertsSplitSweep(door) => door.check(),
+            Launch::ExpertsSweepSend(door) => door.check(),
+            Launch::ExpertsSweepSum(door) => door.check(),
+            Launch::ExpertsSweep(door) => door.check(),
+            Launch::ExpertsSweepPull(door) => door.check(),
+            Launch::ExpertsBankChoose(door) => door.check(),
+            Launch::ExpertsBankBring(door) => door.check(),
+            Launch::ExpertsBankSweep(door) => door.check(),
+            Launch::ExpertsSweepPost(door) => door.check(),
+            Launch::ExpertsHostSix(door) => door.check(),
+            Launch::ExpertsHostPost(door) => door.check(),
+            Launch::ExpertsHostSum(door) => door.check(),
             Launch::HeadCapped(door) => door.check(),
             Launch::HeadGreedyHalf(door) => door.check(),
             Launch::HeadShortlist(door) => door.check(),
@@ -3413,6 +3695,10 @@ impl Launch {
             Launch::LinksQwenLexicalGather(door) => door.check(),
             Launch::LinksQwenRank(door) => door.check(),
             Launch::LinksQwenProject(door) => door.check(),
+            Launch::LinksInkMix(door) => door.check(),
+            Launch::LinksInkExit16(door) => door.check(),
+            Launch::LinksInkExit32(door) => door.check(),
+            Launch::LinksInkExit47(door) => door.check(),
             Launch::MultiplyPlain(door) => door.check(),
             Launch::MultiplySplit(door) => door.check(),
             Launch::MultiplySilu(door) => door.check(),
@@ -3426,6 +3712,10 @@ impl Launch {
             Launch::MultiplyNanoPanel(door) => door.check(),
             Launch::MultiplyHalfRows(door) => door.check(),
             Launch::MultiplyQpn8(door) => door.check(),
+            Launch::MultiplyInkOpenLocal(door) => door.check(),
+            Launch::MultiplyInkOpenGlobal(door) => door.check(),
+            Launch::MultiplyInkOpenOut(door) => door.check(),
+            Launch::MultiplyInkWide(door) => door.check(),
             Launch::NormFirst(door) => door.check(),
             Launch::NormSandwich(door) => door.check(),
             Launch::NormRms(door) => door.check(),
@@ -3512,6 +3802,13 @@ impl Launch {
             Launch::VisionFlashRows(door) => door.check(),
             Launch::VisionFlashFrame(door) => door.check(),
             Launch::VisionFlashOver(door) => door.check(),
+            Launch::VisionQwenPatch(door) => door.check(),
+            Launch::VisionQwenCenter(door) => door.check(),
+            Launch::VisionQwenDense(door) => door.check(),
+            Launch::VisionQwenTurn(door) => door.check(),
+            Launch::VisionQwenAttend(door) => door.check(),
+            Launch::VisionQwenAdd(door) => door.check(),
+            Launch::VisionQwenOver(door) => door.check(),
         }
     }
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
@@ -3623,6 +3920,9 @@ impl Launch {
             Launch::AttentionLatentPromptClock(door) => door.touches(),
             Launch::AttentionQwenLongIndex(door) => door.touches(),
             Launch::AttentionQwenLongInner(door) => door.touches(),
+            Launch::AttentionInkTable(door) => door.touches(),
+            Launch::AttentionInkLocal(door) => door.touches(),
+            Launch::AttentionInkGlobal(door) => door.touches(),
             Launch::DraftTap(door) => door.touches(),
             Launch::DraftFollow(door) => door.touches(),
             Launch::DraftShift(door) => door.touches(),
@@ -3694,6 +3994,7 @@ impl Launch {
             Launch::DraftNanoSearch(door) => door.touches(),
             Launch::DraftQwenScreen(door) => door.touches(),
             Launch::DraftQwenJoin(door) => door.touches(),
+            Launch::DraftQwenPick(door) => door.touches(),
             Launch::DrawTiles(door) => door.touches(),
             Launch::DrawChoose(door) => door.touches(),
             Launch::DrawPick(door) => door.touches(),
@@ -3737,8 +4038,22 @@ impl Launch {
             Launch::ExpertsKeep(door) => door.touches(),
             Launch::ExpertsKeepSix(door) => door.touches(),
             Launch::ExpertsGatherCold(door) => door.touches(),
+            Launch::ExpertsTimeRead(door) => door.touches(),
+            Launch::ExpertsSplitRead(door) => door.touches(),
             Launch::ExpertsPrefetchRead(door) => door.touches(),
             Launch::ExpertsAheadRead(door) => door.touches(),
+            Launch::ExpertsSplitSweep(door) => door.touches(),
+            Launch::ExpertsSweepSend(door) => door.touches(),
+            Launch::ExpertsSweepSum(door) => door.touches(),
+            Launch::ExpertsSweep(door) => door.touches(),
+            Launch::ExpertsSweepPull(door) => door.touches(),
+            Launch::ExpertsBankChoose(door) => door.touches(),
+            Launch::ExpertsBankBring(door) => door.touches(),
+            Launch::ExpertsBankSweep(door) => door.touches(),
+            Launch::ExpertsSweepPost(door) => door.touches(),
+            Launch::ExpertsHostSix(door) => door.touches(),
+            Launch::ExpertsHostPost(door) => door.touches(),
+            Launch::ExpertsHostSum(door) => door.touches(),
             Launch::HeadCapped(door) => door.touches(),
             Launch::HeadGreedyHalf(door) => door.touches(),
             Launch::HeadShortlist(door) => door.touches(),
@@ -3798,6 +4113,10 @@ impl Launch {
             Launch::LinksQwenLexicalGather(door) => door.touches(),
             Launch::LinksQwenRank(door) => door.touches(),
             Launch::LinksQwenProject(door) => door.touches(),
+            Launch::LinksInkMix(door) => door.touches(),
+            Launch::LinksInkExit16(door) => door.touches(),
+            Launch::LinksInkExit32(door) => door.touches(),
+            Launch::LinksInkExit47(door) => door.touches(),
             Launch::MultiplyPlain(door) => door.touches(),
             Launch::MultiplySplit(door) => door.touches(),
             Launch::MultiplySilu(door) => door.touches(),
@@ -3811,6 +4130,10 @@ impl Launch {
             Launch::MultiplyNanoPanel(door) => door.touches(),
             Launch::MultiplyHalfRows(door) => door.touches(),
             Launch::MultiplyQpn8(door) => door.touches(),
+            Launch::MultiplyInkOpenLocal(door) => door.touches(),
+            Launch::MultiplyInkOpenGlobal(door) => door.touches(),
+            Launch::MultiplyInkOpenOut(door) => door.touches(),
+            Launch::MultiplyInkWide(door) => door.touches(),
             Launch::NormFirst(door) => door.touches(),
             Launch::NormSandwich(door) => door.touches(),
             Launch::NormRms(door) => door.touches(),
@@ -3897,6 +4220,13 @@ impl Launch {
             Launch::VisionFlashRows(door) => door.touches(),
             Launch::VisionFlashFrame(door) => door.touches(),
             Launch::VisionFlashOver(door) => door.touches(),
+            Launch::VisionQwenPatch(door) => door.touches(),
+            Launch::VisionQwenCenter(door) => door.touches(),
+            Launch::VisionQwenDense(door) => door.touches(),
+            Launch::VisionQwenTurn(door) => door.touches(),
+            Launch::VisionQwenAttend(door) => door.touches(),
+            Launch::VisionQwenAdd(door) => door.touches(),
+            Launch::VisionQwenOver(door) => door.touches(),
         }
     }
 }

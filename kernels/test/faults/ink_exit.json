@@ -1,0 +1,68 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "links",
+  "ink_exit.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "table-gain",
+   "file": "../../links/ink_exit.cu",
+   "what": "learned gain changes sign",
+   "where": "card",
+   "old": "norm[0], norm[1]",
+   "new": "-norm[0], norm[1]"
+  },
+  {
+   "name": "rank-three",
+   "file": "../../links/ink_exit.cu",
+   "what": "fourth contribution changes sign",
+   "where": "card",
+   "old": "b.x + f1.x + f2.x + f3.x",
+   "new": "b.x + f1.x + f2.x - f3.x"
+  },
+  {
+   "name": "old-row",
+   "file": "../../links/ink_exit.cu",
+   "what": "oldest convolution sample changes sign",
+   "where": "card",
+   "old": "fmaf(far.z, y3.x, s.x)",
+   "new": "fmaf(far.z, -y3.x, s.x)"
+  },
+  {
+   "name": "block-weight",
+   "file": "../../links/ink_exit.cu",
+   "what": "completed block changes sign",
+   "where": "card",
+   "old": "fmaf(one, n[j].x, m[q].x)",
+   "new": "fmaf(one, -n[j].x, m[q].x)"
+  },
+  {
+   "name": "mix-gain",
+   "file": "../../links/ink_exit.cu",
+   "what": "output loses a factor of two",
+   "where": "card",
+   "old": "scale * ask[q].z",
+   "new": "0.5f * scale * ask[q].z"
+  },
+  {
+   "name": "next-score",
+   "file": "../../links/ink_exit.cu",
+   "what": "next board receives the wrong scores",
+   "where": "card",
+   "old": "fmaf(of.x, next_ask[q].x, of.y * next_ask[q].y)",
+   "new": "fmaf(-of.x, next_ask[q].x, of.y * next_ask[q].y)"
+  }
+ ]
+}

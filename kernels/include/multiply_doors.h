@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from multiply_doors(): the engine refuses one that was built for other doors. */
-#define MULTIPLY_DOORS 0x32c96c3235385961ull
+#define MULTIPLY_DOORS 0xa4999ddbdadc21c7ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -237,6 +237,49 @@ typedef struct multiply_qpn8_t {
 DOORS_CHECK(sizeof(multiply_qpn8_t) == 56, "layout");
 DOORS_CHECK(offsetof(multiply_qpn8_t, output) == 48, "layout");
 int32_t multiply_qpn8(const multiply_qpn8_t* d, void* queue);
+
+/* Open the local Q, gate, relative, sink, K and V strips as FP16 prompt tiles */
+typedef struct multiply_ink_open_local_t {
+  const void* head; /* read: i32 [16], at a multiple of 16; may be missing */
+  const void* matrix; /* read: u8 [18216768], at a multiple of 16 */
+  void* opened; /* written: u8 [35109760], at a multiple of 16 */
+} multiply_ink_open_local_t;
+DOORS_CHECK(sizeof(multiply_ink_open_local_t) == 24, "layout");
+DOORS_CHECK(offsetof(multiply_ink_open_local_t, opened) == 16, "layout");
+int32_t multiply_ink_open_local(const multiply_ink_open_local_t* d, void* queue);
+
+/* Open the global wide strips with dynamic K and V taps */
+typedef struct multiply_ink_open_global_t {
+  const void* head; /* read: i32 [16], at a multiple of 16; may be missing */
+  const void* matrix; /* read: u8 [18447296], at a multiple of 16 */
+  void* opened; /* written: u8 [35699840], at a multiple of 16 */
+} multiply_ink_open_global_t;
+DOORS_CHECK(sizeof(multiply_ink_open_global_t) == 24, "layout");
+DOORS_CHECK(offsetof(multiply_ink_open_global_t, opened) == 16, "layout");
+int32_t multiply_ink_open_global(const multiply_ink_open_global_t* d, void* queue);
+
+/* Open the 9-bit output projection as FP16 prompt tiles */
+typedef struct multiply_ink_open_out_t {
+  const void* head; /* read: i32 [16], at a multiple of 16; may be missing */
+  const void* matrix; /* read: u8 [8202240], at a multiple of 16 */
+  void* opened; /* written: u8 [14174208], at a multiple of 16 */
+} multiply_ink_open_out_t;
+DOORS_CHECK(sizeof(multiply_ink_open_out_t) == 24, "layout");
+DOORS_CHECK(offsetof(multiply_ink_open_out_t, opened) == 16, "layout");
+int32_t multiply_ink_open_out(const multiply_ink_open_out_t* d, void* queue);
+
+/* Inkling global projection at the start of the middle stage, eight slots */
+typedef struct multiply_ink_wide_t {
+  const void* head; /* read: i32 [16], at a multiple of 16 */
+  const void* matrix; /* read: u8 [18447296], at a multiple of 16 */
+  const void* xq; /* read: half [8][4608], at a multiple of 16 */
+  const void* xk; /* read: half [8][4608], at a multiple of 16 */
+  const void* xv; /* read: half [8][4608], at a multiple of 16 */
+  void* wide; /* written: half [8][3872], at a multiple of 16 */
+} multiply_ink_wide_t;
+DOORS_CHECK(sizeof(multiply_ink_wide_t) == 48, "layout");
+DOORS_CHECK(offsetof(multiply_ink_wide_t, wide) == 40, "layout");
+int32_t multiply_ink_wide(const multiply_ink_wide_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

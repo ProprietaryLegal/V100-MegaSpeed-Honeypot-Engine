@@ -8,13 +8,14 @@ fn only_target_experts_leave_the_rank_files() {
     let source = json::parse(include_bytes!("1214.json")).unwrap();
     let config = source.at("config").object().unwrap();
     let sizes = Sizes::read(config).unwrap();
-    // Independent sums of the published pack's stripes, padded to 256 and then 2 MiB per file.
-    for (first, bytes) in [(0, 3_680_501_760usize), (4, 7_386_169_344)] {
+    // Independent sums of the stripes that a real pack's head lists, each padded to 256 and a file to 2 MiB, without those of
+    // the publisher's arrays that the fast round has in its own form.
+    for (first, bytes) in [(0, 2_369_781_760usize), (4, 4_722_786_304)] {
         for lane in 0..4 {
             let rank = Rank::new(first + lane, 8).unwrap();
             let image = Image::with_planes(&sizes, rank).unwrap();
             assert_eq!(image.bytes(), bytes);
-            assert!(image.planes && image.banks.is_empty());
+            assert!(image.planes() && image.banks.is_empty());
             for layer in 0..40 {
                 assert_eq!(
                     image.spans.contains_key(&format!("{layer}.six.shared")),
@@ -61,6 +62,24 @@ fn only_target_experts_leave_the_rank_files() {
     }
 }
 
+/// Version 4 of this engine cut packs that also have the publisher's arrays. They stay good, with fewer experts on the cards.
+#[test]
+fn a_pack_with_both_forms_of_its_arrays_is_still_read() {
+    let source = json::parse(include_bytes!("1214.json")).unwrap();
+    let config = source.at("config").object().unwrap();
+    let sizes = Sizes::read(config).unwrap();
+    let published = pack::deepseek::Choices::published();
+    // As the heads of three such packs' ranks say.
+    for (rank, cards, bytes) in [(0, 4, 9_743_368_192usize), (0, 8, 3_680_501_760), (4, 8, 7_386_169_344)] {
+        let rank = Rank::new(rank, cards).unwrap();
+        let mut head = Image::with_planes(&sizes, rank).unwrap().reserved_head(config.clone(), include_str!("index.sha256").trim()).unwrap();
+        head.sizes.set("planes", 1);
+        assert_eq!(Image::of_head(&sizes, &head, &published).unwrap().bytes(), bytes);
+        head.sizes.set("planes", 3);
+        assert!(Image::of_head(&sizes, &head, &published).unwrap_err().to_string().contains("form 3"));
+    }
+}
+
 fn family(cards: usize) -> deepseek::DeepSeek {
     use model::Family;
     let source = json::parse(include_bytes!("1214.json")).unwrap();
@@ -74,7 +93,150 @@ fn family(cards: usize) -> deepseek::DeepSeek {
                 .unwrap()
         })
         .collect::<Vec<_>>();
-    deepseek::DeepSeek::read(&heads.iter().collect::<Vec<_>>()).unwrap()
+    deepseek::DeepSeek::read(&heads.iter().collect::<Vec<_>>()).unwrap().using_processor(false)
+}
+
+#[test]
+fn the_start_option_takes_the_processors_share_away_and_fails_where_there_is_none() {
+    let shared = || family(8).using_processor(true);
+    let alone = family(8).host_bytes();
+    assert_eq!(shared().with_processor(true).unwrap().host_bytes(), alone + 2 * (84 << 20));
+    assert_eq!(shared().with_processor(false).unwrap().host_bytes(), alone);
+    assert!(family(8).with_processor(true).is_err());
+    assert!(family(12).using_processor(true).with_processor(true).is_err());
+}
+
+#[test]
+fn single_piece_posts_before_fetch_and_adds_just_once() {
+    use doors::Launch;
+    use model::{Family, Part, Step, Wishes};
+    let wishes = Wishes { chats: Some(1), ..Wishes::default() };
+    for enabled in [false, true] {
+        let fit = family(8).using_processor(enabled).fit(33_775_157_248, &wishes).unwrap();
+        let mut clocks = [None; 2];
+        for (rank, part) in fit.parts.iter().enumerate() {
+            let leader = enabled && rank % 4 == 0;
+            let mut pending = None;
+            let mut split = None;
+            let mut measures = Vec::new();
+            let mut reads = 0;
+            let mut replies = 0;
+            for step in part.steps(&part.others()[0]) {
+                match step {
+                    Step::Run(Launch::ExpertsTimeRead(d)) => {
+                        assert!(enabled && reads == 0);
+                        assert_eq!(d.rank, (rank % 4) as i32);
+                        measures.push(d.times);
+                    }
+                    Step::Run(Launch::ExpertsSplitRead(d)) => {
+                        assert!(enabled && split.replace(d).is_none());
+                        let together = model::Spot { at: d.links.end(), ..d.links };
+                        assert_eq!(measures, [together, d.links]);
+                        assert_eq!(d.processor.end(), d.links.at);
+                        let words = (d.processor, d.links);
+                        assert_eq!(*clocks[rank / 4].get_or_insert(words), words);
+                    }
+                    Step::Run(Launch::ExpertsHostPost(d)) => {
+                        assert!(leader && pending.replace(d).is_none());
+                        assert_eq!(d.mail.part(80, 16), split.unwrap().processor);
+                        assert_eq!(d.layer as usize, (rank / 4) * 20 + reads);
+                    }
+                    Step::Run(Launch::ExpertsPrefetchRead(d)) => {
+                        assert_eq!(pending.is_some(), leader);
+                        assert_eq!(split.is_some(), enabled);
+                        assert_eq!(d.selected, split.map(|s| s.selected));
+                        if let Some(s) = split.take() {
+                            assert_eq!((s.places, s.ids, s.rows), (d.places, d.ids, d.rows));
+                            assert_eq!(s.selected.at, d.plan.end());
+                        }
+                        if let Some(post) = pending {
+                            assert_eq!(Some(post.selected), d.selected);
+                            assert_eq!((post.ids, post.hidden), (d.ids, d.hidden));
+                        }
+                        reads += 1;
+                    }
+                    Step::Run(Launch::ExpertsHostSum(d)) => {
+                        let post = pending.take().unwrap();
+                        assert_eq!(reads, replies + 1);
+                        assert_eq!((d.mail, d.selected, d.ids, d.add), (post.mail, post.selected, post.ids, 1));
+                        replies += 1;
+                    }
+                    Step::Run(Launch::ExpertsFlashJoin(_) | Launch::ExpertsFlashJoinPost(_)) => {
+                        assert!(pending.is_none());
+                    }
+                    _ => (),
+                }
+            }
+            assert!(pending.is_none() && split.is_none());
+            assert_eq!(measures.len(), if enabled { 2 } else { 0 });
+            assert_eq!(reads, 20);
+            assert_eq!(replies, if leader { 20 } else { 0 });
+        }
+        if enabled {
+            assert_ne!(clocks[0], clocks[1]);
+        }
+    }
+}
+
+#[test]
+fn only_offloaded_boards_ask_for_expert_sums() {
+    use doors::{Launch, On};
+    use model::{Family, Part, Step, Wishes};
+    let wishes = Wishes { chats: Some(1), ..Wishes::default() };
+    for cards in [4, 8, 12] {
+        let old = family(cards).host_bytes();
+        let family = family(cards).using_processor(true);
+        let tail = if cards == 12 { 0 } else { cards as u64 / 4 * (84 << 20) };
+        assert_eq!(family.host_bytes(), old + tail);
+        let fit = family.fit(33_775_157_248, &wishes).unwrap();
+        for (rank, part) in fit.parts.iter().enumerate() {
+            assert_eq!(part.host_exchange(), if rank + 1 == cards { tail } else { 0 });
+            let mut layers = Vec::new();
+            let mut reads = Vec::new();
+            for step in part.steps(&part.recorded()[0]) {
+                match step {
+                    Step::Run(Launch::ExpertsHostSix(d)) => {
+                        assert!(d.slots < 384 && cards != 12);
+                        assert_eq!(d.mail.is_some(), rank % 4 == 0);
+                        if let Some(mail) = d.mail {
+                            assert_eq!((mail.on, mail.bytes), (On::Host, 84 << 20));
+                            let first = part.host_range().unwrap();
+                            let end = first.start + (cards - rank) as u64 * (first.end - first.start);
+                            assert_eq!(mail.at, end + rank as u64 / 4 * (84 << 20));
+                        }
+                        layers.push((d.places, d.cache));
+                    }
+                    Step::Run(Launch::ExpertsPlacedSix(d)) => assert_eq!(d.slots, 384),
+                    Step::Run(Launch::ExpertsKeepSix(_)) => panic!("writes must never carry a quarter"),
+                    _ => (),
+                }
+            }
+            for step in part.steps(&part.others()[0]) {
+                if let Step::Run(Launch::ExpertsPrefetchRead(d)) = step {
+                    assert_eq!(d.rows, 7);
+                    reads.push((d.places, d.cache));
+                }
+            }
+            assert_eq!(layers.is_empty(), cards == 12);
+            assert_eq!(layers, reads);
+            if cards == 4 {
+                assert_eq!(layers.len(), 40);
+            }
+        }
+    }
+}
+
+#[test]
+fn eight_cards_read_in_groups_unless_asked_otherwise() {
+    use model::{Family, Part, Wishes};
+    use units::Rows;
+    let first_card = |cards, pass| {
+        let wishes = Wishes { chats: Some(1), pass, ..Wishes::default() };
+        family(cards).fit(33_775_157_248, &wishes).unwrap().parts[0].plan().fixed.clone()
+    };
+    assert!(first_card(8, None) == first_card(8, Some(Rows(32736))));
+    assert!(first_card(8, None) != first_card(8, Some(Rows(4092))));
+    assert!(first_card(4, None) == first_card(4, Some(Rows(4092))));
 }
 
 #[test]
@@ -82,8 +244,10 @@ fn two_stages_use_the_same_tp4_doors_and_one_host_copy() {
     use doors::{Launch, On};
     use model::{Family, Part, Step, Wishes};
     let family = family(8);
+    // Read piece by piece. Groups, which eight cards form by themselves, leave the first board fewer places.
     let wishes = Wishes {
         chats: Some(1),
+        pass: Some(units::Rows(4092)),
         ..Wishes::default()
     };
     let room = 33_775_157_248;
@@ -142,11 +306,11 @@ fn two_stages_use_the_same_tp4_doors_and_one_host_copy() {
         // Public c1 fit split. Count the distinct hits in each 16-place
         // band over 34,849 turns and take the highest prices on this board.
         let expected = if rank < 4 {
-            [352, 352, 304, 280, 320, 320, 272, 256, 256, 256, 272, 272, 288, 320, 272, 320, 240, 288, 272, 336]
+            [352, 368, 320, 288, 335, 336, 288, 272, 272, 272, 288, 288, 304, 320, 288, 336, 256, 304, 288, 352]
         } else {
-            [224, 224, 240, 304, 224, 208, 240, 256, 240, 256, 256, 272, 256, 260, 272, 272, 256, 272, 272, 288]
+            [240, 256, 272, 320, 256, 240, 256, 288, 256, 288, 288, 304, 288, 298, 304, 304, 288, 304, 304, 304]
         };
-        assert_eq!(expected.iter().sum::<usize>(), if rank < 4 { 5848 } else { 5092 });
+        assert_eq!(expected.iter().sum::<usize>(), if rank < 4 { 6127 } else { 5658 });
         let mut directories = Vec::new();
         for (i, d) in used.iter().enumerate() {
             let slots = expected[i];
@@ -297,7 +461,7 @@ fn single_board_keeps_both_engrams_and_has_no_stage_transfers() {
         let begin = each * lane as u64;
         assert_eq!(part.host_range(), Some(begin..begin + each));
         // X and P share the one embedding. Round their unpadded combined size to 2 MiB.
-        assert_eq!(part.plan().weights.bytes, 9_743_368_192);
+        assert_eq!(part.plan().weights.bytes, 5_767_168_000);
         // Runner::answer splits a non-staged reply at its last 16 bytes.
         // DeepSeek's decoder must receive all fourteen report words.
         let answer = part.plan().answer;
@@ -310,13 +474,13 @@ fn single_board_keeps_both_engrams_and_has_no_stage_transfers() {
             assert_eq!(*to, answer.part(56, 16));
             assert_eq!((from.on, from.at, from.bytes), (On::Here, 0, 16));
         }
-        // One pool across all forty layers. Four places remain in
-        // layer 15 after the last complete band.
+        // One pool across all forty layers. Two places remain in
+        // layer 20 after the last complete band.
         let slots = [
-            176, 160, 128, 112, 128, 112, 96, 96, 96, 96, 96, 96, 112, 128, 112, 132, 96, 112, 112, 160,
-            96, 96, 112, 144, 96, 80, 96, 112, 96, 96, 96, 96, 112, 112, 112, 112, 112, 112, 128, 128,
+            208, 192, 144, 144, 144, 128, 112, 112, 112, 112, 112, 112, 128, 160, 128, 160, 128, 144, 128, 192,
+            114, 128, 128, 160, 112, 96, 112, 128, 112, 128, 128, 128, 128, 128, 128, 128, 128, 144, 144, 144,
         ];
-        assert_eq!(slots.iter().sum::<i32>(), 4500);
+        assert_eq!(slots.iter().sum::<i32>(), 5346);
         let mut ranges = vec![];
         for step in part.steps(&part.recorded()[0]) {
             match step {

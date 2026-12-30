@@ -21,6 +21,10 @@ pub struct Multiply {
     nano_panel: unsafe extern "C" fn(*const RawNanoPanel, Handle) -> i32,
     half_rows: unsafe extern "C" fn(*const RawHalfRows, Handle) -> i32,
     qpn8: unsafe extern "C" fn(*const RawQpn8, Handle) -> i32,
+    ink_open_local: unsafe extern "C" fn(*const RawInkOpenLocal, Handle) -> i32,
+    ink_open_global: unsafe extern "C" fn(*const RawInkOpenGlobal, Handle) -> i32,
+    ink_open_out: unsafe extern "C" fn(*const RawInkOpenOut, Handle) -> i32,
+    ink_wide: unsafe extern "C" fn(*const RawInkWide, Handle) -> i32,
 }
 
 impl Multiply {
@@ -28,7 +32,7 @@ impl Multiply {
         let library = Library::own(&file(folder, "multiply")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("multiply", library.entry::<unsafe extern "C" fn() -> u64>("multiply_doors")?(), 0x32c96c3235385961)?;
+            fits("multiply", library.entry::<unsafe extern "C" fn() -> u64>("multiply_doors")?(), 0xa4999ddbdadc21c7)?;
             Ok(Self {
                 why: library.entry("multiply_why")?,
                 ready: library.entry("multiply_open")?,
@@ -45,6 +49,10 @@ impl Multiply {
                 nano_panel: library.entry("multiply_nano_panel")?,
                 half_rows: library.entry("multiply_half_rows")?,
                 qpn8: library.entry("multiply_qpn8")?,
+                ink_open_local: library.entry("multiply_ink_open_local")?,
+                ink_open_global: library.entry("multiply_ink_open_global")?,
+                ink_open_out: library.entry("multiply_ink_open_out")?,
+                ink_wide: library.entry("multiply_ink_wide")?,
             })
         }
     }
@@ -1611,5 +1619,322 @@ impl Qpn8 {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qpn8)(&raw, queue) }, of.why)
+    }
+}
+
+/// Open the local Q, gate, relative, sink, K and V strips as FP16 prompt tiles
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkOpenLocal {
+    /// read: i32 [16], at a multiple of 16; may be missing
+    pub head: Option<Spot>,
+    /// read: u8 [18216768], at a multiple of 16
+    pub matrix: Spot,
+    /// written: u8 [35109760], at a multiple of 16
+    pub opened: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkOpenLocal {
+    head: u64,
+    matrix: u64,
+    opened: u64,
+}
+const _: () = assert!(size_of::<RawInkOpenLocal>() == 24 && std::mem::offset_of!(RawInkOpenLocal, opened) == 16);
+
+impl InkOpenLocal {
+    pub const NAME: &'static str = "multiply_ink_open_local";
+
+    /// So many bytes `head` has; none if the numbers make no size.
+    pub fn head_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(8, &[whole(18216768)])
+    }
+
+    /// So many bytes `opened` has; none if the numbers make no size.
+    pub fn opened_bytes() -> Option<u64> {
+        bytes(8, &[whole(35109760)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.head.map_or(Ok(()), |spot| spot.takes("head", Self::head_bytes(), 16))?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.opened.takes("opened", Self::opened_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            self.head.map(|spot| (Use::In, "head", spot.first(Self::head_bytes()))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::Out, "opened", self.opened.first(Self::opened_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkOpenLocal> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkOpenLocal {
+            head: self.head.map_or(Ok(0), |spot| ground.address(spot))?,
+            matrix: ground.address(self.matrix)?,
+            opened: ground.address(self.opened)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Multiply, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_open_local)(&raw, queue) }, of.why)
+    }
+}
+
+/// Open the global wide strips with dynamic K and V taps
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkOpenGlobal {
+    /// read: i32 [16], at a multiple of 16; may be missing
+    pub head: Option<Spot>,
+    /// read: u8 [18447296], at a multiple of 16
+    pub matrix: Spot,
+    /// written: u8 [35699840], at a multiple of 16
+    pub opened: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkOpenGlobal {
+    head: u64,
+    matrix: u64,
+    opened: u64,
+}
+const _: () = assert!(size_of::<RawInkOpenGlobal>() == 24 && std::mem::offset_of!(RawInkOpenGlobal, opened) == 16);
+
+impl InkOpenGlobal {
+    pub const NAME: &'static str = "multiply_ink_open_global";
+
+    /// So many bytes `head` has; none if the numbers make no size.
+    pub fn head_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(8, &[whole(18447296)])
+    }
+
+    /// So many bytes `opened` has; none if the numbers make no size.
+    pub fn opened_bytes() -> Option<u64> {
+        bytes(8, &[whole(35699840)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.head.map_or(Ok(()), |spot| spot.takes("head", Self::head_bytes(), 16))?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.opened.takes("opened", Self::opened_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            self.head.map(|spot| (Use::In, "head", spot.first(Self::head_bytes()))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::Out, "opened", self.opened.first(Self::opened_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkOpenGlobal> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkOpenGlobal {
+            head: self.head.map_or(Ok(0), |spot| ground.address(spot))?,
+            matrix: ground.address(self.matrix)?,
+            opened: ground.address(self.opened)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Multiply, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_open_global)(&raw, queue) }, of.why)
+    }
+}
+
+/// Open the 9-bit output projection as FP16 prompt tiles
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkOpenOut {
+    /// read: i32 [16], at a multiple of 16; may be missing
+    pub head: Option<Spot>,
+    /// read: u8 [8202240], at a multiple of 16
+    pub matrix: Spot,
+    /// written: u8 [14174208], at a multiple of 16
+    pub opened: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkOpenOut {
+    head: u64,
+    matrix: u64,
+    opened: u64,
+}
+const _: () = assert!(size_of::<RawInkOpenOut>() == 24 && std::mem::offset_of!(RawInkOpenOut, opened) == 16);
+
+impl InkOpenOut {
+    pub const NAME: &'static str = "multiply_ink_open_out";
+
+    /// So many bytes `head` has; none if the numbers make no size.
+    pub fn head_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(8, &[whole(8202240)])
+    }
+
+    /// So many bytes `opened` has; none if the numbers make no size.
+    pub fn opened_bytes() -> Option<u64> {
+        bytes(8, &[whole(14174208)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.head.map_or(Ok(()), |spot| spot.takes("head", Self::head_bytes(), 16))?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.opened.takes("opened", Self::opened_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            self.head.map(|spot| (Use::In, "head", spot.first(Self::head_bytes()))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::Out, "opened", self.opened.first(Self::opened_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkOpenOut> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkOpenOut {
+            head: self.head.map_or(Ok(0), |spot| ground.address(spot))?,
+            matrix: ground.address(self.matrix)?,
+            opened: ground.address(self.opened)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Multiply, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_open_out)(&raw, queue) }, of.why)
+    }
+}
+
+/// Inkling global projection at the start of the middle stage, eight slots
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkWide {
+    /// read: i32 [16], at a multiple of 16
+    pub head: Spot,
+    /// read: u8 [18447296], at a multiple of 16
+    pub matrix: Spot,
+    /// read: half [8][4608], at a multiple of 16
+    pub xq: Spot,
+    /// read: half [8][4608], at a multiple of 16
+    pub xk: Spot,
+    /// read: half [8][4608], at a multiple of 16
+    pub xv: Spot,
+    /// written: half [8][3872], at a multiple of 16
+    pub wide: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkWide {
+    head: u64,
+    matrix: u64,
+    xq: u64,
+    xk: u64,
+    xv: u64,
+    wide: u64,
+}
+const _: () = assert!(size_of::<RawInkWide>() == 48 && std::mem::offset_of!(RawInkWide, wide) == 40);
+
+impl InkWide {
+    pub const NAME: &'static str = "multiply_ink_wide";
+
+    /// So many bytes `head` has; none if the numbers make no size.
+    pub fn head_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(8, &[whole(18447296)])
+    }
+
+    /// So many bytes `xq` has; none if the numbers make no size.
+    pub fn xq_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `xk` has; none if the numbers make no size.
+    pub fn xk_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `xv` has; none if the numbers make no size.
+    pub fn xv_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(3872)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.head.takes("head", Self::head_bytes(), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.xq.takes("xq", Self::xq_bytes(), 16)?;
+        self.xk.takes("xk", Self::xk_bytes(), 16)?;
+        self.xv.takes("xv", Self::xv_bytes(), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "head", self.head.first(Self::head_bytes())),
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+            (Use::In, "xq", self.xq.first(Self::xq_bytes())),
+            (Use::In, "xk", self.xk.first(Self::xk_bytes())),
+            (Use::In, "xv", self.xv.first(Self::xv_bytes())),
+            (Use::Out, "wide", self.wide.first(Self::wide_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkWide> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkWide {
+            head: ground.address(self.head)?,
+            matrix: ground.address(self.matrix)?,
+            xq: ground.address(self.xq)?,
+            xk: ground.address(self.xk)?,
+            xv: ground.address(self.xv)?,
+            wide: ground.address(self.wide)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Multiply, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_wide)(&raw, queue) }, of.why)
     }
 }

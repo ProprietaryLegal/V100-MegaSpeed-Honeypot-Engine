@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Muse still pictures. Eyes::prepare writes the letter and returns a Pass
 //! for the shape. Append Eyes::steps(pass) immediately after norm::First.
-//! Text can reuse the entire scratch as soon as these steps finish.
+//! Staged pictures keep their unread cells at the end of the scratch.
 
 #[path = "eyes_grid.rs"]
 mod grid;
@@ -238,16 +238,30 @@ fn center(rows: i32, w: &Work, norm: Affine) -> Step {
     vision::Center { rows, past: w.past, weight: norm.weight, bias: norm.bias, output: w.hidden }.into()
 }
 
+fn inline_room(at: u64, scores_end: u64, mlp_end: u64) -> Spot {
+    // The single-card Lt plan puts scores before q.
+    Spot { on: On::Here, at, bytes: scores_end.max(mlp_end) - at }
+}
+
+#[test]
+fn one_cell_fits_with_early_or_late_scores() {
+    // Single-card NVFP4 orders for a one-cell picture in a 16-row prompt.
+    let early = inline_room(20531838976, 20531838976, 21064843264);
+    let late = inline_room(20410531840, 20732638208, 20705899520);
+    assert!(early.bytes >= Work::new(0, 1, 16, 1, 1).bytes);
+    assert_eq!(early.end(), 21064843264);
+    assert_eq!(late.end(), 20732638208);
+}
+
 impl Eyes {
-    /// From query through scores the text pass has only temporaries. The
+    /// From query through the last of scores and MLP the text pass has only temporaries. The
     /// letter arrives before norm::First, so keep both of its outputs clear.
     pub fn prepare(&self, batch: &Batch<'_>, memory: &crate::Memory, letter: &mut Letter<'_>) -> Result<Pass, String> {
         if memory.plan.weights != self.all {
             return Err("the picture tower and text must share the weight block".into());
         }
         let text = &memory.work;
-        let at = text.q.at;
-        let room = Spot { on: On::Here, at, bytes: text.scores.end() - at };
+        let room = inline_room(text.q.at, text.scores.end(), text.mlp.end());
         let prompt = Prompt { past: text.past, hidden: text.hidden, first: memory.layers[0].before_attention };
         self.place(batch, room, prompt, letter)
     }
@@ -418,9 +432,9 @@ impl Eyes {
         steps.push(
             norm::Rms { rows: cells, width: TEXT, eps: EPS, gemma: false, input: w.past, weight: w.ones, output: w.wide }.into(),
         );
-        if matches!(mode, Mode::Blocks { .. }) {
-            let bytes = cells as u64 * TEXT as u64 * 2;
-            steps.push(Step::Copy { to: w.past.part(0, bytes), from: w.wide.part(0, bytes) });
+        if let Mode::Blocks { hold, .. } = mode {
+            let to = order::finished(hold, cells as usize);
+            steps.push(Step::Copy { to, from: w.wide.part(0, to.bytes) });
         } else {
             steps.extend(install(w.source, w.wide));
         }

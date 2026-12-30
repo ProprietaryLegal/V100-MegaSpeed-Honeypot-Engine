@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Text-only form of tokenizer-compat/chat_template.jinja.
+//! Qwen4's chat form. Files follow the same order as the rendered messages.
 use crate::tools;
 use std::sync::Arc;
 use text::Tool;
@@ -17,6 +17,9 @@ impl Chat {
             ("<|endoftext|>", 248044),
             ("<|im_start|>", 248045),
             ("<|im_end|>", 248046),
+            ("<|vision_start|>", 248053),
+            ("<|image_pad|>", pack::qwen4_eyes::IMAGE),
+            ("<|vision_end|>", 248054),
             ("<think>", 248068),
             ("</think>", 248069),
             ("<tool_call>", 248058),
@@ -84,6 +87,12 @@ fn settings(chat: &Conversation) -> Result<Settings, Unreadable> {
 }
 
 impl Form for Chat {
+    fn picture(&self) -> Option<Word> {
+        Some(Word(pack::qwen4_eyes::IMAGE))
+    }
+    fn files<'a>(&self, chat: &'a Conversation) -> Vec<&'a Arc<[u8]>> {
+        tools::ordered(&chat.messages).into_iter().flat_map(Message::files).collect()
+    }
     fn tokenizer(&self) -> Option<&Tokenizer> {
         Some(&self.0)
     }
@@ -95,7 +104,7 @@ impl Form for Chat {
         }
     }
     fn prompt(&self, chat: &Conversation) -> Result<Vec<Word>, Unreadable> {
-        let bad = |way: &str| Unreadable { way: way.into(), what: "expected a Qwen4 text chat with high, low or no thinking".into() };
+        let bad = |way: &str| Unreadable { way: way.into(), what: "expected a Qwen4 chat with high, low or no thinking".into() };
         if match &chat.choice {
             Choice::Some => chat.tools.is_empty(),
             Choice::This(name) => !chat.tools.iter().any(|tool| tool.name == *name),
@@ -106,6 +115,7 @@ impl Form for Chat {
         let Settings { effort, preserve } = settings(chat)?;
         let last_user = chat.messages.iter().rposition(|m| matches!(m, Message::User { .. })).unwrap_or(0);
         let mut out = format!("<|im_start|>system\nReasoning effort is set to {effort}.");
+        let mut words = Vec::new();
         if chat.choice != Choice::Never {
             tools::offer(&mut out, &chat.tools);
         }
@@ -129,8 +139,15 @@ impl Form for Chat {
                     };
                     out.push_str(role);
                     for part in parts {
-                        let Part::Text(text) = part else { return Err(unsupported()) };
-                        out.push_str(text);
+                        match part {
+                            Part::Text(text) => out.push_str(text),
+                            Part::Picture(_) => {
+                                words.extend(self.0.encode(&out));
+                                out.clear();
+                                words.extend([Word(248053), Word(pack::qwen4_eyes::IMAGE), Word(248054)]);
+                            }
+                            Part::Video(_) => return Err(unsupported()),
+                        }
                     }
                     if role == "tool\n" {
                         out.push('\n');
@@ -155,7 +172,11 @@ impl Form for Chat {
         if effort == "off" {
             out.push_str("</think>");
         }
-        Ok(self.0.encode(&out))
+        if words.is_empty() {
+            return Ok(self.0.encode(&out));
+        }
+        words.extend(self.0.encode(&out));
+        Ok(words)
     }
 
     fn plain(&self, text: &str) -> Vec<Word> {

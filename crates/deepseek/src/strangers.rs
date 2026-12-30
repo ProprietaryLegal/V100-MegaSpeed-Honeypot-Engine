@@ -55,13 +55,38 @@ fn chat_of(order: &Order, board: usize) -> Option<(u32, u32)> {
     }
 }
 
-fn touches(step: &Step) -> (&'static str, Vec<(Use, &'static str, Spot)>) {
+pub(super) fn touches(step: &Step) -> (&'static str, Vec<(Use, &'static str, Spot)>) {
     match step {
         Step::Run(launch) => {
             let mut all = launch.touches();
-            // Its door says for both ends of a line between two boards that they read and write the streams.
-            if let doors::Launch::LinksStage(d) = launch && d.send == 0 {
-                all.iter_mut().filter(|(_, field, _)| *field == "wide").for_each(|(how, ..)| *how = Use::Out);
+            // The board calibrates words 20..32 once at startup. Requests
+            // use the flags before them and the routes from Picks onward
+            // (kernels/experts/host.cuh). Track both sides of that gap.
+            use doors::Launch;
+            if matches!(launch, Launch::ExpertsHostPost(_) | Launch::ExpertsHostSum(_)
+                | Launch::ExpertsHostSix(_) | Launch::ExpertsSweepSend(_))
+                && let Some(i) = all.iter().position(|(_, field, _)| *field == "mail")
+            {
+                let (how, field, mail) = all[i];
+                all[i].2 = mail.part(0, 20 * 4);
+                all.push((how, field, mail.from(32 * 4)));
+            }
+            // Frame::field reads this rank's byte quarter. The receiver
+            // writes it and gathers the other three. Neither side touches
+            // the unused end of the ordinary pass buffer.
+            if let doors::Launch::LinksStage(d) = launch {
+                for (how, field, spot) in &mut all {
+                    let stripe = d.rows as u64 * match *field {
+                        "wide" => 20480,
+                        "pre" => 4,
+                        _ => continue,
+                    };
+                    (*how, *spot) = match d.send {
+                        1 => (Use::In, spot.part(d.rank as u64 * stripe, stripe)),
+                        0 => (Use::Out, spot.part(0, 4 * stripe)),
+                        _ => panic!("invalid stage direction"),
+                    };
+                }
             }
             (launch.name(), all)
         }
@@ -71,7 +96,7 @@ fn touches(step: &Step) -> (&'static str, Vec<(Use, &'static str, Spot)>) {
 
 /// Who takes in what of whom, how often, and of the first time the piece, the place and how much. What a step both reads and writes (boxes, mails, counters) is not
 /// among it: those have flags or numbers of their own. But the streams are, which many steps go on writing where they read them. `asks`: the chats whose steps are looked at.
-fn strangers(parts: &[Share], orders: &[Order], asks: impl Fn(u32) -> bool) -> BTreeMap<(usize, String, String), (u64, String)> {
+pub(crate) fn strangers(parts: &[Share], orders: &[Order], asks: impl Fn(u32) -> bool) -> BTreeMap<(usize, String, String), (u64, String)> {
     let mut cards: BTreeMap<(usize, bool), Who> = BTreeMap::new();
     let mut found: BTreeMap<(usize, String, String), (u64, String)> = BTreeMap::new();
     for order in orders {
@@ -229,7 +254,11 @@ fn carried_out(parts: &[Share], orders: &[Order], plans: &mut Plans) -> usize {
     packets
 }
 
-fn answer(order: &Order, turn: &mut u32) -> Vec<Said> {
+pub(crate) fn packets(parts: &[Share], orders: &[Order]) -> usize {
+    carried_out(parts, orders, &mut Plans::new())
+}
+
+pub(crate) fn answer(order: &Order, turn: &mut u32) -> Vec<Said> {
     let mut one = |rows: &[Word]| {
         *turn += 1;
         let fresh = |n: u32| Word(1000 + (*turn * 7919 + n * 104_729) % 100_000);
@@ -368,7 +397,7 @@ fn every_shared_tail_drains() {
 }
 
 /// A stranger's bytes that a program takes in by right.
-const KNOWN: &[(&str, &str)] = &[
+pub(crate) const KNOWN: &[(&str, &str)] = &[
     // The search of six rows reads six; what a shorter round has not got is thrown away.
     ("attention_latent_seek_mixed.blocks", "links_stage.blocks"),
     // The door names all the rows of a pass. Its program takes the last 128, and the last 256 are what the ranks have shared.

@@ -34,7 +34,11 @@ impl Screen {
 }
 
 pub(super) fn bind(m: &mut Memory, folder: &Path) -> Result<(), String> {
-    let Some(table) = m.draft.as_ref().and_then(|d| d.screen) else { return Ok(()) };
+    let Some(draft) = &m.draft else { return Ok(()) };
+    let pick = draft.program.pick();
+    if draft.screen.is_none() && pick.is_none() {
+        return Ok(());
+    }
     let file = folder.join(format!("rank{}.hpk", m.rank.index()));
     let pack = Pack::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let head = pack.head().weight("lm_head.weight").map_err(|e| e.to_string())?;
@@ -47,6 +51,10 @@ pub(super) fn bind(m: &mut Memory, folder: &Path) -> Result<(), String> {
     File::open(&file)
         .and_then(|f| f.read_exact_at(&mut weights, (pack.data_offset() + head.offset) as u64))
         .map_err(|e| format!("{}: {e}", file.display()))?;
+    if let Some(pick) = pick {
+        return pick.bind(&mut m.plan.fixed, &weights).map_err(|e| format!("{}: {e}", file.display()));
+    }
+    let table = draft.screen.expect("four-card screen");
     let (_, bytes) = m.plan.fixed.iter_mut()
         .find(|(p, _)| p.at == table.codes.at && p.bytes == Screen::bytes())
         .ok_or("missing Qwen4 screen plane")?;
@@ -85,6 +93,20 @@ fn scale(row: &[f32; WIDTH]) -> f32 {
     best.1
 }
 
+pub(super) fn read_row(weights: &[u8], word: usize, row: &mut [f32; WIDTH]) -> Result<(), String> {
+    let bytes = &weights[word * WIDTH * 2..][..WIDTH * 2];
+    for (value, &pair) in row.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        let bits = u32::from(u16::from_le_bytes(pair));
+        if bits & 0x7c00 == 0x7c00 {
+            return Err(format!("nonfinite head weight at local word {word}"));
+        }
+        // The half's exponent, in FP32's place, is low by 112.
+        let size = f32::from_bits((bits & 0x7fff) << 13) * f32::from_bits(0x7780_0000);
+        *value = f32::from_bits(size.to_bits() | ((bits & 0x8000) << 16));
+    }
+    Ok(())
+}
+
 // Each block has two groups of 388 words, consecutive in the codes
 // but 160 apart in the matrix. A strip has eight words. Each 512-byte
 // step contains 32 inputs from each quarter of those words.
@@ -93,16 +115,7 @@ fn strip(first: usize, weights: &[u8], codes: &mut [u8], scales: &mut [u8]) -> R
     for (lane, scale_out) in scales.chunks_exact_mut(4).enumerate() {
         let at = first + lane;
         let word = at / (2 * WORDS) + at / WORDS % 2 * (GROUPS / 2) + at % WORDS * GROUPS;
-        let bytes = &weights[word * WIDTH * 2..][..WIDTH * 2];
-        for (value, &pair) in row.iter_mut().zip(bytes.as_chunks::<2>().0) {
-            let bits = u32::from(u16::from_le_bytes(pair));
-            if bits & 0x7c00 == 0x7c00 {
-                return Err(format!("nonfinite head weight at local word {word}"));
-            }
-            // The half's exponent, in FP32's place, is low by 112.
-            let size = f32::from_bits((bits & 0x7fff) << 13) * f32::from_bits(0x7780_0000);
-            *value = f32::from_bits(size.to_bits() | ((bits & 0x8000) << 16));
-        }
+        read_row(weights, word, &mut row)?;
         let step = scale(&row);
         scale_out.copy_from_slice(&step.to_le_bytes());
         let inverse = 1. / step;

@@ -2,7 +2,7 @@
 """ask_pictures.py URL ASKED OUT WHAT...: questions about pictures to a running DeepSeek, over both APIs. ASKED is the folder made by pictures.py. OUT gets what was answered.
 
 answers   every question and its second one as the next turn, at temperature 0 without thinking. NEED below gives the minimum count of correct answers for each kind of picture.
-doors     one question sixteen ways: OpenAI or Anthropic, in the user's turn or in a tool's result, streamed or whole, with and without thinking.
+doors     one question sixteen ways: OpenAI or Anthropic, in the user's turn or in a tool's result, streamed or whole, with and without thinking. Full replies in OUT/doors.jsonl.
 again     another question about a picture that was seen before, another picture of the same size, and the name of a picture's row typed by a user.
 long      save descriptions of five pictures and five texts, about 120 words each, in OUT/long.jsonl.
 pause     the longest pause of a chat that writes, beside a picture of a thousand rows and beside as many rows of text, five times each by turns.
@@ -11,7 +11,7 @@ spoiled=C the answers when every second line of a picture's cells is exchanged w
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import hashlib
@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from typing import Literal
+from typing import Literal, TextIO
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageOps
@@ -35,7 +35,7 @@ from PIL import Image, ImageOps
 import pictures
 
 PICTURE = 129264
-STEP, TAIL = 16, 17  # a chat goes on at whole steps, and at least so many rows are read
+STEP = 16  # a chat goes on at whole steps and reads one whole step again
 NEED = {"photos": 8, "large text": 8, "scanned pages": 5, "tables and forms": 4, "charts": 5, "screenshots": 4, "small print": 2, "several pictures": 3}
 TOOL = {"name": "open_file", "description": "Opens a file and shows what is in it.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}
 
@@ -64,6 +64,22 @@ class Reply:
 
 class Refused(Exception):
     pass
+
+
+def events(api: Api, lines: Iterable[bytes]) -> Iterator[dict[str, object]]:
+    """A closed socket is not the end marker of either API."""
+    for raw in lines:
+        if not raw.startswith(b"data:"):
+            continue
+        if api == "openai" and raw[5:].strip() == b"[DONE]":
+            return
+        event = json.loads(raw[5:])
+        if "error" in event:
+            raise Refused(str(event["error"])[:400])
+        if api == "anthropic" and event["type"] == "message_stop":
+            return
+        yield event
+    raise Refused(f"{api} stream closed before its end marker")
 
 
 def of_openai(turn: Turn) -> dict[str, object]:
@@ -155,12 +171,7 @@ class Server:
                 reply.thought = "".join(b["thinking"] for b in whole["content"] if b["type"] == "thinking")
                 anthropic_usage(reply, whole["usage"])
             return reply
-        for raw in answer:
-            if not raw.startswith(b"data:") or raw[5:].strip() == b"[DONE]":
-                continue
-            event = json.loads(raw[5:])
-            if "error" in event:
-                raise Refused(str(event["error"])[:400])
+        for event in events(api, answer):
             text, thought = read_openai(reply, event) if api == "openai" else read_anthropic(reply, event)
             if text or thought:
                 reply.times.append(time.monotonic() - start)
@@ -232,10 +243,10 @@ def short(text: str, most: int = 90) -> str:
     return text if len(text) <= most else text[: most - 3] + "..."
 
 
-def went_on(first: Reply, after: Reply) -> tuple[int, int]:
-    """Rows that a next turn may take over from the turn before, and at most how many: the whole steps of what was read and written, with a tail that is always read."""
-    most = min(first.prompt + first.said - 1, after.prompt - TAIL) // STEP * STEP
-    return most - STEP, most
+def went_on(first: Reply, after: Reply) -> int:
+    """Exclude the last word drawn, round down, then reread a whole step."""
+    shared = min(first.prompt + first.said, after.prompt) - 1
+    return max(0, shared // STEP - 1) * STEP
 
 
 class Judge:
@@ -260,20 +271,21 @@ class Judge:
 
     def answers(self, change: Callable[[bytes], bytes] = lambda file: file, name: str = "answers", turns: bool = True) -> None:
         counts: dict[str, int] = dict.fromkeys(NEED, 0)
-        with (self.out / f"{name}.jsonl").open("w") as saved:
+        with (self.out / f"{name}.jsonl").open("w", buffering=1) as saved:
             for q in self.questions:
                 turn = self.first_turn(q, change)
                 reply = self.server.ask([turn])
                 good = is_right(reply.text, q["right"], q["wrong"])
                 counts[q["kind"]] += good
-                line = {"name": q["name"], "good": good, "reply": reply.text, "ids": reply.ids, "prompt": reply.prompt, "first": reply.times[:1]}
+                line = {"name": q["name"], "good": good, "reply": reply.text, "ids": reply.ids, "prompt": reply.prompt, "known": reply.known, "first": reply.times[:1]}
                 print(f"{'  ' if good else 'NO'} {q['kind']:17} {q['name']:15} {reply.prompt:5} rows, {reply.known:4} known, first word {reply.times[0] * 1000:5.0f} ms: {short(reply.text)}", flush=True)
                 if turns and "then" in q:
                     after = self.server.ask([turn, Turn("assistant", [reply.text]), Turn("user", [q["then"]])])
                     good = is_right(after.text, q["then_right"], [])
-                    low, high = went_on(reply, after)
-                    self.check(f"  next turn: {after.prompt} rows, {after.known} known, first word {after.times[0] * 1000:.0f} ms: {short(after.text)}", good and low <= after.known <= high)
-                    line |= {"then_good": good, "then_reply": after.text, "then_ids": after.ids}
+                    expected = went_on(reply, after)
+                    self.check(f"  next turn: {after.prompt} rows, {after.known} known, first word {after.times[0] * 1000:.0f} ms: {short(after.text)}", good and after.known == expected)
+                    line |= {"then_good": good, "then_reply": after.text, "then_ids": after.ids, "then_prompt": after.prompt,
+                             "then_known": after.known, "then_first": after.times[:1]}
                 saved.write(json.dumps(line, ensure_ascii=False) + "\n")
         for kind, need in NEED.items():
             asked = sum(q["kind"] == kind for q in self.questions)
@@ -281,6 +293,10 @@ class Judge:
         print(f"right in all: {sum(counts.values())} of {len(self.questions)}")
 
     def doors(self) -> None:
+        with (self.out / "doors.jsonl").open("w", buffering=1) as saved:
+            self.door_replies(saved)
+
+    def door_replies(self, saved: TextIO) -> None:
         q = self.named("planets")
         file = self.picture(q["pictures"][0])
         for api in ("openai", "anthropic"):
@@ -291,6 +307,8 @@ class Judge:
                         reply = self.server.ask(turns if tool else [Turn("user", [file, q["question"]])], 4000, api, think, stream)
                         where, how = "a tool's result" if tool else "the user's turn", ("streamed" if stream else "whole") + (", thinking" if think else "")
                         good = is_right(reply.text, q["right"], q["wrong"]) and bool(reply.thought) == think
+                        saved.write(json.dumps({"name": q["name"], "api": api, "tool": tool, "stream": stream, "thinking": think,
+                                                "thought_letters": len(reply.thought), "reply": reply.text, "good": good}, ensure_ascii=False) + "\n")
                         self.check(f"{api}, {where}, {how}: {short(reply.text, 60)} ({len(reply.thought)} letters of thought)", good)
 
     def again(self) -> None:
@@ -334,7 +352,7 @@ class Judge:
         source = Path(random.__file__).parent
         for name, letters in (("textwrap.py", 2600), ("bisect.py", 3000), ("heapq.py", 3400), ("colorsys.py", 2200), ("shlex.py", 2900)):
             out.append((name, "text", Turn("user", [(source / name).read_text()[:letters], "Describe in about 120 words what this part of a program does."])))
-        with (self.out / "long.jsonl").open("w") as saved:
+        with (self.out / "long.jsonl").open("w", buffering=1) as saved:
             for name, kind, turn in out:
                 reply = self.server.ask([turn], 170)
                 pictures_of = [name] if kind == "picture" else []
@@ -353,10 +371,18 @@ class Judge:
                 rows = len(self.server.ids([turn]))
                 if kind == "text":
                     at, low, high = dice.randrange(len(source) - 20000), 0, 20000
-                    while high - low > 1:
+                    while low <= high:
                         letters = (low + high) // 2
                         turn = Turn("user", [source[at : at + letters], "Which function is defined first here?"])
-                        low, high = (letters, high) if len(self.server.ids([turn])) < rows else (low, letters)
+                        size = len(self.server.ids([turn]))
+                        if size == rows:
+                            break
+                        if size < rows:
+                            low = letters + 1
+                        else:
+                            high = letters - 1
+                    else:
+                        raise SystemExit(f"INCONCLUSIVE: no text prefix found with {rows} rows in lap {lap + 1}")
                 ready, done = threading.Event(), threading.Event()
 
                 def heard(parts: int) -> bool:
@@ -375,10 +401,12 @@ class Judge:
                     time.sleep(0.3)
                     done.set()
                     times = writer.result().times
+                if reply.prompt != rows:
+                    raise SystemExit(f"INCONCLUSIVE: {kind} in lap {lap + 1} used {reply.prompt} rows, expected {rows}")
                 quiet = max(b - a for a, b in zip(times[10:], times[11:]) if b < sent)
                 gaps = [b - a for a, b in zip(times, times[1:]) if b > sent and a < came]
                 longest[kind].append(max(gaps))
-                print(f"   {kind}: {rows} rows, first word after {reply.seconds * 1000:.0f} ms, the writer's longest pause {max(gaps) * 1000:.0f} ms (alone {quiet * 1000:.0f}), {len(gaps)} parts meanwhile", flush=True)
+                print(f"   {kind}: {reply.prompt} rows, first word after {reply.seconds * 1000:.0f} ms, the writer's longest pause {max(gaps) * 1000:.0f} ms (alone {quiet * 1000:.0f}), {len(gaps)} parts meanwhile", flush=True)
         a, b = (statistics.median(longest[k]) for k in ("picture", "text"))
         self.check(f"the writer's longest pause: beside a picture {a * 1000:.0f} ms, beside text {b * 1000:.0f} ms in the middle", a <= 1.25 * b)
 
@@ -386,7 +414,7 @@ class Judge:
         alone = {line["name"]: line["good"] for line in map(json.loads, (self.out / "answers.jsonl").read_text().splitlines())}
         texts = [(f"What is the capital of {state}?", capital) for state, capital in pictures.CAPITALS.items()]
         lock, until = threading.Lock(), time.monotonic() + 60 * minutes
-        count = dict.fromkeys(("asked", "right", "as alone", "other than alone", "left", "refused"), 0)
+        count = dict.fromkeys(("asked", "right", "graded as expected", "graded otherwise", "left", "refused"), 0)
 
         def chat(seat: int) -> None:
             dice = random.Random(1000 + seat)
@@ -415,9 +443,9 @@ class Judge:
                     with lock:
                         count["asked"] += 1
                         count["right"] += good
-                        count["as alone" if good == usual else "other than alone"] += 1
+                        count["graded as expected" if good == usual else "graded otherwise"] += 1
                         if good != usual:
-                            print(f"   {name} ({api}): {'right' if good else 'wrong'} beside others, {'right' if usual else 'wrong'} alone: {short(reply.text)}", flush=True)
+                            print(f"   {name} ({api}): {'right' if good else 'wrong'} beside others, expected {'right' if usual else 'wrong'}: {short(reply.text)}", flush=True)
                 except (Refused, OSError, http.client.HTTPException) as error:
                     with lock:
                         count["refused"] += 1
@@ -427,7 +455,7 @@ class Judge:
             list(chats.map(chat, range(8)))
         print("  ", ", ".join(f"{n} {what}" for what, n in count.items()))
         self.check(f"{minutes:g} minutes of eight chats: nobody was refused, nothing broke", count["refused"] == 0 and count["asked"] > 0)
-        self.check("every answer is right that is right alone", count["other than alone"] == 0)
+        self.check("picture grades match the solo run and every state capital is right", count["graded otherwise"] == 0)
 
 
 def png(picture: Image.Image) -> bytes:

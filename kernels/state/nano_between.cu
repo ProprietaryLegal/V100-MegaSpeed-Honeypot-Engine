@@ -13,23 +13,27 @@ __global__ void ready(Job a) {
   }
 }
 
+template <bool Packed>
 __global__ __launch_bounds__(Tile, 2) void line(Job a) {
   __shared__ uint4 room[tiles::Room];
   __shared__ float gain[Tile];
   __shared__ int next;
   for (;;) {
-    if (threadIdx.x == 0) next = take_task(a);
+    if (threadIdx.x == 0) next = take_task<Packed>(a);
     __syncthreads();
     const int task = next;
     if (task < 0) return;
-    const Place p = a.place(task);
+    const Place p = a.place<Packed>(task);
     if (p.kind == Shares)
       shares(a, p);
     else if (p.kind == Choose || p.kind == Give)
       to_all(a, p);
     else
-      product(a, p, room, gain);
+      product<Packed>(a, p, room, gain);
     __syncthreads();
+    // The packed projection's tile number can span the entire pass.
+    // Neither of these results has a consumer in this launch.
+    if (Packed && (p.kind == Ask || p.kind == Choose)) continue;
     if (threadIdx.x == 0) finished(a, p);
   }
 }
@@ -80,7 +84,7 @@ __global__ void met(Any a) {
   if (threadIdx.x == 0) links::meet(a.g, a.shape, 0, 1);
 }
 
-static Kernels brought(ready, line, words, final_rows, met<Words>, met<Final>);
+static Kernels brought(ready, line<false>, line<true>, words, final_rows, met<Words>, met<Final>);
 
 // A one-card test still takes the quarter of the rank it exercises.
 template <class Door>
@@ -125,7 +129,12 @@ int32_t state_nano_between(const state_nano_between_t* d, void* queue) {
                     routes == !!d->short_norm && routes == !!d->shortcut && routes == !!d->short_sizes && asks == !!d->projected && (d->inner || !d->up);
   if (!same) return honeypot::refuse(name, "a part of a product is missing");
   if (d->heads % 32 || d->heads < 64 || d->inner % 128 || (!d->out && d->heads != Width)) return honeypot::refuse(name, "a width that no tile takes");
-  const int own = a.tiles[d->rank], rows = (a.tiles[0] + a.tiles[1] + a.tiles[2] + a.tiles[3]);
+  const int own = a.tiles[d->rank], apart = a.tiles[0] + a.tiles[1] + a.tiles[2] + a.tiles[3];
+  const int together = (d->rows + Tile - 1) / Tile;
+  // On three tiles a card, save at least two whole tiles. In longer
+  // passes the local products pay for waiting on the other cards.
+  const bool pack = asks && apart == 12 && together <= 10;
+  const int rows = pack ? together : apart;
   const int counts[Kinds] = {d->up ? own * (Tile / Few) : 0,
                              own * Parts,
                              own * (d->inner / Tile),
@@ -136,7 +145,7 @@ int32_t state_nano_between(const state_nano_between_t* d, void* queue) {
                              asks ? rows * ((Asked + Tile - 1) / Tile) : 0};
   for (int k = 0; k < Kinds; ++k) a.from[k + 1] = a.from[k] + counts[k];
   if (int rc = honeypot::launch(name, ready, 1, 32, a, queue)) return rc;
-  return honeypot::launch(name, line, d->blocks, Tile, a, queue);
+  return honeypot::launch(name, pack ? line<true> : line<false>, d->blocks, Tile, a, queue);
 }
 
 int32_t state_nano_words(const state_nano_words_t* d, void* queue) {

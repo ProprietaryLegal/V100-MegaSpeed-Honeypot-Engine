@@ -16,7 +16,8 @@ vLLM
 Copyright contributors to the vLLM project
 Licensed under the Apache License, Version 2.0
 
-v100-skinny, through the experts of our twelve-card build (kernels/experts/{six,flash_read}.cu, kernels/draft/spark_{up,down}.cu)
+v100-skinny, through the experts of our twelve-card builds (kernels/experts/{six,flash_read}.cu,
+kernels/draft/spark_{up,down}.cu and crates/pack/src/inkling/experts.rs)
 Copyright (c) 2026 v100-skinny contributors
 MIT License
 
@@ -33,7 +34,8 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-DeepSeek-V4.1-Flash-1214's prompt templates and history rules, encoding_1214.py (crates/text/src/forms/deepseek.rs)
+DeepSeek-V4.1-Flash-1214's prompt templates and history rules, encoding_1214.py (crates/text/src/forms/deepseek.rs), and its sight,
+image_processor.py and vision.py (crates/images/src/deepseek.rs, crates/deepseek/src/tower.rs, kernels/vision/flash_*.cu)
 Copyright DeepSeek
 MIT License, with the same text as above
 

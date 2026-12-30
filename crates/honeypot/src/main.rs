@@ -73,17 +73,29 @@ fn run(options: &Options) -> Result<(), String> {
 }
 
 fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
+    if options.processor.is_some() && packs[0].head().family != pack::deepseek::FAMILY {
+        return Err("--processor needs a DeepSeek pack".into());
+    }
+    if (options.engram.is_some() || options.engram_dir.is_some()) && packs[0].head().family != pack::deepseek::FAMILY {
+        return Err("--engram and --engram-dir require a DeepSeek pack".into());
+    }
     // the only place that knows which families there are
     match packs[0].head().family.as_str() {
         nano::FAMILY => with::<nano::Nano>(options, packs),
-        qwen4::FAMILY => with::<qwen4::Qwen4>(options, packs),
+        qwen4::FAMILY => {
+            let family = qwen4::Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>())?.with_pictures(&options.pack)?;
+            let pictures = family.sees();
+            if pictures { eprintln!("Qwen4 pictures.hpk enabled"); }
+            loaded(options, packs, family, pictures)
+        }
         pack::deepseek::FAMILY => {
             let heads = packs.iter().map(Pack::head).collect::<Vec<_>>();
             match options.command {
                 Command::Check => check_stages(&heads, options),
                 Command::Words | Command::Serve if !options.on_paper() => {
-                    let family = deepseek::DeepSeek::read(&heads)?.with_pictures(&options.pack, heads[0])?;
+                    let family = shared(deepseek::DeepSeek::read(&heads)?, options)?.with_pictures(&options.pack, heads[0])?;
                     family.check_cards(options.cards.len())?;
+                    let family = engram(family, heads[0], options)?;
                     // its pictures lie beside the cards' files, and those know nothing of them
                     let head = Head { pictures: family.sees(), ..packs[0].head().clone() };
                     let start = || {
@@ -127,6 +139,11 @@ fn open(options: &Options) -> Result<Vec<Pack>, String> {
 
 fn with<F: Family>(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
     let family = F::read(&packs.iter().map(Pack::head).collect::<Vec<_>>())?;
+    let pictures = packs[0].head().pictures;
+    loaded(options, packs, family, pictures)
+}
+
+fn loaded<F: Family>(options: &Options, packs: Vec<Pack>, family: F, pictures: bool) -> Result<(), String> {
     let is_nano = packs[0].head().family == nano::FAMILY;
     if is_nano && options.command == Command::Check {
         let head = packs[0].head();
@@ -156,7 +173,7 @@ fn with<F: Family>(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
             started.end();
             told
         }
-        Command::Serve => serve(options, packs[0].head().clone(), || begin(family, packs, options)),
+        Command::Serve => serve(options, Head { pictures, ..packs[0].head().clone() }, || begin(family, packs, options)),
     }
 }
 
@@ -252,13 +269,40 @@ fn audit<P: model::Part, S: desk::Model>(fit: &model::Fit<P, S>, options: &Optio
     Ok(())
 }
 
+/// The family with the processor's share as it was asked for, or as such a pack has it by itself.
+fn shared(family: deepseek::DeepSeek, options: &Options) -> Result<deepseek::DeepSeek, String> {
+    match options.processor {
+        None => Ok(family),
+        Some(on) => family.with_processor(on),
+    }
+}
+
+fn engram(family: deepseek::DeepSeek, head: &Head, options: &Options) -> Result<deepseek::DeepSeek, String> {
+    let choice = options.engram.unwrap_or_default();
+    let folder = options.engram_dir.clone().unwrap_or_else(|| options.pack.join("engram"));
+    let tables = head.sizes.get("host_tables").ok_or("missing DeepSeek host tables")?
+        .at("host_tables").object().map_err(|e| e.to_string())?;
+    let experts = tables.get("routed").map(|v| v.at("routed").whole::<u64>()).transpose().map_err(|e| e.to_string())?.unwrap_or(0);
+    let files = (options.plan.is_none() || options.engram_dir.is_some()).then_some(folder.as_path());
+    let launch = options.command != Command::Check;
+    let stages = family.host_bytes().next_multiple_of(4096);
+    let (mode, plan) = choice.budget(files, experts, stages, launch)?;
+    if launch {
+        eprintln!("{plan}. Tables in {}", folder.display());
+    } else {
+        println!("{plan}");
+    }
+    family.with_engram(mode, folder)
+}
+
 fn check_stages(heads: &[&Head], options: &Options) -> Result<(), String> {
-    let family = deepseek::DeepSeek::read(heads)?;
+    let family = shared(deepseek::DeepSeek::read(heads)?, options)?;
     if !options.cards.is_empty() {
         family.check_cards(options.cards.len())?;
     }
     // A pack that is to be written may get its pictures later, so the plan has room for them.
     let family = if options.plan.is_some() { family.planning_pictures() } else { family.with_pictures(&options.pack, heads[0])? };
+    let family = engram(family, heads[0], options)?;
     host_weights(heads[0])?;
     let active = family.host_bytes();
     println!("host stage buffers {active} bytes, {} pinned", active.next_multiple_of(4096));
@@ -275,7 +319,7 @@ fn host_weights(head: &Head) -> Result<u64, String> {
             println!("host table {name} {n} bytes");
         }
     }
-    println!("host weights {sum} bytes shared across ranks");
+    println!("host weights {sum} bytes shared across ranks (logical size)");
     Ok(sum)
 }
 

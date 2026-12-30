@@ -36,6 +36,11 @@ __device__ __forceinline__ uint4 read_input(const Args& a, int row, int k, int s
     const unsigned* source = static_cast<const unsigned*>(a.input) + row * 147;
     const unsigned x = source[2 * k % 147], y = source[(2 * k + 1) % 147];
     return make_uint4(pair(x), pair(x >> 16), pair(y), pair(y >> 16));
+  } else if constexpr (std::is_same_v<Args, vision_qwen_patch_t>) {
+    // The temporal dimension is inside the channel dimension.
+    const unsigned* source = static_cast<const unsigned*>(a.input) + row * 192 + k / 64 * 64 + k % 32 * 2;
+    const unsigned x = source[0], y = source[1];
+    return make_uint4(pair(x), pair(x >> 16), pair(y), pair(y >> 16));
   } else {
     return static_cast<const uint4*>(a.input)[row * stride + k];
   }
@@ -44,13 +49,34 @@ __device__ __forceinline__ uint4 read_input(const Args& a, int row, int k, int s
 template <class Args>
 __device__ __forceinline__ int vectors(const Args& a) {
   if constexpr (std::is_same_v<Args, vision_patch_t>) return 1176 / 8;
+  else if constexpr (std::is_same_v<Args, vision_qwen_patch_t>) return 1536 / 8;
   else return a.width / 8;
+}
+
+__device__ float position(const vision_qwen_patch_t& a, int p, int c) {
+  const int cells = a.across / 2;
+  const float y = 47.f * (2 * (p / 4 / cells) + p / 2 % 2) / (a.lines - 1);
+  const float x = 47.f * (2 * (p / 4 % cells) + p % 2) / (a.across - 1);
+  const int i = min(46, int(y)), j = min(46, int(x));
+  const float v = y - i, u = x - j;
+  const half* t = static_cast<const half*>(a.table) + (i * 48 + j) * 1152 + c;
+  return (1.f - v) * ((1.f - u) * __half2float(t[0]) + u * __half2float(t[1152])) +
+         v * ((1.f - u) * __half2float(t[48 * 1152]) + u * __half2float(t[49 * 1152]));
+}
+
+__device__ float activate(float x, int columns) {
+  if (columns == 4304) return 0.5f * x * (1.f + tanhf(0.7978845608f * x * (1.f + 0.044715f * x * x)));
+  if (columns == 4608) return 0.5f * x * (1.f + erff(0.7071067812f * x));
+  return x;
 }
 
 template <typename Args>
 __device__ __forceinline__ void write_pair(const Args& a, int r, int c, float x, float y) {
   if (r >= a.rows) return;
-  if constexpr (!std::is_same_v<Args, vision_patch_t>) {
+  if constexpr (std::is_same_v<Args, vision_qwen_dense_t>) {
+    if (c >= a.columns) return;
+  }
+  if constexpr (!std::is_same_v<Args, vision_patch_t> && !std::is_same_v<Args, vision_qwen_patch_t>) {
     if (a.bias) {
       const half* bias = static_cast<const half*>(a.bias);
       x += __half2float(bias[c]);
@@ -61,11 +87,24 @@ __device__ __forceinline__ void write_pair(const Args& a, int r, int c, float x,
     float* past = static_cast<float*>(a.past) + r * 1536 + c;
     past[0] = x / 255.f;
     past[1] = y / 255.f;
+  } else if constexpr (std::is_same_v<Args, vision_qwen_patch_t>) {
+    float* past = static_cast<float*>(a.past) + r * 1152 + c;
+    const half* bias = static_cast<const half*>(a.bias) + c;
+    past[0] = x / 255.f + __half2float(bias[0]) + position(a, a.first + r, c);
+    past[1] = y / 255.f + __half2float(bias[1]) + position(a, a.first + r, c + 1);
+  } else if constexpr (std::is_same_v<Args, vision_qwen_add_t>) {
+    float* past = static_cast<float*>(a.past) + r * 1152 + c;
+    past[0] += x;
+    past[1] += y;
   } else if constexpr (std::is_same_v<Args, vision_add_t>) {
     float* past = static_cast<float*>(a.past) + r * 1536 + c;
     past[0] += x;
     past[1] += y;
   } else {
+    if constexpr (std::is_same_v<Args, vision_qwen_dense_t>) {
+      x = activate(x, a.columns);
+      y = activate(y, a.columns);
+    }
     half* out = static_cast<half*>(a.output) + r * a.columns + c;
     *reinterpret_cast<half2*>(out) = __floats2half2_rn(x, y);
   }
@@ -94,7 +133,9 @@ __global__ __launch_bounds__(Count) void product(Args a) {
     for (int j = 0; j < 2; ++j) {
       const int r = t / 4 + j * 64;
       slab.input[r][part] = read_input(a, top + r, k, stride);
-      slab.weight[r][part] = k < stride ?
+      bool take = k < stride;
+      if constexpr (std::is_same_v<Args, vision_qwen_dense_t>) take &= left + r < a.columns;
+      slab.weight[r][part] = take ?
           static_cast<const uint4*>(a.weight)[(left + r) * stride + k] : uint4{};
     }
     __syncthreads();
@@ -133,7 +174,8 @@ __global__ __launch_bounds__(Count) void product(Args a) {
   }
 }
 
-const Kernels kernels(product<vision_patch_t>, product<vision_dense_t>, product<vision_add_t>);
+const Kernels kernels(product<vision_patch_t>, product<vision_dense_t>, product<vision_add_t>,
+                      product<vision_qwen_patch_t>, product<vision_qwen_dense_t>, product<vision_qwen_add_t>);
 
 }  // namespace
 }  // namespace honeypot
@@ -158,4 +200,23 @@ int32_t vision_add(const vision_add_t* d, void* queue) {
   if ((d->width != 1536 && d->width != 8960) || !d->bias)
     return refuse("vision_add", "expected biased attention or feed-forward output");
   return launch("vision_add", product<vision_add_t>, dim3(1536 / Side, (d->rows + Side - 1) / Side), Count, *d, queue);
+}
+
+int32_t vision_qwen_patch(const vision_qwen_patch_t* d, void* queue) {
+  if (d->lines % 2 || d->across % 2 || d->first % 4 || d->rows % 4 || d->first + d->rows > d->lines * d->across)
+    return refuse("vision_qwen_patch", "expected whole cells within the picture");
+  return launch("vision_qwen_patch", product<vision_qwen_patch_t>, dim3(9, (d->rows + 127) / 128), Count, *d, queue);
+}
+
+int32_t vision_qwen_dense(const vision_qwen_dense_t* d, void* queue) {
+  const int k = d->width, n = d->columns;
+  if (!((k == 1152 && (n == 3456 || n == 4304)) || (k == 4608 && (n == 4608 || n == 2048))))
+    return refuse("vision_qwen_dense", "expected QKV, feed-forward or merger dimensions");
+  return launch("vision_qwen_dense", product<vision_qwen_dense_t>, dim3((n + 127) / 128, (d->rows + 127) / 128), Count, *d, queue);
+}
+
+int32_t vision_qwen_add(const vision_qwen_add_t* d, void* queue) {
+  if (d->width != 1152 && d->width != 4304)
+    return refuse("vision_qwen_add", "expected attention or feed-forward dimensions");
+  return launch("vision_qwen_add", product<vision_qwen_add_t>, dim3(9, (d->rows + 127) / 128), Count, *d, queue);
 }

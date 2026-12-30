@@ -59,6 +59,10 @@ pub struct Links {
     qwen_lexical_gather: unsafe extern "C" fn(*const RawQwenLexicalGather, Handle) -> i32,
     qwen_rank: unsafe extern "C" fn(*const RawQwenRank, Handle) -> i32,
     qwen_project: unsafe extern "C" fn(*const RawQwenProject, Handle) -> i32,
+    ink_mix: unsafe extern "C" fn(*const RawInkMix, Handle) -> i32,
+    ink_exit_16: unsafe extern "C" fn(*const RawInkExit16, Handle) -> i32,
+    ink_exit_32: unsafe extern "C" fn(*const RawInkExit32, Handle) -> i32,
+    ink_exit_47: unsafe extern "C" fn(*const RawInkExit47, Handle) -> i32,
 }
 
 impl Links {
@@ -66,7 +70,7 @@ impl Links {
         let library = Library::own(&file(folder, "links")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("links", library.entry::<unsafe extern "C" fn() -> u64>("links_doors")?(), 0xc6c990358ba46a38)?;
+            fits("links", library.entry::<unsafe extern "C" fn() -> u64>("links_doors")?(), 0xc56d6eaebd8a2daa)?;
             Ok(Self {
                 why: library.entry("links_why")?,
                 ready: library.entry("links_open")?,
@@ -121,6 +125,10 @@ impl Links {
                 qwen_lexical_gather: library.entry("links_qwen_lexical_gather")?,
                 qwen_rank: library.entry("links_qwen_rank")?,
                 qwen_project: library.entry("links_qwen_project")?,
+                ink_mix: library.entry("links_ink_mix")?,
+                ink_exit_16: library.entry("links_ink_exit_16")?,
+                ink_exit_32: library.entry("links_ink_exit_32")?,
+                ink_exit_47: library.entry("links_ink_exit_47")?,
             })
         }
     }
@@ -8814,5 +8822,717 @@ impl QwenProject {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_project)(&raw, queue) }, of.why)
+    }
+}
+
+/// Fold lag factors, queries and normalizations for a residual mix
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkMix {
+    /// 1..=3
+    pub asks: i32,
+    /// read: f32 [4][4608], at a multiple of 4
+    pub taps: Spot,
+    /// read: f32 [asks][4608], at a multiple of 4
+    pub query: Spot,
+    /// read: f32 [asks][4608], at a multiple of 4
+    pub gain: Spot,
+    /// written: u8 [36864 * (2 + asks)], at a multiple of 16
+    pub table: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkMix {
+    asks: i32,
+    taps: u64,
+    query: u64,
+    gain: u64,
+    table: u64,
+}
+const _: () = assert!(size_of::<RawInkMix>() == 40 && std::mem::offset_of!(RawInkMix, table) == 32);
+
+impl InkMix {
+    pub const NAME: &'static str = "links_ink_mix";
+
+    /// So many bytes `taps` has; none if the numbers make no size.
+    pub fn taps_bytes() -> Option<u64> {
+        bytes(32, &[whole(4), whole(4608)])
+    }
+
+    /// So many bytes `query` has; none if the numbers make no size.
+    pub fn query_bytes(asks: i32) -> Option<u64> {
+        bytes(32, &[whole(asks), whole(4608)])
+    }
+
+    /// So many bytes `gain` has; none if the numbers make no size.
+    pub fn gain_bytes(asks: i32) -> Option<u64> {
+        bytes(32, &[whole(asks), whole(4608)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes(asks: i32) -> Option<u64> {
+        bytes(8, &[times(whole(36864), plus(whole(2), whole(asks)))])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("asks", &[self.asks], 1..=3)?;
+        self.taps.takes("taps", Self::taps_bytes(), 4)?;
+        self.query.takes("query", Self::query_bytes(self.asks), 4)?;
+        self.gain.takes("gain", Self::gain_bytes(self.asks), 4)?;
+        self.table.takes("table", Self::table_bytes(self.asks), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "taps", self.taps.first(Self::taps_bytes())),
+            (Use::In, "query", self.query.first(Self::query_bytes(self.asks))),
+            (Use::In, "gain", self.gain.first(Self::gain_bytes(self.asks))),
+            (Use::Out, "table", self.table.first(Self::table_bytes(self.asks))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkMix> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkMix {
+            asks: self.asks,
+            taps: ground.address(self.taps)?,
+            query: ground.address(self.query)?,
+            gain: ground.address(self.gain)?,
+            table: ground.address(self.table)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Links, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_mix)(&raw, queue) }, of.why)
+    }
+}
+
+/// Settle the four expert contributions at layer 16 and mix the next three inputs
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkExit16 {
+    /// 0..=3
+    pub card: i32,
+    /// 1..=8
+    pub slots: i32,
+    /// 0..=34359738368
+    pub slot_bytes: u64,
+    /// 1..=5500000000
+    pub limit: u64,
+    /// read and written: i32 [16], at a multiple of 16
+    pub head: Spot,
+    /// read and written: half [4][8][4608], at a multiple of 16
+    pub mail: Spot,
+    /// read and written: half [8][4608], at a multiple of 16
+    pub part: Spot,
+    /// read: u8 [184320], at a multiple of 16
+    pub table: Spot,
+    /// read: half [3][4608], at a multiple of 16
+    pub before: Spot,
+    /// read and written: u8 [((slots - 1) * slot_bytes) + 294912], at a multiple of 16
+    pub history: Spot,
+    /// read and written: f32 [8][4608], at a multiple of 16
+    pub partial: Spot,
+    /// read: half [8][8][4608], at a multiple of 16
+    pub blocks: Spot,
+    /// read: f32 [3][8][8], at a multiple of 4
+    pub scores: Spot,
+    /// written: half [3][8][4608], at a multiple of 16
+    pub x: Spot,
+    /// written: half [8][4608], at a multiple of 16
+    pub tap: Spot,
+    /// read: u8 [110592], at a multiple of 16
+    pub next_table: Spot,
+    /// written: f32 [8][8], at a multiple of 4
+    pub next_scores: Spot,
+    /// read and written: u8 [166272], at a multiple of 16
+    pub meet: Spot,
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkExit16 {
+    card: i32,
+    slots: i32,
+    slot_bytes: u64,
+    limit: u64,
+    head: u64,
+    mail: u64,
+    part: u64,
+    table: u64,
+    before: u64,
+    history: u64,
+    partial: u64,
+    blocks: u64,
+    scores: u64,
+    x: u64,
+    tap: u64,
+    next_table: u64,
+    next_scores: u64,
+    meet: u64,
+    status: u64,
+}
+const _: () = assert!(size_of::<RawInkExit16>() == 144 && std::mem::offset_of!(RawInkExit16, status) == 136);
+
+impl InkExit16 {
+    pub const NAME: &'static str = "links_ink_exit_16";
+
+    /// So many bytes `head` has; none if the numbers make no size.
+    pub fn head_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(8), whole(4608)])
+    }
+
+    /// So many bytes `part` has; none if the numbers make no size.
+    pub fn part_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(8, &[whole(184320)])
+    }
+
+    /// So many bytes `before` has; none if the numbers make no size.
+    pub fn before_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(4608)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(slots: i32, slot_bytes: u64) -> Option<u64> {
+        bytes(8, &[plus(times(less(whole(slots), whole(1)), whole(slot_bytes)), whole(294912))])
+    }
+
+    /// So many bytes `partial` has; none if the numbers make no size.
+    pub fn partial_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `blocks` has; none if the numbers make no size.
+    pub fn blocks_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(8), whole(4608)])
+    }
+
+    /// So many bytes `scores` has; none if the numbers make no size.
+    pub fn scores_bytes() -> Option<u64> {
+        bytes(32, &[whole(3), whole(8), whole(8)])
+    }
+
+    /// So many bytes `x` has; none if the numbers make no size.
+    pub fn x_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(8), whole(4608)])
+    }
+
+    /// So many bytes `tap` has; none if the numbers make no size.
+    pub fn tap_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `next_table` has; none if the numbers make no size.
+    pub fn next_table_bytes() -> Option<u64> {
+        bytes(8, &[whole(110592)])
+    }
+
+    /// So many bytes `next_scores` has; none if the numbers make no size.
+    pub fn next_scores_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(8)])
+    }
+
+    /// So many bytes `meet` has; none if the numbers make no size.
+    pub fn meet_bytes() -> Option<u64> {
+        bytes(8, &[whole(166272)])
+    }
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("card", &[self.card], 0..=3)?;
+        range("slots", &[self.slots], 1..=8)?;
+        range("slot_bytes", &[self.slot_bytes], 0..=34359738368)?;
+        range("limit", &[self.limit], 1..=5500000000)?;
+        self.head.takes("head", Self::head_bytes(), 16)?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.part.takes("part", Self::part_bytes(), 16)?;
+        self.table.takes("table", Self::table_bytes(), 16)?;
+        self.before.takes("before", Self::before_bytes(), 16)?;
+        self.history.takes("history", Self::history_bytes(self.slots, self.slot_bytes), 16)?;
+        self.partial.takes("partial", Self::partial_bytes(), 16)?;
+        self.blocks.takes("blocks", Self::blocks_bytes(), 16)?;
+        self.scores.takes("scores", Self::scores_bytes(), 4)?;
+        self.x.takes("x", Self::x_bytes(), 16)?;
+        self.tap.takes("tap", Self::tap_bytes(), 16)?;
+        self.next_table.takes("next_table", Self::next_table_bytes(), 16)?;
+        self.next_scores.takes("next_scores", Self::next_scores_bytes(), 4)?;
+        self.meet.takes("meet", Self::meet_bytes(), 16)?;
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "head", self.head.first(Self::head_bytes())),
+            (Use::InOut, "mail", self.mail.first(Self::mail_bytes())),
+            (Use::InOut, "part", self.part.first(Self::part_bytes())),
+            (Use::In, "table", self.table.first(Self::table_bytes())),
+            (Use::In, "before", self.before.first(Self::before_bytes())),
+            (Use::InOut, "history", self.history.first(Self::history_bytes(self.slots, self.slot_bytes))),
+            (Use::InOut, "partial", self.partial.first(Self::partial_bytes())),
+            (Use::In, "blocks", self.blocks.first(Self::blocks_bytes())),
+            (Use::In, "scores", self.scores.first(Self::scores_bytes())),
+            (Use::Out, "x", self.x.first(Self::x_bytes())),
+            (Use::Out, "tap", self.tap.first(Self::tap_bytes())),
+            (Use::In, "next_table", self.next_table.first(Self::next_table_bytes())),
+            (Use::Out, "next_scores", self.next_scores.first(Self::next_scores_bytes())),
+            (Use::InOut, "meet", self.meet.first(Self::meet_bytes())),
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkExit16> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkExit16 {
+            card: self.card,
+            slots: self.slots,
+            slot_bytes: self.slot_bytes,
+            limit: self.limit,
+            head: ground.address(self.head)?,
+            mail: ground.address(self.mail)?,
+            part: ground.address(self.part)?,
+            table: ground.address(self.table)?,
+            before: ground.address(self.before)?,
+            history: ground.address(self.history)?,
+            partial: ground.address(self.partial)?,
+            blocks: ground.address(self.blocks)?,
+            scores: ground.address(self.scores)?,
+            x: ground.address(self.x)?,
+            tap: ground.address(self.tap)?,
+            next_table: ground.address(self.next_table)?,
+            next_scores: ground.address(self.next_scores)?,
+            meet: ground.address(self.meet)?,
+            status: ground.address(self.status)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Links, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_exit_16)(&raw, queue) }, of.why)
+    }
+}
+
+/// Settle the four expert contributions at layer 32 and mix the next local input
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkExit32 {
+    /// 0..=3
+    pub card: i32,
+    /// 1..=8
+    pub slots: i32,
+    /// 0..=34359738368
+    pub slot_bytes: u64,
+    /// 1..=5500000000
+    pub limit: u64,
+    /// read and written: i32 [16], at a multiple of 16
+    pub head: Spot,
+    /// read and written: half [4][8][4608], at a multiple of 16
+    pub mail: Spot,
+    /// read and written: half [8][4608], at a multiple of 16
+    pub part: Spot,
+    /// read: u8 [110592], at a multiple of 16
+    pub table: Spot,
+    /// read: half [3][4608], at a multiple of 16
+    pub before: Spot,
+    /// read and written: u8 [((slots - 1) * slot_bytes) + 294912], at a multiple of 16
+    pub history: Spot,
+    /// read and written: f32 [8][4608], at a multiple of 16
+    pub partial: Spot,
+    /// read: half [8][8][4608], at a multiple of 16
+    pub blocks: Spot,
+    /// read: f32 [1][8][8], at a multiple of 4
+    pub scores: Spot,
+    /// written: half [1][8][4608], at a multiple of 16
+    pub x: Spot,
+    /// read: u8 [110592], at a multiple of 16
+    pub next_table: Spot,
+    /// written: f32 [8][8], at a multiple of 4
+    pub next_scores: Spot,
+    /// read and written: u8 [166272], at a multiple of 16
+    pub meet: Spot,
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkExit32 {
+    card: i32,
+    slots: i32,
+    slot_bytes: u64,
+    limit: u64,
+    head: u64,
+    mail: u64,
+    part: u64,
+    table: u64,
+    before: u64,
+    history: u64,
+    partial: u64,
+    blocks: u64,
+    scores: u64,
+    x: u64,
+    next_table: u64,
+    next_scores: u64,
+    meet: u64,
+    status: u64,
+}
+const _: () = assert!(size_of::<RawInkExit32>() == 136 && std::mem::offset_of!(RawInkExit32, status) == 128);
+
+impl InkExit32 {
+    pub const NAME: &'static str = "links_ink_exit_32";
+
+    /// So many bytes `head` has; none if the numbers make no size.
+    pub fn head_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(8), whole(4608)])
+    }
+
+    /// So many bytes `part` has; none if the numbers make no size.
+    pub fn part_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(8, &[whole(110592)])
+    }
+
+    /// So many bytes `before` has; none if the numbers make no size.
+    pub fn before_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(4608)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(slots: i32, slot_bytes: u64) -> Option<u64> {
+        bytes(8, &[plus(times(less(whole(slots), whole(1)), whole(slot_bytes)), whole(294912))])
+    }
+
+    /// So many bytes `partial` has; none if the numbers make no size.
+    pub fn partial_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `blocks` has; none if the numbers make no size.
+    pub fn blocks_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(8), whole(4608)])
+    }
+
+    /// So many bytes `scores` has; none if the numbers make no size.
+    pub fn scores_bytes() -> Option<u64> {
+        bytes(32, &[whole(1), whole(8), whole(8)])
+    }
+
+    /// So many bytes `x` has; none if the numbers make no size.
+    pub fn x_bytes() -> Option<u64> {
+        bytes(16, &[whole(1), whole(8), whole(4608)])
+    }
+
+    /// So many bytes `next_table` has; none if the numbers make no size.
+    pub fn next_table_bytes() -> Option<u64> {
+        bytes(8, &[whole(110592)])
+    }
+
+    /// So many bytes `next_scores` has; none if the numbers make no size.
+    pub fn next_scores_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(8)])
+    }
+
+    /// So many bytes `meet` has; none if the numbers make no size.
+    pub fn meet_bytes() -> Option<u64> {
+        bytes(8, &[whole(166272)])
+    }
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("card", &[self.card], 0..=3)?;
+        range("slots", &[self.slots], 1..=8)?;
+        range("slot_bytes", &[self.slot_bytes], 0..=34359738368)?;
+        range("limit", &[self.limit], 1..=5500000000)?;
+        self.head.takes("head", Self::head_bytes(), 16)?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.part.takes("part", Self::part_bytes(), 16)?;
+        self.table.takes("table", Self::table_bytes(), 16)?;
+        self.before.takes("before", Self::before_bytes(), 16)?;
+        self.history.takes("history", Self::history_bytes(self.slots, self.slot_bytes), 16)?;
+        self.partial.takes("partial", Self::partial_bytes(), 16)?;
+        self.blocks.takes("blocks", Self::blocks_bytes(), 16)?;
+        self.scores.takes("scores", Self::scores_bytes(), 4)?;
+        self.x.takes("x", Self::x_bytes(), 16)?;
+        self.next_table.takes("next_table", Self::next_table_bytes(), 16)?;
+        self.next_scores.takes("next_scores", Self::next_scores_bytes(), 4)?;
+        self.meet.takes("meet", Self::meet_bytes(), 16)?;
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "head", self.head.first(Self::head_bytes())),
+            (Use::InOut, "mail", self.mail.first(Self::mail_bytes())),
+            (Use::InOut, "part", self.part.first(Self::part_bytes())),
+            (Use::In, "table", self.table.first(Self::table_bytes())),
+            (Use::In, "before", self.before.first(Self::before_bytes())),
+            (Use::InOut, "history", self.history.first(Self::history_bytes(self.slots, self.slot_bytes))),
+            (Use::InOut, "partial", self.partial.first(Self::partial_bytes())),
+            (Use::In, "blocks", self.blocks.first(Self::blocks_bytes())),
+            (Use::In, "scores", self.scores.first(Self::scores_bytes())),
+            (Use::Out, "x", self.x.first(Self::x_bytes())),
+            (Use::In, "next_table", self.next_table.first(Self::next_table_bytes())),
+            (Use::Out, "next_scores", self.next_scores.first(Self::next_scores_bytes())),
+            (Use::InOut, "meet", self.meet.first(Self::meet_bytes())),
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkExit32> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkExit32 {
+            card: self.card,
+            slots: self.slots,
+            slot_bytes: self.slot_bytes,
+            limit: self.limit,
+            head: ground.address(self.head)?,
+            mail: ground.address(self.mail)?,
+            part: ground.address(self.part)?,
+            table: ground.address(self.table)?,
+            before: ground.address(self.before)?,
+            history: ground.address(self.history)?,
+            partial: ground.address(self.partial)?,
+            blocks: ground.address(self.blocks)?,
+            scores: ground.address(self.scores)?,
+            x: ground.address(self.x)?,
+            next_table: ground.address(self.next_table)?,
+            next_scores: ground.address(self.next_scores)?,
+            meet: ground.address(self.meet)?,
+            status: ground.address(self.status)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Links, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_exit_32)(&raw, queue) }, of.why)
+    }
+}
+
+/// Settle the four expert contributions at layer 47 and mix the next head input
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkExit47 {
+    /// 0..=3
+    pub card: i32,
+    /// 1..=8
+    pub slots: i32,
+    /// 0..=34359738368
+    pub slot_bytes: u64,
+    /// 1..=5500000000
+    pub limit: u64,
+    /// read and written: i32 [16], at a multiple of 16
+    pub head: Spot,
+    /// read and written: half [4][8][4608], at a multiple of 16
+    pub mail: Spot,
+    /// read and written: half [8][4608], at a multiple of 16
+    pub part: Spot,
+    /// read: u8 [110592], at a multiple of 16
+    pub table: Spot,
+    /// read: half [3][4608], at a multiple of 16
+    pub before: Spot,
+    /// read and written: u8 [((slots - 1) * slot_bytes) + 294912], at a multiple of 16
+    pub history: Spot,
+    /// read and written: f32 [8][4608], at a multiple of 16
+    pub partial: Spot,
+    /// read: half [8][8][4608], at a multiple of 16
+    pub blocks: Spot,
+    /// read: f32 [1][8][8], at a multiple of 4
+    pub scores: Spot,
+    /// written: half [1][8][4608], at a multiple of 16
+    pub x: Spot,
+    /// read and written: u8 [166272], at a multiple of 16
+    pub meet: Spot,
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkExit47 {
+    card: i32,
+    slots: i32,
+    slot_bytes: u64,
+    limit: u64,
+    head: u64,
+    mail: u64,
+    part: u64,
+    table: u64,
+    before: u64,
+    history: u64,
+    partial: u64,
+    blocks: u64,
+    scores: u64,
+    x: u64,
+    meet: u64,
+    status: u64,
+}
+const _: () = assert!(size_of::<RawInkExit47>() == 120 && std::mem::offset_of!(RawInkExit47, status) == 112);
+
+impl InkExit47 {
+    pub const NAME: &'static str = "links_ink_exit_47";
+
+    /// So many bytes `head` has; none if the numbers make no size.
+    pub fn head_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(8), whole(4608)])
+    }
+
+    /// So many bytes `part` has; none if the numbers make no size.
+    pub fn part_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(8, &[whole(110592)])
+    }
+
+    /// So many bytes `before` has; none if the numbers make no size.
+    pub fn before_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(4608)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(slots: i32, slot_bytes: u64) -> Option<u64> {
+        bytes(8, &[plus(times(less(whole(slots), whole(1)), whole(slot_bytes)), whole(294912))])
+    }
+
+    /// So many bytes `partial` has; none if the numbers make no size.
+    pub fn partial_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(4608)])
+    }
+
+    /// So many bytes `blocks` has; none if the numbers make no size.
+    pub fn blocks_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(8), whole(4608)])
+    }
+
+    /// So many bytes `scores` has; none if the numbers make no size.
+    pub fn scores_bytes() -> Option<u64> {
+        bytes(32, &[whole(1), whole(8), whole(8)])
+    }
+
+    /// So many bytes `x` has; none if the numbers make no size.
+    pub fn x_bytes() -> Option<u64> {
+        bytes(16, &[whole(1), whole(8), whole(4608)])
+    }
+
+    /// So many bytes `meet` has; none if the numbers make no size.
+    pub fn meet_bytes() -> Option<u64> {
+        bytes(8, &[whole(166272)])
+    }
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("card", &[self.card], 0..=3)?;
+        range("slots", &[self.slots], 1..=8)?;
+        range("slot_bytes", &[self.slot_bytes], 0..=34359738368)?;
+        range("limit", &[self.limit], 1..=5500000000)?;
+        self.head.takes("head", Self::head_bytes(), 16)?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.part.takes("part", Self::part_bytes(), 16)?;
+        self.table.takes("table", Self::table_bytes(), 16)?;
+        self.before.takes("before", Self::before_bytes(), 16)?;
+        self.history.takes("history", Self::history_bytes(self.slots, self.slot_bytes), 16)?;
+        self.partial.takes("partial", Self::partial_bytes(), 16)?;
+        self.blocks.takes("blocks", Self::blocks_bytes(), 16)?;
+        self.scores.takes("scores", Self::scores_bytes(), 4)?;
+        self.x.takes("x", Self::x_bytes(), 16)?;
+        self.meet.takes("meet", Self::meet_bytes(), 16)?;
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "head", self.head.first(Self::head_bytes())),
+            (Use::InOut, "mail", self.mail.first(Self::mail_bytes())),
+            (Use::InOut, "part", self.part.first(Self::part_bytes())),
+            (Use::In, "table", self.table.first(Self::table_bytes())),
+            (Use::In, "before", self.before.first(Self::before_bytes())),
+            (Use::InOut, "history", self.history.first(Self::history_bytes(self.slots, self.slot_bytes))),
+            (Use::InOut, "partial", self.partial.first(Self::partial_bytes())),
+            (Use::In, "blocks", self.blocks.first(Self::blocks_bytes())),
+            (Use::In, "scores", self.scores.first(Self::scores_bytes())),
+            (Use::Out, "x", self.x.first(Self::x_bytes())),
+            (Use::InOut, "meet", self.meet.first(Self::meet_bytes())),
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkExit47> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkExit47 {
+            card: self.card,
+            slots: self.slots,
+            slot_bytes: self.slot_bytes,
+            limit: self.limit,
+            head: ground.address(self.head)?,
+            mail: ground.address(self.mail)?,
+            part: ground.address(self.part)?,
+            table: ground.address(self.table)?,
+            before: ground.address(self.before)?,
+            history: ground.address(self.history)?,
+            partial: ground.address(self.partial)?,
+            blocks: ground.address(self.blocks)?,
+            scores: ground.address(self.scores)?,
+            x: ground.address(self.x)?,
+            meet: ground.address(self.meet)?,
+            status: ground.address(self.status)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Links, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_exit_47)(&raw, queue) }, of.why)
     }
 }

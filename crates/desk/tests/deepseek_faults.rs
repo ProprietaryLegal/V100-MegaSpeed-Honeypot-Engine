@@ -218,6 +218,7 @@ fn a_fourth_can_start_while_three_write_on_the_two_cut_stages() {
             },
         ],
         lag: vec![1],
+        ending: desk::Ending::Exact,
         lends: false,
     };
     let mut d = Desk::new(

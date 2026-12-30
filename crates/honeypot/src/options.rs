@@ -19,11 +19,16 @@ honeypot time PACK --card BUS [...]   how long a round takes, and each kind of s
                    DeepSeek with experts in host memory takes a single team of four or eight cards.
                    \"paper\" instead: this computer's processor does what the card would do, right and very slowly
   --kernels DIR    the kernel libraries (kernels/ beside the program)
+  --engram MODE    DeepSeek serve, words and check: memory (default, locked), drive (direct reads), auto (fit to host)
+  --engram-dir DIR  folder containing the two Engram shards (PACK/engram)
   --name NAME      the model's name for the clients (the pack's folder)
   --host H         where to listen (127.0.0.1)
   --port N         (8000)
   --serving-tag TAG  serve only: identify this build in the x-ds-kit response header
   --api-key KEY    serve only: clients must name it. Better in the environment as HONEYPOT_API_KEY, for ps shows arguments; the option counts first
+  --processor MODE  DeepSeek with experts in host memory: on (by itself where such a pack and this processor can) or off.
+                   On, the processor computes missing experts that few words of a prompt ask for. Which ones depends on what
+                   lies on the cards, and its sums differ from theirs in the last digits. Off, the cards compute them all
   --longest N      the most words of a chat (as many as fit)
   --chats N        so many chats of a team have an answer under way at the same time
   --windows N      so many chats of a team can be there with their windows
@@ -57,8 +62,11 @@ pub struct Options {
     pub pack: PathBuf,
     pub plan: Option<usize>,
     pub mia: Option<PathBuf>,
+    pub engram: Option<deepseek::EngramChoice>,
+    pub engram_dir: Option<PathBuf>,
     pub cards: Vec<String>,
     pub kernels: PathBuf,
+    pub processor: Option<bool>,
     pub name: String,
     pub host: String,
     pub port: u16,
@@ -118,8 +126,11 @@ impl Options {
             pack,
             plan: None,
             mia: None,
+            engram: None,
+            engram_dir: None,
             cards: vec![],
             kernels: beside.unwrap_or_else(|| "kernels".into()),
+            processor: None,
             host: "127.0.0.1".into(),
             port: 8000,
             wishes: Wishes::default(),
@@ -167,8 +178,30 @@ impl Options {
                 }
                 "--plan" if command == Command::Check && options.plan.is_none() => options.plan = Some(number(&name, &value)?),
                 "--mia" if command == Command::Check && options.mia.is_none() => options.mia = Some(value.into()),
+                "--engram" if command != Command::Time => {
+                    if options.engram.is_some() { return Err("duplicate --engram".into()); }
+                    options.engram = Some(match value.as_str() {
+                        "memory" => deepseek::EngramChoice::Fixed(deepseek::Engram::Memory),
+                        "drive" => deepseek::EngramChoice::Fixed(deepseek::Engram::Drive),
+                        "auto" => deepseek::EngramChoice::Auto,
+                        _ => return Err("--engram needs memory, drive or auto".into()),
+                    });
+                }
+                "--engram-dir" if command != Command::Time => {
+                    if options.engram_dir.is_some() { return Err("duplicate --engram-dir".into()); }
+                    if value.is_empty() || value.starts_with("--") { return Err("--engram-dir needs a folder".into()); }
+                    options.engram_dir = Some(value.into());
+                }
                 "--card" => options.cards.push(value),
                 "--kernels" => options.kernels = value.into(),
+                "--processor" if command != Command::Time => {
+                    if options.processor.is_some() { return Err("duplicate --processor".into()) }
+                    options.processor = Some(match value.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err("--processor needs on or off".into()),
+                    });
+                }
                 "--name" => options.name = value,
                 "--host" => options.host = value,
                 "--port" => options.port = number(&name, &value)?,
@@ -225,6 +258,24 @@ mod tests {
     }
 
     #[test]
+    fn engram_is_one_explicit_choice() {
+        for cmd in ["serve", "words", "check"] {
+            let pick = |args| read(&format!("{cmd} pack {args}"));
+            use deepseek::{Engram, EngramChoice::{Auto, Fixed}};
+            assert_eq!(pick("").unwrap().engram.unwrap_or_default(), Fixed(Engram::Memory));
+            assert_eq!(pick("--engram auto").unwrap().engram, Some(Auto));
+            let drive = pick("--engram drive --engram-dir /tables").unwrap();
+            assert_eq!(drive.engram, Some(Fixed(Engram::Drive)));
+            assert_eq!(drive.engram_dir, Some(PathBuf::from("/tables")));
+            assert_eq!(pick("--engram memory").unwrap().engram, Some(Fixed(Engram::Memory)));
+            for bad in ["--engram disk", "--engram drive --engram memory", "--engram-dir --card", "--engram-dir x --engram-dir y"] {
+                assert!(pick(bad).is_err(), "{cmd} {bad}");
+            }
+        }
+        assert!(read("time pack --engram drive").is_err());
+    }
+
+    #[test]
     fn serving_tag_is_one_header_value() {
         assert!(read("serve pack --serving-tag example-1").unwrap().serving_tag.is_some());
         assert!(read("check pack --serving-tag example-1").is_err());
@@ -244,6 +295,20 @@ mod tests {
                      "serve pack --name --api-key example-key", "serve pack --port --api-key=example-key"] {
             assert!(!read(line).unwrap_err().contains("example-key"));
         }
+    }
+
+    #[test]
+    fn the_processor_is_asked_once_and_plainly() {
+        for command in ["serve", "words", "check"] {
+            let asked = |more: &str| read(&format!("{command} pack {more}"));
+            assert_eq!(asked("").unwrap().processor, None);
+            assert_eq!(asked("--processor on").unwrap().processor, Some(true));
+            assert_eq!(asked("--processor off").unwrap().processor, Some(false));
+            for bad in ["--processor", "--processor no", "--processor on --processor off"] {
+                assert!(asked(bad).is_err());
+            }
+        }
+        assert!(read("time pack --processor off").is_err());
     }
 
     #[test]

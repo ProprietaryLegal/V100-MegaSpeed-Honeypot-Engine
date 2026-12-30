@@ -78,6 +78,8 @@ fn real_four_ranks() -> Result<(), String> {
     assert!(Nano::read(&refs).is_err());
     refs.swap(0, 1);
     let model = Nano::read(&refs)?;
+    // Only the extended HPKs carry the 40 whole mixer projections and 32 W1/W2 pairs.
+    let whole = refs[0].tensors.iter().any(|t| t.name.starts_with("rows."));
     verify_drafts(&model)?;
     verify_banks(&model)?;
     verify_draws(&model)?;
@@ -151,9 +153,10 @@ fn real_four_ranks() -> Result<(), String> {
             let prompt = usize::from(rows > 64);
             let split = usize::from(rows >= 512);
             let tiles = usize::from(rows % 512 == 0);
+            let own = usize::from(whole && matches!(rows, 1024 | 4096));
             assert_eq!(long + both, prompt * 28);
             assert_eq!(launches, 32 * 5 + 8 * 8 + 4 * 3 + 28 * 8 + 28 + 1 + states + 4 * long + 4 * both
-                 + prompt * (8*2 + 28 + 72*2) + split * (8 + 8*2) + tiles * (28*2 + 28*4 + 40*2));
+                 + prompt * (8*2 + 28 + 72*2) + split * (8 + 8*2) + tiles * (28*2 + 28*4) + own * 40*2);
             assert!([0, 28].contains(&(long + both)) && calls("experts_latent") == 28 - long - both);
             assert!(states + both == 0 || (states + both, long + both) == (32, 28), "{states} states, {long} layers of experts and {both} of both by the programs for prompts");
             for step in &steps {
@@ -173,12 +176,12 @@ fn real_four_ranks() -> Result<(), String> {
                 ("experts_nano_read_router", long + both),
                 ("experts_nano_read_join", tiles * 28),
                 ("links_nano_wide", 72 - prompt * 72),
-                ("state_nano_read_wide", (prompt - tiles) * 72),
-                ("state_nano_read_own", tiles * 72),
-                ("state_nano_read_share", tiles * 40),
+                ("state_nano_read_wide", (prompt - own) * 72),
+                ("state_nano_read_own", own * 72),
+                ("state_nano_read_share", own * 40),
                 ("links_nano_latent", 28 - tiles * 28),
-                ("state_nano_read_latent", 0),
-                ("state_nano_read_up", tiles * 28),
+                ("state_nano_read_latent", (tiles - own) * 28),
+                ("state_nano_read_up", own * 28),
                 ("links_sum", 0),
             ] {
                 assert_eq!(
@@ -521,10 +524,7 @@ fn verify_banks(model: &Nano) -> Result<(), String> {
         let seeds = letter.copies().to_vec();
         let parts = letter.parts().to_vec();
         let banked = part.steps(&shape).iter().find_map(|s| match s {
-            model::Step::Run(l) => match l {
-                doors::Launch::StateGdp(d) => Some(d.banked),
-                _ => None,
-            },
+            model::Step::Run(doors::Launch::StateGdp(d)) => Some(d.banked),
             _ => None,
         });
         let banked = banked.expect("mixers");

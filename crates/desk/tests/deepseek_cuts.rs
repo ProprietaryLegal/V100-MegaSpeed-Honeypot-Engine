@@ -505,3 +505,32 @@ fn shortened_head_does_not_lend_an_unfinished_ring() {
     model.ordered(&mut mem, Pos(4096), &prompt);
     assert_eq!(mem.ring.from, Pos(3840));
 }
+
+/// A prompt whose end is read by itself: until that end is ordered nobody can go on, and behind it from every place that has 127 rows
+/// of the ring before it. The layers behind the last source have no row before the end's first one.
+#[test]
+fn an_end_by_itself_fills_the_rings_alone() {
+    use desk::{Depth, Ending, Start, Word};
+    use std::sync::Arc;
+
+    let model = DeepSeekV41 { ending: Ending::Alone, ..DeepSeekV41::three_stages() };
+    for (began, end) in [(0, 768), (0, 984), (0, 6695), (4080, 4080 + 9001)] {
+        let prompt: Arc<[Word]> = (0..end).map(|i| Word(i % 1009)).collect();
+        let longer: Vec<_> = prompt.iter().copied().chain([Word(2581); 100]).collect();
+        let mut read = Reading { began: Pos(began), at: Pos(began), end: Pos(end), every_row: false, from_edge: began == 0 };
+        let mut memory = model.unused();
+        let mut last = Depth::All;
+        while read.at < read.end {
+            assert_eq!(model.pick_up(&memory, None, &longer), None, "{began}..{end} at {}", read.at.0);
+            let cut = model.next_chunk(&read);
+            read.at = read.at.plus(cut.rows);
+            last = cut.depth;
+            model.ordered(&mut memory, read.at, &prompt);
+        }
+        assert_eq!(last, Depth::Alone { from: 20 });
+        assert_eq!((memory.ring.from, memory.ring.end), (Pos(end - 256), Pos(end)));
+        // The same words and more: from the last multiple of 16 that is 16 before the end.
+        let at = end / 16 * 16 - 16;
+        assert_eq!(model.pick_up(&memory, None, &longer), Some(Start::Slot { at: Pos(at), from_copy: false }));
+    }
+}

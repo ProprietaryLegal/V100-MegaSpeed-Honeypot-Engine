@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""qwen_block.py LIBS STATES PACKS: the five layers of Qwen4's drafter in one launch on each of four cards, on real weights and real chats.
+"""qwen_block.py LIBS STATES PACKS [--planes DIR | --fp16]: the five layers of Qwen4's drafter in one launch on each of four cards, on real weights and real chats.
 qwen_block.py - STATES PACKS --times NAME=LIBS[:CHATSxROWS]...: how long, on a V100; one chat of eight rows if nothing is said.
+The block gets L4_16 weights, prepared here or by qwen_narrow.py --prepare. Use --fp16 for the earlier launch, or names beginning with old for it in a mixed timing.
 
 STATES is what incoai_replay.py --states writes: for eight places in recorded chats of 7 to 1,482 words the last word, the keys and values of all words before it, and what the
 launches before this one made of the eight rows. PACKS holds the four cards' packs with the drafter in them.
@@ -11,9 +12,11 @@ alone, beside other chats, in every slot, and with fewer rows behind them. A cha
 may see is no number: other words of the ring, the slots of other chats, the table of the words. Nothing else is written, and every letter is made empty again."""
 from __future__ import annotations
 
+import argparse
 import sys
 import time
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -71,6 +74,28 @@ class Drafter:
                 assert matrix.nbytes == t["bytes"]
                 plane[t["offset"] - start :][: t["bytes"]] = np.ascontiguousarray(matrix).view(np.uint8).reshape(-1)
         return plane
+
+
+@dataclass(frozen=True)
+class Packed(Drafter):
+    folder: Path | None = None
+
+    @cache
+    def whole(self, layer: int, name: str) -> np.ndarray:
+        """For FP64, quantize whole matrices independently of the four packed planes."""
+        from incoai_narrow import Format, pack_matrix, restore
+        from qwen_narrow import GATE, UP
+
+        weight = super().whole(layer, name)
+        if name.removesuffix(".weight") in GATE + UP:
+            return restore(pack_matrix(weight, Format.L4_16))
+        return weight
+
+    def plane(self, rank: int) -> np.ndarray:
+        from qwen_narrow import read
+
+        # Turn the original columns before quantizing, exactly once.
+        return read(Drafter(self.packs), rank, self.folder)[1]
 
 
 def turns(at: np.ndarray) -> np.ndarray:
@@ -200,8 +225,8 @@ class Rank:
         return told, rows_out
 
 
-def played(ranks: list[Rank], chats: list[Chat], block: int, slots: list[int], extras: list[int | None]) -> np.ndarray:
-    """The rows that all four cards get."""
+def deal(ranks: list[Rank], chats: list[Chat], slots: list[int], extras: list[int | None]) -> np.ndarray:
+    """Give every rank the same sheets and answers."""
     sheets, answers = np.full((ranks[0].slots, STRIDE // 2), np.nan, HALF), np.full((ranks[0].slots, ANSWERED // 4), 99, np.int32)
     for chat, slot, extra in zip(chats, slots, extras, strict=True):
         sheets[slot] = chat.sheet(extra)
@@ -210,6 +235,12 @@ def played(ranks: list[Rank], chats: list[Chat], block: int, slots: list[int], e
     for r in ranks:
         r.sheets.put(sheets.view(np.uint8))
         r.answers.put(answers)
+    return sheets
+
+
+def settled(ranks: list[Rank], chats: list[Chat], block: int, slots: list[int], extras: list[int | None]) -> tuple[np.ndarray, np.ndarray]:
+    """The final rows and the ten half layers' shares as each rank sent them."""
+    sheets = deal(ranks, chats, slots, extras)
     said = np.zeros(SUMS, HALF)
     said.view(np.uint32)[:] = 0x80008000
     for lap in range(HALVES + 1):  # each settles one sum more
@@ -223,7 +254,12 @@ def played(ranks: list[Rank], chats: list[Chat], block: int, slots: list[int], e
         raise AssertionError("more laps than sums, and still somebody says something new")
     assert all(same(r, rows[0]) for r in rows), "the four cards do not have the same"
     assert same(ranks[0].sheets.get(), sheets), "a sheet was written"
-    return rows[0]
+    return rows[0], said
+
+
+def played(ranks: list[Rank], chats: list[Chat], block: int, slots: list[int], extras: list[int | None]) -> np.ndarray:
+    """The rows that all four cards get."""
+    return settled(ranks, chats, block, slots, extras)[0]
 
 
 def fresh(card: Card, libs: Path, w: Drafter, chats: list[Chat], mask: np.ndarray) -> list[Rank]:
@@ -245,12 +281,13 @@ def edged(chat: Chat) -> Chat:
     return replace(chat, keys=keys, values=values)
 
 
-def main(libs: Path, states: Path, packs: Path) -> None:
-    w, s = Drafter.read(packs), np.load(states)
+def main(libs: Path, states: Path, packs: Path, fp16: bool = False, folder: Path | None = None) -> None:
+    original, s = Drafter.read(packs), np.load(states)
+    w = original if fp16 else Packed(original.packs, folder)
     mask = s["mask"]
     chats = [Chat(int(e), int(n), row, 0, k[:, :e], v[:, :e]) for e, n, row, k, v in zip(s["ends"], s["words"], s["rows"], s["keys"], s["values"])]
     card = Card(0)
-    print(card.name)
+    print(card.name, "FP16" if fp16 else "L4_16", flush=True)
     ranks = fresh(card, libs, w, chats, mask)
 
     def alone(chat: Chat, slot: int, extra: int | None, what: str) -> tuple[np.ndarray, np.ndarray, float]:
@@ -262,7 +299,9 @@ def main(libs: Path, states: Path, packs: Path) -> None:
     known, mine, single = [], [], []
     for i, chat in enumerate(chats):
         rows, want, off = alone(chat, i % 9, (None, *range(8))[i], f"{chat.end} words")
-        known.append((chat, rows)), mine.append(off), single.append(errors(s["hidden"][i], want)[0])
+        # The recorded single launches used the original FP16 weights.
+        recorded = want if fp16 else exact(original, chat, mask)["rows"]
+        known.append((chat, rows)), mine.append(off), single.append(errors(s["hidden"][i], recorded)[0])
         print(f"{chat.end} words before the block: off by {off:.3e} of the whole, the single launches {single[-1]:.3e}", flush=True)
     whole = np.array(single) < .05  # in one of these chats a sum of the single launches is more than a half can hold
     a, b = (float(np.sqrt((np.array(x)[whole] ** 2).mean())) for x in (mine, single))
@@ -293,7 +332,7 @@ def main(libs: Path, states: Path, packs: Path) -> None:
     print("PASS")
 
 
-def times(states: Path, packs: Path, specs: list[str]) -> None:
+def times(states: Path, packs: Path, specs: list[str], fp16: bool = False, folder: Path | None = None) -> None:
     """The card is told its own words as those of the three others: so nobody is late, and what is missing is the way from card to card."""
     card, w, s = Card(0), Drafter.read(packs), np.load(states)
     chats = [Chat(int(e), int(n), row, 0, k[:, :e], v[:, :e]).longer(3000) for e, n, row, k, v in zip(s["ends"], s["words"], s["rows"], s["keys"], s["values"])]
@@ -301,19 +340,23 @@ def times(states: Path, packs: Path, specs: list[str]) -> None:
     table[MASK] = s["mask"]
     for chat in chats:
         table[chat.word] = chat.row
-    has = {"embed": Room(card, table), "layers": Room(card, w.plane(0)), "sheets": Room(card, np.stack([c.sheet(3) for c in chats]).view(np.uint8)), "state": Room(card, np.zeros(256, np.uint8)),
+    has = {"embed": Room(card, table), "sheets": Room(card, np.stack([c.sheet(3) for c in chats]).view(np.uint8)), "state": Room(card, np.zeros(256, np.uint8)),
            "answers": Room(card, np.zeros((len(chats), ANSWERED), np.uint8)), "work": Room(card, np.zeros(WORK.itemsize, np.uint8)), "output": Room(card, np.zeros((MOST, HIDDEN), HALF))}
     one = MOST * HIDDEN * 2
     post = Room(card, np.zeros((HALVES * CARDS + CARDS) * one, np.uint8))
     labels, goes = [], []
+    layers: dict[bool, Room] = {}
     for spec in specs:
         name, _, rest = spec.partition("=")
+        original = fp16 or name.startswith("old")
+        if original not in layers:
+            layers[original] = Room(card, (w if original else Packed(w.packs, folder)).plane(0))
         libs, _, shape = rest.partition(":")
         count, block = (int(v) for v in (shape or "1x8").split("x"))
         kind = Kind(card, Path(libs), "draft")
         line = [kind.door("qwen_block", rank=0, rows=count * block, block=block, slots=len(chats), which=tuple(range(count)) + (0,) * (8 - count), guessed=(1,) * 8, answered=ANSWERED, stride=STRIDE, root=ROOT, extra=EXTRA, anchor=ANCHOR,
-                          turns=TURNS, ring=RING, **has, **{f"post{k}": post.at + k * one for k in range(CARDS)})]
-        labels.append(f"{name} {count}x{block}"), goes.append(record(card, line))
+                          turns=TURNS, ring=RING, layers=layers[original], **has, **{f"post{k}": post.at + k * one for k in range(CARDS)})]
+        labels.append(f"{name} {'FP16' if original else 'L4_16'} {count}x{block}"), goes.append(record(card, line))
     laps = []
     for _ in range(17):
         row = []
@@ -329,7 +372,16 @@ def times(states: Path, packs: Path, specs: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[4:5] == ["--times"]:
-        times(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[5:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("libs", type=Path)
+    parser.add_argument("states", type=Path)
+    parser.add_argument("packs", type=Path)
+    parser.add_argument("--times", nargs="+", metavar="NAME=LIBS[:CHATSxROWS]")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fp16", action="store_true")
+    mode.add_argument("--planes", type=Path, metavar="DIR")
+    args = parser.parse_args()
+    if args.times:
+        times(args.states, args.packs, args.times, args.fp16, args.planes)
     else:
-        main(*(Path(p) for p in sys.argv[1:4]))
+        main(args.libs, args.states, args.packs, args.fp16, args.planes)

@@ -7,6 +7,7 @@ mod gif;
 mod jpeg;
 pub mod muse;
 mod png;
+pub mod qwen4;
 mod resize;
 mod vp8;
 mod vp8l;

@@ -35,6 +35,9 @@
 #include "../include/experts_doors.h"
 
 #include "placed.cuh"
+#ifdef HONEYPOT_KEEP_SIX
+#include "host.cuh"
+#endif
 #include <climits>
 #include <type_traits>
 
@@ -156,6 +159,12 @@ __device__ __forceinline__ Tile routed_up(const auto& a, const Job& job, int til
     if (id >= 0) placed::planes<false>(a, codes, scales), expert = id;
     else save = placed::carry(a, job.first);
   }
+#ifdef HONEYPOT_KEEP_SIX
+  if constexpr (std::is_same_v<decltype(a), const experts_host_six_t&>) {
+    placed::planes<false>(a, codes, scales);
+    expert = placed::slot(a, expert);
+  }
+#endif
   const int n = expert * Ups + tile;
   codes += (n * Groups + warp * 40) * 32 + lane;
   scales += (n * (Groups / 2) + warp * 20) * 32 + lane;
@@ -304,6 +313,12 @@ struct RoutedDown {
       else save = placed::carry(a, first) + placed::GateBytes, base = tile * Groups;
 #endif
     }
+#ifdef HONEYPOT_KEEP_SIX
+    if constexpr (std::is_same_v<decltype(a), const experts_host_six_t&>) {
+      placed::planes<true>(a, codes, scales);
+      expert = placed::slot(a, expert);
+    }
+#endif
     const int lane = threadIdx.x & 31, n = expert * (Hidden / Panel) + tile;
     codes += n * Groups * 32 + lane;
     scales += n * (Groups / 2) * 32 + lane;
@@ -565,7 +580,19 @@ __device__ __forceinline__ void choose(const auto& a, decltype(Before::choosing)
 // Who has which rows: a stable sort of the routes by expert. A route's place is the number of smaller keys; those that a short round has
 // not got lie behind all others.
 __device__ __forceinline__ void plan(const auto& a, decltype(Before::plan)& in) {
-  const int t = threadIdx.x, lane = t & 31, warp = t >> 5, routes = a.rows * Picks;
+  const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+  int routes = a.rows * Picks;
+#ifdef HONEYPOT_KEEP_SIX
+  if constexpr (std::is_same_v<decltype(a), const experts_host_six_t&>) {
+    int id = t < routes ? static_cast<const volatile int*>(a.ids)[t] : Experts;
+    const bool miss = t < routes && host_experts::chosen(a, id);
+    if (t < Routes) in.key[t] = ((miss ? Experts : id) << 6) + t;
+    const int missing = __syncthreads_count(miss);
+    routes -= missing;
+    if (!t) static_cast<unsigned*>(a.selected)[Experts] = missing;
+    if (missing && a.mail) host_experts::send(a, a.weights, 0, a.rows);
+  } else
+#endif
   if (t < Routes) in.key[t] = ((t < routes ? static_cast<const volatile int*>(a.ids)[t] : Experts) << 6) + t;
   __syncthreads();
   const int k = in.key[lane], h = lane < Routes - 32 ? in.key[32 + lane] : INT_MAX;

@@ -2,10 +2,10 @@
 //! All four ranks use the same expert numbers. The original planes never
 //! change. The shorter local planes contain just the selected quarters.
 
-mod layout;
-pub(crate) use layout::Staging;
-use layout::{Pass, Resident};
+mod bank;
+pub(crate) use bank::{Bank, places};
 
+use crate::family::PASS;
 use doors::experts;
 use model::{On, Plan, Spot, Step};
 use pack::deepseek::{QUARTER, recut::LAYER};
@@ -15,13 +15,28 @@ const ORDER: &[u8; 40 * 384 * 2] = include_bytes!("priority.bin");
 const TABLE: u64 = 384 * 4;
 pub const DIRECTORY: u64 = TABLE * 2;
 
+/// So many quarters travel beside the attention of a full piece, or the same part of it for fewer rows. ESTIMATE: at 185 W a piece's
+/// attention and routing take 17 ms, and one board reads a quarter for each of its cards in 0.71 ms.
+const BESIDE: u64 = 24;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Cache {
+    layer: i32,
     slots: i32,
     places: Spot,
     history: Spot,
     cache: Spot,
-    pass: Pass,
+    source: Spot,
+    bank: Option<Bank>,
+}
+
+/// The pieces of a group up to one of them, by their rows: where the piece before it begins, where it begins itself, and where it ends.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Come {
+    pub piece: usize,
+    pub before: usize,
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Cache {
@@ -31,7 +46,7 @@ impl Cache {
         layer: usize,
         slots: u64,
         source: Spot,
-        stage: Staging,
+        bank: Option<Bank>,
         plan: &mut Plan,
         preload: &mut Vec<Step>,
     ) -> Self {
@@ -87,22 +102,7 @@ impl Cache {
             start += bytes;
         }
         assert_eq!(start, QUARTER as u64);
-        Self {
-            slots: slots as i32,
-            places,
-            history,
-            cache,
-            pass: Pass::new(stage, layer, source),
-        }
-    }
-
-    pub fn followed_by(&mut self, following: Self) {
-        let (Pass::Ahead(now), Pass::Ahead(next)) = (&mut self.pass, following.pass) else {
-            panic!("only two alternating banks can stage the next layer")
-        };
-        assert_eq!(now.layer + 1, next.layer);
-        assert_eq!(now.pool, next.pool);
-        now.next = Some(Resident { places: following.places, source: next.source });
+        Self { layer: layer as i32, slots: slots as i32, places, history, cache, source, bank }
     }
 
     /// Count only after routing. The fifths of the router are dead now
@@ -166,93 +166,22 @@ impl Cache {
         }
     }
 
-    /// Overlap a single piece's arrivals with gates that stay resident.
-    /// No block can use an arriving slot until the recorded publication.
-    pub fn read(self, d: experts::FlashRead, out: &mut Vec<Step>) {
-        self.sweep(d, d.ids.part(0, d.rows as u64 * 24), 0, 1, out);
+    #[cfg(test)]
+    pub fn slots(&self) -> u64 {
+        self.slots as u64
     }
 
-    /// All pieces of one layer share a directory and one set of IDs.
-    /// Keep existing slots intact until the final piece. Promotions then
-    /// come from the panel that served the misses, with no second fetch.
-    pub fn sweep(
-        self,
-        mut d: experts::FlashRead,
-        all_ids: Spot,
-        index: usize,
-        pieces: usize,
-        out: &mut Vec<Step>,
-    ) {
-        assert!((1..=8).contains(&pieces) && index < pieces);
-        assert!(all_ids.bytes.is_multiple_of(24));
-        let rows = all_ids.bytes / 24;
-        assert!((7 * pieces as u64..=4092 * pieces as u64).contains(&rows));
-        if pieces > 1 && self.slots < 384 {
-            assert!(
-                d.ids.on == all_ids.on
-                    && d.ids.at >= all_ids.at
-                    && d.ids.at + d.rows as u64 * 24 <= all_ids.end()
-            );
-            let panel = match self.pass {
-                Pass::Single => panic!("grouped pass requires a reserved panel"),
-                Pass::Panel(panel) => panel,
-                Pass::Ahead(pair) => {
-                    out.push(
-                        experts::AheadRead {
-                            status: d.status,
-                            rows: d.rows,
-                            hidden: d.hidden,
-                            ids: d.ids,
-                            plan: d.plan,
-                            order: d.order,
-                            mid: d.mid,
-                            output: d.output,
-                            slots: self.slots,
-                            places: self.places,
-                            cache: self.cache,
-                            history: self.history,
-                            layer: pair.layer,
-                            index: index as i32,
-                            pieces: pieces as i32,
-                            group_rows: rows as i32,
-                            group_ids: all_ids,
-                            source: pair.source,
-                            width: pair.width,
-                            tables: pair.tables,
-                            pool: pair.pool,
-                            future_places: pair.next.map(|next| next.places),
-                            future: pair.next.map(|next| next.source),
-                        }
-                        .into(),
-                    );
-                    return;
-                }
-            };
-            if index == 0 {
-                out.push(
-                    experts::GatherCold {
-                        status: d.status,
-                        rows: rows as i32,
-                        ids: all_ids,
-                        slots: self.slots,
-                        places: self.places,
-                        panel,
-                        requested: d.plan.part(0, 384 * 4),
-                        gate: d.gate,
-                        gate_scale: d.gate_scale,
-                        down: d.down,
-                        down_scale: d.down_scale,
-                    }
-                    .into(),
-                );
-            }
-            let split = 2 * (panel.bytes / 3);
-            (d.gate, d.gate_scale) = crate::round::panels(panel.part(0, split), 384, 1152 * 2560);
-            (d.down, d.down_scale) = crate::round::panels(panel.from(split), 384, 5120 * 288);
-        }
-        if pieces == 1 && self.slots < 384 {
+    pub fn misses(self) -> Option<Spot> {
+        (self.slots < 384).then_some(self.places)
+    }
+
+    /// Overlap a single piece's arrivals with gates that stay resident.
+    /// No block can use an arriving slot until the recorded publication.
+    pub fn read(self, d: experts::FlashRead, selected: Option<Spot>, out: &mut Vec<Step>) {
+        if self.slots < 384 {
             out.push(
                 experts::PrefetchRead {
+                    selected,
                     history: self.history,
                     slots: self.slots,
                     places: self.places,
@@ -274,6 +203,70 @@ impl Cache {
             );
             return;
         }
+        self.placed(d, out);
+    }
+
+    fn bank(self) -> Bank {
+        self.bank.expect("a group on a board without a bank")
+    }
+
+    /// Before a piece's attention: which experts this layer will miss, and their way here on a queue of its own.
+    pub(crate) fn bring(self, status: Spot, ids: Spot, come: Come) -> [Step; 2] {
+        let bank = self.bank();
+        let (layer, piece, width) = (self.layer, come.piece as i32, bank.width as i32);
+        let quota = (BESIDE * (come.end - come.start) as u64).div_ceil(PASS);
+        [
+            experts::BankChoose {
+                status,
+                layer,
+                piece,
+                rows: (ids.bytes / 24) as i32,
+                first: come.before as i32,
+                routed: come.start as i32,
+                ids,
+                slots: self.slots,
+                places: self.places,
+                history: self.history,
+                quota: quota as i32,
+                width,
+                table: bank.table,
+            }
+            .into(),
+            experts::BankBring { status, layer, piece, source: self.source, width, table: bank.table, pool: bank.pool }.into(),
+        ]
+    }
+
+    /// All products of a group's layer, when each piece has its routes. `last`: where the last piece begins.
+    pub(crate) fn grouped(self, status: Spot, hidden: Spot, [ids, gains]: [Spot; 2], selected: Option<Spot>, last: usize, scratch: Spot) -> experts::BankSweep {
+        let bank = self.bank();
+        let rows = ids.bytes / 24;
+        assert_eq!((ids.bytes, gains.bytes, hidden.bytes), (rows * 24, rows * 24, rows * 10240));
+        let mut work = crate::round::Arrays(scratch);
+        experts::BankSweep {
+            status,
+            rows: rows as i32,
+            first: last as i32,
+            hidden,
+            ids,
+            gains,
+            plan: work.take(5760 * 16),
+            order: work.take(rows * 6 * 4),
+            mid: work.take(rows * 6 * 576 * 2),
+            band: work.take(rows * 6 * 256 * 2),
+            slots: self.slots,
+            places: self.places,
+            cache: self.cache,
+            history: self.history,
+            layer: self.layer,
+            source: self.source,
+            width: bank.width as i32,
+            table: bank.table,
+            pool: bank.pool,
+            selected,
+        }
+    }
+
+    fn placed(self, d: experts::FlashRead, out: &mut Vec<Step>) {
         out.push(
             experts::PlacedRead {
                 slots: self.slots,
@@ -294,25 +287,6 @@ impl Cache {
             }
             .into(),
         );
-        if pieces > 1 && self.slots < 384 && index + 1 == pieces {
-            out.push(
-                experts::Keep {
-                    slots: self.slots,
-                    places: self.places,
-                    cache: self.cache,
-                    history: self.history,
-                    status: d.status,
-                    rows: rows as i32,
-                    ids: all_ids,
-                    moves: d.mid,
-                    up: d.gate,
-                    up_scale: d.gate_scale,
-                    down: d.down,
-                    down_scale: d.down_scale,
-                }
-                .into(),
-            );
-        }
     }
 }
 

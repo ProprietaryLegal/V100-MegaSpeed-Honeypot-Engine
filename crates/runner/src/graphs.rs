@@ -21,6 +21,7 @@ pub struct Graphs<'id, S> {
     shelf: Shelf<S>,
     lists: Lists,
     passing: Passing<S>,
+    beside: crate::Beside<'id>,
 }
 
 /// The rounds that were recorded while the server runs: which are there, and which gives way when there is no room for another.
@@ -337,7 +338,7 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
                 draws.insert(index, record(&part.draw_steps(&shape))?);
             }
         }
-        Ok(Self { bodies, draws, shelf: Shelf::new(), lists, passing: Passing { lists: passing, rounds: HashMap::new() } })
+        Ok(Self { bodies, draws, shelf: Shelf::new(), lists, passing: Passing { lists: passing, rounds: HashMap::new() }, beside: crate::Beside::new(card)? })
     }
 
     /// Called with the letter of a round of several rows, before it goes: whatever a round of this shape needs on the card is there or travels with it.
@@ -443,7 +444,7 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
         ground: &Ground<'id>,
         shape: &S,
     ) -> Done {
-        let launch = |steps: Vec<Step>| steps.iter().try_for_each(|s| put(kernels, ground, queue, s));
+        let launch = |steps: Vec<Step>| steps.iter().try_for_each(|s| self.beside.put(kernels, ground, queue, s));
         let body = if let Some(body) = self.bodies.get(shape) {
             queue.run(&body.layers)?;
             body

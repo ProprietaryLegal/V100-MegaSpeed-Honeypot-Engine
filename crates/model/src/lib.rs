@@ -112,6 +112,14 @@ pub trait Part: Send + 'static {
     fn host_range(&self) -> Option<std::ops::Range<u64>> { None }
     /// Called once on this card's thread for a declared range, before begin.
     fn fill_host(&mut self, _into: &mut [u8]) -> Result<(), String> { Ok(()) }
+    /// Extra bytes immediately after this rank's weights for words exchanged
+    /// with the cards. Included in the same exclusive load grant.
+    fn host_exchange(&self) -> u64 { 0 }
+    /// The process mapping survives all ranks. After fill_host the weights
+    /// stay immutable. Only the separate exchange words can change.
+    fn host_loaded(&mut self, _weights: &'static [u8], _words: &'static [std::sync::atomic::AtomicU32]) -> Result<(), String> {
+        Ok(())
+    }
     /// Files beside the rank's own, and where the data of each goes as it is. `bind` has opened them.
     fn beside(&self) -> Vec<(Arc<Pack>, Spot)> { Vec::new() }
     /// Whatever `bind` has begun beside the loading is there when this returns. Called once, when the card is laid, before its first run.

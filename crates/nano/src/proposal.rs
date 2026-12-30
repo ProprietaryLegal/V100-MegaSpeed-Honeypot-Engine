@@ -209,7 +209,9 @@ mod tests {
                     rows: n * 4,
                     groups: n,
                     asks: n * 4,
+                    prefix: None,
                     guesses: 3,
+                    search: crate::slot::Search::Full,
                     choices: vec![],
                 };
                 let steps = part.steps(&shape);

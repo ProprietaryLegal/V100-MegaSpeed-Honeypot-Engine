@@ -16,13 +16,15 @@ OUT/release/honeypot check OUT/tp12 --chats 3 --longest 1048576 --room 335523348
 
 **ESTIMATE** Allow 530 GB beyond the inputs for the twelve rank files, two host files, headers and assets. The plan checks sizes before writing. Use `pack check FILE 4` to verify blocks.
 
-A start maps both host shards, checks them and locks them in memory, 203 GB beside the pack's other needs. The program needs leave for that: `ulimit -l unlimited`, or `LimitMEMLOCK=infinity` in a service. The rows of a round come from anywhere in them, and the second board waits for the first. As ordinary memory they were swapped out and taken from the map again and again, and a round waited 2 ms for its rows (MEASURED).
+## How much memory it needs
+
+The default `--engram memory` checks and locks both n-gram files (203.07 GB). Allow the lock with `ulimit -l unlimited` or `LimitMEMLOCK=infinity` in a service. Use `--engram drive` for direct NVMe reads with 6.42 GB of table data and buffers. Run `honeypot check PACK --engram auto` to see both host totals and which fits today. The [measurements and settings](../../docs/deepseek-engram.md) cover all three card counts.
 
 **MEASURED** on twelve V100-SXM2-32GB, 185 to 200 W, over HTTP: [every figure](../../docs/deepseek-bench.md).
 
 ## Keep the published four-bit experts on four or eight cards
 
-Start from the twelve-card pack above. No further download is needed. Use a text pack without `pictures.hpk` for this release. Both cuts keep the three DSpark draft layers on the last board.
+Start from the twelve-card pack above. No further download is needed. Take the pack of texts: DeepSeek's pictures have not been tried on four or eight cards. Both cuts keep the three DSpark draft layers on the last board.
 
 Choose a fresh destination. The last argument is the number of cards. Use the pair of commands for your board count.
 
@@ -38,19 +40,37 @@ OUT/release/honeypot check OUT/tp4 --chats 1 --longest 524288 --room 33775157248
 
 **Keep the entire twelve-card pack in place.** The new directory links to it for the expert weights, Engram tables, tokenizer, chat template, token map and expert recipe. The twelve-card pack is needed every time the server starts. The original checkpoint shards can be put away once the pack is complete.
 
-**ESTIMATE** from the pack headers and one team of 32 GB V100s. GB here means one billion bytes. Allow extra RAM for the system, driver and server. Give the process permission to lock memory as above.
+**ESTIMATE** from the pack headers and one team of 32 GB V100s. GB here means one billion bytes. Host totals include stages and the startup reserve. Leave additional RAM for other programs.
 
-| Cards | Layers per board | Additional disk | Shared host weights | Pinned stage buffers |
+| Cards | Layers per board | Additional disk | Host with memory | Host with drive |
 |---|---|---:|---:|---:|
-| 4 | 0–39 | 39 GB | 491.54 GB | 0 |
-| 8 | 0–19, 20–39 | 44.3 GB | 491.54 GB | 1.49 GB |
+| 4 | 0–39 | 39 GB | 496.15 GB | 299.50 GB |
+| 8 | 0–19, 20–39 | 44.3 GB | 497.80 GB | 301.15 GB |
 
 The host weights include one copy of all 15,360 routed experts (288.78 GB) and the word tables. At startup the engine sizes the expert cache from free card memory after allowing for the requested chats. It fetches missing weights as needed. No offload switch is required. The `check` command above uses a proposed free byte count per card and needs no GPU.
 
-Build the V100 kernels with `./kernels/build.sh OUT/release/kernels sm_70`. Use the PCI bus IDs from `nvidia-smi --query-gpu=pci.bus_id --format=csv,noheader`. Set `B0` through `B3` to the first board's four IDs and `B4` through `B7` to the second board's. For four cards use `OUT/tp4` and omit the last four card arguments.
+### Eight cards read a long prompt in groups
+
+By itself the first board takes up to eight pieces of 4,092 tokens together through a layer: the attention of all of them, then their experts, so that an expert that is not on the cards comes once for all. The last 512 tokens and what is left of a tile alone go through the layers behind the 20th. Several chats go on writing between the steps of such a group. `--pass 4092` reads piece by piece, and smaller groups are multiples of 4,092. A second chat of 524,288 tokens takes about 70 of the first board's 5,690 places for experts, a third one as many.
+
+### The processor computes experts too
+
+**On eight cards it helps to read.** An expert that only a few rows of a prompt ask for is computed where it lies in the host's memory; the others are fetched. This is on by itself, and `--processor off` leaves every expert to the cards. It needs a processor with AVX2, FMA and F16C on Linux; without them the start says so and the cards fetch every missing expert. Up to twelve physical cores work on it. Each card and the receiver of requests keep a hardware thread of their own, 21 in all beside twelve workers, and on a smaller machine fewer cores work. Their speed is measured at the start and decides which experts they get. The startup line names the cores and ends in `Reads`. Each board adds 84 MiB of locked memory. The writer carries and keeps experts as before. Four and twelve cards never start this team by themselves. Use ordinary scheduling so a waiting rank cannot preempt a worker.
+
+**In writing** it can take part on four and eight cards: build with `./build.sh OUT build --release -p honeypot --bin honeypot --features deepseek/host-experts`, rebuild the kernels below and start the same pack. The startup line then ends in `ReadsAndWrites`. For each writing round the cards compute resident experts while the workers read missing ones directly from the locked planes. Only rows, route choices, gains and the weighted sum cross for this work. The first rank adds that sum once. Writes leave the expert cache in place. On eight cards this wrote slower than carrying the experts.
+
+The processor's sums differ from a card's in the last digits, and which experts it computes depends on what lies on the cards at that moment. So the same question can be answered in other words another time, also at temperature 0.
+
+To check the eight-card plan, set `HONEYPOT_EXPERT_PACK8` to the absolute path of the recut pack and run `./build.sh OUT test --release -p deepseek --test host_reads -- --ignored`.
+
+The separate `host_post` and `host_sum` calls let a reader place card work between them. Use the first rank's `processor_mail` and one pair at a time per board. Supply 1–4,092 rows with six expert IDs and gains each. Set the first 384 words of a 386-word device buffer to the selection flags. Each selected expert may occur at most 64 times. Keep the flags and IDs intact through collection and omit selected contributions from the card sum. Set `add` to 0 to write the weighted half rows, or 1 to add them to an existing result.
+
+To check the sums against V-4's captured FP64 and card results, point `HONEYPOT_EXPERT_CASES` at the directory containing `index.bin`, `records.bin` and `cases.bin`. Run `./build.sh OUT test --release -p deepseek --test host_experts -- --ignored --nocapture`. Set `HONEYPOT_EXPERT_TIMING=1` to time the captured experts on twelve cores as well.
+
+Build the V100 kernels with `./kernels/build.sh OUT/release/kernels sm_70`. Use the PCI bus IDs from `nvidia-smi --query-gpu=pci.bus_id --format=csv,noheader`. Set `B0` through `B3` to the first board's four IDs and `B4` through `B7` to the second board's. For four cards use `OUT/tp4` with `--chats 1` and omit the last four card arguments.
 
 ```sh
-OUT/release/honeypot serve OUT/tp8 --chats 1 --longest 524288 \
+OUT/release/honeypot serve OUT/tp8 --chats 3 --longest 524288 \
   --card "$B0" --card "$B1" --card "$B2" --card "$B3" \
   --card "$B4" --card "$B5" --card "$B6" --card "$B7"
 ```

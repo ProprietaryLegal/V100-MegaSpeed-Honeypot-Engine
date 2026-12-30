@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The IncoAI block. The target head,
 // embeddings and the target's idle pass buffers are shared.
-use super::{Draft, OFFSET, Planes, Sheet, together::Together};
+use super::{Draft, OFFSET, Planes, Sheet, pick::Pick, together::Together};
 use crate::{Batch, End, Shape, memory::Memory, mesh::Mesh, round::Drafter};
 use doors::{On, draft as d, links, multiply::HalfRows, norm::Rms};
 use model::{Lay, Spot, Step};
@@ -27,23 +27,22 @@ pub(super) struct Work {
     layers: Layers,
     common: Spot,
     window: Spot,
+}
+
+/// How the five layers and the head run.
+enum Layers {
+    Together(Together, Pick),
+    Apart(Apart),
+}
+
+struct Apart {
     projected: Spot,
-    /// The screen's short lists.
     selected: Option<Spot>,
     partial: Spot,
     ids: Spot,
     scores: Spot,
     edges: Spot,
     peers: Option<Peers>,
-}
-
-/// How the five layers run: in one launch, or step by step.
-enum Layers {
-    Together(Together),
-    Apart(Apart),
-}
-
-struct Apart {
     past: Spot,
     delta: Spot,
     sums: Spot,
@@ -104,9 +103,9 @@ pub(super) fn block(
     let (rank, together) = (head.rank, Mesh::by_letters(head));
     let capacity = (steps + 1) * i32::from(chats);
     let cards = rank.count() as i32;
-    let peers = (cards > 1).then(|| {
-        // The most that a card sends at once: its gates and ups for all rows, or, where these stay on their card, the codebook's rows for all candidates.
-        let stride = if together { (steps * 16 + 1) * i32::from(chats) * 512 } else { capacity * 2 * M * 2 };
+    let peers = (cards > 1 && !together).then(|| {
+        // The most that a card sends at once is its gates and ups for all rows.
+        let stride = capacity * 2 * M * 2;
         let slots = lay.fit(links::Table::box0_bytes(cards, stride));
         let boxes: Vec<_> =
             (0..rank.count()).map(|i| Spot { on: if i == rank.index() { On::Here } else { On::Peer(i as u8) }, ..slots }).collect();
@@ -116,7 +115,7 @@ pub(super) fn block(
     let layers = if together {
         let together = Together::new(&weights, lay, fixed)?;
         kept.extend(together.kept(rank));
-        Layers::Together(together)
+        Layers::Together(together, Pick::new(rank, lay, fixed, kept))
     } else {
         let sums = if chats == 1 {
             d::Causal::sums_bytes(steps + 1)
@@ -132,21 +131,16 @@ pub(super) fn block(
             gate_up: lay.take(capacity as u64 * 2 * M as u64 * 2),
             product: lay.take(capacity as u64 * M as u64 * 2),
             restore: lay.take(capacity as u64 * 4),
+            peers,
+            projected: lay.take(capacity as u64 * 256 * 2),
+            selected: (rank.count() == 4).then(|| lay.fit(d::QwenScreen::selected_bytes(steps * i32::from(chats)))),
+            partial: lay.fit(d::SizedLists::partial_bytes(7)),
+            ids: lay.take((capacity * 16 * 4) as u64),
+            scores: lay.take((capacity * 16 * 4) as u64),
+            edges: lay.fit(d::SizedEdges::edges_bytes(1, steps)),
         })
     };
-    Ok(Work {
-        weights,
-        layers,
-        peers,
-        common: lay.take(32),
-        window: lay.take(32),
-        projected: lay.take(capacity as u64 * 256 * 2),
-        selected: (rank.count() == 4).then(|| lay.fit(d::QwenScreen::selected_bytes(steps * i32::from(chats)))),
-        partial: lay.fit(d::SizedLists::partial_bytes(7)),
-        ids: lay.take((capacity * 16 * 4) as u64),
-        scores: lay.take((capacity * 16 * 4) as u64),
-        edges: lay.fit(d::SizedEdges::edges_bytes(1, steps)),
-    })
+    Ok(Work { weights, layers, common: lay.take(32), window: lay.take(32) })
 }
 
 /// For one writer, two, and so on: where in the boxes the parts of each product stand.
@@ -248,7 +242,7 @@ impl Work {
         let w = &m.work;
         let weights = &self.weights;
         let rows = (taps.bytes / super::TAP_BYTES) as i32;
-        if let Layers::Together(together) = &self.layers
+        if let Layers::Together(together, _) = &self.layers
             && shapes.iter().all(|shape| shape.rows() <= super::together::ROWS as usize)
         {
             list.extend(together.keep(m, draft, weights, shapes, taps));
@@ -265,7 +259,7 @@ impl Work {
         );
         // All five layers project the same normalized taps. The target's
         // unused residual streams have room for all ten planes at once.
-        let together = self.peers.is_some() && draft.panels.is_none() && rows <= 16;
+        let together = draft.peers && draft.panels.is_none() && rows <= 16;
         if together {
             let pair = |i| weights[&format!("layers.{i}.self_attn.kvq.weight")].part(0, 2 * 256 * 2048 * 2);
             list.push(
@@ -320,7 +314,14 @@ impl Work {
 impl Work {
     pub fn together(&self) -> Option<&Together> {
         match &self.layers {
-            Layers::Together(together) => Some(together),
+            Layers::Together(together, _) => Some(together),
+            Layers::Apart(_) => None,
+        }
+    }
+
+    pub(super) fn pick(&self) -> Option<Pick> {
+        match &self.layers {
+            Layers::Together(_, pick) => Some(*pick),
             Layers::Apart(_) => None,
         }
     }
@@ -360,7 +361,7 @@ impl Work {
         }
         // TP verification taps are already consecutive. Each prompt can
         // discard a different prefix, and needs its own window and snapshot.
-        if self.peers.is_some() && batch.0.iter().all(|s| s.end == End::Verify) {
+        if draft.peers && batch.0.iter().all(|s| s.end == End::Verify) {
             let taps = draft.taps.part(0, batch.rows() as u64 * super::TAP_BYTES);
             self.history(list, m, draft, &batch.0, taps);
         } else {
@@ -380,10 +381,15 @@ impl Work {
             return;
         }
         match &self.layers {
-            Layers::Together(together) => list.extend(together.steps(m, draft, &writers, draft.steps + 1)),
-            Layers::Apart(apart) => self.apart(apart, list, m, draft, &writers),
+            Layers::Together(together, pick) => {
+                list.extend(together.steps(m, draft, &writers, draft.steps + 1));
+                pick.run(list, m, draft, &writers);
+            }
+            Layers::Apart(apart) => {
+                self.apart(apart, list, m, draft, &writers);
+                apart.head(list, m, draft, &writers, draft.steps);
+            }
         }
-        self.head(list, m, draft, &writers, draft.steps);
     }
 
     fn apart(&self, apart: &Apart, list: &mut Vec<Step>, m: &Memory, draft: &Draft, writers: &[Writer<'_>]) {
@@ -428,7 +434,7 @@ impl Work {
             }
         };
         let project = |list: &mut Vec<Step>, width, columns, input, weight, output| {
-            if let Some(p) = &self.peers {
+            if let Some(p) = &apart.peers {
                 let cards = p.rank.count() as i32;
                 let order = apart.orders[writers.len() - 1].single;
                 share(list, p, (width, columns / cards), (rows * cards, columns / cards, order), input, weight, output);
@@ -470,7 +476,7 @@ impl Work {
                 dense(list, draft, (rows, H, 512), hidden, weight(&format!("{part}_conv.kernel_projection")), apart.delta);
                 list.push(filter.into());
                 let (next, restore) = if part == "attention" {
-                    if let Some(p) = &self.peers
+                    if let Some(p) = &apart.peers
                         && draft.panels.is_none()
                     {
                         let stripes = 2 + 8 / p.rank.count() as i32;
@@ -555,7 +561,7 @@ impl Work {
                     let bytes = (rows * M * 2) as u64;
                     let gate = apart.gate_up.part(0, bytes);
                     let up = apart.gate_up.part(bytes, bytes);
-                    if let Some(p) = &self.peers
+                    if let Some(p) = &apart.peers
                         && draft.panels.is_none()
                     {
                         let cards = p.rank.count() as i32;
@@ -604,7 +610,7 @@ impl Work {
     }
 }
 
-impl Work {
+impl Apart {
     fn head(&self, list: &mut Vec<Step>, m: &Memory, draft: &Draft, writers: &[Writer<'_>], steps: i32) {
         let w = &m.work;
         let rows = writers.len() as i32 * steps;
@@ -618,7 +624,8 @@ impl Work {
             }
             w.result
         };
-        let project = self.weights["candidate_selector.hidden_projection.weight"];
+        let weights = &draft.program.weights;
+        let project = weights["candidate_selector.hidden_projection.weight"];
         matrix(list, (rows, H, 256), masks, project, self.projected);
         if let Some(scan) = m.scan {
             for j in 0..writers.len() {
@@ -670,8 +677,8 @@ impl Work {
                         to: self.ids.part((candidates as u64 + j as u64) * 4, 4),
                     });
                 }
-                let before = self.weights["candidate_selector.predecessor_codebook"];
-                let after = self.weights["candidate_selector.successor_codebook"];
+                let before = weights["candidate_selector.predecessor_codebook"];
+                let after = weights["candidate_selector.successor_codebook"];
                 list.push(p.table(candidates + writers.len() as i32, columns, 256, self.ids, before, p.before));
                 list.push(p.table(candidates, columns, 256, self.ids, after, p.after));
             } else {
@@ -695,11 +702,12 @@ impl Work {
             }
         }
         for (j, writer) in writers.iter().enumerate() {
-            self.select(list, m, writer, steps, j, rows);
+            self.select(list, m, draft, writer, j, rows);
         }
     }
 
-    fn select(&self, list: &mut Vec<Step>, m: &Memory, writer: &Writer<'_>, steps: i32, j: usize, rows: i32) {
+    fn select(&self, list: &mut Vec<Step>, m: &Memory, draft: &Draft, writer: &Writer<'_>, j: usize, rows: i32) {
+        let steps = draft.steps;
         let ids = slice(self.ids, j, steps, 64);
         let scores = slice(self.scores, j, steps, 64);
         let projected = slice(self.projected, j, steps, 512);
@@ -708,7 +716,7 @@ impl Work {
         let reply = writer.reply;
         let anchor = writer.anchor();
         let extra = writer.extra();
-        let weights = &self.weights;
+        let weights = &draft.program.weights;
         let words = crate::WORDS as i32;
         let answer = reply.part(OFFSET, 4 * (2 + 3 * steps as u64));
         if let Some(p) = &self.peers {
@@ -776,6 +784,65 @@ impl Work {
                     ids,
                     edges: self.edges,
                     answer,
+                }
+                .into(),
+            );
+        }
+    }
+}
+
+/// The block leaves each anchor beside its masks. Groups here can be
+/// larger than the block's groups because only masks occupy rows.
+impl Pick {
+    fn run(&self, list: &mut Vec<Step>, m: &Memory, draft: &Draft, writers: &[Writer<'_>]) {
+        let weights = &draft.program.weights;
+        let rank = m.rank.index();
+        let slots = draft.sheets.len();
+        let sheet = &draft.sheets[0];
+        let [post0, post1, post2, post3] = self.posts;
+        let steps = draft.steps;
+        let group = (16 / steps) as usize;
+        let row = (steps + 1) as u64 * 4096;
+        for (i, batch) in writers.chunks(group).enumerate() {
+            let of = |what: fn(&Writer<'_>) -> i32| std::array::from_fn(|k| batch.get(k).map_or(0, what));
+            list.push(
+                d::QwenPick {
+                    rank: rank as i32,
+                    chats: batch.len() as i32,
+                    steps,
+                    slots: slots as i32,
+                    which: of(|w| w.slot as i32),
+                    guessed: of(|w| i32::from(w.picks > 1)),
+                    stride: (draft.all.bytes / slots as u64) as i32,
+                    anchor: (sheet.anchor.at - draft.all.at) as i32,
+                    extra: (sheet.extra.at - draft.all.at) as i32,
+                    pitch: (m.letters.bytes / slots as u64) as i32,
+                    dice: (m.sheets[0].dice.at - m.letters.at) as i32,
+                    answered: m.reply_bytes as i32,
+                    sharp: SHARP,
+                    luck: LUCK,
+                    tail: TAIL,
+                    miss: MISS,
+                    warm: WARM,
+                    deeper: DEEPER,
+                    state: m.mesh.as_ref().expect("four cards have a mesh").state(),
+                    post0,
+                    post1,
+                    post2,
+                    post3,
+                    work: self.work,
+                    input: m.work.hidden.part((i * group) as u64 * row, batch.len() as u64 * row),
+                    matrix: m.head,
+                    signs: self.signs,
+                    means: self.means,
+                    codes: self.codes,
+                    scales: self.scales,
+                    projection: weights["candidate_selector.hidden_projection.weight"].part(rank as u64 * 64 * 4096, 64 * 4096),
+                    before: weights["candidate_selector.predecessor_codebook"],
+                    after: weights["candidate_selector.successor_codebook"],
+                    sheets: draft.all,
+                    letters: m.letters,
+                    answers: m.plan.answer.part(0, m.reply_bytes * slots as u64),
                 }
                 .into(),
             );

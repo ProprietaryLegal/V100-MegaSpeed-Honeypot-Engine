@@ -17,12 +17,14 @@ use model::{Letter, Part, Plan, Step};
 use pack::Pack;
 use std::collections::VecDeque;
 mod beat;
+mod beside;
 pub mod graphs;
 mod mail;
 mod pace;
 pub mod pipeline;
 mod rails;
 use beat::{Beat, Sleeps};
+use beside::Beside;
 use graphs::{Graphs, Joined, LISTS};
 use mail::{State, Tick};
 use pace::{Pace, Size};
@@ -146,7 +148,15 @@ impl<'c, 'id> Bare<'c, 'id> {
         space.lay(base, &[&card.pages(bytes)?])?;
         let block = space.place(base, bytes).expect("laid just now");
         let plan = part.plan();
-        let fill = part.host_range();
+        let mut fill = part.host_range();
+        let exchange = part.host_exchange();
+        if exchange != 0 {
+            let range = fill.as_mut().ok_or_else(|| Fault::refused("host exchange without a load range"))?;
+            if !range.end.is_multiple_of(4) || !exchange.is_multiple_of(4) {
+                return Err(Fault::refused("host exchange needs whole aligned words"));
+            }
+            range.end = range.end.checked_add(exchange).ok_or_else(|| Fault::refused("host exchange overflow"))?;
+        }
         let span = if rank.count() > 4 || fill.is_some() { rails::span(plan)? } else { 0 };
         let (peers, ready, host, passes) = match port {
             Some(port) => {
@@ -164,7 +174,17 @@ impl<'c, 'id> Bare<'c, 'id> {
             // SAFETY: fabric checked the nonempty, disjoint ranges in the same
             // meeting. Only this rank can touch its own range before Ready.
             let bytes = unsafe { slice.on_host() }.ok_or_else(|| Fault::refused("load destination is not host memory"))?;
-            part.fill_host(bytes).map_err(|why| Fault::refused(format!("rank {} host load {range:?}: {why}", rank.index())))?;
+            let (weights, words) = bytes.split_at_mut(bytes.len() - exchange as usize);
+            part.fill_host(weights).map_err(|why| Fault::refused(format!("rank {} host load {range:?}: {why}", rank.index())))?;
+            // SAFETY: fabric_for_load uses process-lifetime shared_pages for a
+            // declared load. The exclusive writer is finished. No later step
+            // changes the panel. The disjoint tail has checked word alignment.
+            let panel = unsafe { std::slice::from_raw_parts(weights.as_ptr(), weights.len()) };
+            let mail = if words.is_empty() { &[][..] } else {
+                // SAFETY: the same mapping, initialized to zero by mmap.
+                unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() / 4) }
+            };
+            part.host_loaded(panel, mail).map_err(|why| Fault::refused(format!("rank {} host binding: {why}", rank.index())))?;
         }
         // so much of the host's memory for each order in line: its letter, then its answer
         let letter = letter.next_multiple_of(4096) + LISTS;

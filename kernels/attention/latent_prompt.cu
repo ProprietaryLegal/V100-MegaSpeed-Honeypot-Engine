@@ -28,7 +28,7 @@ constexpr int Heads = 16, Dim = 512, Window = 128, Picked = 512, Slots = Window 
 struct Step {
   const uint4* q;          // FP16 [tokens, 16, 512], not turned yet
   const float4* angles;    // [tokens, 64]: 32 cosines, 32 sines of the row's position
-  const half *ring, *values;  // FP16 [256, 512], [tokens, 512]: the window's keys before and in this step
+  const half *ring, *values;  // FP16 [256, 512], [tokens, 512]: the window's keys before and in this step. No ring: the step's rows see none before it
   const uint8_t* hot;      // [groups, 288]
   const int64_t* pos;      // consecutive in what the engine sends; only pos[0] and the row's own are used, as in setup_indices
   const uint8_t* valid;
@@ -38,12 +38,12 @@ struct Step {
 };
 // Which rows a slot of query t reads; -1: none, zeros. As v41astra's setup_indices.
 struct Slot {
-  int p, start, tokens, limit;
+  int p, start, tokens, limit, oldest;
   bool live;
-  __device__ __forceinline__ Slot(const Step& s, int t) : p(int(__ldg(s.pos + t))), start(int(__ldg(s.pos))), tokens(s.tokens), limit((p + 1) >> s.shift), live(__ldg(reinterpret_cast<const uint8_t*>(s.valid) + t)) {}
+  __device__ __forceinline__ Slot(const Step& s, int t) : p(int(__ldg(s.pos + t))), start(int(__ldg(s.pos))), tokens(s.tokens), limit((p + 1) >> s.shift), oldest(s.ring ? 0 : start), live(__ldg(reinterpret_cast<const uint8_t*>(s.valid) + t)) {}
   __device__ __forceinline__ int window(int k) const {  // under 256: a row of the ring; from 256 on: row - 256 of this step
     const int at = p - Window + 1 + k;
-    return live && at >= 0 && at - start < tokens ? (at >= start ? at - start + Ring : at & (Ring - 1)) : -1;
+    return live && at >= oldest && at - start < tokens ? (at >= start ? at - start + Ring : at & (Ring - 1)) : -1;
   }
   __device__ __forceinline__ int picked(int r, int groups) const { return live && r >= 0 && r < limit && r < groups ? r : -1; }
 };

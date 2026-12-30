@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from attention_doors(): the engine refuses one that was built for other doors. */
-#define ATTENTION_DOORS 0x2cfabaead7a1bfcaull
+#define ATTENTION_DOORS 0x7dbf829420dc790eull
 
 #ifdef __cplusplus
 extern "C" {
@@ -1698,7 +1698,7 @@ typedef struct attention_latent_prompt_read_t {
   const void* positions; /* read: u64 [rows], at a multiple of 8 */
   const void* valid; /* read: u8 [rows], at a multiple of 16 */
   const void* angles; /* read: f32 [rows][64], at a multiple of 16 */
-  const void* ring; /* read: half [256][512], at a multiple of 16 */
+  const void* ring; /* read: half [256][512], at a multiple of 16; may be missing. absent: no row sees one before the chunk */
   const void* window; /* read: half [rows][512], at a multiple of 16 */
   const void* chosen; /* read: i32 [rows][512], at a multiple of 4; may be missing */
   const void* cache; /* read: u8 [groups][356], at a multiple of 4; may be missing */
@@ -2014,6 +2014,58 @@ typedef struct attention_qwen_long_inner_t {
 DOORS_CHECK(sizeof(attention_qwen_long_inner_t) == 264, "layout");
 DOORS_CHECK(offsetof(attention_qwen_long_inner_t, inner3) == 256, "layout");
 int32_t attention_qwen_long_inner(const attention_qwen_long_inner_t* d, void* queue);
+
+/* Transpose the relative bank, extend the current tap and retain the Q and R factors */
+typedef struct attention_ink_table_t {
+  const void* q_scale; /* read: f32 [12][128], at a multiple of 4 */
+  const void* r_scale; /* read: f32 [12][16], at a multiple of 4 */
+  const void* rel_proj; /* read: f32 [16][1024], at a multiple of 4 */
+  const void* k_taps; /* read: f32 [4][256], at a multiple of 4 */
+  const void* v_taps; /* read: f32 [4][256], at a multiple of 4 */
+  void* table; /* written: u8 [47872], at a multiple of 128 */
+} attention_ink_table_t;
+DOORS_CHECK(sizeof(attention_ink_table_t) == 48, "layout");
+DOORS_CHECK(offsetof(attention_ink_table_t, table) == 40, "layout");
+int32_t attention_ink_table(const attention_ink_table_t* d, void* queue);
+
+/* Inkling round attention with a 1088-place ring of half keys and values */
+typedef struct attention_ink_local_t {
+  int32_t slots; /* 1..=8 */
+  uint64_t kv_step; /* 0..=34359738368 */
+  uint64_t history_step; /* 0..=34359738368 */
+  uint64_t limit; /* 1..=5500000000 */
+  void* head; /* read and written: i32 [16], at a multiple of 16 */
+  const void* wide; /* read: half [8][3872], at a multiple of 16 */
+  void* kv; /* read and written: u8 [((slots - 1) * kv_step) + 1114112], at a multiple of 16 */
+  void* history; /* read and written: u8 [((slots - 1) * history_step) + 32768], at a multiple of 16 */
+  const void* table; /* read: u8 [47872], at a multiple of 128 */
+  void* gated; /* written: half [8][1536], at a multiple of 16 */
+  void* room; /* read and written: u8 [1228800], at a multiple of 128 */
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+} attention_ink_local_t;
+DOORS_CHECK(sizeof(attention_ink_local_t) == 96, "layout");
+DOORS_CHECK(offsetof(attention_ink_local_t, status) == 88, "layout");
+int32_t attention_ink_local(const attention_ink_local_t* d, void* queue);
+
+/* Inkling round attention with a full prefix of eight-bit keys and values */
+typedef struct attention_ink_global_t {
+  int32_t slots; /* 1..=8 */
+  int32_t pages; /* 1..=342 */
+  uint64_t kv_step; /* 0..=34359738368 */
+  uint64_t history_step; /* 0..=34359738368 */
+  uint64_t limit; /* 1..=5500000000 */
+  void* head; /* read and written: i32 [16], at a multiple of 16 */
+  const void* wide; /* read: half [8][3872], at a multiple of 16 */
+  void* kv; /* read and written: u8 [((slots - 1) * kv_step) + (pages * 2359296)], at a multiple of 16 */
+  void* history; /* read and written: u8 [((slots - 1) * history_step) + 32768], at a multiple of 16 */
+  const void* table; /* read: u8 [47872], at a multiple of 128 */
+  void* gated; /* written: half [8][1536], at a multiple of 16 */
+  void* room; /* read and written: u8 [1228800], at a multiple of 128 */
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+} attention_ink_global_t;
+DOORS_CHECK(sizeof(attention_ink_global_t) == 96, "layout");
+DOORS_CHECK(offsetof(attention_ink_global_t, status) == 88, "layout");
+int32_t attention_ink_global(const attention_ink_global_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

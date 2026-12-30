@@ -137,7 +137,7 @@ pub(crate) fn onward(m: &Memory, slot: usize, out: &mut Vec<Step>) {
     let (f, five) = m.fast.as_ref().zip(m.onward).expect("only board P of a pack with planes guesses on");
     let g = f.guesses.as_ref().expect("board P has the drafter");
     let v = &m.write;
-    let r = Run { slot, rows: 5, after: 0, layers: 40..43, begin: true, finish: true, job: Job::Write, bank: 0, seen: false };
+    let r = Run { slot, rows: 5, after: 0, layers: 40..43, begin: true, finish: true, job: Job::Write, bank: 0, seen: false, alone: false };
     out.push(state::Seed { rows: 5, ids: five.words, table: m.span("embed"), wide: v.wide, pre: v.pre, mix: Some(m.mix) }.into());
     Pass { m, r: &r, v }.guesses(f, g, five.meta, out);
     spark_logits(out, Draw::Chain(chain(m, v, true, five.words), five.meta), m.dice, m.hidden, Some(vocabulary(m, f.score)));

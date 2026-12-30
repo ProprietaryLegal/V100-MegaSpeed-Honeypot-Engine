@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "movement.cuh"
+#include "sweep_filter.cuh"
 
 namespace ahead {
 using Group = experts_ahead_read_t;
@@ -8,9 +9,11 @@ constexpr int Count = keeper::Count;
 constexpr int CopyThreads = 2048;
 
 // A positive tag identifies a fully prefetched layer by its number plus
-// one. A consumed bank cannot be reused by a subsequent prompt.
+// one. The negative of that tag reserves an unfinished bank. In that
+// state through is the first row whose attention still owes a copy.
+// A consumed bank cannot be reused by a subsequent prompt.
 struct Table {
-  int tag, at[Count], size, id[191], pad[63];
+  int tag, at[Count], size, id[191], through, pad[62];
 };
 static_assert(sizeof(Table) == 640 * sizeof(int));
 
@@ -32,7 +35,8 @@ __device__ __forceinline__ void fault(const Group& a) {
 // Between two groups a writer can replace slots. Keep every correct
 // arrival at its old address, then assign the holes to newly absent IDs.
 // No requests or scores are taken from the writer's earlier directory.
-__global__ void begin(Group a) {
+template<bool Split>
+__device__ __forceinline__ void prepare(Group a, const unsigned* selected = nullptr) {
   const int t = threadIdx.x;
   auto* active = bank(a, a.layer).table;
   auto* next = bank(a, a.layer + 1).table;
@@ -50,10 +54,10 @@ __global__ void begin(Group a) {
   }
   const int slot = places[t];
   if (slot < -1 || slot >= a.slots || (slot >= 0 && atomicExch(occupied + slot, 1))) fault(a);
-  later[t] = future && future[t] == -1;
+  later[t] = sweep_filter::fetch(future, selected ? selected + Count + 2 : nullptr, t);
   __syncthreads();
   if (t < a.slots && !occupied[t]) fault(a);
-  const bool need = slot == -1 && seen[t];
+  const bool need = seen[t] && sweep_filter::fetch(places, selected, t);
   int here = need && active->tag == a.layer + 1 ? active->at[t] : -1;
   if (here < -1 || here >= a.width || (here >= 0 && atomicExch(reserved + here, 1))) {
     fault(a);
@@ -90,10 +94,13 @@ __global__ void begin(Group a) {
   }
   if (t == Count - 1) {
     active->tag = 0;
-    next->tag = future ? a.layer + 2 : 0;
+    next->tag = future ? (Split ? -1 : 1) * (a.layer + 2) : 0;
+    next->through = 0;
     next->size = min(n + later[t], a.width);
   }
 }
+
+__global__ void begin(Group a) { prepare<false>(a); }
 
 // Same four planes as the resident cache. The only difference here is
 // that the destination holds a complement, never all 384 quarters.

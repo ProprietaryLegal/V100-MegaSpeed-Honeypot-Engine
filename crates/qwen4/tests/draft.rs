@@ -23,7 +23,7 @@ fn compact_proposals_fit_each_rank_and_writer() {
                 &Wishes { chats: Some(2), pass: Some(Rows(256)), longest: Some(Pos(65536)), drafts: Some(Rows(7)), ..Default::default() },
             )
             .unwrap();
-        for part in &fit.parts {
+        for (rank, part) in fit.parts.iter().enumerate() {
             let mut a = Shape::new(8, End::Verify);
             a.slot = 1;
             a.route = layers::dice::Route::Full;
@@ -37,6 +37,35 @@ fn compact_proposals_fit_each_rank_and_writer() {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
+            let mut fused = steps.iter().filter_map(|s| match s {
+                Step::Run(Launch::DraftQwenPick(p)) => Some(p),
+                _ => None,
+            });
+            if cards == 4 {
+                assert!(proposals.is_empty());
+                let p = fused.next().unwrap();
+                assert!(fused.next().is_none());
+                assert_eq!((p.rank as usize, p.slots, p.chats, p.steps), (rank, 2, 2, 7));
+                assert_eq!(p.which[..2], [1, 0]);
+                assert_eq!(p.guessed[..2], [1, 0]);
+                let mut follows = steps.iter().filter_map(|s| match s {
+                    Step::Run(Launch::DraftFollow(f)) => Some(f),
+                    _ => None,
+                });
+                let f = follows.next().unwrap();
+                assert!(follows.next().is_none());
+                assert_eq!(f.picks, 8);
+                assert_eq!(f.anchor.at, p.sheets.at + (p.stride + p.anchor) as u64);
+                assert_eq!(f.extra.at, p.sheets.at + (p.stride + p.extra) as u64);
+                assert_eq!(f.best.at, p.answers.at + p.answered as u64);
+                assert_eq!(p.answers, part.plan().answer.part(0, 2 * p.answered as u64));
+                let dice = |slot| p.letters.part((slot * p.pitch + p.dice) as u64, 32);
+                let reply = |slot| p.answers.part((slot * p.answered + 32) as u64, (2 + 3 * 7) * 4);
+                assert!(dice(0).end() <= dice(1).at);
+                assert!(reply(0).end() <= reply(1).at);
+                continue;
+            }
+            assert!(fused.next().is_none());
             assert_eq!(proposals.len(), 2);
             assert_eq!(proposals[0].picks, 8);
             assert_eq!(proposals[1].picks, 1);

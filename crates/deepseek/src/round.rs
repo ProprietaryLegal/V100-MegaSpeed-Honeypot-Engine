@@ -11,6 +11,25 @@ use model::{Spot, Step};
 pub(crate) fn bytes(s: Spot) -> i32 {
     i32::try_from(s.bytes).expect("weight span fits the door")
 }
+
+// A write borrows the cache's layout without changing its prompt policy.
+// Work out the directory and local planes once, when the steps are built.
+// The host path has no carried quarters to install after a round.
+fn host_round(layer: usize, mail: Option<Spot>, d: experts::PlacedSix) -> Step {
+    experts::HostSix {
+        layer: layer as i32, mail, selected: d.carried.part(0, 386 * 4),
+        slots: d.slots, places: d.places, cache: d.cache,
+        status: d.status, rows: d.rows, hidden: d.hidden, router: d.router, bias: d.bias,
+        sums: d.sums, half: d.half, pre: d.pre, mix: d.mix,
+        up: d.up, up_scale: d.up_scale, down: d.down, down_scale: d.down_scale,
+        codes0: d.codes0, high0: d.high0, scale0: d.scale0,
+        codes1: d.codes1, high1: d.high1, scale1: d.scale1,
+        low: d.low, step: d.step, top: d.top, scores: d.scores,
+        weights: d.weights, ids: d.ids, jobs: d.jobs, work: d.work,
+        middle: d.middle, routes: d.routes, shared: d.shared,
+    }.into()
+}
+
 fn sum(m: &Memory, rows: i32) -> Step {
     let [box0, box1, b, c] = m.boxes;
     links::Sum {
@@ -57,7 +76,11 @@ pub(crate) struct Pass<'a> {
 }
 
 impl Pass<'_> {
-    fn stage(&self, send: bool) -> Step {
+    pub(crate) fn stage(&self, send: bool) -> Step {
+        self.packet(send).into()
+    }
+
+    pub(crate) fn packet(&self, send: bool) -> links::Stage {
         let Self { m, r, v } = *self;
         let edge = m.rank.index() / 4 - usize::from(!send);
         let crosses_20 = m.rank.count() == 12 && edge == 1;
@@ -83,7 +106,6 @@ impl Pass<'_> {
             mirror: crosses_20.then(|| m.slots[r.slot].cache[&20]),
             blocks: (crosses_20 && hidden).then_some(v.blocks),
         }
-        .into()
     }
 
     /// The four cards' parts of a half, the streams with them, and the normalized input of the half that `next` belongs to.
@@ -210,6 +232,18 @@ impl Pass<'_> {
             shared: m.result,
         };
         match m.caches.get(&i) {
+            Some(cache) if m.team.as_ref().is_some_and(|team| team.writes()) => {
+                let start = out.len();
+                cache.write(moe, m.temp, out);
+                match out[start..] {
+                    [Step::Run(Launch::ExpertsPlacedSix(d))] if d.slots == 384 => (),
+                    [Step::Run(Launch::ExpertsPlacedSix(d)), Step::Run(Launch::ExpertsKeepSix(_))] => {
+                        out.truncate(start);
+                        out.push(host_round(i, m.processor_mail, d));
+                    }
+                    _ => panic!("unknown expert write layout at layer {i}"),
+                }
+            }
             Some(cache) => cache.write(moe, m.temp, out),
             None => out.push(moe.into()),
         }
@@ -381,9 +415,13 @@ impl Pass<'_> {
         }
     }
 
-    fn run(&self, share: &Share, out: &mut Vec<Step>) {
+    fn run(&self, share: &Share, traffic: crate::read::Traffic, out: &mut Vec<Step>) {
         let Self { m, r, v } = *self;
         let rows = r.rows;
+        if traffic == crate::read::Traffic::Measure && m.rank.count() == 8 {
+            // Both boards start the warm-up together, before P waits for X.
+            self.time_read(true, out);
+        }
         if r.begin {
             if m.stage.layers().start == 0 {
                 out.push(
@@ -405,7 +443,7 @@ impl Pass<'_> {
         let take = share.engram(r);
         match &m.fast {
             Some(f) if rows <= 6 => self.six_layers(f, take, out),
-            Some(_) => self.read_layers(take, out),
+            Some(_) => self.read_at(take, traffic, out),
             None => self.layers(take, out),
         }
         if r.finish {
@@ -434,7 +472,7 @@ pub(crate) fn steps(share: &Share, shape: &Shape) -> Vec<Step> {
         } else {
             &m.read
         };
-        Pass { m, r, v }.run(share, &mut out);
+        Pass { m, r, v }.run(share, shape.traffic, &mut out);
     }
     if let Some(slot) = shape.onward {
         crate::draft::onward(m, slot, &mut out);

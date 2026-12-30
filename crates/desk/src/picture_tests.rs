@@ -11,6 +11,32 @@ const PHOTO: Id = Id([
 ]);
 
 #[test]
+fn small_pictures_share_the_row_limit_with_text() {
+    use crate::{Pos, pictures::{Named, Picture}};
+    // One black 28 x 28 tile and its SHA-256 in the Muse wire format.
+    let id = Id([23, 56, 85, 113, 157, 87, 71, 10, 59, 139, 61, 241, 152, 111, 128, 21,
+        40, 72, 216, 170, 137, 53, 211, 132, 208, 157, 170, 86, 251, 143, 50, 150]);
+    let tile = Named::new(Picture::new(id, 1, 1, &[[-1.; 1176]; 4]).unwrap()).unwrap();
+    let mut prompt = vec![];
+    for _ in 0..37 {
+        prompt.push(Word(200080));
+        prompt.extend(tile.words());
+        prompt.push(Word(200081));
+    }
+    prompt.extend((0..4098).map(Word));
+    let mut q = Question {
+        prompt: prompt.into(), draw: Draw::Greedy, ends: [].into(), most: Rows(1),
+        more: talk::More::with_pictures(None, vec![tile]),
+    };
+    let cut = |q: &Question| super::limit(q, Pos(0), Rows(4209));
+    assert_eq!(cut(&q), Rows(4096));
+    assert_eq!(super::limit(&q, Pos(4096), Rows(113)), Rows(113));
+    q.prompt = (0..4209).map(Word).collect();
+    q.more = None;
+    assert_eq!(cut(&q), Rows(4209));
+}
+
+#[test]
 fn portable_cell_and_bad_archive() {
     let last = Saved::Cell(PHOTO, 23).word().unwrap();
     assert_eq!(last.0 & 0x80000fff, 0x80000017);

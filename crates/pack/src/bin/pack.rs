@@ -28,6 +28,7 @@ fn run(args: &[String]) -> Result<()> {
         }
         [command, source, output, cards, workers, rest @ ..] if command == "build" => {
             let (build, draft): (Builder, _) = match rest {
+                [flag, folder] if flag == "--inkling" => (pack::inkling::pack, std::slice::from_ref(folder)),
                 [draft @ .., option] if option == "--pictures" => (pack::pack_with_pictures, draft),
                 [draft @ .., option] if option == "--qwen-dual" => (pack::qwen4::pack_dual, draft),
                 [draft @ .., option] if option == "--qwen-panels" => (pack::qwen4::pack_panels, draft),
@@ -59,8 +60,14 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         [command, source, pack, workers] if command == "pictures" => {
-            let head = pack::deepseek_eyes::write(Path::new(source), Path::new(pack), threads(workers)?)?;
-            println!("{pack}/{} {} weights, {} data bytes", pack::deepseek_eyes::FILE, head.tensors.len(), head.data_bytes);
+            let folder = Path::new(pack);
+            let write = match Pack::open(folder.join("rank0.hpk"))?.head().family.as_str() {
+                pack::qwen4::FAMILY => pack::qwen4_eyes::write,
+                pack::deepseek::FAMILY => pack::deepseek_eyes::write,
+                other => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("no separate picture file for {other}"))),
+            };
+            let head = write(Path::new(source), folder, threads(workers)?)?;
+            println!("{pack}/pictures.hpk {} weights, {} data bytes", head.tensors.len(), head.data_bytes);
             Ok(())
         }
         [command, source] if command == "list" => {
@@ -111,7 +118,7 @@ fn run(args: &[String]) -> Result<()> {
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: pack build CHECKPOINT NEW_DIR CARDS THREADS [DRAFTER] [--pictures | --qwen-panels | --qwen-dual] | ranks CHECKPOINT NEW_DIR CARDS FIRST THREADS | pictures CHECKPOINT PACK THREADS (DeepSeek's sight, one file beside its cards) | nano-rows TP4 NEW_DIR | list CHECKPOINT | head FILE | check FILE THREADS",
+            "usage: pack build CHECKPOINT NEW_DIR CARDS THREADS [DRAFTER] [--pictures | --qwen-panels | --qwen-dual] | build CHECKPOINT NEW_DIR 12 THREADS --inkling CALIBRATED | ranks CHECKPOINT NEW_DIR CARDS FIRST THREADS | pictures CHECKPOINT PACK THREADS (DeepSeek or Qwen4, one file beside its cards) | nano-rows TP4 NEW_DIR | list CHECKPOINT | head FILE | check FILE THREADS",
         )),
     }
 }

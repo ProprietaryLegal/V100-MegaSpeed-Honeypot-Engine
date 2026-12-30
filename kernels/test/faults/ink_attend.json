@@ -1,0 +1,68 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "attention",
+  "ink_attend.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "q-factor",
+   "file": "../../attention/ink_attend.cu",
+   "what": "the table changes the Q factor",
+   "where": "card",
+   "old": "= static_cast<const float*>(w.q_scale)[n];",
+   "new": "= -static_cast<const float*>(w.q_scale)[n];"
+  },
+  {
+   "name": "tap-now",
+   "file": "../../attention/ink_round.cuh",
+   "what": "convolution reverses the current sample",
+   "where": "card",
+   "old": "tap[lag].x + o[lag]",
+   "new": "-tap[lag].x + o[lag]"
+  },
+  {
+   "name": "sink-mass",
+   "file": "../../attention/ink_round_keys.cuh",
+   "what": "the sink biases every merged value",
+   "where": "card",
+   "old": "volta::exp2(sink - a.down)",
+   "new": "volta::exp2(sink + 8.f - a.down)"
+  },
+  {
+   "name": "gate",
+   "file": "../../attention/ink_round_keys.cuh",
+   "what": "the pointwise gate has reversed sign",
+   "where": "card",
+   "old": "volta::exp2(-Log2e * gate)",
+   "new": "volta::exp2(Log2e * gate)"
+  },
+  {
+   "name": "global-mean",
+   "file": "../../attention/ink_round_far.cuh",
+   "what": "global split loses half its softmax mass",
+   "where": "card",
+   "old": "const float part = s.mass[warp][query % Eight];",
+   "new": "const float part = s.mass[warp][query % Eight] * 0.5f;"
+  },
+  {
+   "name": "global-value",
+   "file": "../../attention/ink_round_far.cuh",
+   "what": "global value loses half its magnitude",
+   "where": "card",
+   "old": "v[0] * inverse, v[1] * inverse",
+   "new": "v[0] * inverse * 0.5f, v[1] * inverse"
+  }
+ ]
+}

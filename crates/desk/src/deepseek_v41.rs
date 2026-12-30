@@ -13,6 +13,8 @@ const CHUNK: u32 = 4092;
 /// Ordinary scheduling allowance and the equal-thirds tail on two boards.
 const TAIL: u32 = 3072;
 const LAYERS_WHEN_SKIPPED: u8 = 21;
+/// The last layer that stores keys of a prompt's rows. Behind it a row leaves nothing but its place in the windows.
+const LAST_SOURCE: u8 = LAYERS_WHEN_SKIPPED - 1;
 const TAIL_CHUNKS: u32 = 3;
 const GRAIN: u32 = 64;
 const ONE_CHUNK_BELOW: u32 = 2048;
@@ -25,6 +27,21 @@ const CONE: u32 = WINDOW * 18;
 /// A shortened prefix must still leave all 256 exact rows of the final
 /// ring. The first whole stripe covering 2,286 + 256 rows ends at 2,560.
 const EXACT_TAIL: u32 = (CONE + RING).next_multiple_of(GRAIN);
+
+/// How the rows of a prompt's end pass the layers from the last source on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// With every earlier row in sight, as if no chunk had left layers out.
+    Exact,
+    /// By themselves. The model's makers serve it so, with the last 128 rows (DeepSeek-V4.1 technical report, section 3.2.2).
+    /// Where the experts lie in the host's memory each pass of a layer fetches most of them again, and here a prompt has one.
+    Alone,
+}
+
+/// The rows of such an end, four times the makers', and up to three more: what lies before them is a multiple of four.
+pub const ALONE: u32 = 512;
+/// A read below this is one chunk.
+const ONE_CHUNK_ALONE: u32 = 768;
 impl Overlap<'_> {
     /// Keep the same entry point as the original five-age schedule.
     /// One admission and five shared passes precede its ordinary ending.
@@ -50,6 +67,7 @@ pub struct Layers {
 pub struct DeepSeekV41 {
     pub stages: Vec<Layers>,
     pub lag: Vec<u8>,
+    pub ending: Ending,
     /// See `Model::lends`.
     pub lends: bool,
 }
@@ -62,12 +80,15 @@ impl DeepSeekV41 {
     /// The three boards that serve today.
     pub fn three_stages() -> Self {
         let layers = |count, full_ms| Layers { count, full_ms };
-        DeepSeekV41 { stages: vec![layers(14, 29.0), layers(14, 30.0), layers(12, 34.0)], lag: vec![1, 2], lends: true }
+        DeepSeekV41 { stages: vec![layers(14, 29.0), layers(14, 30.0), layers(12, 34.0)], lag: vec![1, 2], ending: Ending::Exact, lends: true }
     }
 
     /// Keep the same row boundaries and skipped layers as the three-board
     /// read. Only the split into parts depends on the boards present.
     pub fn next_chunk_with_staged_rows(&self, r: &Reading) -> Cut {
+        if self.ending == Ending::Alone && !r.every_row {
+            return self.chunk_before_alone(r);
+        }
         let whole = r.end.since(r.began).0;
         // Below two thousand rows the split was priced on equal
         // quarters. Keep a ragged single pass whole on that path.
@@ -80,6 +101,24 @@ impl DeepSeekV41 {
 
     fn ordinary_chunk(&self, r: &Reading) -> Cut {
         self.cut(r, chunk_rows(r.end.since(r.at).0, r.end.since(r.began).0), TAIL)
+    }
+
+    /// Full chunks to the last source, then the end by itself through all layers.
+    fn chunk_before_alone(&self, r: &Reading) -> Cut {
+        let (whole, left) = (r.end.since(r.began).0, r.end.since(r.at).0);
+        let ending = ALONE + whole % 4;
+        let (rows, depth) = if whole < ONE_CHUNK_ALONE {
+            (left, Depth::All)
+        } else if left <= ending {
+            (left, Depth::Alone { from: LAST_SOURCE })
+        } else {
+            // A rest below 64 rows takes a stripe from the full chunk before it.
+            let before = left - ending;
+            let rows = if (CHUNK + 1..CHUNK + GRAIN).contains(&before) { before - GRAIN } else { before.min(CHUNK) };
+            (rows, Depth::First { layers: LAYERS_WHEN_SKIPPED })
+        };
+        let save = (left == rows).then_some(Save::Prompt);
+        Cut { rows: Rows(rows), depth, parts: self.parts(rows, depth), save }
     }
 
     fn cut(&self, r: &Reading, rows: u32, tail: u32) -> Cut {
@@ -99,7 +138,7 @@ impl DeepSeekV41 {
             return vec![1; 3];
         }
         let mut left = match depth {
-            Depth::All => u8::MAX,
+            Depth::All | Depth::Alone { .. } => u8::MAX,
             Depth::First { layers } => layers,
         };
         self.stages
@@ -181,7 +220,7 @@ impl Model for DeepSeekV41 {
     }
 
     fn next_chunk(&self, r: &Reading) -> Cut {
-        if self.stages.len() == 3 {
+        if self.stages.len() == 3 || self.ending == Ending::Alone {
             self.next_chunk_with_staged_rows(r)
         } else {
             self.ordinary_chunk(r)
@@ -210,8 +249,11 @@ impl Model for DeepSeekV41 {
     fn ordered(&self, memory: &mut Memory, to: Pos, prompt: &Arc<[Word]>) {
         // Never walk this lower bound back on a shorter replacement write.
         let mut from = memory.ring.from.0.max(to.0.saturating_sub(RING));
-        if to.0 as usize + EXACT_TAIL as usize <= prompt.len() {
-            from = from.max(to.0 + CONE);
+        match self.ending {
+            Ending::Exact if to.0 as usize + EXACT_TAIL as usize <= prompt.len() => from = from.max(to.0 + CONE),
+            // The end begins at or behind this place, and nothing else fills the rings.
+            Ending::Alone if (to.0 as usize) < prompt.len() => from = from.max(to.0),
+            _ => (),
         }
         memory.ring = Ring { from: Pos(from), end: to };
         if to.0 as usize == prompt.len() {

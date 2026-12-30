@@ -21,6 +21,7 @@ impl Projection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum End {
+    See(crate::tower::See),
     Prompt { last: bool, save: bool },
     Verify,
 }
@@ -58,6 +59,7 @@ impl Shape {
     }
     pub fn asking(self) -> usize {
         match self.end {
+            End::See(_) => 0,
             End::Prompt { last, .. } => usize::from(last),
             End::Verify => self.rows(),
         }

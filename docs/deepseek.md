@@ -1,10 +1,12 @@
 # DeepSeek V4.1 Flash 1214 · text
 
+Pictures have [a page of their own](deepseek-pictures.md).
+
 The twelve-card plan splits after layers 13 and 27. The [round](../crates/deepseek/src/round.rs) uses the registered doors. See the [twelve-card measurements](deepseek-bench.md).
 
 ## 1 · One token, zero-based
 
-Source for the equations and shapes throughout, UPSTREAM deepseek-ai/DeepSeek-V4.1-Flash-1214, config.json, inference/{model.py,engram.py,kernel.py,config.json} and 48 shard headers. Transformers' deepseek_v4 describes a different model. Vocabulary 129280, begin 0, end 1, pad 2. Exclude images (129264). Copy a 5120-wide embedding to four streams. Start read weights at (1,0,0,0). Each of 40 layers runs attention then feed-forward. Before 1 and 14 add Engram. Before 37, 38 and 39 keep the input stream mean for the drafter.
+Source for the equations and shapes throughout, UPSTREAM deepseek-ai/DeepSeek-V4.1-Flash-1214, config.json, inference/{model.py,engram.py,kernel.py,config.json} and 48 shard headers. Transformers' deepseek_v4 describes a different model. Vocabulary 129280, begin 0, end 1, pad 2. 129264 stands for a picture's rows and is never a text's word. Copy a 5120-wide embedding to four streams. Start read weights at (1,0,0,0). Each of 40 layers runs attention then feed-forward. Before 1 and 14 add Engram. Before 37, 38 and 39 keep the input stream mean for the drafter.
 
 **Streams.** RMS(x,w) = wx / √(mean(x²)+1e−20). Before *each* operation multiply the flattened 20480 values by the 24-row hc matrix and divide by the same RMS denominator. Apply three learned scales (groups 4,4,16), then 24 biases. The first four give the **next** read weights sigmoid + δ, the next four the write gains 2 sigmoid. For the last 4×4 take row softmax + δ, normalize columns, then normalize rows and columns 19 more times (divide by sum + δ, δ=1e−6). Call this C. RMS the sum of streams times **incoming** read weights and run the operation. Stream j becomes gain[j] × result + Σᵢ C[i,j] × old[i]. After 39 read again with the pending weights, RMS and multiply by the separate head, no cap.
 

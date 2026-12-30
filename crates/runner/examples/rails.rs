@@ -379,6 +379,7 @@ fn orders(cards: usize) -> Vec<Arc<Order>> {
         DeepSeekV41 {
             stages: vec![Layers { count: 20, full_ms: 30. }, Layers { count: 20, full_ms: 34. }],
             lag: vec![2],
+            ending: desk::Ending::Exact,
             lends: false,
         }
     };

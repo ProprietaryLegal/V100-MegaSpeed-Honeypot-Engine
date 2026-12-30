@@ -37,6 +37,21 @@ def bands(picks: np.ndarray, ranks: np.ndarray, fit: list[tuple[int, int]]) -> b
     return layers.astype(np.uint8).tobytes()
 
 
+def initial(picks: np.ndarray, ranks: np.ndarray, fit: list[tuple[int, int]]) -> np.ndarray:
+    """Keep the hottest half by hits. Rank the rest by distinct reads saved."""
+    spans = np.zeros_like(ranks)
+    layers = np.arange(40)[:, None]
+    for start, stop in fit:
+        for row in range(start, stop, 512):
+            seen = np.zeros_like(spans, dtype=bool)
+            seen[layers, picks[:, row:min(row + 512, stop)].reshape(40, -1)] = True
+            spans += seen
+    # One expert transfer suffices for all the picks in a span. Break
+    # equal span counts by total hits, then by ascending expert number.
+    key = np.where(ranks < 192, ranks, (spans.max() + 1 - spans) * 384 + ranks)
+    return np.argsort(np.argsort(key, axis=1), axis=1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
@@ -66,7 +81,7 @@ def main() -> None:
     assert end == rows and count > 0 and np.all(counts.sum(axis=1) == count * 6)
     # Slot rank by expert. Ascending expert number breaks ties.
     ranks = np.argsort(np.argsort(-counts, axis=1, kind="stable"), axis=1)
-    args.out.write_bytes(ranks.astype("<u2").tobytes())
+    args.out.write_bytes(initial(picks, ranks, fit).astype("<u2").tobytes())
     print(count, "fit rows, 40 x 384 ranks")
     if args.bands is not None:
         args.bands.write_bytes(bands(picks, ranks, fit))

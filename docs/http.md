@@ -85,9 +85,9 @@ Check the stop reason before executing a call. Discard partial arguments.
 responses, Responses streaming or history, non-auto service tiers, cache keys
 or retention settings, audio, video, remote images and unknown request fields.
 
-**Pictures.** Use `--pictures` when packing Muse to ask about PNG, JPEG, GIF
-and WebP files. DeepSeek ships with text input only in this release.
-Send pictures inside the request, as a `data:` address
+**Pictures.** Muse and DeepSeek answer about PNG, JPEG, GIF and WebP files when
+the pack has their picture weights: `PICTURES=1` before `scripts/muse.sh` or
+`scripts/deepseek.sh` makes such a pack. Send pictures inside the request, as a `data:` address
 in Chat or as base64 in Messages, in a user's turn or in a tool's result. Counts
 and `/tokenize` include the rows of each picture. A pack without picture weights
 refuses them by name.

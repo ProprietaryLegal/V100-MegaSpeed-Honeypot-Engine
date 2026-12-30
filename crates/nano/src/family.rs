@@ -323,7 +323,8 @@ impl Share {
         let tokens = lay.take(n * 4);
         let places = lay.take(n * 4);
         let positions = lay.take(n * 8);
-        let spans = lay.take(count * 16);
+        // A single prompt can have a saved prefix and a final page.
+        let spans = lay.take(count.max(2) * 16);
         let asks = lay.take(count * 8 * 4);
         let table = lay.take(count * u64::from(columns) * 4);
         let letter = table.end() - tokens.at + 256 + count * 8;

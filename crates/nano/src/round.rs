@@ -3,7 +3,7 @@ use crate::draw::{Choice, LOG_BYTES, group_at};
 use crate::family::{D, Draft, IndexCache, VOCAB};
 use crate::proposal::{Coded, Proposal, Reduced, Words};
 use crate::{Feed, Mixer, Shape, Share};
-use doors::{attention, draft, draw, experts, head, links, multiply, norm, state};
+use doors::{Launch, attention, draft, draw, experts, head, links, multiply, norm, state};
 use model::{Spot, Step};
 use units::PAGE;
 
@@ -67,7 +67,13 @@ impl Share {
             }
         }
         let mut steps = self.fuse(&steps);
+        if let Some(prefix) = s.prefix {
+            steps = self.checkpoint(steps, prefix);
+        }
         self.read(&mut steps);
+        if self.rank.count() == 4 && s.groups == 1 && s.asks == 1 && (9..=PAGE as i32).contains(&s.rows) {
+            steps = Self::last_page(steps);
+        }
         // Preserve the ordinary projections until after mail and prompt
         // pairing, which need the input and output identities.
         for step in &mut steps {
@@ -85,6 +91,67 @@ impl Share {
             }
         }
         long.into_iter().flatten().chain(steps).collect()
+    }
+
+    // For the last page of a prompt, use two calls to the four-column
+    // expert kernels. Each warp keeps the same dot product and each
+    // output keeps its ten choices in order. Drafts have just one row.
+    fn last_page(steps: Vec<Step>) -> Vec<Step> {
+        let mut out = Vec::with_capacity(steps.len() + 28);
+        for step in steps {
+            match step {
+                Step::Run(Launch::ExpertsLatent(a)) if a.rows > 8 => {
+                    out.push(experts::Latent { rows: 8, ..a }.into());
+                    out.push(experts::Latent {
+                        rows: a.rows - 8,
+                        x: a.x.from(8 * 768 * 2),
+                        ids: a.ids.from(8 * 10 * 4),
+                        gains: a.gains.from(8 * 10 * 4),
+                        output: a.output.from(8 * 768 * 2),
+                        ..a
+                    }.into());
+                }
+                _ => out.push(step),
+            }
+        }
+        out
+    }
+
+    // The pass by rows splits the recurrence inside its expert launch.
+    // For separate GDP launches and for the drafter, continue from the
+    // saved bank with a second span. All other work sees the full input.
+    fn checkpoint(&self, steps: Vec<Step>, prefix: i32) -> Vec<Step> {
+        let mut out = Vec::with_capacity(steps.len() + self.tapes.len() + 1);
+        let start = prefix as u64;
+        let page = self.spans.part(16, 16);
+        for step in steps {
+            match step {
+                Step::Run(Launch::StateGdp(g)) => {
+                    out.push(state::Gdp { rows: prefix, ..g }.into());
+                    out.push(state::Gdp {
+                        rows: g.rows - prefix,
+                        banked: page,
+                        projected: g.projected.from(start * g.heads as u64 * 772 * 2),
+                        output: g.output.from(start * g.heads as u64 * 64 * 2),
+                        ..g
+                    }.into());
+                }
+                Step::Run(Launch::DraftPrior(p)) => {
+                    out.push(draft::Prior { rows: prefix, ..p }.into());
+                    out.push(draft::Prior {
+                        rows: p.rows - prefix,
+                        banked: page,
+                        where_at: p.where_at.from(start * 8),
+                        target: p.target.from(start * D as u64 * 2),
+                        previous: p.previous.from(start * D as u64 * 2),
+                        places: p.places.from(start * 4),
+                        ..p
+                    }.into());
+                }
+                _ => out.push(step),
+            }
+        }
+        out
     }
 
     /// The words and all layers, launch by launch.
@@ -202,7 +269,7 @@ impl Share {
                         &a,
                         History {
                             slots,
-                            pages: self.columns as i32,
+                            pages: s.search.pages(self.columns as i32),
                             cache: IndexCache::Half(cache),
                             table: self.table,
                             places: self.places,
@@ -666,7 +733,7 @@ impl Share {
         let chats = self.slots.len() as i32;
         let history = History {
             slots: m.pitch * chats,
-            pages: m.pitch / PAGE as i32,
+            pages: s.search.pages(m.pitch / PAGE as i32),
             cache: m.cache,
             table: m.table,
             places: m.places,

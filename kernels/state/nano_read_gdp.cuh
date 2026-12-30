@@ -12,8 +12,10 @@ namespace honeypot::nano_gdp {
 __global__ __launch_bounds__(128, 4) void convolve(state_nano_read_t d) {
   constexpr int stride = 4632;
   const int c = blockIdx.x * 128 + threadIdx.x;
-  const int slot = ints(d.banked)[2], end = d.rows, base = blockIdx.y * 16;
-  if (slot < 0) return;
+  // Only the banked prefix belongs to this recurrence. A final page
+  // can share the projection and continue directly from its state.
+  const int slot = ints(d.banked)[2], end = ints(d.banked)[1], base = blockIdx.y * 16;
+  if (slot < 0 || base >= end) return;
   const half* x = h(d.projected);
   const half* w = h(d.taps);
   const nano::Banks banks(ints(d.banked)[3]);
@@ -76,6 +78,7 @@ template<bool Pairs>
 __device__ __forceinline__ void span(state_nano_read_t d, GdpRecurrentSmem& sm) {
   const int slot = ints(d.banked)[2];
   if (slot < 0) return;
+  d.rows = ints(d.banked)[1];
   const Work storage(d);
   const half *w = storage.w, *u = storage.u, *k = storage.k;
   const half *q = storage.q, *mqk = storage.mqk;

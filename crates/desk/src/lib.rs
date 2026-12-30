@@ -47,7 +47,7 @@ pub use batching::{Batching, Drafter, Pass, Window};
 pub use chat::{Ask, Finish, Offer, Record, Refusal, shared};
 pub use pages::Pool;
 pub use phrases::Phrases;
-pub use deepseek_v41::{DeepSeekV41, Layers, Memory, Ring};
+pub use deepseek_v41::{ALONE, DeepSeekV41, Ending, Layers, Memory, Ring};
 pub use desk::{BatchSettings, Desk, Got, Look, Said, Settings};
 pub use model::{Cut, Model, Reading, Sizes, Tower};
 pub use order::*;

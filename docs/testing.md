@@ -45,6 +45,8 @@ python3 crates/web/tests/deepseek_pictures.py "$MODEL" OUT/rows.jsonl
 VOCAB="$MODEL/tokenizer.json" ROWS="$PWD/OUT/rows.jsonl" ./build.sh OUT test -p web --test deepseek_pictures -- --ignored
 ```
 
+The [page about its pictures](deepseek-pictures.md#tests) has the questions for a running server and what the maker's own code says of our answers.
+
 ## Before a card
 
 Run these checks on the CPU before using a card. They run the kernels with tables exactly as large as each door promises and check every access.

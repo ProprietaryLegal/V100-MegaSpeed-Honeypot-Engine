@@ -11,17 +11,54 @@ fn bounds() -> (u64, u64) {
     (w.hidden.bytes + w.wide.bytes + held, held)
 }
 
-/// Small passes and sharded MLPs can leave less than a full picture of
-/// scratch. Grow only by the shortfall. Never borrow a writer's 64 rows.
-pub(crate) fn scratch(lay: &mut model::Lay, from: u64, bytes: u64, writer: u64) -> doors::Spot {
+/// While the tower runs, keep its state beyond a writer's 64 rows.
+/// A staged read contains only cells. After installing n of them, the
+/// MLP needs n rows at the front and at most 4096 - n cells at the back.
+/// This sum is linear in n. The writer reserve covers n = 0.
+pub(crate) fn scratch(lay: &mut model::Lay, from: u64, pass: u64, bytes: u64, writer: u64) -> doors::Spot {
     let (total, held) = bounds();
     let before = lay.used().next_multiple_of(256) - from;
-    lay.take(bytes.max(writer + held).max(total.saturating_sub(before)).next_multiple_of(256))
+    let unread = (super::CELLS as u64).saturating_sub(pass) * TEXT as u64 * 2;
+    lay.take((bytes + unread).max(writer + held).max(total.saturating_sub(before)).next_multiple_of(256))
 }
 
 fn hold(memory: &Memory) -> doors::Spot {
     let mlp = memory.work.mlp;
     mlp.from(mlp.bytes - bounds().1)
+}
+
+pub(super) fn finished(hold: doors::Spot, cells: usize) -> doors::Spot {
+    hold.from(hold.bytes - cells as u64 * TEXT as u64 * 2)
+}
+
+#[test]
+fn a_partial_pass_cannot_reach_unread_cells() {
+    let cell = 6656 * 2;
+    for (cards, width) in [(2, 9984), (1, 19968), (4, 4992)] {
+        for pass in [2048, 4096, 8192, 512, 2049, 3072, 4095] {
+            let mut lay = model::Lay::default();
+            // No padding for the tower to hide an overlap.
+            lay.take(bounds().0);
+            let row = width * 2;
+            let mlp = scratch(&mut lay, 0, pass, pass * row, 64 * row);
+            if pass == u64::from(crate::memory::usual_pass(cards)) {
+                assert_eq!(mlp.bytes, (pass * row).max(64 * row + bounds().1));
+            }
+            let held = mlp.from(mlp.bytes - bounds().1);
+            assert!(held.at >= mlp.at + 64 * row);
+            for cells in [672, 4096] {
+                let features = finished(held, cells);
+                assert_eq!(features.bytes, cells as u64 * cell);
+                for installed in [1, 512, 1024, 2048, pass.min(cells as u64 - 1)] {
+                    if installed <= pass && installed < cells as u64 {
+                        let unread = features.from(installed * cell);
+                        let output = mlp.part(0, installed * row);
+                        assert!(!output.meets(unread), "{cards} cards, {pass} pass, {installed} of {cells}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn prompt(memory: &Memory) -> Prompt {
@@ -94,7 +131,7 @@ pub(crate) fn place_order(memory: &Memory, order: &Order, base: Shape, letter: &
             }),
         );
         let cells = inputs[0].cells();
-        let features = hold(memory).part(0, cells as u64 * TEXT as u64 * 2);
+        let features = finished(hold(memory), cells);
         let pass = Pass {
             mode: Mode::Install { source, features },
             at: source.at,

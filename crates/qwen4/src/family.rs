@@ -8,6 +8,7 @@ use pack::Head;
 use units::{PAGE, Pos, Rows, Time};
 
 pub struct Qwen4 {
+    pictures: Option<std::sync::Arc<pack::Pack>>,
     heads: Vec<Head>,
     count: usize,
     pub sizes: Sizes,
@@ -47,6 +48,21 @@ fn four_reads(rows: u32) -> u64 {
     FOUR_READ.iter().find(|&&(most, _)| most >= rows).expect("no pass is longer than the last").1
 }
 
+impl Qwen4 {
+    pub fn with_pictures(mut self, folder: &std::path::Path) -> Result<Self, String> {
+        let file = pack::qwen4_eyes::open(folder, &self.heads[0]).map_err(|e| format!("pictures.hpk: {e}"))?;
+        if file.is_some() && self.heads.len() != 4 {
+            return Err("Qwen4 pictures require a four-card pack".into());
+        }
+        self.pictures = file.map(std::sync::Arc::new);
+        Ok(self)
+    }
+
+    pub fn sees(&self) -> bool {
+        self.pictures.is_some()
+    }
+}
+
 impl Family for Qwen4 {
     type Part = Share;
     type Policy = crate::Policy;
@@ -84,7 +100,7 @@ impl Family for Qwen4 {
         if head.drafter.is_some() && count != sizes.layers.len() {
             return Err("IncoAI needs all 40 Qwen4 layers".into());
         }
-        Ok(Self { heads: heads.iter().map(|h| (*h).clone()).collect(), sizes, count })
+        Ok(Self { pictures: None, heads: heads.iter().map(|h| (*h).clone()).collect(), sizes, count })
     }
 
     fn fit(&self, room: u64, wishes: &Wishes) -> Result<Fit<Share>, String> {
@@ -102,7 +118,8 @@ impl Family for Qwen4 {
         }
         // A short prompt limit must still leave room for eight rows per writer.
         let capacity = pass.max(ROWS as u32 * u32::from(chats));
-        let fixed = fixed(&self.heads[0], self.count, capacity, chats, drafts.0);
+        let eyes = self.pictures.as_deref().map_or(0, crate::tower::Tower::bytes);
+        let fixed = fixed(&self.heads[0], self.count, capacity, chats, drafts.0) + eyes;
         let spare = room.checked_sub(fixed).ok_or_else(|| format!("need {fixed} bytes before pages, have {room}"))?;
         let pages = (spare / local_page_bytes(self.count, capacity, self.heads.len())).min(u64::from(self.sizes.longest / PAGE)) as u32;
         let longest = wishes.longest.unwrap_or(Pos(pages * PAGE));
@@ -116,8 +133,10 @@ impl Family for Qwen4 {
             .heads
             .iter()
             .map(|head| {
-                let memory = Memory::new(head, &self.sizes, pages, capacity, self.count, chats, drafts.0)?;
+                let mut memory = Memory::new(head, &self.sizes, pages, capacity, self.count, chats, drafts.0)?;
+                let tower = self.pictures.as_ref().map(|file| crate::tower::Tower::new(&mut memory.plan, head.rank.index(), file.clone()));
                 Ok(Share {
+                    tower,
                     memory,
                     angles: angles.clone(),
                     sizes: self.sizes.clone(),

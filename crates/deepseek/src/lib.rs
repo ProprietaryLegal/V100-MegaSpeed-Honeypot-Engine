@@ -9,18 +9,24 @@ mod held;
 mod host;
 mod places;
 mod policy;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+pub mod processor;
 mod read;
 mod round;
 mod share;
 mod shelf;
 mod sight;
 #[cfg(test)]
+mod one_board_tests;
+#[cfg(test)]
+mod sweep_tests;
+#[cfg(test)]
 mod strangers;
 mod tower;
 pub use attend::{KEYS, LATENT, OUT, compress, plane_queries, plane_read, quick, raw, search};
 pub use draft::spark_verify;
 pub use family::DeepSeek;
-pub use host::{Lexicon, Table};
+pub use host::{Engram, EngramChoice, Lexicon, Table};
 pub use pack::deepseek::{Attention, Image, Sizes, Stage};
 pub use policy::{Policy, verify};
 pub use read::{ReadPiece, ReadingStep};

@@ -1,0 +1,53 @@
+{
+  "faults": [
+    {
+      "name": "projection",
+      "file": "../qwen_pick.cu",
+      "where": "card",
+      "old": "__floats2half2_rn(x, y)",
+      "new": "__floats2half2_rn(-x, -y)"
+    },
+    {
+      "name": "offer",
+      "file": "../qwen_pick.cu",
+      "where": "card",
+      "old": "tell(mail.to[i]->offer[warp][d.rank][block] + j, letter)",
+      "new": "tell(mail.to[i]->offer[warp][d.rank][block] + j, i == d.rank ? letter : make_uint2(shown(1.f), letter.y))"
+    },
+    {
+      "name": "product",
+      "file": "../qwen_pick.cu",
+      "where": "card",
+      "old": "shown(score), id",
+      "new": "shown(score + 1.f), id"
+    },
+    {
+      "name": "root",
+      "file": "../qwen_pick.cu",
+      "where": "card",
+      "old": "shown(read<uint4>(d.before)[(id % Local) * 32 + lane])",
+      "new": "shown(uint4{})"
+    },
+    {
+      "name": "transition",
+      "file": "../qwen_pick.cu",
+      "where": "card",
+      "old": "warp_sum(sum) + e.score[j]",
+      "new": "-warp_sum(sum) + e.score[j]"
+    },
+    {
+      "name": "noise",
+      "file": "../qwen_pick.cu",
+      "where": "card",
+      "old": "d.luck * dice.temperature * float(draw::noise(dice, word))",
+      "new": "0.f"
+    },
+    {
+      "name": "probability",
+      "file": "../qwen_pick.cu",
+      "where": "card",
+      "old": "top * (chance / total)",
+      "new": "0.5f * top * (chance / total)"
+    }
+  ]
+}

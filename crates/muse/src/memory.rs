@@ -250,7 +250,7 @@ impl Places {
             *lay = product;
         }
         let mlp = if head.pictures {
-            crate::eyes::scratch(lay, from, half(pass, sizes.mlp).unwrap(), half(round, sizes.mlp).unwrap())
+            crate::eyes::scratch(lay, from, u64::from(rows), half(pass, sizes.mlp).unwrap(), half(round, sizes.mlp).unwrap())
         } else { lay.fit(half(pass, sizes.mlp)) };
         let asking = lay.fit(half(round, sizes.width));
         let scores = early.unwrap_or_else(|| lay.fit(scores));

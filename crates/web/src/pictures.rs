@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Expand the form's placeholders while the connection still owns the input.
 use crate::{Model, Problem, Result};
-use images::{deepseek, muse};
+use images::{deepseek, muse, qwen4};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use talk::Word;
@@ -65,7 +65,7 @@ impl Support {
         if let Some(ready) = self.shelf.lock().expect("the shelf").take(&sum) {
             return Ok(ready);
         }
-        let cut = Cut::new(file, of_muse).map_err(|e| e.0)?;
+        let cut = Cut::new(file, of_muse, row).map_err(|e| e.0)?;
         let named = Named::new(cut.picture(cut.id(self.hash, sum))?)?;
         let mut rows = named.words();
         let words = cut.words(row).into_iter().map(|word| if word == row { rows.next().expect("a name for each row") } else { word }).collect();
@@ -92,14 +92,18 @@ impl Support {
 enum Cut {
     Muse(muse::Input),
     DeepSeek(deepseek::Grid, Vec<[u8; 588]>),
+    Qwen4(qwen4::Input),
 }
 
 impl Cut {
-    fn new(file: &[u8], of_muse: bool) -> std::result::Result<Self, images::Wrong> {
+    fn new(file: &[u8], of_muse: bool, row: Word) -> std::result::Result<Self, images::Wrong> {
         let limits = images::Limits { max_bytes: 32 << 20, max_pixels: 1 << 26, max_side: 16384 };
         let rgb = images::decode(file, limits)?;
         if of_muse {
             return Ok(Self::Muse(muse::prepare(&rgb)?));
+        }
+        if row == Word(248056) {
+            return qwen4::prepare(&rgb).map(Self::Qwen4);
         }
         let (grid, patches) = deepseek::prepare(&rgb)?;
         Ok(Self::DeepSeek(grid, patches))
@@ -110,6 +114,7 @@ impl Cut {
         match self {
             Self::Muse(input) => input.words.iter().copied().map(Word).collect(),
             Self::DeepSeek(grid, _) => vec![row; grid.rows()],
+            Self::Qwen4(input) => vec![row; input.rows * input.columns],
         }
     }
 
@@ -125,6 +130,7 @@ impl Cut {
                 bytes
             }
             Self::DeepSeek(..) => [b"deepseek-v4.1-flash 1\0".as_slice(), &file].concat(),
+            Self::Qwen4(_) => [b"qwen4-moe 1\0".as_slice(), &file].concat(),
         };
         Id(hash(&bytes))
     }
@@ -133,6 +139,15 @@ impl Cut {
         match self {
             Self::Muse(input) => Picture::new(id, input.rows as usize, input.columns as usize, &input.patches),
             Self::DeepSeek(grid, patches) => Picture::with_rows(id, grid.lines, grid.columns, grid.rows(), patches),
+            Self::Qwen4(input) => {
+                // The transport takes 588-byte blocks. Keep the patches contiguous
+                // and pad only the end. Height and cell count recover both axes.
+                let width = (input.columns * 3072).div_ceil(588);
+                let mut blocks = vec![[0; 588]; input.rows * width];
+                let pixels = input.patches.as_flattened();
+                blocks.as_flattened_mut()[..pixels.len()].copy_from_slice(pixels);
+                Picture::with_rows(id, input.rows, width, input.rows * input.columns, &blocks)
+            }
         }
     }
 }
@@ -151,7 +166,7 @@ pub(crate) fn prompt(model: &Model, chat: &Conversation, generate: bool) -> Resu
     }
     // a form that knows no pictures would leave them out in silence
     let support = model.pictures.as_ref().zip(model.form.picture());
-    let (support, row) = support.ok_or_else(|| Problem::bad("image_url and image blocks need a model with picture weights, a pack made with --pictures (DeepSeek: pack pictures)"))?;
+    let (support, row) = support.ok_or_else(|| Problem::bad("image_url and image blocks need a model with picture weights, a pack made with --pictures (DeepSeek and Qwen4 use pack pictures)"))?;
     if generate && !support.generate {
         return Err(Problem::bad("picture answers require a card"));
     }

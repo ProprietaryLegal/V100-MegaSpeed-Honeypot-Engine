@@ -594,7 +594,9 @@ mod tests {
                     rows,
                     groups: 1,
                     asks: 0,
+                    prefix: None,
                     guesses: 0,
+                    search: crate::slot::Search::Full,
                     choices: vec![],
                 });
                 part.plan().audit(&steps)?;
@@ -641,7 +643,7 @@ mod tests {
             part.bind_heads(&root)?;
             assert_eq!(part.fold_asks().len(), 8);
             for (rows, groups) in [(64, 1), (65, 1), (984, 1), (1024, 1), (3718, 1), (4093, 1), (4096, 1), (4096, 2)] {
-                let steps = part.steps(&Shape { rows, groups, asks: 0, guesses: 0, choices: vec![] });
+                let steps = part.steps(&Shape { rows, groups, asks: 0, prefix: None, guesses: 0, search: crate::slot::Search::Full, choices: vec![] });
                 part.plan().audit(&steps)?;
                 let calls = |name| steps.iter().filter(|s| matches!(s, Step::Run(d) if d.name() == name)).count();
                 let by_rows = rows > 64 && groups == 1;
@@ -679,7 +681,9 @@ mod tests {
                     rows,
                     groups: 1,
                     asks: 0,
+                    prefix: None,
                     guesses: 0,
+                    search: crate::slot::Search::Full,
                     choices: vec![],
                 };
                 let steps = part.steps(&shape);

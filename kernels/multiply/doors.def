@@ -171,3 +171,30 @@ door qpn8 "QPN8 projections, 128 inputs per scale, with optional FP16 B and A"
   matrix in u8 [columns * width + columns * width / 64]
   ba maybe in half [64][2048]
   output out half [rows][columns + gates]
+
+# Inkling. The optional header is absent when the matrix stays open for
+# the lifetime of the server. Word three of the round or chunk is live.
+door ink_open_local "Open the local Q, gate, relative, sink, K and V strips as FP16 prompt tiles"
+  head    maybe in i32 [16] @16
+  matrix  in u8 [18216768] @16
+  opened  out u8 [35109760] @16
+
+door ink_open_global "Open the global wide strips with dynamic K and V taps"
+  head    maybe in i32 [16] @16
+  matrix  in u8 [18447296] @16
+  opened  out u8 [35699840] @16
+
+door ink_open_out "Open the 9-bit output projection as FP16 prompt tiles"
+  head    maybe in i32 [16] @16
+  matrix  in u8 [8202240] @16
+  opened  out u8 [14174208] @16
+
+# head[3] is the number of live rows, 0..8. Zero cancels the round.
+# Only the first eight lane pairs can write. Invalid counts write nothing.
+door ink_wide "Inkling global projection at the start of the middle stage, eight slots"
+  head    in i32 [16] @16
+  matrix  in u8 [18447296] @16
+  xq      in half [8][4608] @16
+  xk      in half [8][4608] @16
+  xv      in half [8][4608] @16
+  wide    out half [8][3872] @16

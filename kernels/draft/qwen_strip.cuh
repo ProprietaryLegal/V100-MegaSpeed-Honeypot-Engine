@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // What the launches of Qwen4's drafter on four cards have in common (qwen_past.cu, qwen_block.cu): its layers as they lie in the memory, and products of up to sixteen rows with eight
-// rows of a matrix of halves by a whole block of 512 threads.
+// rows of a matrix by a whole block of 512 threads. The history uses halves, the draft block four bits per weight and a half for every sixteen.
 #pragma once
 #include "../links/qwen_tiles.cuh"
 
@@ -105,6 +105,63 @@ __device__ __forceinline__ void multiply(Tile (&sum)[Eights], const uint4 (*x)[R
     if (next) s.w[i] = __ldcs(next + 4 * i);
   }
 }
+// Eight output rows by 128 input places in the order the tile consumes them.
+// A lane has four groups of eight weights. Two neighbouring groups in a row
+// share a scale. Lanes four apart bring two such pairs of scales between them.
+struct Codes {
+  uint4 words[32];
+  unsigned scales[32];
+};
+static_assert(sizeof(Codes) == 640 && Part == 128);
+
+struct Packed {
+  uint4 words;
+  unsigned scales;
+
+  __device__ __forceinline__ static void soon(const Codes* at) {
+    const int lane = self() & 31;
+    if (lane < 10) asm volatile("prefetch.global.L2 [%0];" :: "l"(reinterpret_cast<const char*>(at) + lane * 64));
+  }
+  __device__ __forceinline__ void ask(const Codes* at) {
+    const int lane = self() & 31;
+    words = __ldcs(at->words + lane);
+    scales = __ldcs(at->scales + lane);
+  }
+};
+
+// Digits at 0, 2, 4, 6 are in the low sixteen bits and those at 1, 3, 5, 7
+// in the high sixteen. In a half the steps from 1024 are whole units. Each
+// digit is eight above its signed value. The multiply rounds once to a half.
+__device__ __forceinline__ uint4 restored(unsigned w, half2 scale) {
+  const auto low = [&](unsigned bits) {
+    const half2 x = as_halves(0x64006400u | (bits & 0x000f000fu));
+    return as_bits(__hmul2(__hsub2(x, __float2half2_rn(1032.f)), scale));
+  };
+  const auto high = [&](unsigned bits) {
+    const half2 x = as_halves(0x64006400u | (bits & 0x00f000f0u));
+    return as_bits(__hmul2(__hfma2(x, __float2half2_rn(1.f / 16), __float2half2_rn(-72.f)), scale));
+  };
+  return make_uint4(low(w), high(w), low(w >> 8), high(w >> 8));
+}
+
+template <int Eights>
+__device__ __forceinline__ void multiply(Tile (&sum)[Eights], const uint4 (*x)[Rows * Eights], Packed& s, const Codes* next) {
+  const Seat seat(self() & 31);
+  const Packed now = s;
+  if (next) s.ask(next);
+  const unsigned other = __shfl_xor_sync(~0u, now.scales, 4);
+  const unsigned a = (self() & 4) ? other : now.scales, b = (self() & 4) ? now.scales : other;
+  const auto step = [&](int i, unsigned word, unsigned scale) {
+    const uint4 w = restored(word, as_halves(scale));
+#pragma unroll
+    for (int e = 0; e < Eights; ++e) eight(sum[e], x[seat.group + 4 * i][e * Rows + turned(seat.line, seat.group)], w);
+  };
+  step(0, now.words.x, __byte_perm(a, a, 0x1010));
+  step(1, now.words.y, __byte_perm(a, a, 0x3232));
+  step(2, now.words.z, __byte_perm(b, b, 0x1010));
+  step(3, now.words.w, __byte_perm(b, b, 0x3232));
+}
+
 template <int Eights>
 __device__ __forceinline__ void clear(Tile (&sum)[Eights]) {
 #pragma unroll

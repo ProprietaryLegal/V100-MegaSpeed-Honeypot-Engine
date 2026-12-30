@@ -16,12 +16,25 @@ const CARDS: usize = 4;
 /// Rows of a matrix that one card's pack has.
 const QUARTER: usize = 512;
 
+#[path = "draft_codes.rs"]
+mod codes;
+
+// Each list is followed by the corresponding turned matrix.
+const MLP: &[(&str, usize)] = &[("mlp.gate_proj", 1536), ("mlp.up_proj", 1536)];
+const OTHER: &[(&str, usize)] = &[
+    ("attention_conv.kernel_projection", 512),
+    ("mlp_conv.kernel_projection", 512),
+    ("self_attn.q_proj", 512),
+    ("self_attn.k_proj", 256),
+    ("self_attn.v_proj", 256),
+];
+
 pub(super) struct Together {
     layers: Spot,
     /// For the launch of the layers, and for the one before it that keeps the rows: what the cards tell each other, and what a card's blocks do.
     letters: [Letters; 2],
-    /// The pack's name of each matrix that lies by columns, and its place.
-    turned: Vec<(String, Spot)>,
+    /// Four transfers a layer in the plan, two by columns and two by codes.
+    transfers: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -49,14 +62,25 @@ impl Together {
         if Some(layers.bytes) != QwenBlock::layers_bytes() {
             return Err(format!("the drafter's five layers have {} bytes from the first norm to the last", layers.bytes));
         }
-        let turned: Vec<_> = (0..5)
-            .flat_map(|i| ["self_attn.o_proj", "mlp.down_proj"].map(|name| format!("layers.{i}.{name}.weight")))
-            .map(|name| (format!("dflash2.{name}"), planes[&name]))
-            .collect();
-        // What `fixed` holds is written behind the pack's planes. The plan names the places here, and `bind`, which has the packs, fills them.
-        fixed.extend(turned.iter().map(|(_, plane)| (*plane, vec![0; plane.bytes as usize])));
+        // The runner writes these transfers over the original pack. Only
+        // the gate and up prefixes change for codes. The history launch
+        // still reads its original FP16 keys, values and tap projection.
+        let start = fixed.len();
+        let size = |local: &[(&str, usize)], width| {
+            let rows: usize = local.iter().map(|&(_, rows)| rows).sum();
+            (codes::bytes(rows, 2048) + codes::bytes(2048, width)) as u64
+        };
+        for i in 0..5 {
+            let plane = |part| planes[&format!("layers.{i}.{part}.weight")];
+            let gate = plane("mlp.gate_proj").part(0, size(MLP, 1536));
+            let up = plane("mlp.up_proj").part(0, size(OTHER, 512));
+            for spot in [plane("self_attn.o_proj"), plane("mlp.down_proj"), gate, up] {
+                fixed.push((spot, vec![0; spot.bytes as usize]));
+            }
+        }
+        let transfers = start..fixed.len();
         let letters = [(QwenBlock::post0_bytes(), QwenBlock::work_bytes()), (QwenPast::post0_bytes(), QwenPast::work_bytes())];
-        Ok(Self { layers, letters: letters.map(|(post, work)| Letters { post: lay.fit(post), work: lay.fit(work) }), turned })
+        Ok(Self { layers, letters: letters.map(|(post, work)| Letters { post: lay.fit(post), work: lay.fit(work) }), transfers })
     }
 
     pub fn bytes() -> u64 {
@@ -148,31 +172,75 @@ impl Together {
     }
 }
 
-/// Reads the matrices that lie by columns out of all four packs.
+/// A rank's original planes. A layer reuses one read buffer for all of
+/// its matrices. The runner checks the pack's blocks on the way to the card.
+struct Source {
+    file: File,
+    pack: Pack,
+}
+
+impl Source {
+    fn read(&self, name: &str, shape: [usize; 2], buf: &mut Vec<u8>) -> Result<(), String> {
+        let at = |error: &dyn std::fmt::Display| format!("rank {}: {name}: {error}", self.pack.head().rank.index());
+        let of = self.pack.head().weight(name).map_err(|e| at(&e))?;
+        if of.shape != shape || of.layout != pack::Layout::Fp16 {
+            return Err(at(&format!("expected FP16 {shape:?}, got {:?} {:?}", of.layout, of.shape)));
+        }
+        buf.resize(of.bytes, 0);
+        self.file.read_exact_at(buf, (self.pack.data_offset() + of.offset) as u64).map_err(|e| at(&e))
+    }
+}
+
+/// The two matrices after shared products need this rank's columns
+/// across all four packs. Fit their codes only after turning them.
+fn layer(packs: &[Source], rank: usize, index: usize, fixed: &mut [(Spot, Vec<u8>); 4]) -> Result<(), String> {
+    let [(_, output), (_, down), (_, gate), (_, up)] = fixed;
+    let mut raw = Vec::new();
+    let name = |part: &str| format!("dflash2.layers.{index}.{part}.weight");
+    for (part, width, turned) in [("self_attn.o_proj", 2048, &mut *output), ("mlp.down_proj", 6144, &mut *down)] {
+        let key = name(part);
+        let share = turned.len() / CARDS;
+        for (pack, rows) in packs.iter().zip(turned.chunks_exact_mut(share)) {
+            pack.read(&key, [QUARTER, width], &mut raw)?;
+            columns(&raw, width * 2, rank, rows);
+        }
+    }
+    let mut fill = |target: &mut [u8], local: &[(&str, usize)], last: &str, turned: &[u8], width: usize| {
+        let mut rest = target;
+        for &(part, height) in local {
+            let key = name(part);
+            packs[rank].read(&key, [height, 2048], &mut raw)?;
+            let (matrix, tail) = rest.split_at_mut(codes::bytes(height, 2048));
+            codes::encode(&raw, 2048, matrix).map_err(|e| format!("rank {rank}: {key}: {e}"))?;
+            rest = tail;
+        }
+        codes::encode(turned, width, rest).map_err(|e| format!("rank {rank}: {}: {e}", name(last)))
+    };
+    fill(gate, MLP, "mlp.down_proj", down, 1536)?;
+    fill(up, OTHER, "self_attn.o_proj", output, 512)
+}
+
 pub(super) fn bind(m: &mut Memory, folder: &Path) -> Result<(), String> {
     let Some(together) = m.draft.as_ref().and_then(|draft| draft.program.together()) else { return Ok(()) };
     let packs = (0..CARDS).map(|rank| {
-        let file = folder.join(format!("rank{rank}.hpk"));
-        let pack = Pack::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let open = File::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        Ok((file, pack, open))
+        let path = folder.join(format!("rank{rank}.hpk"));
+        let pack = Pack::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if pack.head().rank != pack::Rank::new(rank, CARDS).unwrap() {
+            return Err(format!("{}: wrong rank for drafter", path.display()));
+        }
+        let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Source { file, pack })
     });
     let packs = packs.collect::<Result<Vec<_>, String>>()?;
-    for (name, plane) in &together.turned {
-        let (_, turned) = m.plan.fixed.iter_mut().find(|(at, _)| at == plane).expect("the plan has every plane that is turned");
-        let (wide, share) = (turned.len() / QUARTER, turned.len() / CARDS);
-        for ((file, pack, open), rows) in packs.iter().zip(turned.chunks_exact_mut(share)) {
-            let wrong = |e: &dyn std::fmt::Display| format!("{}: {name}: {e}", file.display());
-            let of = pack.head().weight(name).map_err(|e| wrong(&e))?;
-            if of.bytes as u64 != plane.bytes {
-                return Err(wrong(&format!("{} bytes and not {}", of.bytes, plane.bytes)));
-            }
-            let mut quarter = vec![0; of.bytes];
-            open.read_exact_at(&mut quarter, (pack.data_offset() + of.offset) as u64).map_err(|e| wrong(&e))?;
-            columns(&quarter, wide, m.rank.index(), rows);
-        }
-    }
-    Ok(())
+    let rank = m.rank.index();
+    let fixed = &mut m.plan.fixed[together.transfers.clone()];
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = fixed.as_chunks_mut::<4>().0.iter_mut().enumerate().map(|(i, group)| {
+            let packs = &packs;
+            scope.spawn(move || layer(packs, rank, i, group))
+        }).collect();
+        jobs.into_iter().try_for_each(|job| job.join().expect("draft encoder ended"))
+    })
 }
 
 /// Of rows of `wide` bytes the quarter that is this card's.
@@ -199,5 +267,130 @@ mod tests {
             let place = 2 * card as u8;
             assert_eq!(out, (0..8).flat_map(|row| [10 * row + place, 10 * row + place + 1]).collect::<Vec<u8>>());
         }
+    }
+}
+
+// The fitted step is rounded before each assignment. Compute the fit
+// in double precision here, independently of the encoder's reduction.
+#[cfg(all(test, feature = "registered-draft"))]
+mod real {
+    use super::*;
+    use crate::Qwen4;
+    use model::{Family, Wishes};
+    use std::path::PathBuf;
+    use units::{Pos, Rows};
+
+    fn value(half: u16) -> f64 {
+        let exponent = i32::from(half >> 10 & 31);
+        let fraction = f64::from(half & 1023) + if exponent == 0 { 0. } else { 1024. };
+        fraction * 2_f64.powi(exponent.max(1) - 25) * if half & 32768 == 0 { 1. } else { -1. }
+    }
+
+    fn fit(raw: &[[u8; 2]; 16]) -> (f64, [i32; 16]) {
+        let w = raw.map(|pair| value(u16::from_le_bytes(pair)));
+        let mut ratio = w.iter().map(|x| x.abs()).fold(0., f64::max) / 7.;
+        for turn in 0..=3 {
+            let step = f64::from(ratio as f32).max(2_f64.powi(-24));
+            let unit = 2_f64.powi((step.log2().floor() as i32 - 10).max(-24));
+            let scale = (step / unit).round_ties_even() * unit;
+            let codes = w.map(|x| (x / scale).round_ties_even().clamp(-7., 7.) as i32);
+            if turn == 3 {
+                return (scale, codes);
+            }
+            let top: f64 = w.into_iter().zip(codes).map(|(x, c)| x * f64::from(c)).sum();
+            ratio = top / f64::from(codes.iter().map(|c| c * c).sum::<i32>().max(1));
+        }
+        unreachable!()
+    }
+
+    // Read a warp's own four words and its two scales, in lane order.
+    fn check_record(record: &[u8], rows: &[[u8; 256]; 8]) {
+        let groups = rows.map(|row| row.as_chunks::<2>().0.as_chunks::<16>().0.iter().map(fit).collect::<Vec<_>>());
+        for lane in 0..32 {
+            let g = lane / 4 % 4;
+            let row = &groups[lane % 4 + 4 * (lane / 16)];
+            for i in 0..4 {
+                let at = 16 * lane + 4 * i;
+                let word = u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+                let expected = row[2 * i + g / 2].1;
+                for (n, x) in [0, 2, 4, 6, 1, 3, 5, 7].into_iter().enumerate() {
+                    assert_eq!(((word >> (4 * n)) & 15) as i32 - 8, expected[8 * (g % 2) + x]);
+                }
+            }
+            for j in 0..2 {
+                let at = 512 + 4 * lane + 2 * j;
+                let scale = u16::from_le_bytes(record[at..at + 2].try_into().unwrap());
+                assert_eq!(value(scale), row[g / 2 + 2 * j + 4 * (g % 2)].0);
+            }
+        }
+    }
+
+    #[test]
+    fn block_codes_on_the_real_quarters() {
+        let root = PathBuf::from(std::env::var_os("QWEN4_DRAFT_PACK").unwrap()).with_file_name("tp4");
+        let output = std::env::var_os("QWEN4_BLOCK_OUT").map(PathBuf::from);
+        let paths = (0..4).map(|i| root.join(format!("rank{i}.hpk")));
+        let packs: Vec<_> = paths.clone().map(|p| Pack::open(p).unwrap()).collect();
+        let files: Vec<_> = paths.map(|p| File::open(p).unwrap()).collect();
+        let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
+        let wishes = Wishes { longest: Some(Pos(8192)), pass: Some(Rows(16)), chats: Some(4), drafts: Some(Rows(3)), ..Wishes::default() };
+        let mut parts = family.fit(32 << 30, &wishes).unwrap().parts;
+        let mut checked = 0;
+        for (rank, part) in parts.iter_mut().enumerate() {
+            let m = &mut part.memory;
+            bind(m, &root).unwrap();
+            let head = packs[rank].head();
+            let start = m.plan.weights.at + head.weight("dflash2.fc.weight").unwrap().offset as u64;
+            let stop = m.plan.weights.at + head.weight("dflash2.norm.weight").unwrap().offset as u64;
+            let transfers: Vec<_> = m.plan.fixed.iter().filter(|(s, _)| s.at < stop && s.end() > start).collect();
+            // Only the two turned matrices and two shorter overlays per layer.
+            assert_eq!(transfers.len(), 20);
+            for layer in 0..5 {
+                let name = |part: &str| format!("dflash2.layers.{layer}.{part}.weight");
+                let mlp = [("mlp.gate_proj", 1536, 2048), ("mlp.up_proj", 1536, 2048), ("mlp.down_proj", 2048, 1536)];
+                let other = [
+                    ("attention_conv.kernel_projection", 512, 2048),
+                    ("mlp_conv.kernel_projection", 512, 2048),
+                    ("self_attn.q_proj", 512, 2048),
+                    ("self_attn.k_proj", 256, 2048),
+                    ("self_attn.v_proj", 256, 2048),
+                    ("self_attn.o_proj", 2048, 512),
+                ];
+                for (side, size, matrices) in [("gate", 5_898_240, &mlp[..]), ("up", 3_276_800, &other[..])] {
+                    let at = head.weight(&name(&format!("mlp.{side}_proj"))).unwrap().offset as u64;
+                    let place = m.plan.weights.part(at, size);
+                    let (_, bytes) = transfers.iter().find(|(s, _)| *s == place).unwrap();
+                    assert_eq!(bytes.len(), size as usize);
+                    if let Some(dir) = &output {
+                        std::fs::write(dir.join(format!("r{rank}.l{layer}.{side}")), bytes).unwrap();
+                    }
+                    let mut base = 0;
+                    for &(part, height, width) in matrices {
+                        let turned = matches!(part, "self_attn.o_proj" | "mlp.down_proj");
+                        for row in [0, height - 8] {
+                            let source = if turned { row / 512 } else { rank };
+                            let pack = &packs[source];
+                            let tensor = pack.head().weight(&name(part)).unwrap();
+                            for col in [0, width - 128] {
+                                let rows = std::array::from_fn(|i| {
+                                    let index = if turned { (row % 512 + i) * width * 4 + rank * width } else { (row + i) * width };
+                                    let pos = pack.data_offset() + tensor.offset + 2 * (index + col);
+                                    let mut raw = [0; 256];
+                                    files[source].read_exact_at(&mut raw, pos as u64).unwrap();
+                                    raw
+                                });
+                                let offset = base + (row / 8 * (width / 128) + col / 128) * 640;
+                                check_record(&bytes[offset..offset + 640], &rows);
+                                checked += 8 * 128;
+                            }
+                        }
+                        base += height * width * 5 / 8;
+                    }
+                    assert_eq!(base, bytes.len());
+                }
+            }
+        }
+        assert_eq!(checked, 4 * 5 * 9 * 4 * 1024);
+        eprintln!("compared {checked} codes and {} scales", checked / 16);
     }
 }

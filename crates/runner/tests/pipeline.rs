@@ -83,7 +83,7 @@ fn interruptions_and_departure() {
         let model = if n == 3 {
             DeepSeekV41::three_stages()
         } else {
-            DeepSeekV41 { stages: vec![Layers { count: 20, full_ms: 30.0 }, Layers { count: 20, full_ms: 34.0 }], lag: vec![2], lends: false }
+            DeepSeekV41 { stages: vec![Layers { count: 20, full_ms: 30.0 }, Layers { count: 20, full_ms: 34.0 }], lag: vec![2], ending: desk::Ending::Exact, lends: false }
         };
         let mut desk = Desk::new(model, Settings { slots: 3, longest: Pos(524288), company_us: 60_000_000 });
         let mut flight = Pipeline::new(n).unwrap();

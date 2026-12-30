@@ -179,7 +179,8 @@ struct __align__(16) GdpPrepSmem {
 static_assert(sizeof(GdpPrepSmem) <= 32768u, "GdpPrepSmem <= 32 KiB");
 
 __global__ __launch_bounds__(128, 2) void prepare(state_nano_read_t d) {
-  if (ints(d.banked)[2] < 0) return;
+  d.rows = ints(d.banked)[1];
+  if (ints(d.banked)[2] < 0 || int(blockIdx.x) * 16 >= d.rows) return;
   const Work storage(d);
   const auto* qkv_conv = h(d.conv);
   const auto* decay_raw = h(d.projected) + 4608;

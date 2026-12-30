@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::family::{FEATURES, Memory, PASS};
+use crate::read::sweep::{Group, Turn};
+use crate::read::Traffic;
 use crate::sight::{self, Eyes, FILLER};
 use crate::tower::See;
-use crate::{Lexicon, Table, Wanted, verify};
+use crate::{Engram, Lexicon, Table, Wanted, verify};
 use desk::{Chance, Chunk, Depth, Drafts, Draw, Order, Overlap, Prompt, Save, Start};
 use model::{Letter, Part, Plan, Said, Step, numbers};
 use std::{
@@ -15,6 +17,8 @@ use units::{PieceNo, Pos, Rows, Word};
 /// Every part of an interrupted prompt stays on its own board until sent.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Shape {
+    sweep: Turn,
+    pub(crate) traffic: Traffic,
     pub(crate) run: Option<Run>,
     pub(crate) receipt: Option<usize>,
     tick: Option<crate::read::assist::Tick>,
@@ -25,7 +29,7 @@ pub struct Shape {
 }
 impl Shape {
     /// Nothing to do.
-    const NONE: Self = Self { run: None, receipt: None, tick: None, onward: None, see: None };
+    const NONE: Self = Self { sweep: Turn::Ordinary, traffic: Traffic::Cards, run: None, receipt: None, tick: None, onward: None, see: None };
 }
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Run {
@@ -41,6 +45,8 @@ pub(crate) struct Run {
     pub bank: usize,
     /// Some of its rows are a picture's.
     pub seen: bool,
+    /// From layer 20 on its rows see no row before it.
+    pub alone: bool,
 }
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Job {
@@ -55,14 +61,26 @@ pub(crate) enum Job {
 /// To lock and check 203 GB takes about a minute. The cards load meanwhile.
 pub(crate) struct HostFiles {
     config: json::Object,
+    mode: Engram,
+    tables: Option<PathBuf>,
     opened: OnceLock<Result<(PathBuf, Arc<Lexicon>), String>>,
 }
 impl HostFiles {
     pub fn new(config: json::Object) -> Self {
         Self {
             config,
+            mode: Engram::Memory,
+            tables: None,
             opened: OnceLock::new(),
         }
+    }
+    pub fn select(&mut self, mode: Engram, tables: PathBuf) -> Result<(), String> {
+        if self.opened.get().is_some() {
+            return Err("Engram tables already opened".into());
+        }
+        self.mode = mode;
+        self.tables = Some(tables);
+        Ok(())
     }
     /// Reads on a thread of its own. `get` waits for it, or reads itself where nobody has begun.
     pub(crate) fn begin(self: &Arc<Self>, folder: &Path) -> Result<(), String> {
@@ -74,7 +92,8 @@ impl HostFiles {
         let (root, tables) = self
             .opened
             .get_or_init(|| {
-                let lexicon = Lexicon::open(folder, &self.config)
+                let tables = self.tables.clone().unwrap_or_else(|| folder.join("engram"));
+                let lexicon = Lexicon::open_at(folder, &self.config, self.mode, &tables)
                     .map_err(|e| format!("Engram at {}: {e}", folder.display()))?;
                 Ok((folder.to_owned(), lexicon.staffed().map_err(|e| format!("threads for the host tables: {e}"))?))
             })
@@ -236,13 +255,14 @@ impl Share {
         Ok(())
     }
 
-    fn tables(&self) -> &Arc<Lexicon> {
+    pub(crate) fn tables(&self) -> &Arc<Lexicon> {
         let Binding::Ready(tables) = &self.tables else { panic!("bind 1214 host tables before serving") };
         tables
     }
 
     fn program(&self, s: &Shape) -> Vec<Step> {
         let mut steps = vec![];
+        s.sweep.steps(self, s.traffic, &mut steps);
         if let Some(tick) = &s.tick {
             tick.steps(&self.m, &mut steps);
         }
@@ -266,12 +286,23 @@ impl Share {
         steps
     }
 
+    /// The three words before this place of a slot, which a round's first table row hangs on.
+    pub(crate) fn before(&self, slot: usize, at: u32) -> [Word; 3] {
+        std::array::from_fn(|j| {
+            let Some(p) = at.checked_sub(3 - j as u32) else { return FILLER };
+            let (pos, id) = self.recent[slot][p as usize % 256].expect("missing 1214 history");
+            assert_eq!(pos, p, "stale 1214 history");
+            id
+        })
+    }
+
     pub fn shape(&self, order: &Order) -> Shape {
         let board = self.m.rank.index() / 4;
         let cap = self.m.cap;
         let layers = self.m.stage.layers();
         let tick = self.m.assist.as_ref().and_then(|_| crate::read::assist::Tick::of(order, self.m.stage));
-        let run = if tick.is_some() && board == 0 {
+        let sweep = Turn::of(&self.m, order);
+        let run = if sweep.owns_pass() || tick.is_some() && board == 0 {
             None
         } else if let Some(r) = writing(order) {
             assert!(r.from.plus(r.rows).0 <= cap);
@@ -285,9 +316,13 @@ impl Share {
                 job: Job::Write,
                 bank: order.piece().0 as usize % 2,
                 seen: false,
+                alone: false,
             })
         } else {
             prompt(order, board).map(|(p, first, end, of)| {
+                if Group::is(p) {
+                    return Group::last_layers(&self.m, p, first, end, of);
+                }
                 assert!(
                     first < end
                         && end <= of
@@ -309,7 +344,7 @@ impl Share {
                 );
                 let job = match (p.depth, p.last) {
                     (Depth::First { layers: 21 }, None) => Job::Short,
-                    (Depth::All, Some(_)) => Job::Last {
+                    (Depth::All | Depth::Alone { from: 20 }, Some(_)) => Job::Last {
                         save: p.save.is_some(),
                     },
                     (Depth::All, None) => Job::Read,
@@ -333,6 +368,7 @@ impl Share {
                     // Bank zero must remain free while readers wait downstream.
                     bank: 1 + p.no.0 as usize % 3,
                     seen,
+                    alone: matches!(p.depth, Depth::Alone { .. }),
                 }
             })
         };
@@ -343,7 +379,15 @@ impl Share {
             return self.see(see);
         }
         let receipt = (!order.answers().is_empty()).then_some(order.piece().0 as usize % 2);
-        Shape { run, receipt, tick, ..Shape::NONE }
+        let reads = run.as_ref().is_some_and(|r| r.rows > 6) || sweep.asks_processor();
+        let traffic = if self.m.prices.is_none() || !reads {
+            Traffic::Cards
+        } else if matches!(order, Order::Part { work, .. } if work.iter().flatten().filter(|w| w.first < w.end).count() > 1) {
+            Traffic::Together
+        } else {
+            Traffic::Alone
+        };
+        Shape { run, receipt, tick, sweep, traffic, ..Shape::NONE }
     }
 
     /// Board P guesses on in this slot, and tells the host itself. The other boards have nothing to do with it.
@@ -403,6 +447,7 @@ impl Share {
                 // A pass leaves its packet as it was sent. Bank zero is the rounds', and the first of them would take it for its own.
                 bank: if job == Job::Write { parity } else { 1 },
                 seen,
+                alone: false,
             }),
             receipt: (job != Job::Short).then_some(parity),
             ..Shape::NONE
@@ -415,11 +460,14 @@ impl Share {
     /// uses prefixes of those same allocations. Check the exact list again
     /// when materialising an unrecorded shape.
     pub fn audit_shapes(&self) -> Result<(), String> {
-        let audit = |s: Shape| {
-            self.plan()
-                .audit(&self.program(&s))
-                .map_err(|e| format!("rank {} {s:?}: {e}", self.m.rank.index()))
-        };
+        self.each_shape(|s, steps| {
+            self.plan().audit(steps).map_err(|e| format!("rank {} {s:?}: {e}", self.m.rank.index()))
+        })
+    }
+
+    /// Every kind of shape that an order can ask of this card, with its steps.
+    fn each_shape(&self, mut visit: impl FnMut(&Shape, &[Step]) -> Result<(), String>) -> Result<(), String> {
+        let mut audit = |s: Shape| visit(&s, &self.program(&s));
         for receipt in [None, Some(0), Some(1)] {
             audit(Shape { receipt, ..Shape::NONE })?;
         }
@@ -429,9 +477,11 @@ impl Share {
         // Uneven quarters take a different transfer path from a full
         // pass. At 9 rows the last rank owns none. At 23 (served bread)
         // all four own rows and the single board must use no rail.
-        for rows in [9, 23] {
+        for rows in [9, 23, 512, 515] {
             if rows <= self.m.cap as i32 {
-                audit(self.warm(Job::Last { save: true }, rows, 0, 0, false))?;
+                let mut shape = self.warm(Job::Last { save: true }, rows, 0, 0, false);
+                shape.run.as_mut().unwrap().alone = rows >= 512;
+                audit(shape)?;
             }
         }
         let seen = if self.warms_pictures() { &[false, true][..] } else { &[false] };
@@ -489,7 +539,7 @@ impl Share {
     }
 }
 
-fn pair(n: u64) -> [i32; 2] {
+pub(crate) fn pair(n: u64) -> [i32; 2] {
     [n as i32, (n >> 32) as i32]
 }
 fn word(id: i32) -> Result<Word, String> {
@@ -507,6 +557,9 @@ impl Part for Share {
                 let resident = pack::Pack::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 if checked.rank != self.m.rank || resident.head().json() != checked.json() {
                     return Err(format!("rank {rank} resident pack head changed before binding target experts"));
+                }
+                if rank == 0 && let Some(team) = &self.m.team {
+                    team.sample(&resident)?;
                 }
                 self.experts = Experts::Open(pack::deepseek::recut::Panels::open(folder, checked)
                     .map_err(|e| format!("rank {rank} target experts: {e}"))?);
@@ -536,6 +589,18 @@ impl Part for Share {
     }
     fn host_range(&self) -> Option<Range<u64>> {
         self.m.panels.map(|s| s.at..s.end())
+    }
+    fn host_exchange(&self) -> u64 {
+        let rank = self.m.rank;
+        if self.m.team.is_some() && rank.index() + 1 == rank.count() {
+            rank.count() as u64 / 4 * crate::processor::service::BYTES
+        } else { 0 }
+    }
+    fn host_loaded(&mut self, panel: &'static [u8], mail: &'static [std::sync::atomic::AtomicU32]) -> Result<(), String> {
+        if let Some(team) = &self.m.team {
+            team.loaded(self.m.rank.index(), panel, mail)?;
+        }
+        Ok(())
     }
     fn fill_host(&mut self, into: &mut [u8]) -> Result<(), String> {
         let Experts::Open(panels) = &mut self.experts else {
@@ -579,7 +644,10 @@ impl Part for Share {
         rounds.chain(slots.filter(|_| self.m.fast.is_some() && self.m.panels.is_none()).map(|slot| self.guess(slot))).collect()
     }
     fn others(&self) -> Vec<Shape> {
-        let words = [Job::Last { save: true }, Job::Short].map(|job| self.warm(job, 7, 0, 0, false));
+        let mut words = [Job::Last { save: true }, Job::Short].map(|job| self.warm(job, 7, 0, 0, false));
+        if self.m.prices.is_some() && self.m.cap >= 7 {
+            words[0].traffic = Traffic::Measure;
+        }
         // As many on each board: all cards begin together. The tower's programs, and those that take a picture's rows.
         let pictures = self.warms_pictures().then(|| [self.see(See::least()), self.warm(Job::Short, 7, 0, 0, true)]);
         words.into_iter().chain(pictures.into_iter().flatten()).collect()
@@ -613,6 +681,15 @@ impl Part for Share {
     }
     fn letter(&mut self, order: &Order, letter: &mut Letter) -> Shape {
         let s = self.shape(order);
+        s.sweep.letter(self, order, letter);
+        if s.sweep.opens() {
+            // The rounds behind a prompt that ends with this group look up their table rows with the words before their own.
+            let (p, ..) = prompt(order, 0).expect("a group without its chunk");
+            let end = p.from.plus(p.rows).0;
+            for at in end.saturating_sub(256)..end {
+                self.recent[p.slot.0 as usize][at as usize % 256] = Some((at, p.words[at as usize]));
+            }
+        }
         let [lo, hi] = pair(order.piece().0);
         if let Some(step) = Overlap::of(order) && let Some(space) = &self.m.assist {
             // Of a chunk that has nothing to do in this order the card still has what it was told last.
@@ -664,25 +741,19 @@ impl Part for Share {
         let (from, no, ids, draw, row) = if let Some(w) = writing(order) {
             let at = w.from.0;
             if self.m.stage.layers().start == 0 {
-                let recent = &self.recent[r.slot];
-                for (j, v) in past.iter_mut().enumerate() {
-                    if let Some(p) = at.checked_sub(3 - j as u32) {
-                        let (pos, id) = recent[p as usize % 256].expect("missing 1214 history");
-                        assert_eq!(pos, p, "stale 1214 history");
-                        *v = id;
-                    }
-                }
+                past = self.before(r.slot, at);
             }
             (at, w.no.0 as u64, w.words.as_slice(), w.draw, if w.beside_prompt { ROW_BESIDE_PROMPT } else { ROW })
         } else {
             let (p, ..) = prompt(order, self.m.rank.index() / 4).expect("active prompt");
             text = Some(p);
-            let at = p.from.0 as usize;
+            // Of a group the last board passes only the rows that end the prompt.
+            let at = (p.from.plus(p.rows).0 - r.rows as u32) as usize;
             if r.begin
                 && let Some(start) = p.start
             {
                 assert_eq!(start.at(), p.from);
-                assert!(at.is_multiple_of(16), "resume at a pair boundary");
+                assert!(p.from.0.is_multiple_of(16), "resume at a pair boundary");
                 if matches!(
                     start,
                     Start::Slot {
@@ -695,7 +766,7 @@ impl Part for Share {
             }
             let n = at.min(3);
             past[3 - n..].copy_from_slice(&p.words[at - n..at]);
-            (p.from.0, p.no.0, &p.words[at..at + r.rows as usize], p.last.unwrap_or(Draw::Greedy), ROW)
+            (at as u32, p.no.0, &p.words[at..at + r.rows as usize], p.last.unwrap_or(Draw::Greedy), ROW)
         };
         let [a, b] = pair(no);
         letter.numbers(self.m.head, [1, from as i32, a, b, lo, hi, r.slot as i32, r.rows].into_iter().chain(dice(draw, row)));
@@ -897,6 +968,52 @@ mod tests {
                     assert!(part.said(&order, &torn).is_err(), "accepted missing field at byte {i}");
                 }
                 assert!(part.said(&order, blank).is_err());
+            }
+        }
+    }
+
+    /// A card with experts in the host's memory carries nothing for programs that never run there: what it saves holds experts.
+    #[test]
+    fn with_experts_in_the_hosts_memory_every_array_of_a_card_is_read() {
+        use model::{Family, Wishes};
+        let root = json::parse(include_bytes!("../tests/1214.json")).unwrap();
+        let config = root.at("config").object().unwrap();
+        let sizes = crate::Sizes::read(config).unwrap();
+        for cards in [4, 8] {
+            let images: Vec<_> = (0..cards).map(|rank| crate::Image::with_planes(&sizes, pack::Rank::new(rank, cards).unwrap()).unwrap()).collect();
+            let index = include_str!("../tests/index.sha256").trim();
+            let heads: Vec<_> = images.iter().map(|image| image.reserved_head(config.clone(), index).unwrap()).collect();
+            let family = crate::DeepSeek::read(&heads.iter().collect::<Vec<_>>()).unwrap();
+            let fit = family.fit(33_775_157_248, &Wishes { chats: Some(1), ..Wishes::default() }).unwrap();
+            // One card of each board: the four differ in nothing but their quarter.
+            for (image, part) in images.iter().zip(&fit.parts).step_by(4) {
+                let mut read = Vec::new();
+                part.each_shape(|_, steps| {
+                    for step in steps {
+                        match step {
+                            Step::Run(launch) => read.extend(launch.touches().into_iter().map(|(_, _, spot)| spot)),
+                            Step::Copy { from, .. } => read.push(*from),
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                read.sort();
+                read.dedup();
+                for array in &image.stripes {
+                    let whole = part.m.plan.weights.part(array.offset as u64, array.bytes() as u64);
+                    // The parts of a bundle begin at multiples of ALIGN, so less than that between two of them is nothing's.
+                    let spots = read.iter().filter(|spot| spot.on == whole.on && spot.meets(whole)).map(|spot| (spot.at, spot.end()));
+                    let mut unread = whole.at;
+                    for (at, end) in spots.chain([(whole.end(), whole.end())]) {
+                        assert!(
+                            at < unread + pack::ALIGN as u64,
+                            "{cards} cards, rank {}: nothing reads {} from byte {} to {}",
+                            image.rank.index(), array.name, unread - whole.at, at - whole.at,
+                        );
+                        unread = unread.max(end);
+                    }
+                }
             }
         }
     }

@@ -81,6 +81,7 @@ impl Slice {
 }
 
 enum Transform<'a> {
+    Inkling(crate::inkling::Experts),
     Stripe(crate::nano::Plane),
     Native(crate::deepseek::Stripe),
     Rows,
@@ -116,6 +117,10 @@ fn whole<'a>(weight: Weight, source: Tensor<'a>, transform: Transform<'a>) -> Pi
 }
 
 impl<'a> Piece<'a> {
+    pub fn inkling(weight: Weight, source: Tensor<'a>, block: crate::inkling::Experts) -> Self {
+        whole(weight, source, Transform::Inkling(block))
+    }
+
     pub fn qwen(weight: Weight, plane: crate::qwen4::panels::Plane<'a>) -> Self {
         Self { origin: Origin::Qwen(plane), weight }
     }
@@ -193,6 +198,7 @@ impl Cut<'_> {
         }
         let dst = &mut dst[..len];
         match self.transform {
+            Transform::Inkling(block) => block.fill(self.source, offset, dst, scratch),
             Transform::Stripe(ref plane) => plane.fill(self.source, offset, dst, scratch),
             Transform::Native(ref stripe) => stripe.read_with(self.source, offset, dst, scratch),
             Transform::MxFp8(scales) => crate::muse_eyes::fill(self.source, scales, offset, dst, scratch),
@@ -259,7 +265,7 @@ pub(crate) fn lane(row: usize) -> usize {
     (row % 4) + 4 * (row / 8) + 16 * ((row / 4) % 2)
 }
 
-fn panel(input: &[u8], stride: usize, output: &mut [u8], codes: bool) {
+pub(crate) fn panel(input: &[u8], stride: usize, output: &mut [u8], codes: bool) {
     let width = output.len() / 32;
     for row in 0..32 {
         let lane = lane(row);

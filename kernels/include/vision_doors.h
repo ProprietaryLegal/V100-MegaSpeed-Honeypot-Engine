@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from vision_doors(): the engine refuses one that was built for other doors. */
-#define VISION_DOORS 0xf76e07f119b74952ull
+#define VISION_DOORS 0x7f3cd3ad53eb64d6ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -293,6 +293,100 @@ typedef struct vision_flash_over_t {
 DOORS_CHECK(sizeof(vision_flash_over_t) == 32, "layout");
 DOORS_CHECK(offsetof(vision_flash_over_t, wide) == 24, "layout");
 int32_t vision_flash_over(const vision_flash_over_t* d, void* queue);
+
+/* Project repeated planar RGB and add the interpolated position */
+typedef struct vision_qwen_patch_t {
+  int32_t rows; /* 4..=4096 */
+  int32_t first; /* 0..=16380 */
+  int32_t lines; /* 2..=8192 */
+  int32_t across; /* 2..=8192 */
+  const void* input; /* read: u8 [rows][768], at a multiple of 16 */
+  const void* weight; /* read: half [1152][1536], at a multiple of 16 */
+  const void* bias; /* read: half [1152], at a multiple of 16 */
+  const void* table; /* read: half [2304][1152], at a multiple of 16 */
+  void* past; /* written: f32 [rows][1152], at a multiple of 4 */
+} vision_qwen_patch_t;
+DOORS_CHECK(sizeof(vision_qwen_patch_t) == 56, "layout");
+DOORS_CHECK(offsetof(vision_qwen_patch_t, past) == 48, "layout");
+int32_t vision_qwen_patch(const vision_qwen_patch_t* d, void* queue);
+
+/* Layer norm with epsilon 1e-6 */
+typedef struct vision_qwen_center_t {
+  int32_t rows; /* 4..=4096 */
+  const void* past; /* read: f32 [rows][1152], at a multiple of 4 */
+  const void* weight; /* read: half [1152], at a multiple of 16 */
+  const void* bias; /* read: half [1152], at a multiple of 16 */
+  void* output; /* written: half [rows][1152], at a multiple of 16 */
+} vision_qwen_center_t;
+DOORS_CHECK(sizeof(vision_qwen_center_t) == 40, "layout");
+DOORS_CHECK(offsetof(vision_qwen_center_t, output) == 32, "layout");
+int32_t vision_qwen_center(const vision_qwen_center_t* d, void* queue);
+
+/* QKV, feed-forward with tanh GELU, merger with erf GELU or final projection */
+typedef struct vision_qwen_dense_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t width; /* 1152..=4608 */
+  int32_t columns; /* 2048..=4608 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  const void* weight; /* read: half [columns][width], at a multiple of 16 */
+  const void* bias; /* read: half [columns], at a multiple of 16 */
+  void* output; /* written: half [rows][columns], at a multiple of 16 */
+} vision_qwen_dense_t;
+DOORS_CHECK(sizeof(vision_qwen_dense_t) == 48, "layout");
+DOORS_CHECK(offsetof(vision_qwen_dense_t, output) == 40, "layout");
+int32_t vision_qwen_dense(const vision_qwen_dense_t* d, void* queue);
+
+/* Turn query and key by patch line and column, keep the values */
+typedef struct vision_qwen_turn_t {
+  int32_t rows; /* 4..=4096 */
+  int32_t first; /* 0..=16380 */
+  int32_t across; /* 2..=8192 */
+  int32_t places; /* 2..=8192 */
+  const void* angles; /* read: f32 [places][2][18], at a multiple of 4 */
+  const void* input; /* read: half [rows][3456], at a multiple of 16 */
+  void* q; /* written: half [rows][1152], at a multiple of 16 */
+  void* kv; /* written: half [rows][2304], at a multiple of 16 */
+} vision_qwen_turn_t;
+DOORS_CHECK(sizeof(vision_qwen_turn_t) == 48, "layout");
+DOORS_CHECK(offsetof(vision_qwen_turn_t, kv) == 40, "layout");
+int32_t vision_qwen_turn(const vision_qwen_turn_t* d, void* queue);
+
+/* Each local query against all keys and values of one still */
+typedef struct vision_qwen_attend_t {
+  int32_t rows; /* 4..=4096 */
+  int32_t total; /* 4..=16384 */
+  const void* q; /* read: half [rows][1152], at a multiple of 16 */
+  const void* kv; /* read: half [total][2304], at a multiple of 16 */
+  void* output; /* written: half [rows][1152], at a multiple of 16 */
+} vision_qwen_attend_t;
+DOORS_CHECK(sizeof(vision_qwen_attend_t) == 32, "layout");
+DOORS_CHECK(offsetof(vision_qwen_attend_t, output) == 24, "layout");
+int32_t vision_qwen_attend(const vision_qwen_attend_t* d, void* queue);
+
+/* Attention or feed-forward projection with bias into the residual */
+typedef struct vision_qwen_add_t {
+  int32_t rows; /* 4..=4096 */
+  int32_t width; /* 1152..=4304 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  const void* weight; /* read: half [1152][width], at a multiple of 16 */
+  const void* bias; /* read: half [1152], at a multiple of 16 */
+  void* past; /* read and written: f32 [rows][1152], at a multiple of 4 */
+} vision_qwen_add_t;
+DOORS_CHECK(sizeof(vision_qwen_add_t) == 40, "layout");
+DOORS_CHECK(offsetof(vision_qwen_add_t, past) == 32, "layout");
+int32_t vision_qwen_add(const vision_qwen_add_t* d, void* queue);
+
+/* Place the selected cells in all four text streams */
+typedef struct vision_qwen_over_t {
+  int32_t rows; /* 1..=4096 */
+  int32_t taken; /* 1..=16384 */
+  const void* source; /* read: i32 [rows], at a multiple of 4 */
+  const void* kept; /* read: half [taken][2048], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 4 */
+} vision_qwen_over_t;
+DOORS_CHECK(sizeof(vision_qwen_over_t) == 32, "layout");
+DOORS_CHECK(offsetof(vision_qwen_over_t, wide) == 24, "layout");
+int32_t vision_qwen_over(const vision_qwen_over_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

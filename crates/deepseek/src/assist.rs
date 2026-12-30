@@ -158,6 +158,7 @@ impl Tick {
                 begin: false,
                 finish: false,
                 seen: chunk.seen,
+                alone: false,
             };
             let pass = Pass {
                 m,
@@ -463,6 +464,7 @@ fn final_passes_keep_their_own_slots_on_all_twelve_ranks() {
             job: Job::Last { save: true },
             bank: 1 + (31 + slot) % 3,
             seen: false,
+            alone: false,
         }));
         assert_eq!(shape.receipt, Some(last.piece().0 as usize % 2));
         let steps = part.steps(&shape);

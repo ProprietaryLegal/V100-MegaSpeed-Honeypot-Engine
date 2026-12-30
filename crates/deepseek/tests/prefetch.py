@@ -17,6 +17,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mapped import Card, Host, Kind, Room, equal
 
 
+def split(picks: np.ndarray, places: np.ndarray, link: int) -> np.ndarray:
+    """Every feasible cut, cheapest finish first. Break ties toward fewer CPU jobs."""
+    counts = np.bincount(picks.ravel(), minlength=384)
+    missing = sorted((int(counts[e]), e) for e in range(384) if counts[e] and places[e] < 0)
+    allowed = [(n, e) for n, e in missing if n <= 64]
+    # Measured worker microseconds at 1, 4, 16 and 64 rows. Interpolate
+    # in 48ths of a microsecond so a close decision is exact.
+    cost = np.interp([n for n, _ in allowed], [1, 4, 16, 64], [393, 463, 1375, 5249])
+    times = np.cumsum(np.r_[0, np.rint(cost * 48)]).astype(np.int64)
+    best = min((max(t, (len(missing) - k) * link * 48), k) for k, t in enumerate(times))[1]
+    mask = np.zeros(386, np.uint32)
+    for _, e in allowed[:best]:
+        mask[e] = 1
+    return mask
+
+
+def keep_for_card(picks: np.ndarray, places: np.ndarray, scores: np.ndarray,
+                  mask: np.ndarray) -> np.ndarray:
+    """Save the most card tiles, then prefer frequent and already resident experts."""
+    tall = 32 if len(picks) < 1536 else 40
+    visits = np.bincount(picks.ravel(), minlength=384)
+    tiles = (visits + tall - 1) // tall
+    tiles[mask[:384] != 0] = 0
+    resident = places >= 0
+    order = np.lexsort((np.arange(384), ~resident, -scores.astype(np.int64), ~resident - tiles))
+    remain = np.zeros(384, bool)
+    remain[order[:resident.sum()]] = True
+    after = places.copy()
+    after[remain & ~resident] = places[resident & ~remain]
+    after[~remain] = -1
+    return after
+
+
 def main() -> None:
     lib, data, layer, path, routes, *options = sys.argv[1:]
     assert options in ([], ["--times"])
@@ -47,7 +80,19 @@ def main() -> None:
 
     status, history = zeros(1, dtype=np.uint32), zeros(384, dtype=np.uint32)
     moves = zeros(385, 4, dtype=np.uint32)
-    for n in (7, 877, 1535, 1536, 4000):
+    times_us = Room(card, np.array([393, 463, 1375, 5249], np.uint32))
+    rails = zeros(4, dtype=np.uint32)
+    selected = zeros(386, dtype=np.uint32)
+    copied = zeros(16 * 4700160, dtype=np.uint8)
+    clock = zeros(1, dtype=np.uint64)
+    for lane in range(4):
+        experts.door("time_read", rank=lane, source=panel.fields["up"], ticks=clock,
+                     copy=copied, times=rails)()
+    card.wait()
+    assert np.all(rails.get() > 0)
+    equal("timed transfer", copied.get(), panel.raw[:copied.bytes])
+    copied.free()
+    for n in (7, 50, 300, 512, 515, 767, 877, 900, 970, 1500, 1535, 1536, 4000):
         leaves = dict(ids=Room(card, picks[:n]), hidden=Room(card, states[np.arange(n) % len(states)]),
                       plan=zeros(1153, 4, dtype=np.uint32), order=zeros(n, 6, dtype=np.uint16),
                       mid=zeros(n*6, 576), output=zeros(n*6, 5120))
@@ -82,8 +127,9 @@ def main() -> None:
         equal(f"serial {n}", leaves["output"].get(), reference)
         expected = slots["places"].get()
         scores = history.get()
+        equal("serial ranking", expected, keep_for_card(picks[:n], directory, scores, np.zeros(384)))
         changes = int(np.sum((directory < 0) & (expected >= 0)))
-        together = experts.door("prefetch_read", history=history, **slots, **read)
+        together = experts.door("prefetch_read", history=history, selected=None, **slots, **read)
         reset()
         together()
         card.wait()
@@ -103,6 +149,34 @@ def main() -> None:
                 offset += want.nbytes
         assert offset == cache.size
         print("matched", n, "rows", len(hot), "slots", changes, "transfers", flush=True)
+        for link in (709, 1000):
+            reset()
+            rails.put(np.array([709, 709, link, 709], np.uint32))
+            selected.put(np.full(386, 0xffffffff, np.uint32))
+            experts.door("split_read", rows=n, ids=leaves["ids"], places=slots["places"],
+                         status=status, processor=times_us, links=rails, selected=selected)()
+            experts.door("prefetch_read", history=history, selected=selected, **slots, **read)()
+            card.wait()
+            mask = split(picks[:n], directory, link)
+            equal("least time", selected.get(), mask)
+            target = reference.copy()
+            omitted = mask[picks[:n].ravel()] != 0
+            target[omitted] = 0
+            equal("no omitted product or stale sum", leaves["output"].get(), target)
+            equal("all visits", history.get(), scores)
+            after = keep_for_card(picks[:n], directory, scores, mask)
+            equal("keeper's choices", slots["places"].get(), after)
+            assert np.all(after[mask[:384] != 0] == -1)
+            incoming = np.flatnonzero((after >= 0) & (directory < 0))
+            offset = 0
+            for name, plane in panel.views.items():
+                for e in incoming:
+                    at = slots["cache"].at + offset + int(after[e]) * plane[e].nbytes
+                    equal(name, slots["cache"]._down(at, np.empty_like(plane[e])), plane[e])
+                offset += plane[hot[0]].nbytes * len(hot)
+            assert status.get()[0] == 0
+            print(n, link, mask.sum(), "experts", omitted.sum(), "omitted routes",
+                  len(incoming), "transfers", target.size, "halves checked", flush=True)
         if options:
             times = {serial: [], together: []}
             for i in range(5):
@@ -113,6 +187,10 @@ def main() -> None:
             for tag, values in zip(("serial", "overlap"), times.values()):
                 print(tag, n, "ms", np.round(values, 3), "median", round(statistics.median(values), 3), flush=True)
         if n in (7, 1536):
+            reset()
+            together()
+            card.wait()
+            assert status.get()[0] == 0
             # The two strips and the mover still launch on rejection. Seed
             # their lists from the real pass, keeping every address valid.
             plan = leaves["plan"].get()

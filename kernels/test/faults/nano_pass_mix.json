@@ -56,6 +56,46 @@
    "where": "card",
    "old": "to[k] = __floats2half2_rn(x, y);",
    "new": "to[k] = __floats2half2_rn(y, x);"
+  },
+  {
+   "name": "power",
+   "file": "../../experts/nano_pass_experts.cuh",
+   "what": "halve the block scale",
+   "where": "card",
+   "old": "int(raw) + shift;",
+   "new": "int(raw) + shift - 1;"
+  },
+  {
+   "name": "nibble",
+   "file": "../../experts/nano_pass_experts.cuh",
+   "what": "drop signs of low codes",
+   "where": "card",
+   "old": "(q << 4) & 0x80808080u",
+   "new": "(q << 4) & 0u"
+  },
+  {
+   "name": "bend",
+   "file": "../../experts/nano_pass_experts.cuh",
+   "what": "drop one positive value",
+   "where": "card",
+   "old": "return make_uint4(two(v.x),",
+   "new": "return make_uint4(0u,"
+  },
+  {
+   "name": "late",
+   "file": "../../experts/nano_pass_experts.cuh",
+   "what": "halve the last four pairs",
+   "where": "card",
+   "old": "const uint4 v = made(g, i, back2);",
+   "new": "const uint4 v = made(g, i, pair >= 8 ? back2 * 0.5f : back2);"
+  },
+  {
+   "name": "scale-shift",
+   "file": "../../experts/nano_pass_experts.cuh",
+   "what": "lose the high four scales",
+   "where": "card",
+   "old": "scale[n].y >>= 8;",
+   "new": "scale[n].y = 0;"
   }
  ]
 }

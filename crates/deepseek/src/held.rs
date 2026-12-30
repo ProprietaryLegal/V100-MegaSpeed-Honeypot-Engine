@@ -16,6 +16,9 @@ use std::ops::Deref;
 use std::os::fd::AsRawFd;
 use std::ptr::{self, NonNull};
 
+#[path = "ring.rs"]
+pub(crate) mod ring;
+
 unsafe extern "C" {
     fn mmap(at: *mut c_void, bytes: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
     fn mlock2(at: *const c_void, bytes: usize, flags: c_uint) -> c_int;

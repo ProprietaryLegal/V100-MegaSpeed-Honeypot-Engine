@@ -87,6 +87,16 @@ name = "images"
 version = "0.1.0"
 
 [[package]]
+name = "inkling"
+version = "0.1.0"
+dependencies = [
+ "doors",
+ "model",
+ "pack",
+ "units",
+]
+
+[[package]]
 name = "json"
 version = "0.1.0"
 

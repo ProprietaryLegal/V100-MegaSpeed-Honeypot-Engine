@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "../common/door.hpp"
 #include "../links/exchange.cuh"
+#include "nano_pass_experts.cuh"
 #include "nano_read.cuh"
 #include "../state/nano_read_gdp.cuh"
+#include "../state/nano_rows.cuh"
 
 namespace honeypot::nano_read {
 
@@ -141,16 +143,51 @@ __global__ void sum_out(Mix a) {
     to[k] = __floats2half2_rn(x, y);
   }
 }
+// Keep the prompt split inside GDP. The next bank contains the
+// checkpoint, just as it would after a separate long pass. A page uses
+// the ordinary direct updates and leaves the same banks for the next round.
+template<bool Filter>
+__global__ void last_page(state_nano_read_t d) {
+  const int* first = static_cast<const int*>(d.banked);
+  if (first[2] < 0 || first[1] == d.rows) return;
+  const int next = nano::Banks(first[3]).behind(0, first[1]);
+  const int page[] = {first[1], d.rows - first[1], first[2], 16 * next};
+  state_gdp_t g{d.rows, 6, d.slots, 1, page, d.projected, d.taps, d.decay, d.bias, d.norm,
+                d.tail, d.state, nullptr, d.conv, d.gated};
+  if constexpr (Filter) {
+    const int channel = blockIdx.x * 256 + threadIdx.x;
+    if (channel < 4224) nano::state::channel(g, page, channel, nullptr);
+  } else {
+    nano::state::correct_column(g, 0, rows::warp());
+  }
+}
+
 __global__ void finish_out(Mix a) {
   const auto& d = a.d;
   const int row = blockIdx.x, head = blockIdx.y, card = d.cards == 1 ? d.rank : a.owner(row);
   if (d.cards == 1 && a.owner(row) != card) return;
   auto* to = reinterpret_cast<half2*>(Mix::one(d.mixed0, d.mixed1, d.mixed2, d.mixed3, card)) + size_t(row - a.firsts[card]) * 768 + d.rank * 192;
-  to[head * 32 + threadIdx.x] = nano_gdp::finished(static_cast<const int*>(d.banked)[2] >= 0, static_cast<const float2*>(d.gated), static_cast<const half2*>(d.projected),
-                                                   static_cast<const half2*>(d.norm), row, head, threadIdx.x);
+  const int* first = static_cast<const int*>(d.banked);
+  if (first[2] >= 0 && row >= first[1]) {
+    nano::state::normalize_to(static_cast<const float*>(d.gated) + row * 384 + head * 64,
+                              static_cast<const half*>(d.norm) + head * 64, reinterpret_cast<half*>(to) + head * 64);
+  } else {
+    to[head * 32 + threadIdx.x] = nano_gdp::finished(first[2] >= 0, static_cast<const float2*>(d.gated), static_cast<const half2*>(d.projected),
+                                                     static_cast<const half2*>(d.norm), row, head, threadIdx.x);
+  }
 }
 
-static Kernels long_pass(met, sum_out, finish_out);
+// `beside` with the tiles of nano_pass_experts.cuh.
+__global__ __launch_bounds__(kWholeThreads, 1) void beside_rows(Together d) {
+  extern __shared__ __align__(16) uint4 sm[];
+  if (blockIdx.x >= 48)
+    nano_experts::tile(d.experts, blockIdx.x - 48, sm);
+  else if (threadIdx.x < 128)
+    nano_gdp::span<true>(d.gdp, *reinterpret_cast<nano_gdp::GdpRecurrentSmem*>(sm));
+}
+
+static Kernels long_pass(met, sum_out, last_page<true>, last_page<false>, finish_out);
+static Kernels long_tiles(kWholeSharedBytes, nano_experts::alone, beside_rows);
 static Kernels mixer(nano_gdp::convolve, nano_gdp::prepare, nano_gdp::finish);
 static Kernels prepare(group, shifts, activation, plan_whole48, sum);
 static Kernels whole(kWholeSharedBytes, pf_whole48, beside);
@@ -232,10 +269,17 @@ int32_t experts_nano_pass_mix(const experts_nano_pass_mix_t* d, void* queue) {
     if (int rc = launch(name, plan_whole48, 1, kWholePlanThreads, e, queue)) return rc;
   }
   const int of_heads = recurs ? 48 : 0, of_tiles = routes ? whole_tiles_max(d->rows * 10) : 0;
+  // The two stages fit together at 24 choices per expert on average.
+  // Only an actual tile of at most 24 rows uses the smaller layout.
+  const bool thin = routes && d->rows * 10 <= 512 * 24;
   if (recurs) {
-    if (int rc = launch(name, beside, of_heads + of_tiles, kWholeThreads, Together{g, e}, queue)) return rc;
+    if (int rc = launch(name, thin ? beside_rows : beside, of_heads + of_tiles, kWholeThreads, Together{g, e}, queue)) return rc;
+    if (d->slots == 1 && d->rows > 80) {
+      if (int rc = launch(name, last_page<true>, 17, 256, g, queue)) return rc;
+      if (int rc = launch(name, last_page<false>, 48, 256, g, queue)) return rc;
+    }
   } else {
-    if (int rc = launch(name, pf_whole48, of_tiles, kWholeThreads, e, queue)) return rc;
+    if (int rc = launch(name, thin ? honeypot::nano_experts::alone : pf_whole48, of_tiles, kWholeThreads, e, queue)) return rc;
   }
   if (routes)
     if (int rc = launch(name, sum_out, d->rows, 128, a, queue)) return rc;

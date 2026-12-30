@@ -517,7 +517,18 @@ impl<M: Model> Desk<M> {
             let turns = &mut self.books.as_mut().unwrap().turns;
             turns.newcomer = here.is_none() || matches!(reader, Reader::Here(_));
             turns.due ^= chunks.is_empty();
-            if let Some(stage) = self.tower_turn(&reader, piece) {
+            let stage = if self.model.tower().is_some() {
+                let stage = self.see_first(&reader);
+                // Admission already reserved pages. Keep the slot while the
+                // gallery fills, just as for an inline tower's first part.
+                if stage.is_some() && let Reader::New(entry) = &reader {
+                    self.let_in(entry.clone());
+                }
+                stage
+            } else {
+                self.tower_turn(&reader, piece)
+            };
+            if let Some(stage) = stage {
                 assert!(chunks.is_empty());
                 self.reader_was_last = n > 0;
                 return Some(self.send(stage));
@@ -527,7 +538,8 @@ impl<M: Model> Desk<M> {
             left -= prompt.rows.0;
             // One reader with pictures can fill the entire tower scratch.
             let from = prompt.from.0 as usize;
-            let picture = !prompt.pictures.is_empty() && prompt.words[from..from + prompt.rows.0 as usize].iter().any(|w| talk::pictures::is_cell(*w));
+            let picture = !prompt.pictures.is_empty() && (self.model.tower().is_some()
+                || prompt.words[from..from + prompt.rows.0 as usize].iter().any(|w| talk::pictures::is_cell(*w)));
             chunks.push(Chunk::Read(prompt));
             if picture { break; }
         }

@@ -35,6 +35,6 @@ __device__ __forceinline__ void copy(Request a, const Move& move, int at, int st
   plane<placed::Down / 16>(a.down_scale, to + placed::Down * a.slots, move, at, stride);
 }
 
-int32_t withdraw(const char* name, const Request& a, void* queue);
+int32_t withdraw(const char* name, const Request& a, void* queue, const void* processor = nullptr);
 int32_t finish(const char* name, const Request& a, void* queue);
 }  // namespace keeper

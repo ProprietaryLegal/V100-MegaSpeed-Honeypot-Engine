@@ -1363,7 +1363,7 @@ door latent_prompt_read "Turn queries, score, sink softmax, inverse turn and rou
   positions in u64 [rows]
   valid in u8 [rows]
   angles in f32 [rows][64] @16
-  ring in half [256][512] @16
+  ring maybe in half [256][512] @16  # absent: no row sees one before the chunk
   window in half [rows][512] @16
   chosen maybe in i32 [rows][512]
   cache maybe in u8 [groups][356] @4
@@ -1599,3 +1599,43 @@ door qwen_long_inner "The same on four cards, but what the heads make of a row g
   inner1 inout half [stripe][4096] @16
   inner2 inout half [stripe][4096] @16
   inner3 inout half [stripe][4096] @16
+
+# V-12 decode. A slot sees the same 16-word header as the projection.
+# The table persists. Fill the split workspace with byte 0x7f once, and
+# before reusing it after a device error.
+door ink_table "Transpose the relative bank, extend the current tap and retain the Q and R factors"
+  q_scale  in f32 [12][128]
+  r_scale  in f32 [12][16]
+  rel_proj in f32 [16][1024]
+  k_taps   in f32 [4][256]
+  v_taps   in f32 [4][256]
+  table    out u8 [47872] @128
+
+door ink_local "Inkling round attention with a 1088-place ring of half keys and values"
+  slots        i32 1..=8
+  kv_step      u64 0..=34359738368
+  history_step u64 0..=34359738368
+  limit        u64 1..=5500000000
+  head         inout i32 [16] @16
+  wide         in half [8][3872] @16
+  kv           inout u8 [(slots - 1) * kv_step + 1114112] @16
+  history      inout u8 [(slots - 1) * history_step + 32768] @16
+  table        in u8 [47872] @128
+  gated        out half [8][1536] @16
+  room         inout u8 [1228800] @128
+  status       inout u32 [1]
+
+door ink_global "Inkling round attention with a full prefix of eight-bit keys and values"
+  slots        i32 1..=8
+  pages        i32 1..=342
+  kv_step      u64 0..=34359738368
+  history_step u64 0..=34359738368
+  limit        u64 1..=5500000000
+  head         inout i32 [16] @16
+  wide         in half [8][3872] @16
+  kv           inout u8 [(slots - 1) * kv_step + pages * 2359296] @16
+  history      inout u8 [(slots - 1) * history_step + 32768] @16
+  table        in u8 [47872] @128
+  gated        out half [8][1536] @16
+  room         inout u8 [1228800] @128
+  status       inout u32 [1]

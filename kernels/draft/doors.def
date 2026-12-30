@@ -991,3 +991,41 @@ door qwen_join "Qwen4 second filter, BF16 residual and normalization across whol
   weight in half [2048] @16
   past inout f32 [rows][2048] @16
   output out half [rows][2048] @16
+
+door qwen_pick "Qwen4 drafts a chain for each writer from up to sixteen masks on four cards"
+  rank i32 0..=3
+  chats i32 1..=16
+  steps i32 1..=7
+  slots i32 1..=64
+  which i32 x16 0..=63
+  guessed i32 x16 0..=1
+  stride i32 4..=1073741824
+  anchor i32 0..=1073741820
+  extra i32 0..=1073741820
+  pitch i32 32..=1073741824
+  dice i32 0..=1073741792
+  answered i32 144..=1048576
+  sharp f32
+  luck f32
+  tail f32
+  miss f32
+  warm f32
+  deeper f32
+  state inout u8 [256]
+  post0 inout u8 [1087488] @16
+  post1 inout u8 [1087488] @16
+  post2 inout u8 [1087488] @16
+  post3 inout u8 [1087488] @16
+  work inout u8 [4352] @16
+  input in half [chats][steps+1][2048] @16
+  matrix in half [62080][2048] @16
+  signs in u8 [62080][128] @16
+  means in f32 [62080] @16
+  codes in u8 [62080][1024] @16
+  scales in f32 [62080] @16
+  projection in half [64][2048] @16
+  before in half [62080][256] @16
+  after in half [62080][256] @16
+  sheets in u8 [slots][stride] @4
+  letters in u8 [slots][pitch] @4
+  answers inout u8 [slots][answered] @4

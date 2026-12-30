@@ -494,6 +494,7 @@ fn read(workers: &[Worker], lexicon: &Lexicon, checks: &[(Vec<Word>, Word)]) -> 
             },
         ],
         lag: vec![1],
+        ending: desk::Ending::Exact,
         lends: false,
     };
     let mut desk = Desk::new(

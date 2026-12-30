@@ -918,3 +918,70 @@ door qwen_project "Project Qwen4 draft rows directly into the peer banks and gat
   matrix     in half [columns][width] @16
   local      work half [rows][columns] @16
   output     out half [pieces][stripe] @16
+
+# Inkling. The last settle of a stage ends a list of joined halves.
+door ink_mix "Fold lag factors, queries and normalizations for a residual mix"
+  asks  i32 1..=3
+  taps  in f32 [4][4608]
+  query in f32 [asks][4608]
+  gain  in f32 [asks][4608]
+  table out u8 [36864 * (2 + asks)] @16
+
+door ink_exit_16 "Settle the four expert contributions at layer 16 and mix the next three inputs"
+  card       i32 0..=3
+  slots      i32 1..=8
+  slot_bytes u64 0..=34359738368
+  limit      u64 1..=5500000000
+  head       inout i32 [16] @16
+  mail       inout half [4][8][4608] @16
+  part       inout half [8][4608] @16
+  table      in u8 [184320] @16
+  before     in half [3][4608] @16
+  history    inout u8 [(slots - 1) * slot_bytes + 294912] @16
+  partial    inout f32 [8][4608] @16
+  blocks     in half [8][8][4608] @16
+  scores     in f32 [3][8][8]
+  x          out half [3][8][4608] @16
+  tap        out half [8][4608] @16
+  next_table in u8 [110592] @16
+  next_scores out f32 [8][8]
+  meet       inout u8 [166272] @16
+  status     inout u32 [1]
+
+door ink_exit_32 "Settle the four expert contributions at layer 32 and mix the next local input"
+  card       i32 0..=3
+  slots      i32 1..=8
+  slot_bytes u64 0..=34359738368
+  limit      u64 1..=5500000000
+  head       inout i32 [16] @16
+  mail       inout half [4][8][4608] @16
+  part       inout half [8][4608] @16
+  table      in u8 [110592] @16
+  before     in half [3][4608] @16
+  history    inout u8 [(slots - 1) * slot_bytes + 294912] @16
+  partial    inout f32 [8][4608] @16
+  blocks     in half [8][8][4608] @16
+  scores     in f32 [1][8][8]
+  x          out half [1][8][4608] @16
+  next_table in u8 [110592] @16
+  next_scores out f32 [8][8]
+  meet       inout u8 [166272] @16
+  status     inout u32 [1]
+
+door ink_exit_47 "Settle the four expert contributions at layer 47 and mix the next head input"
+  card       i32 0..=3
+  slots      i32 1..=8
+  slot_bytes u64 0..=34359738368
+  limit      u64 1..=5500000000
+  head       inout i32 [16] @16
+  mail       inout half [4][8][4608] @16
+  part       inout half [8][4608] @16
+  table      in u8 [110592] @16
+  before     in half [3][4608] @16
+  history    inout u8 [(slots - 1) * slot_bytes + 294912] @16
+  partial    inout f32 [8][4608] @16
+  blocks     in half [8][8][4608] @16
+  scores     in f32 [1][8][8]
+  x          out half [1][8][4608] @16
+  meet       inout u8 [166272] @16
+  status     inout u32 [1]

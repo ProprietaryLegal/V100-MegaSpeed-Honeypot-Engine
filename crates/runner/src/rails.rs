@@ -13,6 +13,7 @@ pub(crate) struct Rails<'id> {
     question: Buffer<'id>,
     tables: Option<Tables<'id>>,
     incoming: Queue<'id>,
+    beside: Beside<'id>,
     out: Queue<'id>,
     stages: Pipeline,
     /// A pass that is not short (`Order::is_short`) was put in line since the last meeting of all threads.
@@ -210,6 +211,7 @@ impl<'id> Rails<'id> {
             question: Buffer::new(card, questions(answer))?,
             tables: (room.bytes > 0).then(|| Tables::new(card, room)).transpose()?,
             incoming: card.queue(1, 0)?,
+            beside: Beside::new(card)?,
             wire: passes.connect(card)?,
             stage: Buffer::new(card, stage)?,
             out: card.queue(1, 0)?,
@@ -387,7 +389,7 @@ impl<'id> Rails<'id> {
                 }
                 _ => (),
             }
-            graphs::put(kernels, ground, q, step)?;
+            self.beside.put(kernels, ground, q, step)?;
             look(n + 1)?;
         }
         Ok(())

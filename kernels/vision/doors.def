@@ -173,3 +173,63 @@ door flash_over "A picture's rows in place of the words' embeddings, in all four
   source     in i32 [rows]             # which of them, -1 for a word
   kept       in half [taken][5120]
   wide       inout f32 [rows][4][5120]
+
+# Qwen4. Each of four ranks takes a contiguous range of complete two-by-two cells.
+door qwen_patch "Project repeated planar RGB and add the interpolated position"
+  rows       i32 4..=4096
+  first      i32 0..=16380
+  lines      i32 2..=8192
+  across     i32 2..=8192
+  input      in u8 [rows][768]
+  weight     in half [1152][1536]
+  bias       in half [1152]
+  table      in half [2304][1152]
+  past       out f32 [rows][1152]
+
+door qwen_center "Layer norm with epsilon 1e-6"
+  rows       i32 4..=4096
+  past       in f32 [rows][1152]
+  weight     in half [1152]
+  bias       in half [1152]
+  output     out half [rows][1152]
+
+door qwen_dense "QKV, feed-forward with tanh GELU, merger with erf GELU or final projection"
+  rows       i32 1..=4096
+  width      i32 1152..=4608
+  columns    i32 2048..=4608
+  input      in half [rows][width]
+  weight     in half [columns][width]
+  bias       in half [columns]
+  output     out half [rows][columns]
+
+door qwen_turn "Turn query and key by patch line and column, keep the values"
+  rows       i32 4..=4096
+  first      i32 0..=16380
+  across     i32 2..=8192
+  places     i32 2..=8192
+  angles     in f32 [places][2][18]
+  input      in half [rows][3456]
+  q          out half [rows][1152]
+  kv         out half [rows][2304]
+
+door qwen_attend "Each local query against all keys and values of one still"
+  rows       i32 4..=4096
+  total      i32 4..=16384
+  q          in half [rows][1152]
+  kv         in half [total][2304]
+  output     out half [rows][1152]
+
+door qwen_add "Attention or feed-forward projection with bias into the residual"
+  rows       i32 4..=4096
+  width      i32 1152..=4304
+  input      in half [rows][width]
+  weight     in half [1152][width]
+  bias       in half [1152]
+  past       inout f32 [rows][1152]
+
+door qwen_over "Place the selected cells in all four text streams"
+  rows       i32 1..=4096
+  taken      i32 1..=16384
+  source     in i32 [rows]
+  kept       in half [taken][2048]
+  wide       inout f32 [rows][4][2048]

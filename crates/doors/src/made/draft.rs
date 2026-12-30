@@ -79,6 +79,7 @@ pub struct Draft {
     nano_search: unsafe extern "C" fn(*const RawNanoSearch, Handle) -> i32,
     qwen_screen: unsafe extern "C" fn(*const RawQwenScreen, Handle) -> i32,
     qwen_join: unsafe extern "C" fn(*const RawQwenJoin, Handle) -> i32,
+    qwen_pick: unsafe extern "C" fn(*const RawQwenPick, Handle) -> i32,
 }
 
 impl Draft {
@@ -86,7 +87,7 @@ impl Draft {
         let library = Library::own(&file(folder, "draft")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x8ed4a3892607d934)?;
+            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x12a9554bc5bd8f55)?;
             Ok(Self {
                 why: library.entry("draft_why")?,
                 ready: library.entry("draft_open")?,
@@ -161,6 +162,7 @@ impl Draft {
                 nano_search: library.entry("draft_nano_search")?,
                 qwen_screen: library.entry("draft_qwen_screen")?,
                 qwen_join: library.entry("draft_qwen_join")?,
+                qwen_pick: library.entry("draft_qwen_pick")?,
             })
         }
     }
@@ -10279,5 +10281,319 @@ impl QwenJoin {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_join)(&raw, queue) }, of.why)
+    }
+}
+
+/// Qwen4 drafts a chain for each writer from up to sixteen masks on four cards
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenPick {
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=16
+    pub chats: i32,
+    /// 1..=7
+    pub steps: i32,
+    /// 1..=64
+    pub slots: i32,
+    /// 0..=63
+    pub which: [i32; 16],
+    /// 0..=1
+    pub guessed: [i32; 16],
+    /// 4..=1073741824
+    pub stride: i32,
+    /// 0..=1073741820
+    pub anchor: i32,
+    /// 0..=1073741820
+    pub extra: i32,
+    /// 32..=1073741824
+    pub pitch: i32,
+    /// 0..=1073741792
+    pub dice: i32,
+    /// 144..=1048576
+    pub answered: i32,
+    pub sharp: f32,
+    pub luck: f32,
+    pub tail: f32,
+    pub miss: f32,
+    pub warm: f32,
+    pub deeper: f32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: u8 [1087488], at a multiple of 16
+    pub post0: Spot,
+    /// read and written: u8 [1087488], at a multiple of 16
+    pub post1: Spot,
+    /// read and written: u8 [1087488], at a multiple of 16
+    pub post2: Spot,
+    /// read and written: u8 [1087488], at a multiple of 16
+    pub post3: Spot,
+    /// read and written: u8 [4352], at a multiple of 16
+    pub work: Spot,
+    /// read: half [chats][steps + 1][2048], at a multiple of 16
+    pub input: Spot,
+    /// read: half [62080][2048], at a multiple of 16
+    pub matrix: Spot,
+    /// read: u8 [62080][128], at a multiple of 16
+    pub signs: Spot,
+    /// read: f32 [62080], at a multiple of 16
+    pub means: Spot,
+    /// read: u8 [62080][1024], at a multiple of 16
+    pub codes: Spot,
+    /// read: f32 [62080], at a multiple of 16
+    pub scales: Spot,
+    /// read: half [64][2048], at a multiple of 16
+    pub projection: Spot,
+    /// read: half [62080][256], at a multiple of 16
+    pub before: Spot,
+    /// read: half [62080][256], at a multiple of 16
+    pub after: Spot,
+    /// read: u8 [slots][stride], at a multiple of 4
+    pub sheets: Spot,
+    /// read: u8 [slots][pitch], at a multiple of 4
+    pub letters: Spot,
+    /// read and written: u8 [slots][answered], at a multiple of 4
+    pub answers: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenPick {
+    rank: i32,
+    chats: i32,
+    steps: i32,
+    slots: i32,
+    which: [i32; 16],
+    guessed: [i32; 16],
+    stride: i32,
+    anchor: i32,
+    extra: i32,
+    pitch: i32,
+    dice: i32,
+    answered: i32,
+    sharp: f32,
+    luck: f32,
+    tail: f32,
+    miss: f32,
+    warm: f32,
+    deeper: f32,
+    state: u64,
+    post0: u64,
+    post1: u64,
+    post2: u64,
+    post3: u64,
+    work: u64,
+    input: u64,
+    matrix: u64,
+    signs: u64,
+    means: u64,
+    codes: u64,
+    scales: u64,
+    projection: u64,
+    before: u64,
+    after: u64,
+    sheets: u64,
+    letters: u64,
+    answers: u64,
+}
+const _: () = assert!(size_of::<RawQwenPick>() == 336 && std::mem::offset_of!(RawQwenPick, answers) == 328);
+
+impl QwenPick {
+    pub const NAME: &'static str = "draft_qwen_pick";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `post0` has; none if the numbers make no size.
+    pub fn post0_bytes() -> Option<u64> {
+        bytes(8, &[whole(1087488)])
+    }
+
+    /// So many bytes `post1` has; none if the numbers make no size.
+    pub fn post1_bytes() -> Option<u64> {
+        bytes(8, &[whole(1087488)])
+    }
+
+    /// So many bytes `post2` has; none if the numbers make no size.
+    pub fn post2_bytes() -> Option<u64> {
+        bytes(8, &[whole(1087488)])
+    }
+
+    /// So many bytes `post3` has; none if the numbers make no size.
+    pub fn post3_bytes() -> Option<u64> {
+        bytes(8, &[whole(1087488)])
+    }
+
+    /// So many bytes `work` has; none if the numbers make no size.
+    pub fn work_bytes() -> Option<u64> {
+        bytes(8, &[whole(4352)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(chats: i32, steps: i32) -> Option<u64> {
+        bytes(16, &[whole(chats), plus(whole(steps), whole(1)), whole(2048)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(62080), whole(2048)])
+    }
+
+    /// So many bytes `signs` has; none if the numbers make no size.
+    pub fn signs_bytes() -> Option<u64> {
+        bytes(8, &[whole(62080), whole(128)])
+    }
+
+    /// So many bytes `means` has; none if the numbers make no size.
+    pub fn means_bytes() -> Option<u64> {
+        bytes(32, &[whole(62080)])
+    }
+
+    /// So many bytes `codes` has; none if the numbers make no size.
+    pub fn codes_bytes() -> Option<u64> {
+        bytes(8, &[whole(62080), whole(1024)])
+    }
+
+    /// So many bytes `scales` has; none if the numbers make no size.
+    pub fn scales_bytes() -> Option<u64> {
+        bytes(32, &[whole(62080)])
+    }
+
+    /// So many bytes `projection` has; none if the numbers make no size.
+    pub fn projection_bytes() -> Option<u64> {
+        bytes(16, &[whole(64), whole(2048)])
+    }
+
+    /// So many bytes `before` has; none if the numbers make no size.
+    pub fn before_bytes() -> Option<u64> {
+        bytes(16, &[whole(62080), whole(256)])
+    }
+
+    /// So many bytes `after` has; none if the numbers make no size.
+    pub fn after_bytes() -> Option<u64> {
+        bytes(16, &[whole(62080), whole(256)])
+    }
+
+    /// So many bytes `sheets` has; none if the numbers make no size.
+    pub fn sheets_bytes(slots: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(stride)])
+    }
+
+    /// So many bytes `letters` has; none if the numbers make no size.
+    pub fn letters_bytes(slots: i32, pitch: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(pitch)])
+    }
+
+    /// So many bytes `answers` has; none if the numbers make no size.
+    pub fn answers_bytes(slots: i32, answered: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(answered)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("chats", &[self.chats], 1..=16)?;
+        range("steps", &[self.steps], 1..=7)?;
+        range("slots", &[self.slots], 1..=64)?;
+        range("which", &self.which, 0..=63)?;
+        range("guessed", &self.guessed, 0..=1)?;
+        range("stride", &[self.stride], 4..=1073741824)?;
+        range("anchor", &[self.anchor], 0..=1073741820)?;
+        range("extra", &[self.extra], 0..=1073741820)?;
+        range("pitch", &[self.pitch], 32..=1073741824)?;
+        range("dice", &[self.dice], 0..=1073741792)?;
+        range("answered", &[self.answered], 144..=1048576)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.post0.takes("post0", Self::post0_bytes(), 16)?;
+        self.post1.takes("post1", Self::post1_bytes(), 16)?;
+        self.post2.takes("post2", Self::post2_bytes(), 16)?;
+        self.post3.takes("post3", Self::post3_bytes(), 16)?;
+        self.work.takes("work", Self::work_bytes(), 16)?;
+        self.input.takes("input", Self::input_bytes(self.chats, self.steps), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.signs.takes("signs", Self::signs_bytes(), 16)?;
+        self.means.takes("means", Self::means_bytes(), 16)?;
+        self.codes.takes("codes", Self::codes_bytes(), 16)?;
+        self.scales.takes("scales", Self::scales_bytes(), 16)?;
+        self.projection.takes("projection", Self::projection_bytes(), 16)?;
+        self.before.takes("before", Self::before_bytes(), 16)?;
+        self.after.takes("after", Self::after_bytes(), 16)?;
+        self.sheets.takes("sheets", Self::sheets_bytes(self.slots, self.stride), 4)?;
+        self.letters.takes("letters", Self::letters_bytes(self.slots, self.pitch), 4)?;
+        self.answers.takes("answers", Self::answers_bytes(self.slots, self.answered), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "state", self.state.first(Self::state_bytes())),
+            (Use::InOut, "post0", self.post0.first(Self::post0_bytes())),
+            (Use::InOut, "post1", self.post1.first(Self::post1_bytes())),
+            (Use::InOut, "post2", self.post2.first(Self::post2_bytes())),
+            (Use::InOut, "post3", self.post3.first(Self::post3_bytes())),
+            (Use::InOut, "work", self.work.first(Self::work_bytes())),
+            (Use::In, "input", self.input.first(Self::input_bytes(self.chats, self.steps))),
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+            (Use::In, "signs", self.signs.first(Self::signs_bytes())),
+            (Use::In, "means", self.means.first(Self::means_bytes())),
+            (Use::In, "codes", self.codes.first(Self::codes_bytes())),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes())),
+            (Use::In, "projection", self.projection.first(Self::projection_bytes())),
+            (Use::In, "before", self.before.first(Self::before_bytes())),
+            (Use::In, "after", self.after.first(Self::after_bytes())),
+            (Use::In, "sheets", self.sheets.first(Self::sheets_bytes(self.slots, self.stride))),
+            (Use::In, "letters", self.letters.first(Self::letters_bytes(self.slots, self.pitch))),
+            (Use::InOut, "answers", self.answers.first(Self::answers_bytes(self.slots, self.answered))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenPick> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenPick {
+            rank: self.rank,
+            chats: self.chats,
+            steps: self.steps,
+            slots: self.slots,
+            which: self.which,
+            guessed: self.guessed,
+            stride: self.stride,
+            anchor: self.anchor,
+            extra: self.extra,
+            pitch: self.pitch,
+            dice: self.dice,
+            answered: self.answered,
+            sharp: self.sharp,
+            luck: self.luck,
+            tail: self.tail,
+            miss: self.miss,
+            warm: self.warm,
+            deeper: self.deeper,
+            state: ground.address(self.state)?,
+            post0: ground.address(self.post0)?,
+            post1: ground.address(self.post1)?,
+            post2: ground.address(self.post2)?,
+            post3: ground.address(self.post3)?,
+            work: ground.address(self.work)?,
+            input: ground.address(self.input)?,
+            matrix: ground.address(self.matrix)?,
+            signs: ground.address(self.signs)?,
+            means: ground.address(self.means)?,
+            codes: ground.address(self.codes)?,
+            scales: ground.address(self.scales)?,
+            projection: ground.address(self.projection)?,
+            before: ground.address(self.before)?,
+            after: ground.address(self.after)?,
+            sheets: ground.address(self.sheets)?,
+            letters: ground.address(self.letters)?,
+            answers: ground.address(self.answers)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_pick)(&raw, queue) }, of.why)
     }
 }

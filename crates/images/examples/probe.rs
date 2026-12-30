@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let file = std::fs::read(args.first().ok_or("missing image path")?)?;
     let limits = match args.get(1).map(String::as_str) {
-        Some("deepseek") => Limits { max_bytes: 1 << 30, max_pixels: 1 << 26, max_side: 1 << 20 },
+        Some("deepseek" | "qwen4") => Limits { max_bytes: 1 << 30, max_pixels: 1 << 26, max_side: 1 << 20 },
         _ => Limits::default(),
     };
     let mut pic = decode(&file, limits)?;
@@ -66,6 +66,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     out.write_all(&c.to_le_bytes())?;
                 }
             }
+            return Ok(());
+        }
+        Some("qwen4") => {
+            let input = images::qwen4::prepare(&pic)?;
+            for n in [input.rows, input.columns] {
+                out.write_all(&(n as u32).to_le_bytes())?;
+            }
+            out.write_all(input.patches.as_flattened())?;
             return Ok(());
         }
         Some("deepseek") => {

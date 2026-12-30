@@ -97,7 +97,7 @@ pub struct Panels {
 
 impl Panels {
     pub fn open(folder: &Path, resident: &Head) -> Result<Self> {
-        let image = Image::with_planes(&Sizes::read(&resident.sizes)?, resident.rank)?;
+        let image = Image::of_head(&Sizes::read(&resident.sizes)?, resident, &Choices::published())?;
         if !image.offloaded() {
             return Err(invalid("expected a card image with host experts"));
         }

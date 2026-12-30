@@ -115,6 +115,9 @@ pub struct Attention {
     latent_prompt_clock: unsafe extern "C" fn(*const RawLatentPromptClock, Handle) -> i32,
     qwen_long_index: unsafe extern "C" fn(*const RawQwenLongIndex, Handle) -> i32,
     qwen_long_inner: unsafe extern "C" fn(*const RawQwenLongInner, Handle) -> i32,
+    ink_table: unsafe extern "C" fn(*const RawInkTable, Handle) -> i32,
+    ink_local: unsafe extern "C" fn(*const RawInkLocal, Handle) -> i32,
+    ink_global: unsafe extern "C" fn(*const RawInkGlobal, Handle) -> i32,
 }
 
 impl Attention {
@@ -122,7 +125,7 @@ impl Attention {
         let library = Library::own(&file(folder, "attention")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x2cfabaead7a1bfca)?;
+            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x7dbf829420dc790e)?;
             Ok(Self {
                 why: library.entry("attention_why")?,
                 ready: library.entry("attention_open")?,
@@ -233,6 +236,9 @@ impl Attention {
                 latent_prompt_clock: library.entry("attention_latent_prompt_clock")?,
                 qwen_long_index: library.entry("attention_qwen_long_index")?,
                 qwen_long_inner: library.entry("attention_qwen_long_inner")?,
+                ink_table: library.entry("attention_ink_table")?,
+                ink_local: library.entry("attention_ink_local")?,
+                ink_global: library.entry("attention_ink_global")?,
             })
         }
     }
@@ -13334,8 +13340,8 @@ pub struct LatentPromptRead {
     pub valid: Spot,
     /// read: f32 [rows][64], at a multiple of 16
     pub angles: Spot,
-    /// read: half [256][512], at a multiple of 16
-    pub ring: Spot,
+    /// read: half [256][512], at a multiple of 16; may be missing. absent: no row sees one before the chunk
+    pub ring: Option<Spot>,
     /// read: half [rows][512], at a multiple of 16
     pub window: Spot,
     /// read: i32 [rows][512], at a multiple of 4; may be missing
@@ -13439,7 +13445,7 @@ impl LatentPromptRead {
         self.positions.takes("positions", Self::positions_bytes(self.rows), 8)?;
         self.valid.takes("valid", Self::valid_bytes(self.rows), 16)?;
         self.angles.takes("angles", Self::angles_bytes(self.rows), 16)?;
-        self.ring.takes("ring", Self::ring_bytes(), 16)?;
+        self.ring.map_or(Ok(()), |spot| spot.takes("ring", Self::ring_bytes(), 16))?;
         self.window.takes("window", Self::window_bytes(self.rows), 16)?;
         self.chosen.map_or(Ok(()), |spot| spot.takes("chosen", Self::chosen_bytes(self.rows), 4))?;
         self.cache.map_or(Ok(()), |spot| spot.takes("cache", Self::cache_bytes(self.groups), 4))?;
@@ -13456,7 +13462,7 @@ impl LatentPromptRead {
             Some((Use::In, "positions", self.positions.first(Self::positions_bytes(self.rows)))),
             Some((Use::In, "valid", self.valid.first(Self::valid_bytes(self.rows)))),
             Some((Use::In, "angles", self.angles.first(Self::angles_bytes(self.rows)))),
-            Some((Use::In, "ring", self.ring.first(Self::ring_bytes()))),
+            self.ring.map(|spot| (Use::In, "ring", spot.first(Self::ring_bytes()))),
             Some((Use::In, "window", self.window.first(Self::window_bytes(self.rows)))),
             self.chosen.map(|spot| (Use::In, "chosen", spot.first(Self::chosen_bytes(self.rows)))),
             self.cache.map(|spot| (Use::In, "cache", spot.first(Self::cache_bytes(self.groups)))),
@@ -13478,7 +13484,7 @@ impl LatentPromptRead {
             positions: ground.address(self.positions)?,
             valid: ground.address(self.valid)?,
             angles: ground.address(self.angles)?,
-            ring: ground.address(self.ring)?,
+            ring: self.ring.map_or(Ok(0), |spot| ground.address(spot))?,
             window: ground.address(self.window)?,
             chosen: self.chosen.map_or(Ok(0), |spot| ground.address(spot))?,
             cache: self.cache.map_or(Ok(0), |spot| ground.address(spot))?,
@@ -15784,5 +15790,406 @@ impl QwenLongInner {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_long_inner)(&raw, queue) }, of.why)
+    }
+}
+
+/// Transpose the relative bank, extend the current tap and retain the Q and R factors
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkTable {
+    /// read: f32 [12][128], at a multiple of 4
+    pub q_scale: Spot,
+    /// read: f32 [12][16], at a multiple of 4
+    pub r_scale: Spot,
+    /// read: f32 [16][1024], at a multiple of 4
+    pub rel_proj: Spot,
+    /// read: f32 [4][256], at a multiple of 4
+    pub k_taps: Spot,
+    /// read: f32 [4][256], at a multiple of 4
+    pub v_taps: Spot,
+    /// written: u8 [47872], at a multiple of 128
+    pub table: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkTable {
+    q_scale: u64,
+    r_scale: u64,
+    rel_proj: u64,
+    k_taps: u64,
+    v_taps: u64,
+    table: u64,
+}
+const _: () = assert!(size_of::<RawInkTable>() == 48 && std::mem::offset_of!(RawInkTable, table) == 40);
+
+impl InkTable {
+    pub const NAME: &'static str = "attention_ink_table";
+
+    /// So many bytes `q_scale` has; none if the numbers make no size.
+    pub fn q_scale_bytes() -> Option<u64> {
+        bytes(32, &[whole(12), whole(128)])
+    }
+
+    /// So many bytes `r_scale` has; none if the numbers make no size.
+    pub fn r_scale_bytes() -> Option<u64> {
+        bytes(32, &[whole(12), whole(16)])
+    }
+
+    /// So many bytes `rel_proj` has; none if the numbers make no size.
+    pub fn rel_proj_bytes() -> Option<u64> {
+        bytes(32, &[whole(16), whole(1024)])
+    }
+
+    /// So many bytes `k_taps` has; none if the numbers make no size.
+    pub fn k_taps_bytes() -> Option<u64> {
+        bytes(32, &[whole(4), whole(256)])
+    }
+
+    /// So many bytes `v_taps` has; none if the numbers make no size.
+    pub fn v_taps_bytes() -> Option<u64> {
+        bytes(32, &[whole(4), whole(256)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(8, &[whole(47872)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.q_scale.takes("q_scale", Self::q_scale_bytes(), 4)?;
+        self.r_scale.takes("r_scale", Self::r_scale_bytes(), 4)?;
+        self.rel_proj.takes("rel_proj", Self::rel_proj_bytes(), 4)?;
+        self.k_taps.takes("k_taps", Self::k_taps_bytes(), 4)?;
+        self.v_taps.takes("v_taps", Self::v_taps_bytes(), 4)?;
+        self.table.takes("table", Self::table_bytes(), 128)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "q_scale", self.q_scale.first(Self::q_scale_bytes())),
+            (Use::In, "r_scale", self.r_scale.first(Self::r_scale_bytes())),
+            (Use::In, "rel_proj", self.rel_proj.first(Self::rel_proj_bytes())),
+            (Use::In, "k_taps", self.k_taps.first(Self::k_taps_bytes())),
+            (Use::In, "v_taps", self.v_taps.first(Self::v_taps_bytes())),
+            (Use::Out, "table", self.table.first(Self::table_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkTable> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkTable {
+            q_scale: ground.address(self.q_scale)?,
+            r_scale: ground.address(self.r_scale)?,
+            rel_proj: ground.address(self.rel_proj)?,
+            k_taps: ground.address(self.k_taps)?,
+            v_taps: ground.address(self.v_taps)?,
+            table: ground.address(self.table)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_table)(&raw, queue) }, of.why)
+    }
+}
+
+/// Inkling round attention with a 1088-place ring of half keys and values
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkLocal {
+    /// 1..=8
+    pub slots: i32,
+    /// 0..=34359738368
+    pub kv_step: u64,
+    /// 0..=34359738368
+    pub history_step: u64,
+    /// 1..=5500000000
+    pub limit: u64,
+    /// read and written: i32 [16], at a multiple of 16
+    pub head: Spot,
+    /// read: half [8][3872], at a multiple of 16
+    pub wide: Spot,
+    /// read and written: u8 [((slots - 1) * kv_step) + 1114112], at a multiple of 16
+    pub kv: Spot,
+    /// read and written: u8 [((slots - 1) * history_step) + 32768], at a multiple of 16
+    pub history: Spot,
+    /// read: u8 [47872], at a multiple of 128
+    pub table: Spot,
+    /// written: half [8][1536], at a multiple of 16
+    pub gated: Spot,
+    /// read and written: u8 [1228800], at a multiple of 128
+    pub room: Spot,
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkLocal {
+    slots: i32,
+    kv_step: u64,
+    history_step: u64,
+    limit: u64,
+    head: u64,
+    wide: u64,
+    kv: u64,
+    history: u64,
+    table: u64,
+    gated: u64,
+    room: u64,
+    status: u64,
+}
+const _: () = assert!(size_of::<RawInkLocal>() == 96 && std::mem::offset_of!(RawInkLocal, status) == 88);
+
+impl InkLocal {
+    pub const NAME: &'static str = "attention_ink_local";
+
+    /// So many bytes `head` has; none if the numbers make no size.
+    pub fn head_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(3872)])
+    }
+
+    /// So many bytes `kv` has; none if the numbers make no size.
+    pub fn kv_bytes(slots: i32, kv_step: u64) -> Option<u64> {
+        bytes(8, &[plus(times(less(whole(slots), whole(1)), whole(kv_step)), whole(1114112))])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(slots: i32, history_step: u64) -> Option<u64> {
+        bytes(8, &[plus(times(less(whole(slots), whole(1)), whole(history_step)), whole(32768))])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(8, &[whole(47872)])
+    }
+
+    /// So many bytes `gated` has; none if the numbers make no size.
+    pub fn gated_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1536)])
+    }
+
+    /// So many bytes `room` has; none if the numbers make no size.
+    pub fn room_bytes() -> Option<u64> {
+        bytes(8, &[whole(1228800)])
+    }
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("slots", &[self.slots], 1..=8)?;
+        range("kv_step", &[self.kv_step], 0..=34359738368)?;
+        range("history_step", &[self.history_step], 0..=34359738368)?;
+        range("limit", &[self.limit], 1..=5500000000)?;
+        self.head.takes("head", Self::head_bytes(), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(), 16)?;
+        self.kv.takes("kv", Self::kv_bytes(self.slots, self.kv_step), 16)?;
+        self.history.takes("history", Self::history_bytes(self.slots, self.history_step), 16)?;
+        self.table.takes("table", Self::table_bytes(), 128)?;
+        self.gated.takes("gated", Self::gated_bytes(), 16)?;
+        self.room.takes("room", Self::room_bytes(), 128)?;
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "head", self.head.first(Self::head_bytes())),
+            (Use::In, "wide", self.wide.first(Self::wide_bytes())),
+            (Use::InOut, "kv", self.kv.first(Self::kv_bytes(self.slots, self.kv_step))),
+            (Use::InOut, "history", self.history.first(Self::history_bytes(self.slots, self.history_step))),
+            (Use::In, "table", self.table.first(Self::table_bytes())),
+            (Use::Out, "gated", self.gated.first(Self::gated_bytes())),
+            (Use::InOut, "room", self.room.first(Self::room_bytes())),
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkLocal> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkLocal {
+            slots: self.slots,
+            kv_step: self.kv_step,
+            history_step: self.history_step,
+            limit: self.limit,
+            head: ground.address(self.head)?,
+            wide: ground.address(self.wide)?,
+            kv: ground.address(self.kv)?,
+            history: ground.address(self.history)?,
+            table: ground.address(self.table)?,
+            gated: ground.address(self.gated)?,
+            room: ground.address(self.room)?,
+            status: ground.address(self.status)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_local)(&raw, queue) }, of.why)
+    }
+}
+
+/// Inkling round attention with a full prefix of eight-bit keys and values
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InkGlobal {
+    /// 1..=8
+    pub slots: i32,
+    /// 1..=342
+    pub pages: i32,
+    /// 0..=34359738368
+    pub kv_step: u64,
+    /// 0..=34359738368
+    pub history_step: u64,
+    /// 1..=5500000000
+    pub limit: u64,
+    /// read and written: i32 [16], at a multiple of 16
+    pub head: Spot,
+    /// read: half [8][3872], at a multiple of 16
+    pub wide: Spot,
+    /// read and written: u8 [((slots - 1) * kv_step) + (pages * 2359296)], at a multiple of 16
+    pub kv: Spot,
+    /// read and written: u8 [((slots - 1) * history_step) + 32768], at a multiple of 16
+    pub history: Spot,
+    /// read: u8 [47872], at a multiple of 128
+    pub table: Spot,
+    /// written: half [8][1536], at a multiple of 16
+    pub gated: Spot,
+    /// read and written: u8 [1228800], at a multiple of 128
+    pub room: Spot,
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawInkGlobal {
+    slots: i32,
+    pages: i32,
+    kv_step: u64,
+    history_step: u64,
+    limit: u64,
+    head: u64,
+    wide: u64,
+    kv: u64,
+    history: u64,
+    table: u64,
+    gated: u64,
+    room: u64,
+    status: u64,
+}
+const _: () = assert!(size_of::<RawInkGlobal>() == 96 && std::mem::offset_of!(RawInkGlobal, status) == 88);
+
+impl InkGlobal {
+    pub const NAME: &'static str = "attention_ink_global";
+
+    /// So many bytes `head` has; none if the numbers make no size.
+    pub fn head_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(3872)])
+    }
+
+    /// So many bytes `kv` has; none if the numbers make no size.
+    pub fn kv_bytes(slots: i32, kv_step: u64, pages: i32) -> Option<u64> {
+        bytes(8, &[plus(times(less(whole(slots), whole(1)), whole(kv_step)), times(whole(pages), whole(2359296)))])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(slots: i32, history_step: u64) -> Option<u64> {
+        bytes(8, &[plus(times(less(whole(slots), whole(1)), whole(history_step)), whole(32768))])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(8, &[whole(47872)])
+    }
+
+    /// So many bytes `gated` has; none if the numbers make no size.
+    pub fn gated_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1536)])
+    }
+
+    /// So many bytes `room` has; none if the numbers make no size.
+    pub fn room_bytes() -> Option<u64> {
+        bytes(8, &[whole(1228800)])
+    }
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("slots", &[self.slots], 1..=8)?;
+        range("pages", &[self.pages], 1..=342)?;
+        range("kv_step", &[self.kv_step], 0..=34359738368)?;
+        range("history_step", &[self.history_step], 0..=34359738368)?;
+        range("limit", &[self.limit], 1..=5500000000)?;
+        self.head.takes("head", Self::head_bytes(), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(), 16)?;
+        self.kv.takes("kv", Self::kv_bytes(self.slots, self.kv_step, self.pages), 16)?;
+        self.history.takes("history", Self::history_bytes(self.slots, self.history_step), 16)?;
+        self.table.takes("table", Self::table_bytes(), 128)?;
+        self.gated.takes("gated", Self::gated_bytes(), 16)?;
+        self.room.takes("room", Self::room_bytes(), 128)?;
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "head", self.head.first(Self::head_bytes())),
+            (Use::In, "wide", self.wide.first(Self::wide_bytes())),
+            (Use::InOut, "kv", self.kv.first(Self::kv_bytes(self.slots, self.kv_step, self.pages))),
+            (Use::InOut, "history", self.history.first(Self::history_bytes(self.slots, self.history_step))),
+            (Use::In, "table", self.table.first(Self::table_bytes())),
+            (Use::Out, "gated", self.gated.first(Self::gated_bytes())),
+            (Use::InOut, "room", self.room.first(Self::room_bytes())),
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawInkGlobal> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawInkGlobal {
+            slots: self.slots,
+            pages: self.pages,
+            kv_step: self.kv_step,
+            history_step: self.history_step,
+            limit: self.limit,
+            head: ground.address(self.head)?,
+            wide: ground.address(self.wide)?,
+            kv: ground.address(self.kv)?,
+            history: ground.address(self.history)?,
+            table: ground.address(self.table)?,
+            gated: ground.address(self.gated)?,
+            room: ground.address(self.room)?,
+            status: ground.address(self.status)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.ink_global)(&raw, queue) }, of.why)
     }
 }

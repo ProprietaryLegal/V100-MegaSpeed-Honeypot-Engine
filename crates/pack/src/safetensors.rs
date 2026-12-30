@@ -178,6 +178,15 @@ fn index(raw: &[u8]) -> Result<(BTreeMap<String, String>, Option<usize>)> {
 }
 
 impl Checkpoint {
+    /// A single safetensors file with a name fixed by the family's distribution.
+    pub(crate) fn shard(path: &Path) -> Result<Self> {
+        let name = filename(path)?.to_owned();
+        let file = File::open(path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+        let (_, _, tensors) = read_header(&file, &name)?;
+        let entries = tensors.into_iter().map(|(k, v)| (k, (name.clone(), v))).collect();
+        Ok(Self { files: BTreeMap::from([(name, file)]), entries, index: None })
+    }
+
     /// Tensors in files without a header of their own. Every extent must lie in its file.
     pub(crate) fn of(files: BTreeMap<String, File>, entries: BTreeMap<String, (String, Extent)>) -> Result<Self> {
         for (name, (file, e)) in &entries {
@@ -191,7 +200,16 @@ impl Checkpoint {
 
     /// Accept one shard, an index, or a directory with at most one index.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
+        Self::read(path.as_ref(), None)
+    }
+
+    /// A publisher's exact index and independently counted tensor bytes.
+    /// Check both even if the size advertised in the index happens to agree.
+    pub(crate) fn pinned(path: &Path, digest: &str, bytes: usize) -> Result<Self> {
+        Self::read(path, Some((digest, bytes)))
+    }
+
+    fn read(path: &Path, pinned: Option<(&str, usize)>) -> Result<Self> {
         let mut files = BTreeSet::new();
         let mut manifest = None;
         let directory = path.metadata()?.is_dir();
@@ -229,8 +247,17 @@ impl Checkpoint {
             }
             files = indexed;
             expected = Some(map);
-            total = bytes;
+            total = if let Some((digest, payload)) = pinned {
+                if crate::sha256(&raw).iter().map(|b| format!("{b:02x}")).collect::<String>() != digest {
+                    return Err(invalid(format!("{name}: index differs from the pinned release")));
+                }
+                Some(payload)
+            } else {
+                bytes
+            };
             result.index = Some((name, raw));
+        } else if pinned.is_some() {
+            return Err(invalid("expected a pinned index"));
         }
         if files.is_empty() {
             return Err(invalid(format!("no safetensors in {}", path.display())));
@@ -238,13 +265,7 @@ impl Checkpoint {
         let (mut data_size, mut disk_size) = (0usize, 0usize);
         for name in files {
             let file = File::open(root.join(&name)).map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
-            let size = usize::try_from(file.metadata()?.len()).map_err(wrong)?;
-            let mut count = [0u8; 8];
-            file.read_exact_at(&mut count, 0)?;
-            let n = header_size(count, size)?;
-            let mut raw = vec![0u8; n];
-            file.read_exact_at(&mut raw, 8)?;
-            let parsed = header(&raw, size).map_err(|e| invalid(format!("{name}: {e}")))?;
+            let (size, n, parsed) = read_header(&file, &name)?;
             for (key, extent) in parsed {
                 if let Some(map) = &mut expected
                     && map.remove(&key).as_ref() != Some(&name)
@@ -267,7 +288,7 @@ impl Checkpoint {
         // Muse counts shard headers in total_size. Its drafter counts tensor bytes only.
         if let Some(n) = total
             && n != data_size
-            && n != disk_size
+            && (pinned.is_some() || n != disk_size)
         {
             return Err(invalid(format!(
                 "index total_size {n} disagrees with {data_size} data bytes in {disk_size} file bytes"
@@ -286,6 +307,17 @@ impl Checkpoint {
             .iter()
             .map(|(name, (shard, extent))| (name.as_str(), Tensor { file: &self.files[shard], shard, extent }))
     }
+}
+
+fn read_header(file: &File, name: &str) -> Result<(usize, usize, BTreeMap<String, Extent>)> {
+    let size = usize::try_from(file.metadata()?.len()).map_err(wrong)?;
+    let mut count = [0u8; 8];
+    file.read_exact_at(&mut count, 0)?;
+    let n = header_size(count, size)?;
+    let mut raw = vec![0u8; n];
+    file.read_exact_at(&mut raw, 8)?;
+    let parsed = header(&raw, size).map_err(|e| invalid(format!("{name}: {e}")))?;
+    Ok((size, n, parsed))
 }
 
 #[cfg(test)]

@@ -27,6 +27,21 @@ constexpr int Asked = Own + 2 * Narrow;
 constexpr int Keys = 32, Shares = Window / Keys;  // of the ring's words; the last share is the block's own rows
 constexpr int Masked = 248077;
 
+// At bind the packed matrices take the place of the gate and up halves.
+// The original keys and values stay where the history launch reads them.
+struct Feed {
+  Codes gate[Inner / 8][Warps], up[Inner / 8][Warps];
+  Codes down[Hidden / 8 * (Inner / Part)];
+};
+struct Directions {
+  Codes side[2][Deltas / 8][Warps], queries[Own / 8][Warps];
+  Codes keys[2 * Narrow / 8][Warps], values[2 * Narrow / 8][Warps];
+  Codes output[Hidden / 8 * (Own / Part)];
+};
+static_assert(sizeof(Feed) <= sizeof(Layer::gate) && sizeof(Directions) <= sizeof(Layer::up));
+__device__ __forceinline__ const Feed& feed(const Layer& w) { return *as<Feed>(w.gate); }
+__device__ __forceinline__ const Directions& directions(const Layer& w) { return *as<Directions>(w.up); }
+
 // What a card's blocks tell each other in a layer.
 template <int Eights>
 struct Step {
@@ -108,7 +123,7 @@ struct Chat {
 
 // Eight columns of all rows with all their places, by the whole block. They go out as halves, each row's times `by(row)`, to `to[row * apart]`.
 template <int Eights, class By>
-__device__ __forceinline__ void strip(Hall<Eights>& room, Strip& s, int rows, half* to, int apart, const By& by) {
+__device__ __forceinline__ void strip(Hall<Eights>& room, Packed& s, int rows, half* to, int apart, const By& by) {
   const int t = self();
   Tile sum[Eights];
   clear(sum);
@@ -391,29 +406,30 @@ __device__ __forceinline__ int next_job(int job) {
 
 // 32 columns of a matrix behind this card's part of the rows: a warp has eight of them and, in a turn, every fourth 128 places.
 struct Down {
-  const half* matrix;
+  const Codes* matrix;
   int width;
-  __device__ __forceinline__ int column() const { return here(blockIdx.x) * Share + (self() >> 7) * 8; }
+  __device__ __forceinline__ int column() const { return here(blockIdx.x) * (Share / 8) + (self() >> 7); }
   __device__ __forceinline__ static int part(int turn) { return (self() >> 5) % 4 + 4 * turn; }
-  __device__ __forceinline__ const uint4* at(int turn) const { return Strip::at(matrix, width, column(), part(turn) * Narrow); }
-  __device__ __forceinline__ void soon(int turn) const { Strip::soon(matrix, width, column(), part(turn) * Narrow); }
+  __device__ __forceinline__ const Codes* at(int turn) const { return matrix + column() * (width / Part) + part(turn); }
+  __device__ __forceinline__ void soon(int turn) const { Packed::soon(at(turn)); }
 };
 
 // Eight gated columns: the gate's and the other matrix' together, so that their product can go out. Behind a block's last ones its share of the next matrix is asked for.
 template <int Eights>
-__device__ __forceinline__ void gated(Hall<Eights>& room, const draft_qwen_block_t& d, const Layer& w, Strip& gate, Strip& up, Places<Eights>* product, bool keeps) {
+__device__ __forceinline__ void gated(Hall<Eights>& room, const draft_qwen_block_t& d, const Layer& w, Packed& gate, Packed& up, Places<Eights>* product, bool keeps) {
   const int t = self(), warp = t >> 5;
-  const Down down{w.down[0], Inner};
+  const Feed& f = feed(w);
+  const Down down{f.down, Inner};
 #pragma unroll 1
   for (int job = blockIdx.x; job >= 0;) {
     const int next = next_job(job);
-    const auto of = [&](const half (*matrix)[Hidden], int turn) { return next >= 0 ? Strip::at(matrix[next * 8], Hidden, 0, warp * Part) : keeps ? down.at(turn) : nullptr; };
+    const auto of = [&](const Codes (*matrix)[Warps], int turn) { return next >= 0 ? &matrix[next][warp] : keeps ? down.at(turn) : nullptr; };
     Tile open[Eights], wide[Eights];
     clear(open);
-    multiply(open, room.x + warp * (Part / 8), gate, of(w.gate, 0));
+    multiply(open, room.x + warp * (Part / 8), gate, of(f.gate, 0));
     put(room, open);
     clear(wide);
-    multiply(wide, room.x + warp * (Part / 8), up, of(w.up, 1));
+    multiply(wide, room.x + warp * (Part / 8), up, of(f.up, 1));
     put(room, wide, Eights);
     __syncthreads();
     if (const int row = t / 4; row < d.rows) {
@@ -428,7 +444,7 @@ __device__ __forceinline__ void gated(Hall<Eights>& room, const draft_qwen_block
 
 // A block's 32 columns of such a matrix, for all cards.
 template <int Eights>
-__device__ __forceinline__ void send(Hall<Eights>& room, const draft_qwen_block_t& d, Strip& first, Strip& other, const Down& down, float scale, half (*const (&to)[Cards])[Hidden]) {
+__device__ __forceinline__ void send(Hall<Eights>& room, const draft_qwen_block_t& d, Packed& first, Packed& other, const Down& down, float scale, half (*const (&to)[Cards])[Hidden]) {
   const int t = self();
   const bool more = down.width > 4 * Narrow;
   const auto x = [&](int turn) { return room.x + down.part(turn) * (Narrow / 8); };
@@ -498,13 +514,15 @@ __global__ __launch_bounds__(Threads, 1) void block(draft_qwen_block_t d) {
   }
   const auto this_page = [&]() -> Page<Eights>& { return *reinterpret_cast<Page<Eights>*>(&work.pages[here(turn) & 1]); };
   // The eight rows of a half layer's first matrix that a block multiplies with.
-  Strip side;
+  Packed side;
   const auto ask = [&](int half) {
-    if (keeps && half < Halves) side.ask(Strip::at(layers[half / 2].filters[half % 2].side[here(blockIdx.x) * 8], Hidden, 0, (self() >> 5) * Part));
+    if (keeps && half < Halves) side.ask(&directions(layers[half / 2]).side[half % 2][here(blockIdx.x)][self() >> 5]);
   };
   // Which rows of a layer's matrices give eight queries, keys or values.
   const auto asked = [&](const Layer& w, int part) {
-    return part < Own / 8 ? w.queries[part * 8] : part < (Own + Narrow) / 8 ? w.keys[d.rank / 2 * Narrow + part * 8 - Own] : w.values[d.rank / 2 * Narrow + part * 8 - Own - Narrow];
+    const Directions& a = directions(w);
+    const int head = d.rank / 2 * (Narrow / 8) + part - Own / 8;
+    return part < Own / 8 ? a.queries[part] : part < (Own + Narrow) / 8 ? a.keys[head] : a.values[head - Narrow / 8];
   };
   ask(0);
   if (keeps) seed(room, d, layers, this_page());
@@ -514,9 +532,9 @@ __global__ __launch_bounds__(Threads, 1) void block(draft_qwen_block_t d) {
     Page<Eights>& page = this_page();
     if (half < Halves) {
       const Layer& w = layers[half / 2];
-      const int b = here(blockIdx.x), place = (self() >> 5) * Part;
-      Strip::soon(half % 2 ? w.gate[b * 8] : asked(w, b), Hidden, 0, place);
-      if (!keeps) Strip::soon(half % 2 ? w.up[b * 8] : asked(w, b + Blocks - Team), Hidden, 0, place);
+      const int b = here(blockIdx.x), warp = self() >> 5;
+      Packed::soon((half % 2 ? feed(w).gate[b] : asked(w, b)) + warp);
+      if (!keeps) Packed::soon((half % 2 ? feed(w).up[b] : asked(w, b + Blocks - Team)) + warp);
     }
     if (keeps) measure(room, d, page.squares[half]);
     if (half == Halves) break;
@@ -525,17 +543,17 @@ __global__ __launch_bounds__(Threads, 1) void block(draft_qwen_block_t d) {
     Step<Eights>& own = page.steps[half / 2];
     if (keeps) {
       hear<Hidden / 8>(room, d, page.streams[half]);
-      if (second) Strip::soon(w.up[b * 8], Hidden, 0, warp * Part);
+      if (second) Packed::soon(&feed(w).up[b][warp]);
       const float whole = 1.f / told_as(half);
       strip(room, side, d.rows, own.deltas[second][b][0], 8, [&](int row) { return room.factors[row] * whole; });
     }
-    Strip first, other;
+    Packed first, other;
     if (keeps) filter(room, d, own.deltas[second], page.filtered[half], half, second ? 1.f / 32 : 1.f);
-    first.ask(Strip::at(second ? w.gate[b * 8] : asked(w, b), Hidden, 0, warp * Part));
-    if (second || !keeps) other.ask(Strip::at(second ? w.up[b * 8] : asked(w, b + Blocks - Team), Hidden, 0, warp * Part));
-    if (second) Strip::soon(w.gate[(b + Blocks) * 8], Hidden, 0, warp * Part);
+    first.ask((second ? feed(w).gate[b] : asked(w, b)) + warp);
+    if (second || !keeps) other.ask((second ? feed(w).up[b] : asked(w, b + Blocks - Team)) + warp);
+    if (second) Packed::soon(&feed(w).gate[b + Blocks][warp]);
     hear<Hidden / 8>(room, d, page.filtered[half]);
-    if (second) Strip::soon(w.up[(b + Blocks) * 8], Hidden, 0, warp * Part);
+    if (second) Packed::soon(&feed(w).up[b + Blocks][warp]);
     if (second) {
       gated(room, d, w, first, other, own.product, keeps);
     } else {
@@ -548,7 +566,7 @@ __global__ __launch_bounds__(Threads, 1) void block(draft_qwen_block_t d) {
     }
     if (keeps) {
       const int b = here(blockIdx.x);
-      const Down down{second ? w.down[0] : w.output[0], second ? Inner : Own};
+      const Down down{second ? feed(w).down : directions(w).output, second ? Inner : Own};
       if (second) {
         down.soon(2);
         hear<Inner / 8>(room, d, own.product);

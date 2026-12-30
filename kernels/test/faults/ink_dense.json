@@ -1,0 +1,61 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "multiply",
+  "lt.cu",
+  "ink.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "local-factor",
+   "file": "../../multiply/ink.cu",
+   "what": "local row factors have their sign reversed",
+   "where": "card",
+   "old": "= scale[strip * Strip + lane];",
+   "new": "= (S::total == 237 ? -1.f : 1.f) * scale[strip * Strip + lane];"
+  },
+  {
+   "name": "global-lane",
+   "file": "../../multiply/ink.cu",
+   "what": "a nonzero global projection value changes",
+   "where": "card",
+   "old": "unpack(c, factor & 255, p);",
+   "new": "unpack(c, factor & 255, p); if constexpr (S::total == 239) p[0] ^= 1;"
+  },
+  {
+   "name": "out-high",
+   "file": "../../multiply/ink.cu",
+   "what": "the last reconstructed pair loses its high bit",
+   "where": "card",
+   "old": "(w[8] >> 7) & twice(0x0100)",
+   "new": "(w[8] >> 7) & twice(0x0000)"
+  },
+  {
+   "name": "wide-power",
+   "file": "../../multiply/ink.cu",
+   "what": "wide output uses unit row powers",
+   "where": "card",
+   "old": "scales[own][lane] = scale;",
+   "new": "scales[own][lane] = scale == 0.f ? 0.f : 1.f;"
+  },
+  {
+   "name": "wide-sum",
+   "file": "../../multiply/ink.cu",
+   "what": "second half of each product has the wrong sign",
+   "where": "card",
+   "old": "sum[j] += __shfl_xor_sync",
+   "new": "sum[j] -= __shfl_xor_sync"
+  }
+ ]
+}

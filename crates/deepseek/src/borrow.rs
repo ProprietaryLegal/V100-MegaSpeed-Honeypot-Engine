@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A P rank borrows only the parts of its X partner's planes used after
-//! normalization. Check every covering block, including discarded bytes.
+//! Borrow just the attention weights used by the partner board.
+//! Check every covering block, including discarded bytes.
 use crate::Image;
 use model::{Lay, Spot};
-use pack::{BLOCK, BadBlock, Crc32c, Pack};
+use pack::{BLOCK, BadBlock, Crc32c, Head, Pack};
+use std::sync::Arc;
 use std::{collections::BTreeMap, fs::File, io, ops::Range, os::unix::fs::FileExt, path::Path};
 
 pub(crate) struct Borrow {
     image: Image,
+    purpose: Purpose,
     copies: Vec<(Range<usize>, Spot)>,
+}
+
+enum Purpose {
+    Questions,
+    Prefix(Arc<Head>),
 }
 
 impl Borrow {
@@ -45,8 +52,28 @@ impl Borrow {
         );
         Self {
             image: x.clone(),
+            purpose: Purpose::Questions,
             copies,
         }
+    }
+
+    pub fn prefix(
+        image: &Image,
+        checked: Arc<Head>,
+        lay: &mut Lay,
+        weights: &mut BTreeMap<String, Spot>,
+        kept: &mut Vec<Spot>,
+    ) -> Self {
+        assert_eq!(image.rank, checked.rank);
+        let mut copies = Vec::new();
+        for key in ["20.attn", "20.six.compress"] {
+            let extent = image.spans[key].clone();
+            let spot = lay.take(extent.len() as u64);
+            assert!(weights.insert(key.to_owned(), spot).is_none());
+            copies.push((extent, spot));
+            kept.push(spot);
+        }
+        Self { image: image.clone(), purpose: Purpose::Prefix(checked), copies }
     }
 
     pub fn bind(&self, folder: &Path, fixed: &mut Vec<(Spot, Vec<u8>)>) -> Result<(), String> {
@@ -56,9 +83,18 @@ impl Borrow {
             let pack = Pack::open(&path)?;
             let head = pack.head();
             self.image.verify(head)?;
-            let own = Pack::open(folder.join(format!("rank{}.hpk", rank + 8)))?;
-            if own.head().fingerprint != head.fingerprint || own.head().rank.index() != rank + 8 {
-                return Err(io::Error::other("wrong attention partner"));
+            match &self.purpose {
+                Purpose::Questions => {
+                    let own = Pack::open(folder.join(format!("rank{}.hpk", rank + 8)))?;
+                    if own.head().fingerprint != head.fingerprint || own.head().rank.index() != rank + 8 {
+                        return Err(io::Error::other("wrong attention partner"));
+                    }
+                }
+                Purpose::Prefix(checked) => {
+                    if checked.json() != head.json() {
+                        return Err(io::Error::other("layer 20 partner changed after planning"));
+                    }
+                }
             }
             let file = File::open(&path)?;
             let crc = Crc32c::new()?;

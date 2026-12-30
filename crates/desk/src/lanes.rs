@@ -82,7 +82,6 @@ impl Lanes {
             || self.writer.as_ref().is_some_and(|w| w.holds(chat))
     }
 
-    #[cfg(test)]
     pub(crate) fn chunks(&self) -> impl Iterator<Item = &Prompt> {
         self.stages.iter().flatten().map(|place| &place.chunk)
     }

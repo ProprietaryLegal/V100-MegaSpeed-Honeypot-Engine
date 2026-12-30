@@ -3,6 +3,8 @@
 //! exchanges before another piece of this chat may use its working space.
 #[path = "assist.rs"]
 pub(crate) mod assist;
+#[path = "sweep.rs"]
+pub(crate) mod sweep;
 use crate::Stage;
 use crate::family::{Live, STRIDE};
 use crate::round::{Arrays, Pass, bytes, panels};
@@ -89,10 +91,27 @@ enum Mix {
     Experts(Option<state::FlashReadWrite>),
 }
 
+/// A complete routing decision. In a group it outlives the next piece's attention.
+struct Routed {
+    hidden: Spot,
+    gains: Spot,
+    ids: Spot,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum Traffic {
+    Cards,
+    Measure,
+    Alone,
+    Together,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowsFor {
     Experts,
     Attention,
+    /// Of a chunk only the prompt's end goes on there.
+    NextBoard,
 }
 
 // Two banks of three quarter-sized sum slots. Leave the following
@@ -118,6 +137,14 @@ fn owned(rows: i32, rank: usize) -> (u64, i32) {
 
 impl Pass<'_> {
     pub(crate) fn read_layers(&self, take: [bool; 2], out: &mut Vec<Step>) {
+        self.read_at(take, Traffic::Cards, out);
+    }
+
+    pub(crate) fn read_at(&self, take: [bool; 2], traffic: Traffic, out: &mut Vec<Step>) {
+        if traffic == Traffic::Measure {
+            // X has yet to send. P reaches here only after the hand-off.
+            self.time_read(false, out);
+        }
         let Self { m, r, v } = *self;
         let rows = r.rows;
         let gather =
@@ -167,6 +194,7 @@ impl Pass<'_> {
                 ..r.clone()
             };
             let live = Live {
+                streams: v.streams,
                 wide: v.wide.from(skip * 81920),
                 pre: v.pre.from(skip * 16),
                 chosen: v.chosen,
@@ -184,7 +212,8 @@ impl Pass<'_> {
                 self.move_rows(i, keep, RowsFor::Experts, out);
             }
             let hidden = tail.read_mix(i, Mix::Experts(expand), out);
-            tail.read_bank(i, hidden, out);
+            let route = tail.read_routes(i, hidden, out);
+            tail.products(i, route, traffic, out);
             if let Some(expand) = tail.read_sum(m.hidden, m.mix, out) {
                 out.push(expand.into());
             }
@@ -281,7 +310,7 @@ impl Pass<'_> {
             begin..begin + count as u64
         };
         let (before, after) = match next {
-            RowsFor::Experts => (r.rows, keep),
+            RowsFor::Experts | RowsFor::NextBoard => (r.rows, keep),
             RowsFor::Attention => (keep, r.rows),
         };
         // The incoming rows are packed relative to the new owner's first
@@ -349,6 +378,33 @@ impl Pass<'_> {
             }
         }
         out.push(fence());
+    }
+
+    fn append_keys(&self, c: attention::Compress, out: &mut Vec<Step>) {
+        use attention::{LatentPromptPair, LatentPromptSingle};
+        use doors::Launch;
+        let rows = c.rows;
+        let status = self.m.boxes[self.m.rank.index() % 4].part(0, 4);
+        for step in crate::compress(c, status) {
+            let launch = match step {
+                Launch::AttentionLatentSingle(x) if rows >= 256 => LatentPromptSingle {
+                    rows,
+                    hidden: x.hidden,
+                    matrix: x.matrix,
+                    state: x.state,
+                }
+                .into(),
+                Launch::AttentionLatentPair(x) if rows >= 256 => LatentPromptPair {
+                    rows,
+                    hidden: x.hidden,
+                    matrix: x.matrix,
+                    state: x.state,
+                }
+                .into(),
+                other => other,
+            };
+            out.push(Step::Run(launch));
+        }
     }
 
     /// Normalise the joined columns before the index sees them. The position
@@ -486,27 +542,7 @@ impl Pass<'_> {
                     tails: slot.tails.get(&i).copied(),
                     cache,
                 };
-                for step in crate::compress(c, m.boxes[m.rank.index() % 4].part(0, 4)) {
-                    use doors::Launch;
-                    let launch = match step {
-                        Launch::AttentionLatentSingle(x) if rows >= 256 => LatentPromptSingle {
-                            rows,
-                            hidden: x.hidden,
-                            matrix: x.matrix,
-                            state: x.state,
-                        }
-                        .into(),
-                        Launch::AttentionLatentPair(x) if rows >= 256 => LatentPromptPair {
-                            rows,
-                            hidden: x.hidden,
-                            matrix: x.matrix,
-                            state: x.state,
-                        }
-                        .into(),
-                        other => other,
-                    };
-                    out.push(Step::Run(launch));
-                }
+                self.append_keys(c, out);
             }
         }
         if let Where::Ask(chunk, _) = place {
@@ -557,6 +593,7 @@ impl Pass<'_> {
 
         let mut pack = Arrays(w("six.out"));
         let ring = slot.rings[&i];
+        let earlier = (i < 20 || !r.alone).then_some(ring);
         let sink = pack.take(64);
         let mut room = Arrays(work);
         // On a full pass the query storage dies after the scores. Reuse
@@ -566,6 +603,7 @@ impl Pass<'_> {
         let score_bytes = n * 16 * 640 * 4;
         let hot_bytes = groups as u64 * 288;
         let (seen, reduced) = if let Some(s) = owner
+            && let Some(ring) = earlier
             && keep == rows
             && rows >= 1024
             && score_bytes + hot_bytes.next_multiple_of(256) <= work.bytes
@@ -631,7 +669,7 @@ impl Pass<'_> {
                     positions,
                     valid,
                     angles,
-                    ring,
+                    ring: earlier,
                     window: m.window,
                     chosen: owner.map(|_| v.chosen),
                     cache: owner.map(|s| slot.cache[&s]),
@@ -1070,7 +1108,7 @@ impl Pass<'_> {
                     rows: take,
                     vectors: m.boxes[rank].part(256, 4 * stripe),
                     weight,
-                    wide: self.v.wide.from(at * 81920),
+                    wide: self.v.local(at).0,
                 }
                 .into(),
             );
@@ -1098,7 +1136,7 @@ impl Pass<'_> {
         };
         let (at, rows) = self.stream_rows();
         let matrix = m.span(&format!("{i}.{name}"));
-        let wide = v.wide.from(at * 81920);
+        let (wide, pre) = v.local(at);
         let mut work = Arrays(m.temp);
         let dots = work.take(rows as u64 * 20 * 24 * 4);
         let squares = work.take(rows as u64 * 20 * 4);
@@ -1126,7 +1164,6 @@ impl Pass<'_> {
                 .into()
             });
         }
-        let pre = v.pre.from(at * 16);
         // An assisted question takes just this rank's QA and window.
         // The two compressors still read the full input on every rank.
         let local =
@@ -1257,15 +1294,36 @@ impl Pass<'_> {
                 mix.from(at * 80)
             },
             result: result.from(at * 10240),
-            wide: v.wide.from(at * 81920),
+            wide: v.local(at).0,
         })
     }
 
     fn read_bank(&self, i: usize, hidden: Spot, out: &mut Vec<Step>) {
+        let route = self.read_routes(i, hidden, out);
+        self.products(i, route, Traffic::Cards, out);
+    }
+
+    pub(crate) fn time_read(&self, together: bool, out: &mut Vec<Step>) {
+        let m = self.m;
+        let layer = self.r.layers.start;
+        let (mut fence, _) = self.read_board(layer);
+        let bytes = 16 * pack::deepseek::QUARTER as u64;
+        out.push(fence());
+        out.push(experts::TimeRead {
+            rank: (m.rank.index() % 4) as i32,
+            source: m.span(&format!("{layer}.up")).part(0, bytes),
+            ticks: m.temp.part(bytes, 8),
+            copy: m.temp.part(0, bytes),
+            times: m.prices.expect("board timing words").part(if together { 32 } else { 16 }, 16),
+        }.into());
+        out.push(fence());
+    }
+
+    fn read_routes(&self, i: usize, hidden: Spot, out: &mut Vec<Step>) -> Routed {
         let m = self.m;
         let rows = self.r.rows;
         let w = |name: &str| m.span(&format!("{i}.{name}"));
-        let [gains, ids, plan, order] = m.route;
+        let [gains, ids, ..] = m.route;
         // GATE_ROWS, then post the 48 bytes of each route, not the 1536
         // bytes of its logits. All ranks fence even for an empty last slice.
         let rank = m.rank.index() % 4;
@@ -1324,6 +1382,13 @@ impl Pass<'_> {
             (gains, ids)
         };
 
+        Routed { hidden, gains, ids }
+    }
+
+    fn shared_product(&self, i: usize, hidden: Spot, out: &mut Vec<Step>) {
+        let m = self.m;
+        let rows = self.r.rows;
+        let w = |name: &str| m.span(&format!("{i}.{name}"));
         let mut shared = Arrays(w("six.shared"));
         out.push(shared.restore(5120, 576, 2, m.temp));
         out.push(cut(rows, 5120, 1152, 1, hidden, m.temp, m.q));
@@ -1355,13 +1420,44 @@ impl Pass<'_> {
             }
             .into(),
         );
+    }
 
+    fn products(&self, i: usize, route: Routed, traffic: Traffic, out: &mut Vec<Step>) {
+        let Routed { hidden, gains, ids } = route;
+        let m = self.m;
+        let rows = self.r.rows;
+        let w = |name: &str| m.span(&format!("{i}.{name}"));
+        let [_, _, plan, order] = m.route;
+        let status = m.boxes[m.rank.index() % 4].part(0, 4);
+        let selected = match m.caches.get(&i).and_then(|c| c.misses()) {
+            Some(places) if traffic != Traffic::Cards => {
+                let prices = m.prices.expect("processor and board times");
+                // The plan holds 1,153 records. Its unused tail outlives both multiplies.
+                let flags = plan.part(1153 * 16, 386 * 4);
+                out.push(experts::SplitRead {
+                    status, rows, ids, places, selected: flags,
+                    processor: prices.part(0, 16),
+                    links: prices.part(if traffic == Traffic::Together { 32 } else { 16 }, 16),
+                }.into());
+                if let Some(mail) = m.processor_mail {
+                    out.push(experts::HostPost {
+                        status, rows, layer: i as i32, mail, selected: flags, hidden, ids, gains,
+                    }.into());
+                }
+                // The other three ranks must not start fetching before the rows go out.
+                let (mut fence, _) = self.read_board(i);
+                out.push(fence());
+                Some(flags)
+            }
+            _ => None,
+        };
+        self.shared_product(i, hidden, out);
         // Both projection buffers are dead. The 251,412,480 bytes at full
         // size belong to this rank alone. A peer can already be posting its sum.
         let (gate, gate_scale) = panels(w("up"), 384, 1152 * 2560);
         let (down, down_scale) = panels(w("down"), 384, 5120 * 288);
         let read = experts::FlashRead {
-            status: m.boxes[m.rank.index() % 4].part(0, 4),
+            status,
             rows,
             hidden,
             ids,
@@ -1369,14 +1465,19 @@ impl Pass<'_> {
             gate_scale,
             down,
             down_scale,
-            plan,
+            plan: if selected.is_some() { plan.part(0, 1153 * 16) } else { plan },
             order,
             mid: m.q,
             output: m.temp,
         };
         match m.caches.get(&i) {
-            Some(cache) => cache.read(read, out),
+            Some(cache) => cache.read(read, selected, out),
             None => out.push(read.into()),
+        }
+        if let (Some(selected), Some(mail)) = (selected, m.processor_mail) {
+            out.push(experts::HostSum {
+                status, rows, mail, selected, ids, add: 1, sum: m.result,
+            }.into());
         }
         out.push(if self.stream_rows().1 != rows {
             let d = self.posted(m.hidden, rows);
@@ -1751,6 +1852,7 @@ mod tests {
                 job,
                 bank: 1,
                 seen: false,
+                alone: false,
             };
             let mut meetings = Vec::new();
             for (rank, &count) in counts.iter().enumerate() {
@@ -1855,6 +1957,7 @@ mod tests {
             job: Job::Read,
             bank: 1,
             seen: false,
+            alone: false,
         };
         // Layer 27 needs 256 + 11*127 - 1024 = 629 rows, rounded
         // to 640. Intersect [384,544), [544,704), [704,864), [864,1024)
@@ -2004,6 +2107,7 @@ mod tests {
                 job,
                 bank: 1,
                 seen: false,
+                alone: false,
             };
             let mut meetings = vec![];
             for rank in 0..4 {
@@ -2077,6 +2181,7 @@ mod tests {
                 job: Job::Last { save: true },
                 bank: 1,
                 seen: false,
+                alone: false,
             };
             let mut meetings = vec![];
             for (rank, &count) in tapped.iter().enumerate() {

@@ -52,6 +52,8 @@ impl Start {
 pub enum Depth {
     All,
     First { layers: u8 },
+    /// All of them, and from this one on the chunk's rows see no row before the chunk.
+    Alone { from: u8 },
 }
 
 /// What of a chat is saved for later.
@@ -299,6 +301,11 @@ impl Order {
             Self::Write { .. } | Self::Guess { .. } | Self::See { .. } => true,
             Self::Read { .. } => false,
             Self::Part { work, .. } => {
+                // A staged packet holds at most 4,092 rows. Even one
+                // part can hand over several packets before a writer.
+                if work.len() == 2 && work.iter().flatten().any(|w| w.chunk.rows.0 > 4092) {
+                    return false;
+                }
                 let (first, behind) = work.split_at(if work.len() == 5 { 3 } else { 1 });
                 parts(first) <= 1 && behind.chunks(1).all(|one| parts(one) <= 1)
             }

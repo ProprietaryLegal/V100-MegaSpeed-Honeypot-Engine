@@ -134,7 +134,7 @@ fn a_round_that_copies_keeps_its_rows_for_the_drafter_and_guesses_nothing() {
         let text = |steps: &[Step]| steps.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>();
         let guessed = |steps: &[Step]| {
             let blocks = steps.iter().filter_map(|s| match s { Step::Run(Launch::DraftQwenBlock(b)) => Some(b.which[..(b.rows / b.block) as usize].to_vec()), _ => None });
-            (blocks.flatten().collect::<Vec<_>>(), steps.iter().filter(|s| matches!(s, Step::Run(Launch::DraftQwenScreen(_)))).count())
+            (blocks.flatten().collect::<Vec<_>>(), steps.iter().filter(|s| matches!(s, Step::Run(Launch::DraftQwenPick(_)))).count())
         };
         let (plain, copying) = (steps(&[Shape::new(8, End::Verify)]), steps(&[Shape::copying()]));
         assert_eq!((guessed(&plain), guessed(&copying)), ((vec![0], 1), (vec![], 0)));
@@ -182,7 +182,7 @@ fn a_pass_far_from_the_end_of_its_prompt_brings_the_drafter_nothing() {
 }
 
 #[test]
-fn twelve_masks_read_only_the_codes_and_their_short_list_on_four_ranks() {
+fn twelve_masks_and_four_replies_in_one_launch() {
     let packs = packs(4);
     let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
     let wishes = Wishes { pass: Some(Rows(16)), longest: Some(Pos(8192)), chats: Some(4), drafts: Some(Rows(3)), ..Wishes::default() };
@@ -200,19 +200,28 @@ fn twelve_masks_read_only_the_codes_and_their_short_list_on_four_ranks() {
         let steps = part.steps(&batch);
         part.plan().audit(&steps).unwrap();
         let mut heads = steps.iter().filter_map(|s| match s {
-            Step::Run(Launch::DraftQwenScreen(h)) => Some(h),
+            Step::Run(Launch::DraftQwenPick(h)) => Some(h),
             _ => None,
         });
         let head = heads.next().unwrap();
         assert!(heads.next().is_none());
         assert_eq!(head.matrix, part.memory.head);
-        assert_eq!((head.rows, head.rank as usize), (12, part.memory.rank.index()));
+        assert_eq!((head.steps * head.chats, head.rank as usize), (12, part.memory.rank.index()));
         assert_eq!(head.codes.bytes, 62080 * 1024);
         assert_eq!(head.scales.bytes, 62080 * 4);
-        assert!(head.selected.bytes >= 12 * 640 * 4);
+        assert_eq!(head.signs.bytes, 62080 * 128);
+        assert_eq!(head.means.bytes, 62080 * 4);
+        assert_eq!((head.steps, head.chats), (3, 4));
+        assert_eq!(head.input.at, part.memory.work.hidden.at);
+        assert_eq!(head.input.bytes, 16 * 4096);
+        assert_eq!(head.projection.bytes, 64 * 4096);
+        assert_eq!([head.before.bytes, head.after.bytes], [62080 * 512; 2]);
         assert!(!steps.iter().any(|s| matches!(s, Step::Run(Launch::DraftQwenHead(_)))));
         assert!(!steps.iter().any(|s| matches!(s, Step::Run(Launch::MultiplyHalfRows(p)) if p.matrix == head.matrix)));
-        assert_eq!(head.output, part.memory.work.logits);
+        assert!(matches!(steps.last(), Some(Step::Run(Launch::DraftQwenPick(_)))));
+        assert!(!steps.iter().any(|s| matches!(
+            s, Step::Run(Launch::DraftQwenScreen(_) | Launch::LinksQwenRank(_) | Launch::LinksPropose(_))
+        )));
         assert_eq!(five_layers(part, &batch, 4, &steps), 1);
     }
 }
@@ -380,6 +389,7 @@ fn writers_share_the_five_layers_but_keep_their_own_history_and_draw() {
                     let mut joined = 0;
                     let mut tail = false;
                     let mut narrow = 0;
+                    let mut slots = Vec::new();
                     let mut answers = Vec::new();
                     let m = &part.memory;
                     let draft = m.draft.as_ref().unwrap();
@@ -397,14 +407,31 @@ fn writers_share_the_five_layers_but_keep_their_own_history_and_draw() {
                                 assert_ne!(cards, 4);
                                 heads.push(h.rows);
                             }
-                            Launch::DraftQwenScreen(h) => {
-                                assert!(tail);
-                                assert_eq!(cards, 4);
+                            Launch::DraftQwenPick(h) => {
+                                assert!(tail && together);
                                 assert_eq!(h.rank as usize, m.rank.index());
-                                assert_eq!(h.matrix, m.head);
-                                assert_eq!(h.output, m.work.logits);
-                                assert!(h.selected.bytes >= h.rows as u64 * 640 * 4);
-                                heads.push(h.rows);
+                                assert_eq!((h.steps, h.matrix), (block - 1, m.head));
+                                let first = slots.len();
+                                let n = (count - first).min(16 / guesses as usize);
+                                assert_eq!(h.chats as usize, n);
+                                assert_eq!(h.input.at, m.work.hidden.at + first as u64 * block as u64 * 4096);
+                                assert_eq!(h.input.bytes, n as u64 * block as u64 * 4096);
+                                let name = "dflash2.candidate_selector.hidden_projection.weight";
+                                let plane = packs[m.rank.index()].head().weight(name).unwrap();
+                                let projection = part.plan().weights.part(plane.offset as u64, plane.bytes as u64);
+                                assert_eq!(h.projection, projection.part(h.rank as u64 * 64 * 4096, 64 * 4096));
+                                for i in 0..n {
+                                    let shape = batch.0[first + i];
+                                    let slot = h.which[i] as usize;
+                                    assert_eq!((slot, h.guessed[i]), (shape.slot, i32::from(shape.rows() > 1)));
+                                    let sheet = &draft.sheets[slot];
+                                    let base = h.sheets.at + h.stride as u64 * slot as u64;
+                                    assert_eq!((base + h.anchor as u64, base + h.extra as u64), (sheet.anchor.at, sheet.extra.at));
+                                    assert_eq!(h.letters.at + h.pitch as u64 * slot as u64 + h.dice as u64, m.sheets[slot].dice.at);
+                                    assert_eq!(h.answers.at + h.answered as u64 * slot as u64, m.reply(slot).at);
+                                    slots.push(slot);
+                                }
+                                heads.push(h.steps * h.chats);
                             }
                             Launch::DraftQwenHead(h) => {
                                 assert_ne!(cards, 4);
@@ -503,12 +530,18 @@ fn writers_share_the_five_layers_but_keep_their_own_history_and_draw() {
                         }
                     }
                     assert_eq!((filters, products, attentions), if together { (0, 0, 0) } else { (10, 5, 5 * count) });
-                    assert_eq!(heads, [count as i32 * guesses as i32]);
+                    if together {
+                        let masks = |chunk: &[Shape]| chunk.len() as i32 * guesses as i32;
+                        assert_eq!(heads, batch.0.chunks(16 / guesses as usize).map(masks).collect::<Vec<_>>());
+                        assert_eq!(slots, batch.0.iter().map(|shape| shape.slot).collect::<Vec<_>>());
+                    } else {
+                        assert_eq!(heads, [count as i32 * guesses as i32]);
+                    }
                     assert_eq!(joined, if together { 0 } else { 10 * rows });
                     assert_eq!(joins, if together { 0 } else { 10 * count.div_ceil(32 / block as usize) });
                     assert_eq!(direct, if cards == 2 && rows <= 16 { 4 * 5 } else { 0 });
                     if together && count == 4 && block == 4 {
-                        assert_eq!(narrow, 2, "the selector takes twelve rows in two groups");
+                        assert_eq!(narrow, 0, "projection is in the draft head");
                     }
                     if cards > 1 {
                         if together {
@@ -516,10 +549,10 @@ fn writers_share_the_five_layers_but_keep_their_own_history_and_draw() {
                         } else {
                             assert_eq!(features, [batch.rows() as i32]);
                         }
-                        assert_eq!(ranks, 1);
+                        assert_eq!(ranks, usize::from(!together));
                         assert_eq!(qkv, if together { 0 } else { 5 });
                     }
-                    assert_eq!(answers.len(), count);
+                    assert_eq!(answers.len(), if together { 0 } else { count });
                     for (shape, (requests, dice, picks, answer)) in batch.0.iter().zip(answers) {
                         assert_eq!(requests, draft.sheets[shape.slot].request);
                         assert_eq!(dice, m.sheets[shape.slot].dice);
@@ -593,9 +626,12 @@ fn code_layout_on_the_real_quarters() {
     for (rank, part) in fit.parts.iter_mut().enumerate() {
         let m = &mut part.memory;
         super::bind(m, &root).unwrap();
-        let screen = m.draft.as_ref().unwrap().screen.unwrap();
+        let screen = m.draft.as_ref().unwrap().program.pick().unwrap();
         let (_, transfer) = m.plan.fixed.iter().find(|(place, _)| place.at == screen.codes.at).unwrap();
-        let (codes, scales) = transfer.split_at(62080 * 1024);
+        let (codes, tail) = transfer.split_at(62080 * 1024);
+        let (scales, tail) = tail.split_at(62080 * 4);
+        let (signs, means) = tail.split_at(62080 * 128);
+        assert_eq!(means.len(), 62080 * 4);
         assert_eq!(scales.len(), 62080 * 4);
         let file = std::fs::File::open(root.join(format!("rank{rank}.hpk"))).unwrap();
         let pack = &packs[rank];
@@ -603,23 +639,45 @@ fn code_layout_on_the_real_quarters() {
         for id in [0, 1, 79, 80, 159, 160, 2048, 61836, 62079] {
             let mut bytes = [0; 4096];
             file.read_exact_at(&mut bytes, (head + 4096 * id) as u64).unwrap();
-            let place = (id % 80 * 2 + id % 160 / 80) * 388 + id / 160;
+            let place = id % 80 * 776 + id / 80;
             let step = f32::from_le_bytes(scales[place * 4..][..4].try_into().unwrap());
             assert!(step.is_finite() && step > 0.);
+            let mean = f32::from_le_bytes(means[place * 4..][..4].try_into().unwrap());
+            let mut row = [0_f64; 2048];
             for (j, &pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
                 let bits = u16::from_le_bytes(pair);
                 let exponent = (bits >> 10) & 31;
                 let fraction = f32::from(bits & 1023) + if exponent == 0 { 0. } else { 1024. };
                 let value = fraction * 2_f32.powi(i32::from(exponent.max(1)) - 25) * if bits >= 32768 { -1. } else { 1. };
-                let expected = (value * step.recip()).round_ties_even().clamp(-7., 7.) as i32;
-                let tile = place / 8 * 8192 + j % 512 / 32 * 512 + j / 512 * 128 + place % 8 * 16;
-                let byte = codes[tile + j % 32 / 8 * 4 + j % 2 * 2 + j % 8 / 4];
-                assert_eq!(i32::from((byte >> (j % 4 / 2 * 4)) & 15) - 8, expected, "card {rank} word {id} input {j}");
+                row[j] = f64::from(value);
+                if j < 1024 {
+                    let strip = place / 8 * 1024 + (j % 256 / 32) * 128 + (j / 256) * 32 + place % 8 * 4;
+                    let bit = (j % 2) * 16 + j % 32 / 2;
+                    assert_eq!(signs[strip + bit / 8] >> (bit % 8) & 1, u8::from(value < 0.));
+                }
+            }
+            // Fit directly in double precision, independently of the packed representation.
+            let size = row.iter().map(|x| x.abs()).sum::<f64>() / 2048.;
+            assert!((f64::from(mean) - size).abs() <= size * 2e-7);
+            let mut scale = (row.iter().map(|x| x * x).sum::<f64>() / 2048.).sqrt().max(1e-10) * 0.35;
+            let mut q = [0.; 2048];
+            for _ in 0..3 {
+                q = row.map(|w| (w / scale).round_ties_even().clamp(-7., 7.));
+                let norm = q.iter().map(|x| x * x).sum::<f64>();
+                scale = (row.iter().zip(q).map(|(w, k)| w * k).sum::<f64>() / norm.max(1.)).max(1e-10);
+            }
+            assert!((f64::from(step) - scale).abs() <= scale * 2e-7);
+            for (j, &expected) in q.iter().enumerate() {
+                let byte = codes[place * 1024 + j / 8 * 4 + j % 4];
+                let code = i32::from((byte >> (j % 8 / 4 * 4)) & 15) - 8;
+                assert_eq!(code, expected as i32, "card {rank} word {id} input {j}");
             }
         }
         if let Some(dir) = &output {
             std::fs::write(dir.join(format!("r{rank}.codes")), codes).unwrap();
             std::fs::write(dir.join(format!("r{rank}.scales")), scales).unwrap();
+            std::fs::write(dir.join(format!("r{rank}.signs")), signs).unwrap();
+            std::fs::write(dir.join(format!("r{rank}.means")), means).unwrap();
         }
     }
 }

@@ -82,7 +82,7 @@ impl Pass<'_> {
                 out.extend(compress(c, status).into_iter().map(Step::Run));
             }
             if i == source || (i > 20 && i.is_multiple_of(4)) {
-                let matrix = w("index");
+                let matrix = w(if board.is_some() { "six.index" } else { "index" });
                 let level = match i.cmp(&20) {
                     std::cmp::Ordering::Less => 0,
                     std::cmp::Ordering::Equal => 1,
@@ -106,7 +106,7 @@ impl Pass<'_> {
                 let calls = match board {
                     // Layer 20 also needs the whole table of scores on each
                     // rank to retain the same 2048 blocks for later layers.
-                    Some(board) => search_four(rank, board.search, m.boxes, index, w("six.index")),
+                    Some(board) => search_four(rank, board.search, m.boxes, index),
                     _ => search(index, status),
                 };
                 out.extend(calls.into_iter().map(Step::Run));
@@ -739,7 +739,6 @@ fn search_four(
     banks: [Spot; 4],
     payload: [Spot; 4],
     d: attention::Select,
-    w: Spot,
 ) -> Vec<doors::Launch> {
     use attention::*;
     let narrow = d.level == 2;
@@ -788,10 +787,10 @@ fn search_four(
         LatentAsk {
             rows,
             low: d.low,
-            matrix: w.part(0, 1024 * 1280 * 2),
+            matrix: d.matrix.part(0, 1024 * 1280 * 2),
             angles,
             hidden: d.hidden,
-            project: w.from(1024 * 1280 * 2),
+            project: d.matrix.from(1024 * 1280 * 2),
             query,
             weights,
         }
@@ -997,7 +996,7 @@ mod tests {
                 for rank in 0..4 {
                     let ops = ask(rank, &Board { split: boxes, asks, search: banks }, proj, payload[rank as usize].part(0, 4))
                         .into_iter()
-                        .chain(search_four(rank, banks, payload, select, index))
+                        .chain(search_four(rank, banks, payload, select))
                         .chain(plane_read(
                             read,
                             ratio,

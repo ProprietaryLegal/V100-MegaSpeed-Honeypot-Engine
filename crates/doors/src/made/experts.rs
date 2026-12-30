@@ -45,8 +45,22 @@ pub struct Experts {
     keep: unsafe extern "C" fn(*const RawKeep, Handle) -> i32,
     keep_six: unsafe extern "C" fn(*const RawKeepSix, Handle) -> i32,
     gather_cold: unsafe extern "C" fn(*const RawGatherCold, Handle) -> i32,
+    time_read: unsafe extern "C" fn(*const RawTimeRead, Handle) -> i32,
+    split_read: unsafe extern "C" fn(*const RawSplitRead, Handle) -> i32,
     prefetch_read: unsafe extern "C" fn(*const RawPrefetchRead, Handle) -> i32,
     ahead_read: unsafe extern "C" fn(*const RawAheadRead, Handle) -> i32,
+    split_sweep: unsafe extern "C" fn(*const RawSplitSweep, Handle) -> i32,
+    sweep_send: unsafe extern "C" fn(*const RawSweepSend, Handle) -> i32,
+    sweep_sum: unsafe extern "C" fn(*const RawSweepSum, Handle) -> i32,
+    sweep: unsafe extern "C" fn(*const RawSweep, Handle) -> i32,
+    sweep_pull: unsafe extern "C" fn(*const RawSweepPull, Handle) -> i32,
+    bank_choose: unsafe extern "C" fn(*const RawBankChoose, Handle) -> i32,
+    bank_bring: unsafe extern "C" fn(*const RawBankBring, Handle) -> i32,
+    bank_sweep: unsafe extern "C" fn(*const RawBankSweep, Handle) -> i32,
+    sweep_post: unsafe extern "C" fn(*const RawSweepPost, Handle) -> i32,
+    host_six: unsafe extern "C" fn(*const RawHostSix, Handle) -> i32,
+    host_post: unsafe extern "C" fn(*const RawHostPost, Handle) -> i32,
+    host_sum: unsafe extern "C" fn(*const RawHostSum, Handle) -> i32,
 }
 
 impl Experts {
@@ -54,7 +68,7 @@ impl Experts {
         let library = Library::own(&file(folder, "experts")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("experts", library.entry::<unsafe extern "C" fn() -> u64>("experts_doors")?(), 0xcecb07e8230aae21)?;
+            fits("experts", library.entry::<unsafe extern "C" fn() -> u64>("experts_doors")?(), 0xcc24e0425ce09135)?;
             Ok(Self {
                 why: library.entry("experts_why")?,
                 ready: library.entry("experts_open")?,
@@ -95,8 +109,22 @@ impl Experts {
                 keep: library.entry("experts_keep")?,
                 keep_six: library.entry("experts_keep_six")?,
                 gather_cold: library.entry("experts_gather_cold")?,
+                time_read: library.entry("experts_time_read")?,
+                split_read: library.entry("experts_split_read")?,
                 prefetch_read: library.entry("experts_prefetch_read")?,
                 ahead_read: library.entry("experts_ahead_read")?,
+                split_sweep: library.entry("experts_split_sweep")?,
+                sweep_send: library.entry("experts_sweep_send")?,
+                sweep_sum: library.entry("experts_sweep_sum")?,
+                sweep: library.entry("experts_sweep")?,
+                sweep_pull: library.entry("experts_sweep_pull")?,
+                bank_choose: library.entry("experts_bank_choose")?,
+                bank_bring: library.entry("experts_bank_bring")?,
+                bank_sweep: library.entry("experts_bank_sweep")?,
+                sweep_post: library.entry("experts_sweep_post")?,
+                host_six: library.entry("experts_host_six")?,
+                host_post: library.entry("experts_host_post")?,
+                host_sum: library.entry("experts_host_sum")?,
             })
         }
     }
@@ -5803,7 +5831,7 @@ impl PlacedRead {
 pub struct Keep {
     /// read and written: u32 [1], at a multiple of 4
     pub status: Spot,
-    /// 1..=32736. all the pieces of one layer
+    /// 1..=33252. all the pieces of one layer: eight full ones, and the 512 to 515 rows that end a prompt
     pub rows: i32,
     /// read: i32 [rows][6], at a multiple of 4
     pub ids: Spot,
@@ -5900,7 +5928,7 @@ impl Keep {
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         self.status.takes("status", Self::status_bytes(), 4)?;
-        range("rows", &[self.rows], 1..=32736)?;
+        range("rows", &[self.rows], 1..=33252)?;
         self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
         range("slots", &[self.slots], 1..=384)?;
         self.places.takes("places", Self::places_bytes(), 4)?;
@@ -6086,7 +6114,7 @@ impl KeepSix {
 pub struct GatherCold {
     /// read and written: u32 [1], at a multiple of 4
     pub status: Spot,
-    /// 14..=32736
+    /// 14..=33252
     pub rows: i32,
     /// read: i32 [rows][6], at a multiple of 4
     pub ids: Spot,
@@ -6175,7 +6203,7 @@ impl GatherCold {
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         self.status.takes("status", Self::status_bytes(), 4)?;
-        range("rows", &[self.rows], 14..=32736)?;
+        range("rows", &[self.rows], 14..=33252)?;
         self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
         range("slots", &[self.slots], 1..=384)?;
         self.places.takes("places", Self::places_bytes(), 4)?;
@@ -6228,6 +6256,202 @@ impl GatherCold {
     }
 }
 
+/// Time sixteen expert quarters from the pinned planes during board warm-up
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimeRead {
+    /// 0..=3
+    pub rank: i32,
+    /// read: u8 [16][4700160], at a multiple of 16
+    pub source: Spot,
+    /// work space: u64 [1], at a multiple of 8
+    pub ticks: Spot,
+    /// written: u8 [16][4700160], at a multiple of 16
+    pub copy: Spot,
+    /// read and written: u32 [4], at a multiple of 4. microseconds for one quarter, one writer per rank
+    pub times: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawTimeRead {
+    rank: i32,
+    source: u64,
+    ticks: u64,
+    copy: u64,
+    times: u64,
+}
+const _: () = assert!(size_of::<RawTimeRead>() == 40 && std::mem::offset_of!(RawTimeRead, times) == 32);
+
+impl TimeRead {
+    pub const NAME: &'static str = "experts_time_read";
+
+    /// So many bytes `source` has; none if the numbers make no size.
+    pub fn source_bytes() -> Option<u64> {
+        bytes(8, &[whole(16), whole(4700160)])
+    }
+
+    /// So many bytes `ticks` has; none if the numbers make no size.
+    pub fn ticks_bytes() -> Option<u64> {
+        bytes(64, &[whole(1)])
+    }
+
+    /// So many bytes `copy` has; none if the numbers make no size.
+    pub fn copy_bytes() -> Option<u64> {
+        bytes(8, &[whole(16), whole(4700160)])
+    }
+
+    /// So many bytes `times` has; none if the numbers make no size.
+    pub fn times_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        self.source.takes("source", Self::source_bytes(), 16)?;
+        self.ticks.takes("ticks", Self::ticks_bytes(), 8)?;
+        self.copy.takes("copy", Self::copy_bytes(), 16)?;
+        self.times.takes("times", Self::times_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "source", self.source.first(Self::source_bytes())),
+            (Use::Work, "ticks", self.ticks.first(Self::ticks_bytes())),
+            (Use::Out, "copy", self.copy.first(Self::copy_bytes())),
+            (Use::InOut, "times", self.times.first(Self::times_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawTimeRead> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawTimeRead {
+            rank: self.rank,
+            source: ground.address(self.source)?,
+            ticks: ground.address(self.ticks)?,
+            copy: ground.address(self.copy)?,
+            times: ground.address(self.times)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.time_read)(&raw, queue) }, of.why)
+    }
+}
+
+/// Assign the cheapest missing experts to the processor before arrivals start
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitRead {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 7..=4092
+    pub rows: i32,
+    /// read: i32 [rows][6], at a multiple of 4
+    pub ids: Spot,
+    /// read: i32 [384], at a multiple of 4
+    pub places: Spot,
+    /// read: u32 [4], at a multiple of 4. microseconds for 1, 4, 16 and 64 rows
+    pub processor: Spot,
+    /// read: u32 [4], at a multiple of 4. one time per rank on this board
+    pub links: Spot,
+    /// written: u32 [386], at a multiple of 4
+    pub selected: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSplitRead {
+    status: u64,
+    rows: i32,
+    ids: u64,
+    places: u64,
+    processor: u64,
+    links: u64,
+    selected: u64,
+}
+const _: () = assert!(size_of::<RawSplitRead>() == 56 && std::mem::offset_of!(RawSplitRead, selected) == 48);
+
+impl SplitRead {
+    pub const NAME: &'static str = "experts_split_read";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `processor` has; none if the numbers make no size.
+    pub fn processor_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `links` has; none if the numbers make no size.
+    pub fn links_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(386)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 7..=4092)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.places.takes("places", Self::places_bytes(), 4)?;
+        self.processor.takes("processor", Self::processor_bytes(), 4)?;
+        self.links.takes("links", Self::links_bytes(), 4)?;
+        self.selected.takes("selected", Self::selected_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows))),
+            (Use::In, "places", self.places.first(Self::places_bytes())),
+            (Use::In, "processor", self.processor.first(Self::processor_bytes())),
+            (Use::In, "links", self.links.first(Self::links_bytes())),
+            (Use::Out, "selected", self.selected.first(Self::selected_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSplitRead> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSplitRead {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            ids: ground.address(self.ids)?,
+            places: ground.address(self.places)?,
+            processor: ground.address(self.processor)?,
+            links: ground.address(self.links)?,
+            selected: ground.address(self.selected)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.split_read)(&raw, queue) }, of.why)
+    }
+}
+
 /// Fill selected slots beside the resident gate strips, then read the remaining tiles
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PrefetchRead {
@@ -6263,6 +6487,8 @@ pub struct PrefetchRead {
     pub cache: Spot,
     /// read and written: u32 [384], at a multiple of 4
     pub history: Spot,
+    /// read: u32 [386], at a multiple of 4; may be missing. zero the processor's routes, count every visit
+    pub selected: Option<Spot>,
 }
 
 #[repr(C)]
@@ -6283,8 +6509,9 @@ pub(crate) struct RawPrefetchRead {
     places: u64,
     cache: u64,
     history: u64,
+    selected: u64,
 }
-const _: () = assert!(size_of::<RawPrefetchRead>() == 128 && std::mem::offset_of!(RawPrefetchRead, history) == 120);
+const _: () = assert!(size_of::<RawPrefetchRead>() == 136 && std::mem::offset_of!(RawPrefetchRead, selected) == 128);
 
 impl PrefetchRead {
     pub const NAME: &'static str = "experts_prefetch_read";
@@ -6359,6 +6586,11 @@ impl PrefetchRead {
         bytes(32, &[whole(384)])
     }
 
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(386)])
+    }
+
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
         self.status.takes("status", Self::status_bytes(), 4)?;
@@ -6377,27 +6609,29 @@ impl PrefetchRead {
         self.places.takes("places", Self::places_bytes(), 4)?;
         self.cache.takes("cache", Self::cache_bytes(self.slots), 16)?;
         self.history.takes("history", Self::history_bytes(), 4)?;
+        self.selected.map_or(Ok(()), |spot| spot.takes("selected", Self::selected_bytes(), 4))?;
         Ok(())
     }
 
     /// What it reads and what it writes, as much as it really touches.
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
-        vec![
-            (Use::InOut, "status", self.status.first(Self::status_bytes())),
-            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
-            (Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows))),
-            (Use::In, "gate", self.gate.first(Self::gate_bytes())),
-            (Use::In, "gate_scale", self.gate_scale.first(Self::gate_scale_bytes())),
-            (Use::In, "down", self.down.first(Self::down_bytes())),
-            (Use::In, "down_scale", self.down_scale.first(Self::down_scale_bytes())),
-            (Use::Out, "plan", self.plan.first(Self::plan_bytes())),
-            (Use::Out, "order", self.order.first(Self::order_bytes(self.rows))),
-            (Use::Out, "mid", self.mid.first(Self::mid_bytes(self.rows))),
-            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows))),
-            (Use::InOut, "places", self.places.first(Self::places_bytes())),
-            (Use::InOut, "cache", self.cache.first(Self::cache_bytes(self.slots))),
-            (Use::InOut, "history", self.history.first(Self::history_bytes())),
-        ]
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows)))),
+            Some((Use::In, "gate", self.gate.first(Self::gate_bytes()))),
+            Some((Use::In, "gate_scale", self.gate_scale.first(Self::gate_scale_bytes()))),
+            Some((Use::In, "down", self.down.first(Self::down_bytes()))),
+            Some((Use::In, "down_scale", self.down_scale.first(Self::down_scale_bytes()))),
+            Some((Use::Out, "plan", self.plan.first(Self::plan_bytes()))),
+            Some((Use::Out, "order", self.order.first(Self::order_bytes(self.rows)))),
+            Some((Use::Out, "mid", self.mid.first(Self::mid_bytes(self.rows)))),
+            Some((Use::Out, "output", self.output.first(Self::output_bytes(self.rows)))),
+            Some((Use::InOut, "places", self.places.first(Self::places_bytes()))),
+            Some((Use::InOut, "cache", self.cache.first(Self::cache_bytes(self.slots)))),
+            Some((Use::InOut, "history", self.history.first(Self::history_bytes()))),
+            self.selected.map(|spot| (Use::In, "selected", spot.first(Self::selected_bytes()))),
+        ].into_iter().flatten().collect()
     }
 
     /// What the library is given.
@@ -6420,6 +6654,7 @@ impl PrefetchRead {
             places: ground.address(self.places)?,
             cache: ground.address(self.cache)?,
             history: ground.address(self.history)?,
+            selected: self.selected.map_or(Ok(0), |spot| ground.address(spot))?,
         })
     }
 
@@ -6459,11 +6694,11 @@ pub struct AheadRead {
     pub history: Spot,
     /// 0..=19
     pub layer: i32,
-    /// 0..=7
+    /// 0..=8
     pub index: i32,
-    /// 2..=8
+    /// 2..=9
     pub pieces: i32,
-    /// 14..=32736
+    /// 14..=33252
     pub group_rows: i32,
     /// read: i32 [group_rows][6], at a multiple of 4
     pub group_ids: Spot,
@@ -6607,9 +6842,9 @@ impl AheadRead {
         self.cache.takes("cache", Self::cache_bytes(self.slots), 16)?;
         self.history.takes("history", Self::history_bytes(), 4)?;
         range("layer", &[self.layer], 0..=19)?;
-        range("index", &[self.index], 0..=7)?;
-        range("pieces", &[self.pieces], 2..=8)?;
-        range("group_rows", &[self.group_rows], 14..=32736)?;
+        range("index", &[self.index], 0..=8)?;
+        range("pieces", &[self.pieces], 2..=9)?;
+        range("group_rows", &[self.group_rows], 14..=33252)?;
         self.group_ids.takes("group_ids", Self::group_ids_bytes(self.group_rows), 4)?;
         self.source.takes("source", Self::source_bytes(), 16)?;
         range("width", &[self.width], 1..=191)?;
@@ -6676,5 +6911,1975 @@ impl AheadRead {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.ahead_read)(&raw, queue) }, of.why)
+    }
+}
+
+/// Split the remaining misses, optionally forecast the next bank
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitSweep {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 14..=12276
+    pub rows: i32,
+    /// 0..=19
+    pub layer: i32,
+    /// read: i32 [rows][6], at a multiple of 4
+    pub ids: Spot,
+    /// read: i32 [384], at a multiple of 4
+    pub places: Spot,
+    /// read: u32 [384], at a multiple of 4
+    pub history: Spot,
+    /// read: i32 [385], at a multiple of 4. current bank's tag and 384 positions
+    pub active: Spot,
+    /// read: i32 [384], at a multiple of 4; may be missing
+    pub future_places: Option<Spot>,
+    /// read: u32 [384], at a multiple of 4; may be missing
+    pub future_history: Option<Spot>,
+    /// read: u16 [20][384], at a multiple of 16; may be missing. two alternating banks only
+    pub priority: Option<Spot>,
+    /// read: u32 [4], at a multiple of 4
+    pub processor: Spot,
+    /// read: u32 [4], at a multiple of 4
+    pub links: Spot,
+    /// written: u32 [770], at a multiple of 4. current flags, compact row count, ticket, next flags
+    pub selected: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSplitSweep {
+    status: u64,
+    rows: i32,
+    layer: i32,
+    ids: u64,
+    places: u64,
+    history: u64,
+    active: u64,
+    future_places: u64,
+    future_history: u64,
+    priority: u64,
+    processor: u64,
+    links: u64,
+    selected: u64,
+}
+const _: () = assert!(size_of::<RawSplitSweep>() == 96 && std::mem::offset_of!(RawSplitSweep, selected) == 88);
+
+impl SplitSweep {
+    pub const NAME: &'static str = "experts_split_sweep";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `active` has; none if the numbers make no size.
+    pub fn active_bytes() -> Option<u64> {
+        bytes(32, &[whole(385)])
+    }
+
+    /// So many bytes `future_places` has; none if the numbers make no size.
+    pub fn future_places_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `future_history` has; none if the numbers make no size.
+    pub fn future_history_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `priority` has; none if the numbers make no size.
+    pub fn priority_bytes() -> Option<u64> {
+        bytes(16, &[whole(20), whole(384)])
+    }
+
+    /// So many bytes `processor` has; none if the numbers make no size.
+    pub fn processor_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `links` has; none if the numbers make no size.
+    pub fn links_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(770)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 14..=12276)?;
+        range("layer", &[self.layer], 0..=19)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.places.takes("places", Self::places_bytes(), 4)?;
+        self.history.takes("history", Self::history_bytes(), 4)?;
+        self.active.takes("active", Self::active_bytes(), 4)?;
+        self.future_places.map_or(Ok(()), |spot| spot.takes("future_places", Self::future_places_bytes(), 4))?;
+        self.future_history.map_or(Ok(()), |spot| spot.takes("future_history", Self::future_history_bytes(), 4))?;
+        self.priority.map_or(Ok(()), |spot| spot.takes("priority", Self::priority_bytes(), 16))?;
+        self.processor.takes("processor", Self::processor_bytes(), 4)?;
+        self.links.takes("links", Self::links_bytes(), 4)?;
+        self.selected.takes("selected", Self::selected_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows)))),
+            Some((Use::In, "places", self.places.first(Self::places_bytes()))),
+            Some((Use::In, "history", self.history.first(Self::history_bytes()))),
+            Some((Use::In, "active", self.active.first(Self::active_bytes()))),
+            self.future_places.map(|spot| (Use::In, "future_places", spot.first(Self::future_places_bytes()))),
+            self.future_history.map(|spot| (Use::In, "future_history", spot.first(Self::future_history_bytes()))),
+            self.priority.map(|spot| (Use::In, "priority", spot.first(Self::priority_bytes()))),
+            Some((Use::In, "processor", self.processor.first(Self::processor_bytes()))),
+            Some((Use::In, "links", self.links.first(Self::links_bytes()))),
+            Some((Use::Out, "selected", self.selected.first(Self::selected_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSplitSweep> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSplitSweep {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            layer: self.layer,
+            ids: ground.address(self.ids)?,
+            places: ground.address(self.places)?,
+            history: ground.address(self.history)?,
+            active: ground.address(self.active)?,
+            future_places: self.future_places.map_or(Ok(0), |spot| ground.address(spot))?,
+            future_history: self.future_history.map_or(Ok(0), |spot| ground.address(spot))?,
+            priority: self.priority.map_or(Ok(0), |spot| ground.address(spot))?,
+            processor: ground.address(self.processor)?,
+            links: ground.address(self.links)?,
+            selected: ground.address(self.selected)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.split_sweep)(&raw, queue) }, of.why)
+    }
+}
+
+/// Pack only participating rows into the first rank's mailbox
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepSend {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 14..=12276
+    pub rows: i32,
+    /// 0..=19
+    pub layer: i32,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: i32 [rows][6], at a multiple of 4
+    pub ids: Spot,
+    /// read: f32 [rows][6], at a multiple of 4
+    pub gains: Spot,
+    /// read and written: u32 [22020096], at a multiple of 16
+    pub mail: Spot,
+    /// read and written: u32 [770], at a multiple of 4
+    pub selected: Spot,
+    /// written: i32 [rows], at a multiple of 4
+    pub offsets: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSweepSend {
+    status: u64,
+    rows: i32,
+    layer: i32,
+    hidden: u64,
+    ids: u64,
+    gains: u64,
+    mail: u64,
+    selected: u64,
+    offsets: u64,
+}
+const _: () = assert!(size_of::<RawSweepSend>() == 64 && std::mem::offset_of!(RawSweepSend, offsets) == 56);
+
+impl SweepSend {
+    pub const NAME: &'static str = "experts_sweep_send";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `gains` has; none if the numbers make no size.
+    pub fn gains_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(32, &[whole(22020096)])
+    }
+
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(770)])
+    }
+
+    /// So many bytes `offsets` has; none if the numbers make no size.
+    pub fn offsets_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 14..=12276)?;
+        range("layer", &[self.layer], 0..=19)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.gains.takes("gains", Self::gains_bytes(self.rows), 4)?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.selected.takes("selected", Self::selected_bytes(), 4)?;
+        self.offsets.takes("offsets", Self::offsets_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+            (Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows))),
+            (Use::In, "gains", self.gains.first(Self::gains_bytes(self.rows))),
+            (Use::InOut, "mail", self.mail.first(Self::mail_bytes())),
+            (Use::InOut, "selected", self.selected.first(Self::selected_bytes())),
+            (Use::Out, "offsets", self.offsets.first(Self::offsets_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSweepSend> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSweepSend {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            layer: self.layer,
+            hidden: ground.address(self.hidden)?,
+            ids: ground.address(self.ids)?,
+            gains: ground.address(self.gains)?,
+            mail: ground.address(self.mail)?,
+            selected: ground.address(self.selected)?,
+            offsets: ground.address(self.offsets)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.sweep_send)(&raw, queue) }, of.why)
+    }
+}
+
+/// Add one piece of the processor reply to its shared expert
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepSum {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 7..=4092
+    pub rows: i32,
+    /// read: u32 [22020096], at a multiple of 16
+    pub mail: Spot,
+    /// read: u32 [770], at a multiple of 4
+    pub selected: Spot,
+    /// read: i32 [rows], at a multiple of 4
+    pub offsets: Spot,
+    /// read and written: half [rows][5120], at a multiple of 4
+    pub sum: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSweepSum {
+    status: u64,
+    rows: i32,
+    mail: u64,
+    selected: u64,
+    offsets: u64,
+    sum: u64,
+}
+const _: () = assert!(size_of::<RawSweepSum>() == 48 && std::mem::offset_of!(RawSweepSum, sum) == 40);
+
+impl SweepSum {
+    pub const NAME: &'static str = "experts_sweep_sum";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(32, &[whole(22020096)])
+    }
+
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(770)])
+    }
+
+    /// So many bytes `offsets` has; none if the numbers make no size.
+    pub fn offsets_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `sum` has; none if the numbers make no size.
+    pub fn sum_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 7..=4092)?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.selected.takes("selected", Self::selected_bytes(), 4)?;
+        self.offsets.takes("offsets", Self::offsets_bytes(self.rows), 4)?;
+        self.sum.takes("sum", Self::sum_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "mail", self.mail.first(Self::mail_bytes())),
+            (Use::In, "selected", self.selected.first(Self::selected_bytes())),
+            (Use::In, "offsets", self.offsets.first(Self::offsets_bytes(self.rows))),
+            (Use::InOut, "sum", self.sum.first(Self::sum_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSweepSum> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSweepSum {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            mail: ground.address(self.mail)?,
+            selected: ground.address(self.selected)?,
+            offsets: ground.address(self.offsets)?,
+            sum: ground.address(self.sum)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.sweep_sum)(&raw, queue) }, of.why)
+    }
+}
+
+/// All routed experts of one layer, in consecutive piece order
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sweep {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 14..=33252
+    pub rows: i32,
+    /// read and written: half [rows][5120], at a multiple of 16. input, then weighted routes rounded before the shared expert
+    pub hidden: Spot,
+    /// read: i32 [rows][6], at a multiple of 4
+    pub ids: Spot,
+    /// read: f32 [rows][6], at a multiple of 4
+    pub gains: Spot,
+    /// work space: u32 [5760][4], at a multiple of 16
+    pub plan: Spot,
+    /// written: u32 [rows][6], at a multiple of 16
+    pub order: Spot,
+    /// work space: half [rows * 6][576], at a multiple of 16
+    pub mid: Spot,
+    /// work space: half [rows * 6][256], at a multiple of 16
+    pub band: Spot,
+    /// 193..=383
+    pub slots: i32,
+    /// read and written: i32 [384], at a multiple of 4
+    pub places: Spot,
+    /// read and written: u8 [slots][4700160], at a multiple of 16
+    pub cache: Spot,
+    /// read and written: u32 [384], at a multiple of 4
+    pub history: Spot,
+    /// 0..=19
+    pub layer: i32,
+    /// read: u8 [384][4700160], at a multiple of 16
+    pub source: Spot,
+    /// 1..=191
+    pub width: i32,
+    /// read and written: i32 [2][640], at a multiple of 16
+    pub tables: Spot,
+    /// read and written: u8 [2][width][4700160], at a multiple of 16
+    pub pool: Spot,
+    /// read: i32 [384], at a multiple of 4; may be missing
+    pub future_places: Option<Spot>,
+    /// read: u8 [384][4700160], at a multiple of 16; may be missing
+    pub future: Option<Spot>,
+    /// read: u32 [770], at a multiple of 4; may be missing
+    pub selected: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawSweep {
+    status: u64,
+    rows: i32,
+    hidden: u64,
+    ids: u64,
+    gains: u64,
+    plan: u64,
+    order: u64,
+    mid: u64,
+    band: u64,
+    slots: i32,
+    places: u64,
+    cache: u64,
+    history: u64,
+    layer: i32,
+    source: u64,
+    width: i32,
+    tables: u64,
+    pool: u64,
+    future_places: u64,
+    future: u64,
+    selected: u64,
+}
+const _: () = assert!(size_of::<RawSweep>() == 168 && std::mem::offset_of!(RawSweep, selected) == 160);
+
+impl Sweep {
+    pub const NAME: &'static str = "experts_sweep";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `gains` has; none if the numbers make no size.
+    pub fn gains_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `plan` has; none if the numbers make no size.
+    pub fn plan_bytes() -> Option<u64> {
+        bytes(32, &[whole(5760), whole(4)])
+    }
+
+    /// So many bytes `order` has; none if the numbers make no size.
+    pub fn order_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `mid` has; none if the numbers make no size.
+    pub fn mid_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[times(whole(rows), whole(6)), whole(576)])
+    }
+
+    /// So many bytes `band` has; none if the numbers make no size.
+    pub fn band_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[times(whole(rows), whole(6)), whole(256)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `cache` has; none if the numbers make no size.
+    pub fn cache_bytes(slots: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(4700160)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `source` has; none if the numbers make no size.
+    pub fn source_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(4700160)])
+    }
+
+    /// So many bytes `tables` has; none if the numbers make no size.
+    pub fn tables_bytes() -> Option<u64> {
+        bytes(32, &[whole(2), whole(640)])
+    }
+
+    /// So many bytes `pool` has; none if the numbers make no size.
+    pub fn pool_bytes(width: i32) -> Option<u64> {
+        bytes(8, &[whole(2), whole(width), whole(4700160)])
+    }
+
+    /// So many bytes `future_places` has; none if the numbers make no size.
+    pub fn future_places_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `future` has; none if the numbers make no size.
+    pub fn future_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(4700160)])
+    }
+
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(770)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 14..=33252)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.gains.takes("gains", Self::gains_bytes(self.rows), 4)?;
+        self.plan.takes("plan", Self::plan_bytes(), 16)?;
+        self.order.takes("order", Self::order_bytes(self.rows), 16)?;
+        self.mid.takes("mid", Self::mid_bytes(self.rows), 16)?;
+        self.band.takes("band", Self::band_bytes(self.rows), 16)?;
+        range("slots", &[self.slots], 193..=383)?;
+        self.places.takes("places", Self::places_bytes(), 4)?;
+        self.cache.takes("cache", Self::cache_bytes(self.slots), 16)?;
+        self.history.takes("history", Self::history_bytes(), 4)?;
+        range("layer", &[self.layer], 0..=19)?;
+        self.source.takes("source", Self::source_bytes(), 16)?;
+        range("width", &[self.width], 1..=191)?;
+        self.tables.takes("tables", Self::tables_bytes(), 16)?;
+        self.pool.takes("pool", Self::pool_bytes(self.width), 16)?;
+        self.future_places.map_or(Ok(()), |spot| spot.takes("future_places", Self::future_places_bytes(), 4))?;
+        self.future.map_or(Ok(()), |spot| spot.takes("future", Self::future_bytes(), 16))?;
+        self.selected.map_or(Ok(()), |spot| spot.takes("selected", Self::selected_bytes(), 4))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::InOut, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows)))),
+            Some((Use::In, "gains", self.gains.first(Self::gains_bytes(self.rows)))),
+            Some((Use::Work, "plan", self.plan.first(Self::plan_bytes()))),
+            Some((Use::Out, "order", self.order.first(Self::order_bytes(self.rows)))),
+            Some((Use::Work, "mid", self.mid.first(Self::mid_bytes(self.rows)))),
+            Some((Use::Work, "band", self.band.first(Self::band_bytes(self.rows)))),
+            Some((Use::InOut, "places", self.places.first(Self::places_bytes()))),
+            Some((Use::InOut, "cache", self.cache.first(Self::cache_bytes(self.slots)))),
+            Some((Use::InOut, "history", self.history.first(Self::history_bytes()))),
+            Some((Use::In, "source", self.source.first(Self::source_bytes()))),
+            Some((Use::InOut, "tables", self.tables.first(Self::tables_bytes()))),
+            Some((Use::InOut, "pool", self.pool.first(Self::pool_bytes(self.width)))),
+            self.future_places.map(|spot| (Use::In, "future_places", spot.first(Self::future_places_bytes()))),
+            self.future.map(|spot| (Use::In, "future", spot.first(Self::future_bytes()))),
+            self.selected.map(|spot| (Use::In, "selected", spot.first(Self::selected_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSweep> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSweep {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            hidden: ground.address(self.hidden)?,
+            ids: ground.address(self.ids)?,
+            gains: ground.address(self.gains)?,
+            plan: ground.address(self.plan)?,
+            order: ground.address(self.order)?,
+            mid: ground.address(self.mid)?,
+            band: ground.address(self.band)?,
+            slots: self.slots,
+            places: ground.address(self.places)?,
+            cache: ground.address(self.cache)?,
+            history: ground.address(self.history)?,
+            layer: self.layer,
+            source: ground.address(self.source)?,
+            width: self.width,
+            tables: ground.address(self.tables)?,
+            pool: ground.address(self.pool)?,
+            future_places: self.future_places.map_or(Ok(0), |spot| ground.address(spot))?,
+            future: self.future.map_or(Ok(0), |spot| ground.address(spot))?,
+            selected: self.selected.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.sweep)(&raw, queue) }, of.why)
+    }
+}
+
+/// Bring the last third of the missing quarters alongside attention
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepPull {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=19
+    pub layer: i32,
+    /// 0..=33251
+    pub start: i32,
+    /// 7..=4092
+    pub rows: i32,
+    /// 14..=33252
+    pub total: i32,
+    /// read: u8 [384][4700160], at a multiple of 16
+    pub source: Spot,
+    /// 1..=191
+    pub width: i32,
+    /// read and written: i32 [2][640], at a multiple of 16
+    pub tables: Spot,
+    /// read and written: u8 [2][width][4700160], at a multiple of 16
+    pub pool: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSweepPull {
+    status: u64,
+    layer: i32,
+    start: i32,
+    rows: i32,
+    total: i32,
+    source: u64,
+    width: i32,
+    tables: u64,
+    pool: u64,
+}
+const _: () = assert!(size_of::<RawSweepPull>() == 56 && std::mem::offset_of!(RawSweepPull, pool) == 48);
+
+impl SweepPull {
+    pub const NAME: &'static str = "experts_sweep_pull";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `source` has; none if the numbers make no size.
+    pub fn source_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(4700160)])
+    }
+
+    /// So many bytes `tables` has; none if the numbers make no size.
+    pub fn tables_bytes() -> Option<u64> {
+        bytes(32, &[whole(2), whole(640)])
+    }
+
+    /// So many bytes `pool` has; none if the numbers make no size.
+    pub fn pool_bytes(width: i32) -> Option<u64> {
+        bytes(8, &[whole(2), whole(width), whole(4700160)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("layer", &[self.layer], 1..=19)?;
+        range("start", &[self.start], 0..=33251)?;
+        range("rows", &[self.rows], 7..=4092)?;
+        range("total", &[self.total], 14..=33252)?;
+        self.source.takes("source", Self::source_bytes(), 16)?;
+        range("width", &[self.width], 1..=191)?;
+        self.tables.takes("tables", Self::tables_bytes(), 16)?;
+        self.pool.takes("pool", Self::pool_bytes(self.width), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "source", self.source.first(Self::source_bytes())),
+            (Use::InOut, "tables", self.tables.first(Self::tables_bytes())),
+            (Use::InOut, "pool", self.pool.first(Self::pool_bytes(self.width))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSweepPull> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSweepPull {
+            status: ground.address(self.status)?,
+            layer: self.layer,
+            start: self.start,
+            rows: self.rows,
+            total: self.total,
+            source: ground.address(self.source)?,
+            width: self.width,
+            tables: ground.address(self.tables)?,
+            pool: ground.address(self.pool)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.sweep_pull)(&raw, queue) }, of.why)
+    }
+}
+
+/// Give places to the experts that the routed rows miss, then to those the next rows are likely to miss
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BankChoose {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 0..=39
+    pub layer: i32,
+    /// 0..=8. its attention is about to start
+    pub piece: i32,
+    /// 8..=33252. of all pieces
+    pub rows: i32,
+    /// 0..=33251. the rows from here to `routed` were routed since the piece before
+    pub first: i32,
+    /// 0..=33252
+    pub routed: i32,
+    /// read: i32 [rows][6], at a multiple of 4
+    pub ids: Spot,
+    /// 1..=384
+    pub slots: i32,
+    /// read: i32 [384], at a multiple of 4
+    pub places: Spot,
+    /// read: u32 [384], at a multiple of 4
+    pub history: Spot,
+    /// 0..=384. so many at most
+    pub quota: i32,
+    /// 1..=384
+    pub width: i32,
+    /// read and written: i32 [8460], at a multiple of 16. bank.cuh, Table
+    pub table: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawBankChoose {
+    status: u64,
+    layer: i32,
+    piece: i32,
+    rows: i32,
+    first: i32,
+    routed: i32,
+    ids: u64,
+    slots: i32,
+    places: u64,
+    history: u64,
+    quota: i32,
+    width: i32,
+    table: u64,
+}
+const _: () = assert!(size_of::<RawBankChoose>() == 80 && std::mem::offset_of!(RawBankChoose, table) == 72);
+
+impl BankChoose {
+    pub const NAME: &'static str = "experts_bank_choose";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(32, &[whole(8460)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("layer", &[self.layer], 0..=39)?;
+        range("piece", &[self.piece], 0..=8)?;
+        range("rows", &[self.rows], 8..=33252)?;
+        range("first", &[self.first], 0..=33251)?;
+        range("routed", &[self.routed], 0..=33252)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        range("slots", &[self.slots], 1..=384)?;
+        self.places.takes("places", Self::places_bytes(), 4)?;
+        self.history.takes("history", Self::history_bytes(), 4)?;
+        range("quota", &[self.quota], 0..=384)?;
+        range("width", &[self.width], 1..=384)?;
+        self.table.takes("table", Self::table_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows))),
+            (Use::In, "places", self.places.first(Self::places_bytes())),
+            (Use::In, "history", self.history.first(Self::history_bytes())),
+            (Use::InOut, "table", self.table.first(Self::table_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawBankChoose> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawBankChoose {
+            status: ground.address(self.status)?,
+            layer: self.layer,
+            piece: self.piece,
+            rows: self.rows,
+            first: self.first,
+            routed: self.routed,
+            ids: ground.address(self.ids)?,
+            slots: self.slots,
+            places: ground.address(self.places)?,
+            history: ground.address(self.history)?,
+            quota: self.quota,
+            width: self.width,
+            table: ground.address(self.table)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.bank_choose)(&raw, queue) }, of.why)
+    }
+}
+
+/// Bring what was chosen for this piece, on a queue beside its attention
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BankBring {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 0..=39
+    pub layer: i32,
+    /// 0..=8
+    pub piece: i32,
+    /// read: u8 [384][4700160], at a multiple of 16
+    pub source: Spot,
+    /// 1..=384
+    pub width: i32,
+    /// read: i32 [8460], at a multiple of 16
+    pub table: Spot,
+    /// read and written: u8 [width][4700160], at a multiple of 16. up codes, up scales, down codes, down scales
+    pub pool: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawBankBring {
+    status: u64,
+    layer: i32,
+    piece: i32,
+    source: u64,
+    width: i32,
+    table: u64,
+    pool: u64,
+}
+const _: () = assert!(size_of::<RawBankBring>() == 48 && std::mem::offset_of!(RawBankBring, pool) == 40);
+
+impl BankBring {
+    pub const NAME: &'static str = "experts_bank_bring";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `source` has; none if the numbers make no size.
+    pub fn source_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(4700160)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(32, &[whole(8460)])
+    }
+
+    /// So many bytes `pool` has; none if the numbers make no size.
+    pub fn pool_bytes(width: i32) -> Option<u64> {
+        bytes(8, &[whole(width), whole(4700160)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("layer", &[self.layer], 0..=39)?;
+        range("piece", &[self.piece], 0..=8)?;
+        self.source.takes("source", Self::source_bytes(), 16)?;
+        range("width", &[self.width], 1..=384)?;
+        self.table.takes("table", Self::table_bytes(), 16)?;
+        self.pool.takes("pool", Self::pool_bytes(self.width), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "source", self.source.first(Self::source_bytes())),
+            (Use::In, "table", self.table.first(Self::table_bytes())),
+            (Use::InOut, "pool", self.pool.first(Self::pool_bytes(self.width))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawBankBring> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawBankBring {
+            status: ground.address(self.status)?,
+            layer: self.layer,
+            piece: self.piece,
+            source: ground.address(self.source)?,
+            width: self.width,
+            table: ground.address(self.table)?,
+            pool: ground.address(self.pool)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.bank_bring)(&raw, queue) }, of.why)
+    }
+}
+
+/// All routed experts of one layer: those that are there beside the last arrivals, then the arrivals
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BankSweep {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 8..=33252
+    pub rows: i32,
+    /// 0..=33251. the rows from here on were routed since the last piece's choice
+    pub first: i32,
+    /// read and written: half [rows][5120], at a multiple of 16. input, then weighted routes rounded before the shared expert
+    pub hidden: Spot,
+    /// read: i32 [rows][6], at a multiple of 4
+    pub ids: Spot,
+    /// read: f32 [rows][6], at a multiple of 4
+    pub gains: Spot,
+    /// work space: u32 [5760][4], at a multiple of 16
+    pub plan: Spot,
+    /// written: u32 [rows][6], at a multiple of 16
+    pub order: Spot,
+    /// work space: half [rows * 6][576], at a multiple of 16
+    pub mid: Spot,
+    /// work space: half [rows * 6][256], at a multiple of 16
+    pub band: Spot,
+    /// 1..=384
+    pub slots: i32,
+    /// read and written: i32 [384], at a multiple of 4
+    pub places: Spot,
+    /// read and written: u8 [slots][4700160], at a multiple of 16
+    pub cache: Spot,
+    /// read and written: u32 [384], at a multiple of 4
+    pub history: Spot,
+    /// 0..=39
+    pub layer: i32,
+    /// read: u8 [384][4700160], at a multiple of 16
+    pub source: Spot,
+    /// 1..=384
+    pub width: i32,
+    /// read and written: i32 [8460], at a multiple of 16
+    pub table: Spot,
+    /// read and written: u8 [width][4700160], at a multiple of 16
+    pub pool: Spot,
+    /// read: u32 [384], at a multiple of 4; may be missing. not zero: the processor computes this expert's rows
+    pub selected: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawBankSweep {
+    status: u64,
+    rows: i32,
+    first: i32,
+    hidden: u64,
+    ids: u64,
+    gains: u64,
+    plan: u64,
+    order: u64,
+    mid: u64,
+    band: u64,
+    slots: i32,
+    places: u64,
+    cache: u64,
+    history: u64,
+    layer: i32,
+    source: u64,
+    width: i32,
+    table: u64,
+    pool: u64,
+    selected: u64,
+}
+const _: () = assert!(size_of::<RawBankSweep>() == 152 && std::mem::offset_of!(RawBankSweep, selected) == 144);
+
+impl BankSweep {
+    pub const NAME: &'static str = "experts_bank_sweep";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `gains` has; none if the numbers make no size.
+    pub fn gains_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `plan` has; none if the numbers make no size.
+    pub fn plan_bytes() -> Option<u64> {
+        bytes(32, &[whole(5760), whole(4)])
+    }
+
+    /// So many bytes `order` has; none if the numbers make no size.
+    pub fn order_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `mid` has; none if the numbers make no size.
+    pub fn mid_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[times(whole(rows), whole(6)), whole(576)])
+    }
+
+    /// So many bytes `band` has; none if the numbers make no size.
+    pub fn band_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[times(whole(rows), whole(6)), whole(256)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `cache` has; none if the numbers make no size.
+    pub fn cache_bytes(slots: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(4700160)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `source` has; none if the numbers make no size.
+    pub fn source_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(4700160)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(32, &[whole(8460)])
+    }
+
+    /// So many bytes `pool` has; none if the numbers make no size.
+    pub fn pool_bytes(width: i32) -> Option<u64> {
+        bytes(8, &[whole(width), whole(4700160)])
+    }
+
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 8..=33252)?;
+        range("first", &[self.first], 0..=33251)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.gains.takes("gains", Self::gains_bytes(self.rows), 4)?;
+        self.plan.takes("plan", Self::plan_bytes(), 16)?;
+        self.order.takes("order", Self::order_bytes(self.rows), 16)?;
+        self.mid.takes("mid", Self::mid_bytes(self.rows), 16)?;
+        self.band.takes("band", Self::band_bytes(self.rows), 16)?;
+        range("slots", &[self.slots], 1..=384)?;
+        self.places.takes("places", Self::places_bytes(), 4)?;
+        self.cache.takes("cache", Self::cache_bytes(self.slots), 16)?;
+        self.history.takes("history", Self::history_bytes(), 4)?;
+        range("layer", &[self.layer], 0..=39)?;
+        self.source.takes("source", Self::source_bytes(), 16)?;
+        range("width", &[self.width], 1..=384)?;
+        self.table.takes("table", Self::table_bytes(), 16)?;
+        self.pool.takes("pool", Self::pool_bytes(self.width), 16)?;
+        self.selected.map_or(Ok(()), |spot| spot.takes("selected", Self::selected_bytes(), 4))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::InOut, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows)))),
+            Some((Use::In, "gains", self.gains.first(Self::gains_bytes(self.rows)))),
+            Some((Use::Work, "plan", self.plan.first(Self::plan_bytes()))),
+            Some((Use::Out, "order", self.order.first(Self::order_bytes(self.rows)))),
+            Some((Use::Work, "mid", self.mid.first(Self::mid_bytes(self.rows)))),
+            Some((Use::Work, "band", self.band.first(Self::band_bytes(self.rows)))),
+            Some((Use::InOut, "places", self.places.first(Self::places_bytes()))),
+            Some((Use::InOut, "cache", self.cache.first(Self::cache_bytes(self.slots)))),
+            Some((Use::InOut, "history", self.history.first(Self::history_bytes()))),
+            Some((Use::In, "source", self.source.first(Self::source_bytes()))),
+            Some((Use::InOut, "table", self.table.first(Self::table_bytes()))),
+            Some((Use::InOut, "pool", self.pool.first(Self::pool_bytes(self.width)))),
+            self.selected.map(|spot| (Use::In, "selected", spot.first(Self::selected_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawBankSweep> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawBankSweep {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            first: self.first,
+            hidden: ground.address(self.hidden)?,
+            ids: ground.address(self.ids)?,
+            gains: ground.address(self.gains)?,
+            plan: ground.address(self.plan)?,
+            order: ground.address(self.order)?,
+            mid: ground.address(self.mid)?,
+            band: ground.address(self.band)?,
+            slots: self.slots,
+            places: ground.address(self.places)?,
+            cache: ground.address(self.cache)?,
+            history: ground.address(self.history)?,
+            layer: self.layer,
+            source: ground.address(self.source)?,
+            width: self.width,
+            table: ground.address(self.table)?,
+            pool: ground.address(self.pool)?,
+            selected: self.selected.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.bank_sweep)(&raw, queue) }, of.why)
+    }
+}
+
+/// Add the shared expert to the rounded routes and post the four quarters
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepPost {
+    /// 8..=4092
+    pub rows: i32,
+    /// 0..=3
+    pub rank: i32,
+    /// 4..=4
+    pub cards: i32,
+    /// 16..=1073741824
+    pub stride: i32,
+    /// read and written: u8 [256 + (6 * stride)], at a multiple of 16
+    pub box0: Spot,
+    /// read and written: u8 [256 + (6 * stride)], at a multiple of 16
+    pub box1: Spot,
+    /// read and written: u8 [256 + (6 * stride)], at a multiple of 16
+    pub box2: Spot,
+    /// read and written: u8 [256 + (6 * stride)], at a multiple of 16
+    pub box3: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub routed: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub shared: Spot,
+    /// written: half [up(rows, 4) / 4][5120], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSweepPost {
+    rows: i32,
+    rank: i32,
+    cards: i32,
+    stride: i32,
+    box0: u64,
+    box1: u64,
+    box2: u64,
+    box3: u64,
+    routed: u64,
+    shared: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawSweepPost>() == 72 && std::mem::offset_of!(RawSweepPost, output) == 64);
+
+impl SweepPost {
+    pub const NAME: &'static str = "experts_sweep_post";
+
+    /// So many bytes `box0` has; none if the numbers make no size.
+    pub fn box0_bytes(stride: i32) -> Option<u64> {
+        bytes(8, &[plus(whole(256), times(whole(6), whole(stride)))])
+    }
+
+    /// So many bytes `box1` has; none if the numbers make no size.
+    pub fn box1_bytes(stride: i32) -> Option<u64> {
+        bytes(8, &[plus(whole(256), times(whole(6), whole(stride)))])
+    }
+
+    /// So many bytes `box2` has; none if the numbers make no size.
+    pub fn box2_bytes(stride: i32) -> Option<u64> {
+        bytes(8, &[plus(whole(256), times(whole(6), whole(stride)))])
+    }
+
+    /// So many bytes `box3` has; none if the numbers make no size.
+    pub fn box3_bytes(stride: i32) -> Option<u64> {
+        bytes(8, &[plus(whole(256), times(whole(6), whole(stride)))])
+    }
+
+    /// So many bytes `routed` has; none if the numbers make no size.
+    pub fn routed_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `shared` has; none if the numbers make no size.
+    pub fn shared_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[over(up(whole(rows), whole(4)), whole(4)), whole(5120)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 8..=4092)?;
+        range("rank", &[self.rank], 0..=3)?;
+        range("cards", &[self.cards], 4..=4)?;
+        range("stride", &[self.stride], 16..=1073741824)?;
+        self.box0.takes("box0", Self::box0_bytes(self.stride), 16)?;
+        self.box1.takes("box1", Self::box1_bytes(self.stride), 16)?;
+        self.box2.takes("box2", Self::box2_bytes(self.stride), 16)?;
+        self.box3.takes("box3", Self::box3_bytes(self.stride), 16)?;
+        self.routed.takes("routed", Self::routed_bytes(self.rows), 16)?;
+        self.shared.takes("shared", Self::shared_bytes(self.rows), 16)?;
+        self.output.takes("output", Self::output_bytes(self.rows), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "box0", self.box0.first(Self::box0_bytes(self.stride))),
+            (Use::InOut, "box1", self.box1.first(Self::box1_bytes(self.stride))),
+            (Use::InOut, "box2", self.box2.first(Self::box2_bytes(self.stride))),
+            (Use::InOut, "box3", self.box3.first(Self::box3_bytes(self.stride))),
+            (Use::In, "routed", self.routed.first(Self::routed_bytes(self.rows))),
+            (Use::In, "shared", self.shared.first(Self::shared_bytes(self.rows))),
+            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSweepPost> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSweepPost {
+            rows: self.rows,
+            rank: self.rank,
+            cards: self.cards,
+            stride: self.stride,
+            box0: ground.address(self.box0)?,
+            box1: ground.address(self.box1)?,
+            box2: ground.address(self.box2)?,
+            box3: ground.address(self.box3)?,
+            routed: ground.address(self.routed)?,
+            shared: ground.address(self.shared)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.sweep_post)(&raw, queue) }, of.why)
+    }
+}
+
+/// Ask the processor for misses while the card computes resident and shared experts
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostSix {
+    /// read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header
+    pub status: Spot,
+    /// 1..=6
+    pub rows: i32,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u8 [384][5120][2], at a multiple of 16
+    pub router: Spot,
+    /// read: f32 [384], at a multiple of 16
+    pub bias: Spot,
+    /// read: f32 [6][80][32], at a multiple of 16
+    pub sums: Spot,
+    /// read: u8 [1976832], at a multiple of 256
+    pub half: Spot,
+    /// written: f32 [rows][4], at a multiple of 16
+    pub pre: Spot,
+    /// written: f32 [rows][20], at a multiple of 16
+    pub mix: Spot,
+    /// read: u8 [384][1152][2560], at a multiple of 8
+    pub up: Spot,
+    /// read: u8 [384][1152][160], at a multiple of 16
+    pub up_scale: Spot,
+    /// read: u8 [384][5120][288], at a multiple of 8
+    pub down: Spot,
+    /// read: u8 [384][5120][18], at a multiple of 16
+    pub down_scale: Spot,
+    /// read: u8 [576][2560], at a multiple of 16. the shared expert's gate, then its up, in planes as attention.latent_query has them
+    pub codes0: Spot,
+    /// read: u32 [576][160], at a multiple of 16
+    pub high0: Spot,
+    /// read: half [576][160][2], at a multiple of 16
+    pub scale0: Spot,
+    /// read: u8 [576][2560], at a multiple of 16
+    pub codes1: Spot,
+    /// read: u32 [576][160], at a multiple of 16
+    pub high1: Spot,
+    /// read: half [576][160][2], at a multiple of 16
+    pub scale1: Spot,
+    /// read: u32 [160][18][32][4], at a multiple of 16. its third matrix
+    pub low: Spot,
+    /// read: f32 [160][18][32][2], at a multiple of 8. step * 2^130, offset
+    pub step: Spot,
+    /// read: u32 [160][18][32], at a multiple of 4
+    pub top: Spot,
+    /// written: f32 [5][6][384], at a multiple of 16. of a fifth of the places each
+    pub scores: Spot,
+    /// written: f32 [rows][6], at a multiple of 4
+    pub weights: Spot,
+    /// written: i32 [rows][6], at a multiple of 4
+    pub ids: Spot,
+    /// written: u32 [37][4], at a multiple of 16. the shared expert, then the chosen ones, ascending; how one is written: six.cu, Job
+    pub jobs: Spot,
+    /// read and written: u32 [64], at a multiple of 4. zero before and after
+    pub work: Spot,
+    /// written: half [42][1152], at a multiple of 4. a route's 576 gates, then what they pass on, in the jobs' order; from 36 on the shared expert's rows
+    pub middle: Spot,
+    /// written: half [rows * 6][5120], at a multiple of 4. not yet weighted
+    pub routes: Spot,
+    /// written: half [rows][5120], at a multiple of 4
+    pub shared: Spot,
+    /// 1..=384
+    pub slots: i32,
+    /// read: i32 [384], at a multiple of 4. -1 selects the original quarter, otherwise a local slot
+    pub places: Spot,
+    /// read: u8 [slots][4700160], at a multiple of 16. up codes, up scales, down codes, down scales
+    pub cache: Spot,
+    /// 0..=39
+    pub layer: i32,
+    /// read and written: u32 [22020096], at a multiple of 16; may be missing
+    pub mail: Option<Spot>,
+    /// work space: u32 [386], at a multiple of 4
+    pub selected: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawHostSix {
+    status: u64,
+    rows: i32,
+    hidden: u64,
+    router: u64,
+    bias: u64,
+    sums: u64,
+    half: u64,
+    pre: u64,
+    mix: u64,
+    up: u64,
+    up_scale: u64,
+    down: u64,
+    down_scale: u64,
+    codes0: u64,
+    high0: u64,
+    scale0: u64,
+    codes1: u64,
+    high1: u64,
+    scale1: u64,
+    low: u64,
+    step: u64,
+    top: u64,
+    scores: u64,
+    weights: u64,
+    ids: u64,
+    jobs: u64,
+    work: u64,
+    middle: u64,
+    routes: u64,
+    shared: u64,
+    slots: i32,
+    places: u64,
+    cache: u64,
+    layer: i32,
+    mail: u64,
+    selected: u64,
+}
+const _: () = assert!(size_of::<RawHostSix>() == 288 && std::mem::offset_of!(RawHostSix, selected) == 280);
+
+impl HostSix {
+    pub const NAME: &'static str = "experts_host_six";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `router` has; none if the numbers make no size.
+    pub fn router_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(5120), whole(2)])
+    }
+
+    /// So many bytes `bias` has; none if the numbers make no size.
+    pub fn bias_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(80), whole(32)])
+    }
+
+    /// So many bytes `half` has; none if the numbers make no size.
+    pub fn half_bytes() -> Option<u64> {
+        bytes(8, &[whole(1976832)])
+    }
+
+    /// So many bytes `pre` has; none if the numbers make no size.
+    pub fn pre_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4)])
+    }
+
+    /// So many bytes `mix` has; none if the numbers make no size.
+    pub fn mix_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(20)])
+    }
+
+    /// So many bytes `up` has; none if the numbers make no size.
+    pub fn up_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(1152), whole(2560)])
+    }
+
+    /// So many bytes `up_scale` has; none if the numbers make no size.
+    pub fn up_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(1152), whole(160)])
+    }
+
+    /// So many bytes `down` has; none if the numbers make no size.
+    pub fn down_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(5120), whole(288)])
+    }
+
+    /// So many bytes `down_scale` has; none if the numbers make no size.
+    pub fn down_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(384), whole(5120), whole(18)])
+    }
+
+    /// So many bytes `codes0` has; none if the numbers make no size.
+    pub fn codes0_bytes() -> Option<u64> {
+        bytes(8, &[whole(576), whole(2560)])
+    }
+
+    /// So many bytes `high0` has; none if the numbers make no size.
+    pub fn high0_bytes() -> Option<u64> {
+        bytes(32, &[whole(576), whole(160)])
+    }
+
+    /// So many bytes `scale0` has; none if the numbers make no size.
+    pub fn scale0_bytes() -> Option<u64> {
+        bytes(16, &[whole(576), whole(160), whole(2)])
+    }
+
+    /// So many bytes `codes1` has; none if the numbers make no size.
+    pub fn codes1_bytes() -> Option<u64> {
+        bytes(8, &[whole(576), whole(2560)])
+    }
+
+    /// So many bytes `high1` has; none if the numbers make no size.
+    pub fn high1_bytes() -> Option<u64> {
+        bytes(32, &[whole(576), whole(160)])
+    }
+
+    /// So many bytes `scale1` has; none if the numbers make no size.
+    pub fn scale1_bytes() -> Option<u64> {
+        bytes(16, &[whole(576), whole(160), whole(2)])
+    }
+
+    /// So many bytes `low` has; none if the numbers make no size.
+    pub fn low_bytes() -> Option<u64> {
+        bytes(32, &[whole(160), whole(18), whole(32), whole(4)])
+    }
+
+    /// So many bytes `step` has; none if the numbers make no size.
+    pub fn step_bytes() -> Option<u64> {
+        bytes(32, &[whole(160), whole(18), whole(32), whole(2)])
+    }
+
+    /// So many bytes `top` has; none if the numbers make no size.
+    pub fn top_bytes() -> Option<u64> {
+        bytes(32, &[whole(160), whole(18), whole(32)])
+    }
+
+    /// So many bytes `scores` has; none if the numbers make no size.
+    pub fn scores_bytes() -> Option<u64> {
+        bytes(32, &[whole(5), whole(6), whole(384)])
+    }
+
+    /// So many bytes `weights` has; none if the numbers make no size.
+    pub fn weights_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `jobs` has; none if the numbers make no size.
+    pub fn jobs_bytes() -> Option<u64> {
+        bytes(32, &[whole(37), whole(4)])
+    }
+
+    /// So many bytes `work` has; none if the numbers make no size.
+    pub fn work_bytes() -> Option<u64> {
+        bytes(32, &[whole(64)])
+    }
+
+    /// So many bytes `middle` has; none if the numbers make no size.
+    pub fn middle_bytes() -> Option<u64> {
+        bytes(16, &[whole(42), whole(1152)])
+    }
+
+    /// So many bytes `routes` has; none if the numbers make no size.
+    pub fn routes_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[times(whole(rows), whole(6)), whole(5120)])
+    }
+
+    /// So many bytes `shared` has; none if the numbers make no size.
+    pub fn shared_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes() -> Option<u64> {
+        bytes(32, &[whole(384)])
+    }
+
+    /// So many bytes `cache` has; none if the numbers make no size.
+    pub fn cache_bytes(slots: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(4700160)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(32, &[whole(22020096)])
+    }
+
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(386)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=6)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.router.takes("router", Self::router_bytes(), 16)?;
+        self.bias.takes("bias", Self::bias_bytes(), 16)?;
+        self.sums.takes("sums", Self::sums_bytes(), 16)?;
+        self.half.takes("half", Self::half_bytes(), 256)?;
+        self.pre.takes("pre", Self::pre_bytes(self.rows), 16)?;
+        self.mix.takes("mix", Self::mix_bytes(self.rows), 16)?;
+        self.up.takes("up", Self::up_bytes(), 8)?;
+        self.up_scale.takes("up_scale", Self::up_scale_bytes(), 16)?;
+        self.down.takes("down", Self::down_bytes(), 8)?;
+        self.down_scale.takes("down_scale", Self::down_scale_bytes(), 16)?;
+        self.codes0.takes("codes0", Self::codes0_bytes(), 16)?;
+        self.high0.takes("high0", Self::high0_bytes(), 16)?;
+        self.scale0.takes("scale0", Self::scale0_bytes(), 16)?;
+        self.codes1.takes("codes1", Self::codes1_bytes(), 16)?;
+        self.high1.takes("high1", Self::high1_bytes(), 16)?;
+        self.scale1.takes("scale1", Self::scale1_bytes(), 16)?;
+        self.low.takes("low", Self::low_bytes(), 16)?;
+        self.step.takes("step", Self::step_bytes(), 8)?;
+        self.top.takes("top", Self::top_bytes(), 4)?;
+        self.scores.takes("scores", Self::scores_bytes(), 16)?;
+        self.weights.takes("weights", Self::weights_bytes(self.rows), 4)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.jobs.takes("jobs", Self::jobs_bytes(), 16)?;
+        self.work.takes("work", Self::work_bytes(), 4)?;
+        self.middle.takes("middle", Self::middle_bytes(), 4)?;
+        self.routes.takes("routes", Self::routes_bytes(self.rows), 4)?;
+        self.shared.takes("shared", Self::shared_bytes(self.rows), 4)?;
+        range("slots", &[self.slots], 1..=384)?;
+        self.places.takes("places", Self::places_bytes(), 4)?;
+        self.cache.takes("cache", Self::cache_bytes(self.slots), 16)?;
+        range("layer", &[self.layer], 0..=39)?;
+        self.mail.map_or(Ok(()), |spot| spot.takes("mail", Self::mail_bytes(), 16))?;
+        self.selected.takes("selected", Self::selected_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "router", self.router.first(Self::router_bytes()))),
+            Some((Use::In, "bias", self.bias.first(Self::bias_bytes()))),
+            Some((Use::In, "sums", self.sums.first(Self::sums_bytes()))),
+            Some((Use::In, "half", self.half.first(Self::half_bytes()))),
+            Some((Use::Out, "pre", self.pre.first(Self::pre_bytes(self.rows)))),
+            Some((Use::Out, "mix", self.mix.first(Self::mix_bytes(self.rows)))),
+            Some((Use::In, "up", self.up.first(Self::up_bytes()))),
+            Some((Use::In, "up_scale", self.up_scale.first(Self::up_scale_bytes()))),
+            Some((Use::In, "down", self.down.first(Self::down_bytes()))),
+            Some((Use::In, "down_scale", self.down_scale.first(Self::down_scale_bytes()))),
+            Some((Use::In, "codes0", self.codes0.first(Self::codes0_bytes()))),
+            Some((Use::In, "high0", self.high0.first(Self::high0_bytes()))),
+            Some((Use::In, "scale0", self.scale0.first(Self::scale0_bytes()))),
+            Some((Use::In, "codes1", self.codes1.first(Self::codes1_bytes()))),
+            Some((Use::In, "high1", self.high1.first(Self::high1_bytes()))),
+            Some((Use::In, "scale1", self.scale1.first(Self::scale1_bytes()))),
+            Some((Use::In, "low", self.low.first(Self::low_bytes()))),
+            Some((Use::In, "step", self.step.first(Self::step_bytes()))),
+            Some((Use::In, "top", self.top.first(Self::top_bytes()))),
+            Some((Use::Out, "scores", self.scores.first(Self::scores_bytes()))),
+            Some((Use::Out, "weights", self.weights.first(Self::weights_bytes(self.rows)))),
+            Some((Use::Out, "ids", self.ids.first(Self::ids_bytes(self.rows)))),
+            Some((Use::Out, "jobs", self.jobs.first(Self::jobs_bytes()))),
+            Some((Use::InOut, "work", self.work.first(Self::work_bytes()))),
+            Some((Use::Out, "middle", self.middle.first(Self::middle_bytes()))),
+            Some((Use::Out, "routes", self.routes.first(Self::routes_bytes(self.rows)))),
+            Some((Use::Out, "shared", self.shared.first(Self::shared_bytes(self.rows)))),
+            Some((Use::In, "places", self.places.first(Self::places_bytes()))),
+            Some((Use::In, "cache", self.cache.first(Self::cache_bytes(self.slots)))),
+            self.mail.map(|spot| (Use::InOut, "mail", spot.first(Self::mail_bytes()))),
+            Some((Use::Work, "selected", self.selected.first(Self::selected_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawHostSix> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawHostSix {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            hidden: ground.address(self.hidden)?,
+            router: ground.address(self.router)?,
+            bias: ground.address(self.bias)?,
+            sums: ground.address(self.sums)?,
+            half: ground.address(self.half)?,
+            pre: ground.address(self.pre)?,
+            mix: ground.address(self.mix)?,
+            up: ground.address(self.up)?,
+            up_scale: ground.address(self.up_scale)?,
+            down: ground.address(self.down)?,
+            down_scale: ground.address(self.down_scale)?,
+            codes0: ground.address(self.codes0)?,
+            high0: ground.address(self.high0)?,
+            scale0: ground.address(self.scale0)?,
+            codes1: ground.address(self.codes1)?,
+            high1: ground.address(self.high1)?,
+            scale1: ground.address(self.scale1)?,
+            low: ground.address(self.low)?,
+            step: ground.address(self.step)?,
+            top: ground.address(self.top)?,
+            scores: ground.address(self.scores)?,
+            weights: ground.address(self.weights)?,
+            ids: ground.address(self.ids)?,
+            jobs: ground.address(self.jobs)?,
+            work: ground.address(self.work)?,
+            middle: ground.address(self.middle)?,
+            routes: ground.address(self.routes)?,
+            shared: ground.address(self.shared)?,
+            slots: self.slots,
+            places: ground.address(self.places)?,
+            cache: ground.address(self.cache)?,
+            layer: self.layer,
+            mail: self.mail.map_or(Ok(0), |spot| ground.address(spot))?,
+            selected: ground.address(self.selected)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.host_six)(&raw, queue) }, of.why)
+    }
+}
+
+/// Send selected routes to the processor, one outstanding request per board
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostPost {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=4092
+    pub rows: i32,
+    /// 0..=39
+    pub layer: i32,
+    /// read and written: u32 [22020096], at a multiple of 16
+    pub mail: Spot,
+    /// read and written: u32 [386], at a multiple of 4. first 384 flags indexed by expert, last two words reserved through host_sum
+    pub selected: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: i32 [rows][6], at a multiple of 4
+    pub ids: Spot,
+    /// read: f32 [rows][6], at a multiple of 4
+    pub gains: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawHostPost {
+    status: u64,
+    rows: i32,
+    layer: i32,
+    mail: u64,
+    selected: u64,
+    hidden: u64,
+    ids: u64,
+    gains: u64,
+}
+const _: () = assert!(size_of::<RawHostPost>() == 56 && std::mem::offset_of!(RawHostPost, gains) == 48);
+
+impl HostPost {
+    pub const NAME: &'static str = "experts_host_post";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(32, &[whole(22020096)])
+    }
+
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(386)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `gains` has; none if the numbers make no size.
+    pub fn gains_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=4092)?;
+        range("layer", &[self.layer], 0..=39)?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.selected.takes("selected", Self::selected_bytes(), 4)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.gains.takes("gains", Self::gains_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::InOut, "mail", self.mail.first(Self::mail_bytes())),
+            (Use::InOut, "selected", self.selected.first(Self::selected_bytes())),
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+            (Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows))),
+            (Use::In, "gains", self.gains.first(Self::gains_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawHostPost> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawHostPost {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            layer: self.layer,
+            mail: ground.address(self.mail)?,
+            selected: ground.address(self.selected)?,
+            hidden: ground.address(self.hidden)?,
+            ids: ground.address(self.ids)?,
+            gains: ground.address(self.gains)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.host_post)(&raw, queue) }, of.why)
+    }
+}
+
+/// Collect the weighted four-quarter sum once on the posting rank
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostSum {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=4092
+    pub rows: i32,
+    /// read and written: u32 [22020096], at a multiple of 16
+    pub mail: Spot,
+    /// read: u32 [386], at a multiple of 4
+    pub selected: Spot,
+    /// read: i32 [rows][6], at a multiple of 4
+    pub ids: Spot,
+    /// 0..=1. 0 for the sum alone, 1 to add into the shared expert
+    pub add: i32,
+    /// read and written: half [rows][5120], at a multiple of 4
+    pub sum: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawHostSum {
+    status: u64,
+    rows: i32,
+    mail: u64,
+    selected: u64,
+    ids: u64,
+    add: i32,
+    sum: u64,
+}
+const _: () = assert!(size_of::<RawHostSum>() == 56 && std::mem::offset_of!(RawHostSum, sum) == 48);
+
+impl HostSum {
+    pub const NAME: &'static str = "experts_host_sum";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(32, &[whole(22020096)])
+    }
+
+    /// So many bytes `selected` has; none if the numbers make no size.
+    pub fn selected_bytes() -> Option<u64> {
+        bytes(32, &[whole(386)])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(6)])
+    }
+
+    /// So many bytes `sum` has; none if the numbers make no size.
+    pub fn sum_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=4092)?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.selected.takes("selected", Self::selected_bytes(), 4)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        range("add", &[self.add], 0..=1)?;
+        self.sum.takes("sum", Self::sum_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::InOut, "mail", self.mail.first(Self::mail_bytes())),
+            (Use::In, "selected", self.selected.first(Self::selected_bytes())),
+            (Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows))),
+            (Use::InOut, "sum", self.sum.first(Self::sum_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawHostSum> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawHostSum {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            mail: ground.address(self.mail)?,
+            selected: ground.address(self.selected)?,
+            ids: ground.address(self.ids)?,
+            add: self.add,
+            sum: ground.address(self.sum)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Experts, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.host_sum)(&raw, queue) }, of.why)
     }
 }

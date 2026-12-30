@@ -10,18 +10,18 @@ One program, `honeypot`. A model is a file for each card; the program looks into
 
 | Model | Cards | Today |
 |---|---|---|
-| [DeepSeek V4.1 Flash 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 4, 8, 12 | Text, tools, reasoning and DeepSeek's own drafter. Experts and word tables as published, attention and shared experts rounded to 8 and 5 bits. Four and eight cards use host memory and are still in work |
+| [DeepSeek V4.1 Flash 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 4, 8, 12 | Text, tools, reasoning and DeepSeek's own drafter. On twelve cards pictures too, with `PICTURES=1`. Experts and word tables as published, attention and shared experts rounded to 8 and 5 bits. Four and eight cards use host memory and are still in work |
 | [Muse Glimmer 1.5 30B](crates/muse/README.md) | 1, 2, 4 | [PLI Labs NVFP4](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-NVFP4) by default, Meta's drafter. Text, pictures, tools and structured output |
 | [Qwen4-35B-A3B](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) | 1, 4 | Answers right, with a drafter too. Its kernels are still being made faster |
 | [Mistral 5 Nano (NemoChonk 95B)](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 4 | Answers right. Still slow |
 
-Version 4 · [Version 3](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/1ea1fb4e15f24a80070bd6e2146b3f5c2cf81250) · December 30, 2026 · [Run it](#run-it) · [Measurements](#how-fast)
+Version 4.1 · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · December 30, 2026 · [Run it](#run-it) · [Measurements](#how-fast)
 
 ## How fast
 
 The DeepSeek measurements are from December 29, before version 4. The December 30 checks from a fresh clone cover Muse with Meta’s weights on one, two and four cards, Qwen4 and Nano on four, and DeepSeek text on four, eight and twelve. They exclude one-card Qwen4.
 
-**DeepSeek pictures are out of this release.** In one run on December 30 on twelve 32 GB V100s at 185 to 200 W, DeepSeek answered 42 of 45 picture questions correctly. It read four of six scanned pages correctly. We required five.
+**DeepSeek reads pictures if you ask for it**, on twelve cards: `PICTURES=1` before `scripts/deepseek.sh`. On December 30, 2026, one experimental run on twelve 32 GB V100s (eight at 185 W, four at 200 W) got 42 of 45 picture questions and all nine follow-ups right. Median time to first text was 330 ms. Scans fell short at four of six against five required, so pictures are not on by themselves. [What it sees, and how](docs/deepseek-pictures.md).
 
 **DeepSeek V4.1 Flash 1214 on twelve cards**, one chat, tokens a second:
 
@@ -61,7 +61,13 @@ On [judge-final](crates/muse/README.md#how-close-to-the-original), mean next-tok
 
 ## Run it
 
-You need Linux on x86-64 with SSE4.2, Tesla V100 cards with 32 GB, NVIDIA driver 570 to 580, the [CUDA 12.8 toolkit](https://developer.nvidia.com/cuda-12-8-0-download-archive), g++ 13 and Rust with `rustup`. Muse wants 24 GB of free memory. Allow 45 GB of disk for one text pack on one or two cards, 50 GB for four cards and 60 GB with pictures. [Disk space per pack](crates/muse/README.md#files). DeepSeek on twelve cards wants 256 GB of memory, leave to lock it (`ulimit -l unlimited`), 1.1 TB of disk and Python 3.9 or later.
+You need Linux on x86-64 with SSE4.2, Tesla V100 cards with 32 GB, NVIDIA driver 570 to 580, the [CUDA 12.8 toolkit](https://developer.nvidia.com/cuda-12-8-0-download-archive), g++ 13 and Rust with `rustup`. Muse wants 24 GB of free memory. Allow 45 GB of disk for one text pack on one or two cards, 50 GB for four cards and 60 GB with pictures. [Disk space per pack](crates/muse/README.md#files). DeepSeek needs Python 3.9 or later and 1.1 TB of disk to build its twelve-card pack. Allow another 45 GB to make a smaller cut.
+
+## How much memory it needs
+
+DeepSeek on four, eight or twelve cards can keep its n-gram tables in 203.07 GB of locked RAM or read from NVMe with 6.42 GB of table data and buffers. Run `honeypot check PACK --engram auto` for the host totals, including experts and staging. See [measurements and settings](docs/deepseek-engram.md).
+
+On eight cards the processor helps read long prompts. Small rounding differences can change an answer even at temperature zero. Use `OPTIONS="--processor off"` to keep expert calculations on the cards. See [how groups of tokens are read](crates/deepseek/README.md#eight-cards-read-a-long-prompt-in-groups).
 
 ```bash
 git clone https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine.git honeypot
@@ -71,8 +77,8 @@ scripts/muse.sh 0 1              # two linked by NVLink
 WEIGHTS=maker scripts/muse.sh 0  # Meta's NVFP4 on the same card
 scripts/muse.sh 0 1 2 3          # four linked by NVLink
 PICTURES=1 scripts/muse.sh 0     # include the picture encoder
-read -r -a cards -p "Enter twelve space-separated nvidia-smi indices, four per NVLink board > "
-scripts/deepseek.sh "${cards[@]}"
+read -r -a cards -p "Enter four, eight or twelve space-separated nvidia-smi indices, four per NVLink board > "
+scripts/deepseek.sh "${cards[@]}"   # Add PICTURES=1 for pictures on twelve cards
 ```
 
 Choose one launch command. The script builds the engine, downloads the weights (about 19 GB for Muse, 510 GB for DeepSeek), checks each file, packs the model and starts the server. Muse keeps the two sets of weights and their packs separate. Both use Meta's drafter. See [the Muse guide](crates/muse/README.md) for the files, licence and tests.
@@ -114,9 +120,9 @@ How the other models are packed stands with each: [DeepSeek](crates/deepseek/REA
 
 - For the V100 only. The kernels run on an RTX 3090 too, for tests, but not fast.
 - Two or four cards that share one model need NVLink between them. Without it each card holds the whole of Muse, and one server spreads the chats over them (`CARDS_EACH=1 scripts/muse.sh 0 1`). DeepSeek's boards talk over PCIe.
-- `scripts/deepseek.sh` makes the twelve-card text pack. The server locks 203 GB of word tables in host memory.
-- For four or eight cards, follow the packing steps in `crates/deepseek/README.md` and keep the twelve-card pack in place. The server also keeps the experts in host memory. Allow an estimated 491.54 GB for the weights alone, plus room for the server and operating system.
-- `scripts/deepseek.sh` starts with eight chats of up to 524,288 tokens. One of 478,156 tokens was read in 33.3 s.
+- `scripts/deepseek.sh` asks once on first use and saves the choice beside the pack. Override with `ENGRAM=memory`, `ENGRAM=drive` or `ENGRAM=auto`. Without a saved choice or terminal, it uses auto.
+- Four or eight cards keep 288.78 GB of experts in host RAM and use links into the twelve-card pack. Keep it in place.
+- The launcher defaults to eight chats on twelve cards, three on eight cards and one on four cards.
 - Muse and DeepSeek need cards with 32 GB. We have not tried 16 GB cards, a V100S, or anybody else's machine.
 - By default it listens on loopback. `--host` changes the bind address. No login unless you set `HONEYPOT_API_KEY` or pass `--api-key KEY`. No TLS.
 - The public test scores above cover DeepSeek. We check the first eight layers of Muse with Meta’s weights against Meta’s decoder, DeepSeek's packed weights against its makers' code through all forty layers on a short prompt, and compare sample continuations with recorded runs.

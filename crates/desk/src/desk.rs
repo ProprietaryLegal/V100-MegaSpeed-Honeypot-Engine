@@ -4,7 +4,7 @@
 use crate::batching::Window;
 use crate::chat::*;
 use crate::copies::Text;
-use crate::lanes::Lanes;
+use crate::lanes::{Lanes, Parts};
 use crate::model::Model;
 use crate::order::*;
 use crate::pages::{Books, Need};
@@ -59,11 +59,13 @@ pub(crate) enum Kind {
     Guess,
     Chunk,
     Part,
+    /// The last board has the order. Its rows still await a receipt.
+    Landing { chat: ChatNo, rows: Rows },
 }
 
 impl Flight {
     pub(crate) fn is_part(&self) -> bool {
-        self.kind == Kind::Part
+        matches!(self.kind, Kind::Part | Kind::Landing { .. })
     }
 
     /// No chat waits for what comes of it: a guess of the last stage, or a round that stood on words which came otherwise. Chat numbers start at one.
@@ -244,7 +246,17 @@ impl<M: Model> Desk<M> {
     /// Changes nothing. A question that would be refused finds nothing here.
     pub fn look(&self, question: &Question) -> Look {
         let chats = || self.waiting.iter().map(|w| &w.chat).chain(self.running.iter().map(|r| &r.chat));
-        let left = |r: &Running| if r.reads() { r.chat.ask.question.prompt.len() as u64 - u64::from(r.done.0) } else { 0 };
+        let left = |r: &Running| {
+            let pending = if self.stages() == 2 && self.books.is_none() {
+                let here = self.lanes.chunks().filter(|p| p.chat == r.chat.no).map(|p| p.rows);
+                let landing = self.flight.iter().filter_map(|f| match f.kind {
+                    Kind::Landing { chat, rows } if chat == r.chat.no => Some(rows),
+                    _ => None,
+                });
+                here.chain(landing).map(|n| u64::from(n.0)).sum::<u64>()
+            } else { 0 };
+            pending + if r.reads() { u64::from(r.left().0) } else { 0 }
+        };
         let known = if question.prompt.is_empty() || question.prompt.len() >= self.settings.longest.0 as usize {
             Pos::ZERO
         } else {
@@ -449,7 +461,7 @@ impl<M: Model> Desk<M> {
     /// What follows from what happened, before anything is decided. `next` begins with it.
     pub fn settle(&mut self, now: Time) {
         if self.books.is_some() { return; }
-        let (through, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leaving).into_iter().partition(|gone| !self.lanes.holds(gone.chat));
+        let (through, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leaving).into_iter().partition(|gone| !self.reading(gone.chat));
         self.leaving = still;
         through.into_iter().for_each(|gone| self.give_back(gone.slot, gone.record));
         if self.open() > 1 {
@@ -495,10 +507,14 @@ impl<M: Model> Desk<M> {
             Turn::Whole(reader) => {
                 self.chunks_in_a_row = (self.chunks_in_a_row + 1).min(2);
                 self.has_its_turn(&reader);
-                let (chunk, _) = self.chunk(reader, piece);
+                let (chunk, parts) = self.chunk(reader, piece);
                 // Beside writers only a short question goes whole (`read_short`).
                 self.rounds_are_owed();
-                Order::Read { piece, chunks: vec![Chunk::Read(chunk)] }
+                if self.model.is_group(&chunk) {
+                    self.part(piece, Some((chunk, parts)), Parts::One)
+                } else {
+                    Order::Read { piece, chunks: vec![Chunk::Read(chunk)] }
+                }
             }
             Turn::Part { enter, parts } => {
                 self.chunks_in_a_row = u8::from(matches!(enter, Enter::One(_)));
@@ -508,15 +524,24 @@ impl<M: Model> Desk<M> {
                     Enter::Nobody => {}
                 }
                 let enter = if let Enter::One(reader) = enter { Some(self.chunk(reader, piece)) } else { None };
-                let (work, out) = self.lanes.advance(enter, parts, self.model.lag());
                 self.rounds_are_owed();
-                // Without words to wait for, the first stage that works says when it is done: asked at the last one, "done" would come at once.
-                let first = work.iter().position(Option::is_some).filter(|_| out.is_none());
-                let told_by = StageNo(first.unwrap_or(work.len() - 1) as u8);
-                Order::Part { piece, work, out: out.map(|chunk| chunk.no), told_by }
+                self.part(piece, enter, parts)
             }
         };
         Some(self.send(order))
+    }
+
+    fn part(&mut self, piece: PieceNo, enter: Option<(Prompt, Vec<u8>)>, parts: Parts) -> Order {
+        let grouped = enter.iter().map(|(p, _)| p).chain(self.lanes.chunks()).any(|p| self.model.is_group(p));
+        let (work, out) = self.lanes.advance(enter, if grouped { Parts::One } else { parts }, self.model.lag());
+        // Without words to wait for, the first stage that works says when it is done.
+        let first = work.iter().position(Option::is_some).filter(|_| out.is_none());
+        let told_by = StageNo(first.unwrap_or(work.len() - 1) as u8);
+        Order::Part { piece, work, out: out.map(|chunk| chunk.no), told_by }
+    }
+
+    fn reading(&self, no: ChatNo) -> bool {
+        self.lanes.holds(no) || self.flight.iter().any(|f| matches!(f.kind, Kind::Landing { chat, .. } if chat == no))
     }
 
     /// Each writer that had its round is owed the next one, behind those that are owed one already.
@@ -530,6 +555,11 @@ impl<M: Model> Desk<M> {
             Order::Write { .. } => Kind::Round,
             Order::Guess { .. } => Kind::Guess,
             Order::Read { .. } => Kind::Chunk,
+            Order::Part { work, out: Some(no), .. } if self.books.is_none() && work.len() == 2 => {
+                let p = &work[1].as_ref().expect("last board releases a prompt").chunk;
+                assert_eq!(*no, p.no);
+                Kind::Landing { chat: p.chat, rows: p.rows }
+            }
             Order::Part { .. } | Order::See { .. } => Kind::Part,
         };
         self.given.pieces += 1;
@@ -597,9 +627,25 @@ impl<M: Model> Desk<M> {
         let r = self.running.iter_mut().find(|r| r.chat.no == chat).expect("a chunk for a chat that is not here");
         let start = r.is_new().then_some(r.start);
         let limit = self.books.as_ref().map_or(limit, |b| limit.min(b.pass(chat)));
-        let mut cut = self.model.next_chunk(&r.reading());
+        let reading = r.reading();
+        let grouped = if limit.0 == u32::MAX && r.chat.ask.question.more.as_ref().is_none_or(|m| m.pictures.is_empty()) {
+            self.model.group(&reading)
+        } else { None };
+        let mut cut = match grouped {
+            Some(group) => group,
+            None => self.model.next_chunk(&reading),
+        };
         assert!(cut.rows.0 > 0 && cut.rows <= r.left(), "bad prompt cut");
-        let limit = limit.min(cut.rows);
+        let mut limit = limit.min(cut.rows);
+        // In a batched picture model the first keys can be shared by a
+        // small thumbnail and a long page. Compute the common text at its
+        // own width so its rounding is independent of which came first.
+        if r.done == Pos::ZERO && self.model.batching().is_some() && self.model.tower().is_some()
+            && r.chat.ask.question.more.as_ref().is_some_and(|m| !m.pictures.is_empty())
+            && let Some(n @ 1..) = r.chat.ask.question.prompt[..limit.0 as usize].iter().position(|&w| talk::pictures::is_cell(w))
+        {
+            limit = Rows(n as u32);
+        }
         // A tower with a gallery has the pictures ready, wherever a chunk ends.
         let limit = if self.model.tower().is_some() { limit } else { crate::picture_cut::limit(&r.chat.ask.question, r.done, limit) };
         if cut.rows > limit {
@@ -699,7 +745,7 @@ impl<M: Model> Desk<M> {
         self.crowd.retain(|chat| *chat != r.chat.no);
         let (chat, slot) = (r.chat.no, r.slot);
         let record = Record::of(r);
-        if self.lanes.holds(chat) {
+        if self.reading(chat) {
             self.leaving.push(Leaving { chat, slot, record });
         } else {
             self.give_back(slot, record);
@@ -714,6 +760,6 @@ impl<M: Model> Desk<M> {
     }
 
     pub fn is_idle(&self) -> bool {
-        self.open() == 0 && self.flight.is_empty() && !self.store_busy()
+        self.open() == 0 && self.flight.is_empty() && self.lanes.is_empty() && !self.store_busy()
     }
 }

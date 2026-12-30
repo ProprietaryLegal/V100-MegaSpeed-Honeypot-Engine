@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::share::{Experts, HostFiles};
-use crate::read::assist;
+use crate::read::{assist, sweep};
 use crate::sight::{Eyes, Sight};
 use crate::tower::{self, Tower};
 use crate::{Image, Policy, Share, Sizes, Stage};
@@ -8,11 +8,13 @@ use desk::Settings;
 use model::{Family, Fit, Lay, On, Plan, Spot, Wishes};
 use pack::{Head, Rank, deepseek::Choices};
 use pack::deepseek::{QUARTER, ROUTED, recut::LAYER};
-use crate::places::{Cache, DIRECTORY, Staging};
+use crate::places::{Bank, Cache, DIRECTORY, places};
+use crate::processor::service::{BYTES, Duty, Team};
 use std::{collections::BTreeMap, sync::Arc};
-use units::Pos;
+use units::{Pos, Rows};
 
 pub struct DeepSeek {
+    processor: Option<Duty>,
     pub sizes: Sizes,
     images: Vec<Image>,
     // Only the recut packs need to bind another file for each rank.
@@ -57,11 +59,24 @@ impl DeepSeek {
     ) -> Result<Self, String> {
         Policy::new(cards)?;
         let sizes = Sizes::read(config).map_err(|e| e.to_string())?;
-        let images = (0..cards)
+        let images: Vec<_> = (0..cards)
             .map(|r| image(&sizes, Rank::new(r, cards)?))
             .collect::<std::io::Result<_>>()
             .map_err(|e| e.to_string())?;
+        let processor = if !images[0].offloaded() {
+            None
+        } else if cfg!(feature = "host-experts") {
+            Some(Duty::ReadsAndWrites)
+        } else if cards != 8 {
+            None
+        } else if crate::processor::able() {
+            Some(Duty::Reads)
+        } else {
+            eprintln!("1214 fetches every missing expert: to compute some of them this processor lacks AVX2, FMA or F16C");
+            None
+        };
         Ok(Self {
+            processor,
             sizes,
             images,
             panel_heads: Vec::new(),
@@ -82,8 +97,12 @@ impl DeepSeek {
     pub fn sees(&self) -> bool {
         !matches!(self.eyes, Eyes::None)
     }
-    /// Begins to lock and check the 203 GB of host shards while the cards
-    /// load. All teams of this pack settle on the same checked open files.
+    /// Choose the tables before fitting or sharing the family with any team.
+    pub fn with_engram(mut self, mode: crate::Engram, tables: std::path::PathBuf) -> Result<Self, String> {
+        Arc::get_mut(&mut self.host).ok_or("Engram tables already shared")?.select(mode, tables)?;
+        Ok(self)
+    }
+    /// All teams of this pack settle on the same checked open files.
     pub fn prepare_host(&self, folder: &std::path::Path) -> Result<(), String> {
         self.host.begin(folder)
     }
@@ -101,17 +120,33 @@ impl DeepSeek {
         Ok(())
     }
 
-    /// Common pinned address space for stage traffic and receipts.
+    /// Choose how to serve misses on the recut packs before fitting them.
+    pub fn using_processor(mut self, enabled: bool) -> Self {
+        self.processor = (enabled && self.images[0].offloaded()).then_some(Duty::ReadsAndWrites);
+        self
+    }
+
+    /// The start option. `on` asks for what a pack with experts in host memory does by itself, and fails where it cannot.
+    pub fn with_processor(self, on: bool) -> Result<Self, String> {
+        match (on, self.processor) {
+            (true, None) => Err("--processor on: with this pack or on this processor the cards compute every expert".into()),
+            (true, Some(_)) => Ok(self),
+            (false, _) => Ok(Self { processor: None, ..self }),
+        }
+    }
+
+    /// Common pinned address space for stage traffic, expert rows and receipts.
     pub fn host_bytes(&self) -> u64 {
         let cards = self.images.len();
+        let exchange = if self.processor.is_some() { cards as u64 / 4 * BYTES } else { 0 };
         if cards == 4 {
-            return 0;
+            return exchange;
         }
         if self.images[0].offloaded() {
             // The host table 'routed' already accounts for the weights after the stage buffers.
-            return RECEIPTS + 4 * 2 * 64;
+            return RECEIPTS + 4 * 2 * 64 + exchange;
         }
-        if self.images[0].planes { SHUTTLES + assist::HOST } else { RECEIPTS + (cards as u64 - 4) * 2 * 64 }
+        if self.images[0].planes() { SHUTTLES + assist::HOST } else { RECEIPTS + (cards as u64 - 4) * 2 * 64 }
     }
 }
 
@@ -154,16 +189,36 @@ impl Family<Policy> for DeepSeek {
             || slots == 0
             || wishes.windows.is_some()
             || wishes.drafts.is_some_and(|r| r.0 != 5)
-            || wishes.pass.is_some_and(|n| n.0 != PASS as u32)
         {
-            return Err("1214 expects 2..1048576 tokens, nonzero slots, fixed rings, five drafts and passes of 4092".into());
+            return Err("1214 expects 2..1048576 tokens, nonzero slots, fixed rings and five drafts".into());
+        }
+        // Two boards with experts in the host's memory read a long prompt in groups of eight pieces, so that what a layer misses is fetched once for all of them.
+        let grouped = self.images.len() == 8 && self.images[0].planes() && self.images[0].offloaded();
+        let pass = wishes.pass.unwrap_or(Rows(PASS as u32 * if grouped { 8 } else { 1 }));
+        let batching = Policy::with_pass(self.images.len(), pass)?.lending(self.images[0].planes()).seeing(self.sees());
+        let pieces = batching.capacity(longest);
+        if u64::from(pass.0) > PASS && !(self.images[0].planes() && self.images[0].offloaded()) {
+            return Err("a pass of more than 4092 rows needs the experts in the host's memory".into());
         }
         let mut parts = Vec::new();
+        let team = self.processor.map(|duty| Arc::new(Team::new(self.images.len(), duty)));
         for img in &self.images {
-            let from = (img.planes && img.stage == Stage::P).then(|| &self.images[img.rank.index() % 4]);
+            let from = match img.stage {
+                Stage::P if img.planes() => Some(Partner::Questions(&self.images[img.rank.index() % 4])),
+                Stage::First if pieces > 0 => {
+                    let peer = img.rank.index() + 4;
+                    let head = self.panel_heads.get(peer).ok_or("missing layer 20 pack head")?;
+                    Some(Partner::Prefix(&self.images[peer], head.clone()))
+                }
+                _ => None,
+            };
             let mut m = Memory::new(img, longest.0, slots, from, self.sees());
             if img.offloaded() {
-                m.place(room, false)?;
+                m.team = team.clone();
+                if pieces > 0 && img.stage.layers().start == 0 {
+                    m.streams = Some(sweep::Space::new(&mut m.plan, pieces));
+                }
+                m.place(room, m.streams.is_some())?;
             }
             if m.plan.here > room {
                 return Err(format!(
@@ -185,7 +240,7 @@ impl Family<Policy> for DeepSeek {
         }
         Ok(Fit {
             parts,
-            batching: Policy::new(self.images.len())?.lending(self.images[0].planes).seeing(self.sees()),
+            batching,
             settings: Settings {
                 slots,
                 longest,
@@ -240,9 +295,18 @@ impl Slot {
     }
 }
 
+/// A pass crossing a board boundary has all its rows. A parked piece
+/// keeps only this rank's contiguous stripe of the residual and pre.
+#[derive(Clone, Copy)]
+pub(crate) enum Streams {
+    Whole,
+    Local,
+}
+
 /// State that must survive a writer between two parts of a read.
 #[derive(Clone, Copy)]
 pub(crate) struct Live {
+    pub streams: Streams,
     pub wide: Spot,
     pub pre: Spot,
     pub chosen: Spot,
@@ -252,9 +316,17 @@ pub(crate) struct Live {
     pub kinds: Spot,
 }
 impl Live {
-    fn new(lay: &mut Lay, stage: Stage, n: u64, kinds: u64) -> Self {
+    pub fn local(&self, at: u64) -> (Spot, Spot) {
+        match self.streams {
+            Streams::Whole => (self.wide.from(at * 81920), self.pre.from(at * 16)),
+            Streams::Local => (self.wide, self.pre),
+        }
+    }
+
+    fn new(lay: &mut Lay, stage: Stage, n: u64, kinds: u64, mirror: u64) -> Self {
         Self {
-            wide: lay.take(n * 4 * 5120 * 4),
+            streams: Streams::Whole,
+            wide: lay.take((n * 4 * 5120 * 4).max(mirror)),
             pre: lay.take(n * 4 * 4),
             chosen: lay.take(n * 512 * 4),
             blocks: lay.take(if stage.layers().end > 20 { n * 2048 * 4 } else { 0 }),
@@ -409,8 +481,14 @@ pub(crate) struct Five {
 }
 
 pub(crate) struct Memory {
+    pub team: Option<Arc<Team>>,
+    // One exchange per board. Only its first rank posts requests.
+    pub processor_mail: Option<Spot>,
+    // Words 20..32 of the board mailbox are visible to all four ranks.
+    pub prices: Option<Spot>,
     pub panels: Option<Spot>,
-    pub sweep: Option<Spot>,
+    pub bank: Option<Bank>,
+    pub streams: Option<sweep::Space>,
     pub caches: BTreeMap<usize, Cache>,
     pub preload: Vec<model::Step>,
     /// Only where the pack has planes.
@@ -452,8 +530,13 @@ pub(crate) struct Memory {
     weights: BTreeMap<String, Spot>,
 }
 
+enum Partner<'a> {
+    Questions(&'a Image),
+    Prefix(&'a Image, Arc<Head>),
+}
+
 impl Memory {
-    fn new(image: &Image, cap: u32, slots: u8, from: Option<&Image>, pictures: bool) -> Self {
+    fn new(image: &Image, cap: u32, slots: u8, from: Option<Partner<'_>>, pictures: bool) -> Self {
         let stage = image.stage;
         let rank = image.rank;
         let mut l = Lay::default();
@@ -476,7 +559,7 @@ impl Memory {
         let mails = boxes.map(|b| Spot { on: b.on, ..mail });
         let mut fixed = Vec::new();
         let four = |spot: Spot| boxes.map(|b| Spot { on: b.on, ..spot });
-        let fast = image.planes.then(|| Fast::new(&mut l, four, stage, cap, &mut fixed));
+        let fast = image.planes().then(|| Fast::new(&mut l, four, stage, cap, &mut fixed));
         let shared = (pictures && stage.layers().start == 0).then(|| tower::Shared::new(&mut l, four));
         let weight = l.take(image.bytes() as u64);
         let mut weights: BTreeMap<_, _> = image
@@ -491,7 +574,11 @@ impl Memory {
             fixed.push((spot, data));
         }
         let mut kept = boxes.to_vec();
-        let borrow = from.map(|x| crate::borrow::Borrow::plan(x, &mut l, &mut weights, &mut kept));
+        let mirror = if matches!(from, Some(Partner::Prefix(..))) { 356 * u64::from(cap) } else { 0 };
+        let borrow = from.map(|partner| match partner {
+            Partner::Questions(x) => crate::borrow::Borrow::plan(x, &mut l, &mut weights, &mut kept),
+            Partner::Prefix(p, head) => crate::borrow::Borrow::prefix(p, head, &mut l, &mut weights, &mut kept),
+        });
         kept.extend(mails);
         kept.extend(fast.iter().flat_map(Fast::kept));
         let mut slots: Vec<_> = (0..slots).map(|_| Slot::new(&mut l, stage, u64::from(cap))).collect();
@@ -499,16 +586,16 @@ impl Memory {
             kept.extend([s.history, s.saved]);
             kept.extend(s.cache.values().copied());
         }
-        let read = Live::new(&mut l, stage, PASS, if pictures { PASS } else { 0 });
-        let write = Live::new(&mut l, stage, 6, 0);
+        let read = Live::new(&mut l, stage, PASS, if pictures { PASS } else { 0 }, mirror);
+        let write = Live::new(&mut l, stage, 6, 0, 0);
         kept.extend([read.wide, read.pre, read.chosen, read.blocks, read.kinds, write.wide, write.pre, write.blocks]);
         kept.extend(read.taps);
-        if image.planes && !image.offloaded() {
+        if image.planes() && !image.offloaded() {
             // Every card maps the same extent, including Y which does not
             // issue shuttles. The stage and receipt offsets stay unchanged.
             kept.push(Spot { on: On::Host, at: SHUTTLES, bytes: assist::HOST });
         }
-        let assist = (image.planes && matches!(stage, Stage::X | Stage::P))
+        let assist = (image.planes() && matches!(stage, Stage::X | Stage::P))
             .then(|| assist::Space::new(stage, cap, read, &mut slots, &mut l, &mut kept));
         let head = l.take(48);
         let (meta, dice) = (head.part(0, 32), head.part(32, 16));
@@ -535,7 +622,7 @@ impl Memory {
         let window = l.take(PASS * 512 * 2);
         // The Engram's vectors on the first board; with planes a read's six routes a row, before they are added.
         let temp = PASS * 4 * if stage.layers().start == 0 { 25600 } else { 10240 };
-        let temp = l.take(if image.planes { temp.max(6 * STRIDE) } else { temp });
+        let temp = l.take(if image.planes() { temp.max(6 * STRIDE) } else { temp });
         let route = std::array::from_fn(|_| l.take((PASS * 6 + 1) * 4));
         for edge in 0..rank.count() / 4 - 1 {
             for bank in 0..4 {
@@ -560,7 +647,11 @@ impl Memory {
         };
         Self {
             panels: None,
-            sweep: None,
+            team: None,
+            processor_mail: None,
+            prices: None,
+            bank: None,
+            streams: None,
             caches: BTreeMap::new(),
             preload: Vec::new(),
             fast,
@@ -608,28 +699,27 @@ impl Memory {
         let single = self.stage == Stage::Only;
         let all = Spot { on: On::Host, at: if single { 0 } else { PANELS }, bytes: ROUTED as u64 };
         let mine = all.part(rank as u64 * bytes, bytes);
+        let exchange = self.team.as_ref().map(|_| Spot {
+            on: On::Host, at: all.end(), bytes: if single { BYTES } else { 2 * BYTES },
+        });
         // runner::rails::extent adds one packet and four Engram rooms on the first board.
         // ESTIMATE: one device address per 4 KiB host page, rounded up to
         // a 64 MiB slab. Each card sees the whole host range. The original
         // 256 MiB for alignment and recorded launches alone ran out on X+P.
-        let maps = (all.end().div_ceil(4096) * 8).next_multiple_of(64 << 20);
+        let extent = exchange.map_or(all.end(), |s| s.end());
+        let maps = (extent.div_ceil(4096) * 8).next_multiple_of(64 << 20);
         let tables = if rank < 4 { 4 * (PASS * FEATURES).next_multiple_of(256) } else { 0 };
         let start = self.plan.here.next_multiple_of(256);
         let runner = if single { 0 } else { BANK + tables };
         let count = layers.len() as u64;
         let base = start + runner + maps + (256 << 20);
-        let stage = if grouped && self.stage == Stage::First {
-            Staging::reserve(start, room.saturating_sub(base), count)
-        } else {
-            Staging::None
-        };
-        let sweep = stage.span();
-        let next = sweep.map_or(start, |s| s.end());
+        let bank = grouped.then(|| Bank::reserve(start, room.saturating_sub(base), count));
+        let next = bank.map_or(start, Bank::end);
         let fixed = base + (next - start);
         let unit = QUARTER as u64;
-        // All grouped layers use the same temporary panel. Each needs
+        // All grouped layers use the same bank. Each needs
         // its own directory and at least one resident slot.
-        let needed = fixed + if sweep.is_some() { count * (unit + DIRECTORY) } else { 0 };
+        let needed = fixed + if bank.is_some() { count * (unit + DIRECTORY) } else { 0 };
         if room < needed {
             return Err(format!(
                 "rank {rank} needs {needed} bytes for {} chats at {} tokens, short by {} bytes",
@@ -645,20 +735,23 @@ impl Memory {
         };
         let hot = total * unit;
         self.panels = Some(mine);
-        self.sweep = sweep;
-        stage.begin(&mut self.plan);
+        self.bank = bank;
+        if let Some(bank) = bank {
+            bank.begin(&mut self.plan);
+        }
         self.plan.kept.push(all);
+        self.plan.kept.extend(exchange);
+        self.prices = exchange.map(|area| area.part(rank as u64 / 4 * BYTES + 20 * 4, 12 * 4));
+        if rank.is_multiple_of(4) {
+            self.processor_mail = exchange.map(|area| area.part(rank as u64 / 4 * BYTES, BYTES));
+        }
         self.plan.here = next;
-        let places = stage.allocation(layers.clone(), total);
+        let places = places(bank, layers.clone(), total).ok_or("too few places for the layers that read in groups")?;
         for (n, i) in layers.enumerate() {
             let panel = mine.part(n as u64 * width, width);
             let here = places[i];
             if here > 0 {
-                let cache = Cache::make(i, here, panel, stage, &mut self.plan, &mut self.preload);
-                if n > 0 && matches!(stage, Staging::Pair { .. }) {
-                    self.caches.get_mut(&(i - 1)).expect("preceding grouped layer").followed_by(cache);
-                }
-                self.caches.insert(i, cache);
+                self.caches.insert(i, Cache::make(i, here, panel, bank, &mut self.plan, &mut self.preload));
             }
             let down = 2 * (width / 3);
             self.weights.insert(format!("{i}.up"), panel.part(0, down));
@@ -671,10 +764,10 @@ impl Memory {
             let ms = (cold * 4).div_ceil(26_500_000);
             eprintln!(
                 "1214 ranks {rank}..={} each use {fixed} fixed bytes including {maps} estimated for mappings, \
-                 {} ({} bytes), {hot} bytes cached in {total} places, {} bytes for directories, \
+                 {} bytes for what a group misses, {hot} bytes cached in {total} places, {} bytes for directories, \
                  {cold} bytes over PCIe on demand, {bytes} bytes pinned. ESTIMATE {ms} ms for one full transfer \
                  on this board alone at 26.5 GB/s",
-                rank + 3, stage.name(), next - start, directories * DIRECTORY,
+                rank + 3, next - start, directories * DIRECTORY,
             );
             let range = self.stage.layers();
             eprintln!("1214 places by layer {}..={} {:?}", range.start, range.end - 1, &places[range.clone()]);
@@ -683,7 +776,7 @@ impl Memory {
     }
 
     pub fn span(&self, k: &str) -> Spot {
-        self.weights[k]
+        *self.weights.get(k).unwrap_or_else(|| panic!("rank {} of {} has no array {k}", self.rank.index(), self.rank.count()))
     }
     pub fn rail(rank: Rank, edge: usize, bank: usize) -> Spot {
         let lane = (rank.index() % 4) as u64;

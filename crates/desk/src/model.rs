@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use crate::chat::{Ask, Record};
-use crate::order::{Depth, Save, Start};
+use crate::order::{Depth, Prompt, Save, Start};
 use ::units::*;
 
 /// The sizes the order of reading hangs on.
@@ -86,6 +86,11 @@ pub trait Model {
     /// None: a model of words alone, or one that sees a picture in the pass that reads its rows (`picture_cut.rs`).
     fn tower(&self) -> Option<Tower> { None }
     fn next_chunk(&self, reading: &Reading) -> Cut;
+    /// A staged family can read consecutive text chunks as one prompt.
+    /// Its parts must be issued singly, even when the reader is alone.
+    fn group(&self, _: &Reading) -> Option<Cut> { None }
+    /// Whether this prompt's chunk is one of those.
+    fn is_group(&self, _: &Prompt) -> bool { false }
 
     /// A slot nobody has used.
     fn unused(&self) -> Self::Memory;
