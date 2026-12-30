@@ -15,6 +15,8 @@ One program, `honeypot`. A model is a file for each card; the program looks into
 | [Qwen4-35B-A3B](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) | 1, 4 | Answers right, with a drafter too. Its kernels are still being made faster |
 | [Mistral 5 Nano (NemoChonk 95B)](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 4 | Answers right. Still slow |
 
+[Version 3](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/1ea1fb4e15f24a80070bd6e2146b3f5c2cf81250) · December 30, 2026 · [Run it](#run-it) · [Measurements](#how-fast)
+
 ## How fast
 
 **DeepSeek V4.1 Flash 1214 on twelve cards**, one chat, tokens a second:
@@ -61,7 +63,8 @@ cd honeypot
 scripts/muse.sh 0              # one card: number 0 of nvidia-smi
 scripts/muse.sh 0 1 2 3        # or four, or two, linked by NVLink
 PICTURES=1 scripts/muse.sh 0   # with the part that reads pictures: it is left out unless you ask for it
-scripts/deepseek.sh 0 1 2 3 4 5 6 7 8 9 10 11   # DeepSeek: twelve, each four in a row on one NVLink board
+read -r -a cards -p "Enter twelve space-separated nvidia-smi indices, four per NVLink board > "
+scripts/deepseek.sh "${cards[@]}"
 ```
 
 A script builds the engine, fetches the makers' weights (19 GB for Muse, 510 GB for DeepSeek), checks every file, packs them for the cards and starts the server. Then, in another window:

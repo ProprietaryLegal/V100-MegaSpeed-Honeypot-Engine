@@ -51,7 +51,7 @@ Device commands and queries separate SM locks from memory locks.
 
 ### High Bandwidth Memory DRAM (HBM1, HBM2), preview
 
-JEDEC · 2021-02 JESD235D · [Source](https://avadocuments2026.com/preview/jedec-jesd235d-2021.pdf) · Saved 2026-12-28
+JEDEC · 2021-02 JESD235D · [Accuris preview](https://store.accuristech.com/pip/products/preview/2218533) (access may be restricted). The hashes below identify the copy saved on 2026-12-28 from `https://avadocuments2026.com/preview/jedec-jesd235d-2021.pdf`. The original mirror timed out on 2026-12-30.
 
 Includes supply rails, stack examples, command semantics and refresh scheduling.
 
@@ -318,7 +318,7 @@ Lists stock exceptions, supported steps, results and prior work.
 
 ### 170tune
 
-cachenetics · 2026-09-28 · 5eb4775063 · [Source](https://github.com/cachenetics/170tune/blob/5eb4775063b6cc055607ee5affecd210b13f0156/README.md) · Saved 2026-12-28
+cachenetics · 2026-09-28 · 5eb4775063 · [Source](https://github.com/studebaker8/170tune/blob/5eb4775063b6cc055607ee5affecd210b13f0156/README.md) · Saved 2026-12-28
 
 Describes GA100 timing, clock and refresh controls.
 
@@ -326,7 +326,7 @@ Describes GA100 timing, clock and refresh controls.
 
 ### Understanding HBM timing
 
-cachenetics · 2026-09-28 · 5eb4775063 · [Source](https://github.com/cachenetics/170tune/blob/5eb4775063b6cc055607ee5affecd210b13f0156/docs/hbm-timing-understanding.md) · Saved 2026-12-28
+cachenetics · 2026-09-28 · 5eb4775063 · [Source](https://github.com/studebaker8/170tune/blob/5eb4775063b6cc055607ee5affecd210b13f0156/docs/hbm-timing-understanding.md) · Saved 2026-12-28
 
 Connects DRAM timing cycles to margin.
 
@@ -334,7 +334,7 @@ Connects DRAM timing cycles to margin.
 
 ### 170tune reference matrices, memory section
 
-cachenetics · 2026-09-28 · 5eb4775063 · [Source](https://github.com/cachenetics/170tune/blob/5eb4775063b6cc055607ee5affecd210b13f0156/docs/reference-matrices.md) · Saved 2026-12-28
+cachenetics · 2026-09-28 · 5eb4775063 · [Source](https://github.com/studebaker8/170tune/blob/5eb4775063b6cc055607ee5affecd210b13f0156/docs/reference-matrices.md) · Saved 2026-12-28
 
 Gives bandwidth, power and temperature across the CMP 170HX ladder.
 

@@ -334,5 +334,5 @@ Compares direct and host-staged round trips with NCCL.
 ## Not obtained · checked 2026-12-28
 
 - Broadcom PLX PEX 87xx and PEX 88000 data books, register guides and board-specific programming notes. No public full text located at the [8796 product library](https://www.broadcom.com/products/pcie-switches-retimers/pcie-switches/pex8796) or 88096 library (page gone). The earlier data book and application note above explain terminology only.
-- Intel/Altera DMA reference notes [456](https://cdrdv2-public.intel.com/655013/an-456-1_4.pdf), [708](https://cdrdv2-public.intel.com/666800/an708-683390-666800.pdf) and [855](https://cdrdv2-public.intel.com/666287/an855-683504-666287.pdf). Downloads blocked or missing, including archive attempts. WP350 above covers packet overhead.
+- Intel/Altera DMA reference notes 456 (`https://cdrdv2-public.intel.com/655013/an-456-1_4.pdf`), 708 (`https://cdrdv2-public.intel.com/666800/an708-683390-666800.pdf`) and 855 (`https://cdrdv2-public.intel.com/666287/an855-683504-666287.pdf`). Downloads blocked or missing, including archive attempts. WP350 above covers packet overhead.
 - No public EEPROM image, strap map or loss budget found for the adapters in the [published hardware list](https://proprietarylegal.github.io/volta-v100-research/hardware.html).

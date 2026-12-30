@@ -44,7 +44,7 @@ Adds the 32 GB board with its distinct base clock and the thermal limits.
 
 ## PS
 
-[Tesla V100S PCIe GPU Accelerator](https://www.trungtammaychu.vn/content_trungtammaychu/upload/files/NVIDIA%20V100s%20Product%20Brief.pdf) · NVIDIA, PB-09804-001 v01, January 2020, mirror  
+Tesla V100S PCIe GPU Accelerator · NVIDIA, PB-09804-001 v01, January 2020. For the published power and memory rates see [NVIDIA’s datasheet](#ds). The original mirror failed its certificate check on December 30, 2026 (`https://www.trungtammaychu.vn/content_trungtammaychu/upload/files/NVIDIA%20V100s%20Product%20Brief.pdf`).
 Specifies 1107 MHz HBM2, allowed board power and ambient limits.
 
 - PDF · `2bc55d72b200670ec52a4838ff1307d65fc57be4d97382cff7b2484565460ab4`
