@@ -20,6 +20,7 @@ STAND_INS = {
     "bin/curl": 'while (($#)); do [[ $1 == -o ]] && out=$2; url=$1; shift; done; echo "$url" >> urls; note "curl ${url##*/}"; cp "hub/${url##*/}" "$out"',
     "bin/pack": 'if [[ $1 == pictures ]]; then note pictures; touch "$3/pictures.hpk"; else note pack; echo "$2" >> packed; mkdir "$3"; touch "$3/rank0.hpk"; fi',
     "bin/honeypot": 'note "$1"; echo "$2" >> served',
+    "bin/df": 'case $1 in --output=target) printf "Head\\n/\\n" ;; *) printf "Head\\n200\\n" ;; esac',
     # DeepSeek wants a computer with 256 GB of memory; the leave to lock it is taken as given in start().
     "bin/awk": 'if [[ $* == *meminfo ]]; then echo 256; else exec "$(type -ap awk | tail -n 1)" "$@"; fi',
 }
@@ -43,7 +44,8 @@ class Scripts(unittest.TestCase):
             self.write(f"config/{sums}.sha256", "".join(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in files))
             for name in files:
                 self.write(f"hub/{name}", name)
-        shutil.copy(self.top / "config/muse.sha256", self.top / "config/muse-pli.sha256")
+        for name in ("muse-pli", "muse-exact"):
+            shutil.copy(self.top / "config/muse.sha256", self.top / f"config/{name}.sha256")
 
     def write(self, name: str, text: str) -> Path:
         (self.top / name).write_text(text)
@@ -69,7 +71,7 @@ class Scripts(unittest.TestCase):
         self.assertIn("/meta-models/Muse-Glimmer-1.5-30B-NVFP4/resolve/10be8b0abc62ea899ac715f7d9ad29517b203604/", urls[0])
         for n in (1, 2, 4):
             cards = tuple(map(str, range(n)))
-            for setting, name in (("maker", "muse"), ("pli", "muse-pli")):
+            for setting, name in (("maker", "muse"), ("pli", "muse-pli"), ("exact", "muse-exact"))[: 2 if n == 1 else 3]:
                 for pictures in ("", "1"):
                     with self.subTest(cards=n, weights=setting, pictures=pictures):
                         opts = {"WEIGHTS": setting, "PICTURES": pictures}
@@ -78,7 +80,10 @@ class Scripts(unittest.TestCase):
                         served = (self.top / "served").read_text().splitlines()[-1]
                         suffix = "-pictures" if pictures else ""
                         self.assertEqual(Path(served), self.top.resolve() / f"out/packs/{name}-{n}{suffix}")
-        self.assertEqual((self.top / "urls").read_text().splitlines(), urls)
+        now = (self.top / "urls").read_text().splitlines()
+        self.assertEqual(now[: len(urls)], urls)
+        self.assertEqual(len(now), len(urls) + 2)
+        self.assertRegex(now[-1], r"^https://huggingface\.co/ProprietaryLegal/Muse-Glimmer-1\.5-30B-Megaspeed-Honeypot-BF16-INT8/resolve/[0-9a-f]{40}/weights$")
         sources = (self.top / "packed").read_text().splitlines()
         self.assertEqual(sources[:2], [str(self.top.resolve() / "out/weights" / v) for v in ("muse", "muse-pli")])
         self.assertIn("/meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant/resolve/29586efd3008f8df8f0c6fd573ec283e3cd85e43/", urls[2])
@@ -90,6 +95,23 @@ class Scripts(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertEqual(calls, [])
             self.assertIn("WEIGHTS", said)
+
+    def test_the_exact_weights(self) -> None:
+        """They do not fit one card, do fit four with 16 GB, and keep chats in 8 bits unless told otherwise."""
+        self.write("bin/honeypot", NOTE + 'note "$1 $*"\n').chmod(0o755)
+        code, calls, said = self.start("muse.sh", "0", WEIGHTS="exact")
+        self.assertEqual((code != 0, calls), (True, []))
+        self.assertIn("two or four cards", said)
+        self.assertIn(" --cache 8 ", self.start("muse.sh", "0", "1", WEIGHTS="exact")[1][-1])
+        told = self.start("muse.sh", "0", "1", WEIGHTS="exact", OPTIONS="--cache 16")[1][-1]
+        self.assertEqual((" --cache 8" in told, told.endswith(" --cache 16")), (False, True))
+        self.assertNotIn("--cache", self.start("muse.sh", "0", "1")[1][-1])
+        self.write("bin/nvidia-smi", NOTE + 'echo "00000000:1$2:00.0, Tesla V100-SXM2-16GB, 16160, 4"\n').chmod(0o755)
+        self.assertEqual(self.start("muse.sh", "0", "1", "2", "3", WEIGHTS="exact")[0], 0)
+        for cards, weights in ((("0", "1"), "exact"), (("0", "1", "2", "3"), "pli")):
+            code, calls, said = self.start("muse.sh", *cards, WEIGHTS=weights)
+            self.assertEqual((code != 0, calls), (True, []))
+            self.assertIn("this model wants 32 GB a card", said)
 
     def test_a_changed_source_is_built_again(self) -> None:
         self.start()
@@ -147,6 +169,11 @@ class Scripts(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertIn(f"/ has {need - 1} GB left and this wants {need} more", said)
                 self.assertFalse(any(c.startswith("curl ") for c in calls))
+        for n, pictures, need in ((2, "", 80), (2, "1", 88), (4, "", 86), (4, "1", 102)):
+            with self.subTest(exact=n, pictures=pictures):
+                code, _, said = self.start("muse.sh", *map(str, range(n)), WEIGHTS="exact", PICTURES=pictures, FREE_GB=str(need - 1))
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"/ has {need - 1} GB left and this wants {need} more", said)
 
     def test_deepseek(self) -> None:
         self.write("bin/df", '#!/bin/sh\necho Head\ncase $1 in --output=target) echo / ;; *) echo 1051 ;; esac\n').chmod(0o755)
