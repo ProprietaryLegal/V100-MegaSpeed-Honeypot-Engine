@@ -27,7 +27,7 @@ use pack::{Head, Pack};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
-use units::{Pos, Rows};
+use units::{LastRow, Pos, Rows};
 
 /// One thing a card does in a round.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,6 +50,10 @@ pub trait Family<S = Batching>: Sized + Send + Sync {
     fn policy(batching: S) -> Self::Policy;
     /// `heads`: one a card, in the order of the cards.
     fn read(heads: &[&Head]) -> Result<Self, String>;
+    /// The last row that came from a drive while the cards worked. A family that reads none then keeps this one, and nothing ever comes.
+    fn row(&self) -> LastRow {
+        LastRow::default()
+    }
     /// How the model is divided among its cards and what the desk may ask of them. `room`: bytes nobody has on the fullest of them.
     fn fit(&self, room: u64, wishes: &Wishes) -> Result<Fit<Self::Part, S>, String>;
 }

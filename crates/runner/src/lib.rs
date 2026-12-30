@@ -31,7 +31,7 @@ use pace::{Pace, Size};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
-use units::{CardNo, PieceNo};
+use units::{CardNo, LastRow, PieceNo};
 
 mod pages;
 mod firsts;
@@ -224,7 +224,7 @@ impl<'c, 'id> Bare<'c, 'id> {
         let times = std::env::var_os("HONEYPOT_TRACE_LINE").filter(|_| rails.is_some());
         let times = times.map(|_| times::Times::new(card, me, &queue)).transpose()?;
         let stages = Stages { loaded, recorded, warm: recorded };
-        let mut runner = Runner { stages, trace, times, card, me, kernels, queue, ground, part, rounds, desks, rails, line: VecDeque::new(), pace: Pace::default(), beat: Beat::new(), turn: Turn::default(), sleeps: Sleeps::default(), store: None };
+        let mut runner = Runner { stages, trace, times, card, me, kernels, queue, ground, part, rounds, desks, rails, line: VecDeque::new(), pace: Pace::default(), beat: Beat::new(LastRow::default()), turn: Turn::default(), sleeps: Sleeps::default(), store: None };
         // The host's tables first, and no card goes on before they are there, also one that has none: from a slow drive they can come minutes after the weights. While 32
         // threads still read and lock them the driver waits for them, and at a first run cards already wait for each other, but not for ever. The same for a store's memory.
         let mut settled = || -> Done {
@@ -650,7 +650,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         self.beat.here(Instant::now());
         self.rounds.learn(self.card, &self.queue, self.kernels, &self.ground, &self.part, &shape)?;
         // Every card records the same, and that may take the driver a tenth of a second.
-        self.beat = Beat::new();
+        self.beat.again();
         Ok(())
     }
 
@@ -863,10 +863,17 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         })
     }
 
+    /// The work waits for rows from a drive, and they come by this clock.
+    #[must_use]
+    pub fn fed_by(mut self, row: &LastRow) -> Self {
+        self.beat = Beat::new(row.clone());
+        self
+    }
+
     /// Includes completion receipts from ranks that do not interpret the answer.
     pub fn serve(mut self, errands: &Receiver<Errand>, mut tell: impl FnMut(Receipt)) -> Done {
         let mut last = Instant::now();
-        self.beat = Beat::new();
+        self.beat.again();
         loop {
             match self.next(errands, last, true) {
                 Ok(errand) => {
@@ -912,7 +919,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         }
         if quiet && self.line.is_empty() && now.saturating_duration_since(last) > AWAKE {
             let errand = errands.recv().map_err(|_| TryRecvError::Disconnected);
-            self.beat = Beat::new();
+            self.beat.again();
             return errand;
         }
         if rest.is_zero() {

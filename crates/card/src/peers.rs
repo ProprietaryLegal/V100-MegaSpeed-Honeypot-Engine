@@ -10,6 +10,7 @@ use crate::{At, Card, Done, Fault, Fill, Library, Orders, Place, Queue, Sort, Wh
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+use units::LastRow;
 
 const START: Duration = Duration::from_secs(60);
 const PIECE: u64 = 65536;
@@ -135,6 +136,16 @@ pub struct Port {
     checked: Meeting<()>,
     ready: Ready,
     passes: Option<Passes>,
+}
+
+impl Port {
+    /// Its card waits for others that wait for rows from this drive.
+    pub fn fed_by(mut self, row: &LastRow) -> Self {
+        if let Some(passes) = &mut self.passes {
+            passes.row = row.clone();
+        }
+        self
+    }
 }
 
 /// Every rank can name every global ordinal. Unreachable ranks have empty

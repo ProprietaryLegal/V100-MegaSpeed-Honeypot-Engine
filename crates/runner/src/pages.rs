@@ -239,7 +239,7 @@ impl<P: Part> StoredRunner<'_, '_, P> {
         mut copied: impl FnMut(PieceNo, CardNo),
     ) -> Done {
         let mut last = Instant::now();
-        self.runner.beat = crate::Beat::new();
+        self.runner.beat.again();
         let mut told = Told::default();
         // One for each pass and probe under way.
         let mut started: VecDeque<Beside> = VecDeque::with_capacity(AHEAD);

@@ -134,3 +134,36 @@ fn no_desk_means_stale_health_even_with_no_requests() {
     assert!(sender.send(News::End(End::Length)).is_err());
     assert!(w.wait_for_fault().reason().contains("no complete round"));
 }
+
+#[test]
+fn rows_from_a_slow_drive_make_nobody_late_and_a_hang_after_them_is_found() {
+    const LIMIT: Duration = Duration::from_millis(200);
+    let row = LastRow::default();
+    let w = Watch::new(House::new(), 0, 2.try_into().unwrap(), 3.try_into().unwrap(), SECOND * 60, LIMIT * 2);
+    w.fed_by(&row);
+    let first = w.order(PieceNo(1), "an order", LIMIT).unwrap();
+    [A, B].into_iter().for_each(|card| first.done(card, first.number()).unwrap());
+    // One card has begun its piece, the next piece waits for both.
+    let orders = [2, 3].map(|n| w.order(PieceNo(n), "an order", LIMIT).unwrap());
+    orders[0].step(A, "read and copy", SECOND).unwrap();
+    let rows = || {
+        let start = Instant::now();
+        while start.elapsed() < LIMIT * 6 {
+            thread::sleep(LIMIT / 10);
+            row.came();
+            w.phase().unwrap();
+        }
+    };
+    rows();
+    // A step that begins now has its order's whole time again, not what was left of it.
+    orders[0].step(B, "read and copy", SECOND).unwrap();
+    rows();
+    orders.iter().for_each(|order| order.done(A, order.number()).unwrap());
+    orders[0].done(B, orders[0].number()).unwrap();
+    // No row comes any more, and card 1 never does the other piece.
+    let last = row.at();
+    let reason = w.wait_for_fault().reason();
+    let after = last.elapsed();
+    assert!(after >= LIMIT && after < LIMIT * 2, "found {after:?} after the last row");
+    assert!(reason.contains("card 1") && reason.contains("order 3"), "{reason}");
+}

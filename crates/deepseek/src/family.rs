@@ -11,7 +11,7 @@ use pack::deepseek::{QUARTER, ROUTED, recut::LAYER};
 use crate::places::{Bank, Cache, DIRECTORY, places};
 use crate::processor::service::{BYTES, Duty, Team};
 use std::{collections::BTreeMap, sync::Arc};
-use units::{Pos, Rows};
+use units::{LastRow, Pos, Rows};
 
 pub struct DeepSeek {
     processor: Option<Duty>,
@@ -155,6 +155,9 @@ impl Family<Policy> for DeepSeek {
     type Policy = Policy;
     fn policy(schedule: Policy) -> Policy {
         schedule
+    }
+    fn row(&self) -> LastRow {
+        self.host.row.clone()
     }
     fn read(heads: &[&Head]) -> Result<Self, String> {
         let first = heads.first().ok_or("missing heads")?;

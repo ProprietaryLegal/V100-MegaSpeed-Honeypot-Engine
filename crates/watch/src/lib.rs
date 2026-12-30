@@ -17,6 +17,8 @@
 //!   stop flag.
 //! * A round goes from waiting for every card to done, one numbered reply
 //!   per card. A step can shorten its wait. Any failure ends the engine.
+//! * Rows that come from a drive ([Watch::fed_by]) start every limit but the
+//!   start's again. What hangs is found its limit after the last of them.
 //! * An answer goes from open to End, dropped, or disconnected on fault.
 //!
 //! The desk arms [Watch::order] before dispatch and passes a clone of the
@@ -49,7 +51,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use talk::{Answer, Health, Listening, News};
-use units::{CardNo, PieceNo};
+use units::{CardNo, LastRow, PieceNo};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Phase {
@@ -70,6 +72,7 @@ struct Board {
     startup: Duration,
     fresh: Duration,
     late: Duration,
+    row: LastRow,
     cards: Vec<CardState>,
     flights: Vec<Flight>,
     spare: Vec<Vec<round::Reply>>,
@@ -115,23 +118,24 @@ impl Board {
         }
     }
 
-    /// None: an engine that ends has no more to show than the rounds under way.
-    fn deadline(&self) -> Option<Instant> {
+    /// None: an engine that ends has no more to show than the rounds under way. `row`: when the last row came, read once for one look.
+    fn deadline(&self, row: Instant) -> Option<Instant> {
         match self.phase() {
             Phase::Starting { .. } => Some(self.start + self.startup),
-            Phase::Well { last } => Some(last + self.fresh),
+            Phase::Well { last } => Some(last.max(row) + self.fresh),
             Phase::Ending => None,
         }
     }
 
     /// None: nothing is awaited.
-    fn next(&self) -> Option<Instant> {
-        self.flights.iter().filter_map(Flight::next).chain(self.deadline()).min()
+    fn next(&self, row: Instant) -> Option<Instant> {
+        self.flights.iter().filter_map(|f| f.next(row)).chain(self.deadline(row)).min()
     }
 
     fn expired(&self, now: Instant) -> Option<Cause> {
-        let deadline = self.next().filter(|deadline| *deadline <= now)?;
-        self.flights.iter().find_map(|f| f.late(deadline)).or_else(|| {
+        let row = self.row.at();
+        let deadline = self.next(row).filter(|deadline| *deadline <= now)?;
+        self.flights.iter().find_map(|f| f.late(deadline, row)).or_else(|| {
             Some(match self.phase() {
                 Phase::Starting { .. } => Cause::Startup(self.startup),
                 Phase::Well { .. } => Cause::Stale(self.fresh),
@@ -152,6 +156,7 @@ impl Watch {
             fresh,
             // a stale engine is found by the clock of its order, before its health runs out
             late: fresh / 2,
+            row: LastRow::default(),
             cards: vec![CardState::default(); count],
             flights: Vec::with_capacity(capacity.get()),
             spare: (0..capacity.get()).map(|_| Vec::with_capacity(count)).collect(),
@@ -168,6 +173,11 @@ impl Watch {
     pub fn without_end(cards: NonZeroU8, capacity: NonZeroUsize) -> Self {
         const DAY: Duration = Duration::from_secs(86_400);
         Self::new(House::new(), 0, cards, capacity, DAY, DAY)
+    }
+
+    /// Rows for the cards come from this drive.
+    pub fn fed_by(&self, row: &LastRow) {
+        self.0.board.lock().unwrap().row = row.clone();
     }
 
     /// The longest an order may take.
@@ -211,7 +221,7 @@ impl Watch {
                 match change(&mut b, now) {
                     Ok(value) => {
                         // a new clock that rings before anybody would look
-                        if b.next().is_some_and(|next| b.looks.is_none_or(|looks| next < looks)) {
+                        if b.next(b.row.at()).is_some_and(|next| b.looks.is_none_or(|looks| next < looks)) {
                             self.0.change.notify_one();
                         }
                         return Ok(value);
@@ -234,7 +244,7 @@ impl Watch {
                 self.freeze(&mut b, cause);
             } else {
                 // An order has half of `fresh`. This thread looks twice in that time, so the desk need not wake it for each new clock.
-                b.looks = b.next().map(|next| next.min(now + b.fresh / 4));
+                b.looks = b.next(b.row.at()).map(|next| next.min(now + b.fresh / 4));
                 b = match b.looks {
                     Some(looks) => self.0.change.wait_timeout(b, looks.saturating_duration_since(Instant::now())).unwrap().0,
                     None => self.0.change.wait(b).unwrap(),

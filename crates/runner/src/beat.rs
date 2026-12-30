@@ -3,6 +3,7 @@
 //! a large part of the memory one got no fresh memory for up to 7.4 s (MEASURED, 2026-12-29). The cards have patience for that (kernels/common/patience.cuh), and the log says that it happened.
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use units::LastRow;
 
 /// Nothing that a card's thread does while others may wait for it takes so long by itself.
 const LONG: Duration = Duration::from_millis(100);
@@ -18,23 +19,36 @@ const ONE_IN: u32 = 50;
 const AGAIN_LATE: Duration = Duration::from_secs(3600);
 
 /// When a card's thread last came by.
-pub(crate) struct Beat(Instant);
+pub(crate) struct Beat {
+    last: Instant,
+    /// What the thread may have waited for without being held up.
+    row: LastRow,
+}
 
 impl Beat {
+    pub(crate) fn new(row: LastRow) -> Self {
+        Self { last: Instant::now(), row }
+    }
+
     /// Nobody waited for this thread until now.
-    pub(crate) fn new() -> Self {
-        Self(Instant::now())
+    pub(crate) fn again(&mut self) {
+        self.last = Instant::now();
     }
 
     /// The thread is here. If it had been held up the log hears of it.
     pub(crate) fn here(&mut self, now: Instant) {
         static SAID: Mutex<Said> = Mutex::new(Said { last: None, since: 0 });
-        let away = now - std::mem::replace(&mut self.0, now);
-        if away >= LONG
+        if let Some(away) = self.held(now)
             && let Some(line) = SAID.lock().expect("nobody panics with it").hear(std::thread::current().name().unwrap_or("a card"), away, now)
         {
             eprintln!("honeypot: {line}");
         }
+    }
+
+    /// So long the system held the thread up. If rows came from a drive meanwhile, it had waited for those.
+    fn held(&mut self, now: Instant) -> Option<Duration> {
+        let last = std::mem::replace(&mut self.last, now);
+        (now - last >= LONG && self.row.at() <= last).then(|| now - last)
     }
 }
 
@@ -127,11 +141,23 @@ mod tests {
     /// The clock starts again with every visit.
     #[test]
     fn only_the_time_since_the_last_visit_counts() {
-        let mut beat = Beat::new();
-        let start = beat.0;
+        let mut beat = Beat::new(LastRow::default());
+        let start = beat.last;
         for n in 1..=20 {
-            beat.here(start + Duration::from_millis(99 * n));
+            assert_eq!(beat.held(start + Duration::from_millis(99 * n)), None);
         }
-        assert_eq!(beat.0, start + Duration::from_millis(1980));
+        assert_eq!(beat.held(start + Duration::from_millis(2080)), Some(LONG));
+    }
+
+    /// Eight cards with their tables on a drive, 2026-12-30: a card's thread waited 3006 ms for its rows, and the log asked for free memory and processors.
+    #[test]
+    fn a_thread_that_waited_for_a_drive_was_not_held_up() {
+        let (row, ms) = (LastRow::default(), Duration::from_millis);
+        let mut beat = Beat::new(row.clone());
+        let start = beat.last;
+        while start.elapsed().is_zero() {}
+        row.came();
+        assert_eq!(beat.held(start + ms(3006)), None);
+        assert_eq!(beat.held(start + ms(3306)), Some(ms(300)), "no row came in this time");
     }
 }

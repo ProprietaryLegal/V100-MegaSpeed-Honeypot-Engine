@@ -26,6 +26,13 @@ pub(super) struct Step {
     ticks: Option<Ticks>,
 }
 
+impl Step {
+    /// Its limit counts from its start, or from the last row that came after it.
+    fn due(&self, row: Instant) -> Instant {
+        self.until + row.saturating_duration_since(self.since)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Reply {
     Waiting(Step),
@@ -77,20 +84,20 @@ impl Board {
 }
 
 impl Flight {
-    pub fn next(&self) -> Option<Instant> {
+    pub fn next(&self, row: Instant) -> Option<Instant> {
         self.replies
             .iter()
             .filter_map(|reply| match reply {
-                Reply::Waiting(step) => Some(step.until),
+                Reply::Waiting(step) => Some(step.due(row)),
                 Reply::Done(_) => None,
             })
             .min()
     }
 
-    pub fn late(&self, deadline: Instant) -> Option<Cause> {
+    pub fn late(&self, deadline: Instant, row: Instant) -> Option<Cause> {
         self.replies.iter().enumerate().find_map(|(i, reply)| {
             if let Reply::Waiting(s) = reply
-                && s.until <= deadline
+                && s.due(row) <= deadline
             {
                 return Some(Cause::Late {
                     card: CardNo(i as u8),
@@ -120,7 +127,7 @@ pub enum Idle {
 
 impl Watch {
     fn arm(&self, b: &mut Board, now: Instant, order: Order, name: &'static str, limit: Duration) -> Done<Round> {
-        let deadline = b.deadline().ok_or_else(|| Fault::refused("an order after the end"))?;
+        let deadline = b.deadline(b.row.at()).ok_or_else(|| Fault::refused("an order after the end"))?;
         let until = now.checked_add(limit).ok_or_else(|| Fault::refused("deadline out of range"))?.min(deadline);
         if now >= until {
             return Err(Fault::new(What::Late { after: limit }));
@@ -195,19 +202,22 @@ impl Round {
 
     /// A step has its own limit inside the original order deadline.
     pub fn step(&self, id: CardNo, name: &'static str, limit: Duration) -> Done {
-        self.update(id, |step, now| {
+        self.watch.edit(|b, now| {
+            let row = b.row.at();
+            let (_, step) = self.pending(b, id)?;
             let until = now.checked_add(limit).ok_or_else(|| Fault::refused("deadline out of range"))?;
-            *step = Step { name, since: now, until: until.min(step.until), ticks: None };
+            *step = Step { name, since: now, until: until.min(step.due(row)), ticks: None };
             Ok(())
         })
     }
 
     pub(super) fn ticks(&self, id: CardNo, issued: u32, passed: u32) -> Done<Duration> {
         self.watch.edit(|b, now| {
+            let row = b.row.at();
             let (_, s) = self.pending(b, id)?;
             let ticks = Ticks { issued, passed };
             s.ticks = Some(ticks);
-            let left = s.until - now;
+            let left = s.due(row) - now;
             b.cards[id.0 as usize].ticks = Some((self.number, s.name, ticks));
             Ok(left)
         })
@@ -256,7 +266,7 @@ impl Round {
             let f = &mut b.flights[index];
             f.replies[id.0 as usize] = Reply::Done(step);
             b.cards[id.0 as usize].last = Some((self.number, f.order, step));
-            if f.next().is_none() {
+            if f.next(now).is_none() {
                 let mut replies = b.flights.remove(index).replies;
                 replies.clear();
                 b.spare.push(replies);

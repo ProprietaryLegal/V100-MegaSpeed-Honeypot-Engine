@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Every number has a type of its own, so that a place cannot be taken for a count, nor a chat for a slot.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
 macro_rules! number {
     ($(#[$doc:meta])* $name:ident($inner:ty)) => {
         $(#[$doc])*
@@ -54,5 +58,29 @@ impl Pos {
 
     pub fn of(words: usize) -> Pos {
         Pos(u32::try_from(words).expect("a text of more than four billion words"))
+    }
+}
+
+/// When a row last came from a drive. A limit for what waits for such rows counts from there: a slow drive makes nobody late, and what hangs is still found
+/// its whole limit after the last row.
+#[derive(Clone, Debug)]
+pub struct LastRow(Arc<(Instant, AtomicU64)>);
+
+impl Default for LastRow {
+    fn default() -> Self {
+        Self(Arc::new((Instant::now(), AtomicU64::new(0))))
+    }
+}
+
+impl LastRow {
+    pub fn came(&self) {
+        let (start, last) = &*self.0;
+        last.fetch_max(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// Before the first one: when this began.
+    pub fn at(&self) -> Instant {
+        let (start, last) = &*self.0;
+        *start + Duration::from_nanos(last.load(Ordering::Relaxed))
     }
 }

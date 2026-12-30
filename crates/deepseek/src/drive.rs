@@ -8,12 +8,12 @@ use std::io;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
-use units::Word;
+use units::{LastRow, Word};
 
 const DIRECT: i32 = 0o40000;
 const CACHED: usize = 1 << 20;
 const QUEUES: usize = 2;
-const WRITE: usize = 6;
+pub(super) const WRITE: usize = 6;
 const _: () = assert!(DEPTH == 2 * WRITE * 24);
 
 pub(super) const CACHE_BYTES: usize = CACHED * size_of::<Slot>();
@@ -101,10 +101,12 @@ pub(super) struct Drive {
     writer: Mutex<Writer>,
     prompts: Vec<Mutex<Ring>>,
     next: AtomicUsize,
+    row: LastRow,
 }
 
 impl Drive {
-    pub fn open(dir: &Path, mut sums: &[u32], crc: Crc32c) -> io::Result<Self> {
+    /// `row`: whoever waits for the rows with a limit looks there.
+    pub fn open(dir: &Path, mut sums: &[u32], crc: Crc32c, row: LastRow) -> io::Result<Self> {
         let ring = Ring::new()?;
         let prompts = (0..QUEUES).map(|_| Ring::new().map(Mutex::new)).collect::<io::Result<_>>()?;
         let mut buf = vec![0; START];
@@ -117,7 +119,7 @@ impl Drive {
         drop(buf);
         let writer = Writer { ring, rows: vec![0; DEPTH * ROW], last: None };
         let cache = vec![Slot { tag: 0, codes: [0; CODES] }; CACHED];
-        Ok(Self { files, cache: Mutex::new(cache), writer: Mutex::new(writer), prompts, next: 0.into() })
+        Ok(Self { files, cache: Mutex::new(cache), writer: Mutex::new(writer), prompts, next: 0.into(), row })
     }
 
     /// Four ranks and both layers share one request. Include the past in
@@ -177,6 +179,7 @@ impl Drive {
         drop(cache);
         if n == 0 { return Ok(()); }
         let pages = ring.read(&reads[..n])?;
+        self.row.came();
         let mut cache = self.cache.lock().expect("code cache");
         for (i, &index) in positions[..n].iter().enumerate() {
             let key = keys[index].expect("a code row");

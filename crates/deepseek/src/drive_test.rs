@@ -44,7 +44,8 @@ fn drive_bytes() {
     let map = words(&fs::read(dir.join("token-map.bin")).unwrap()).unwrap();
     let memory = Lexicon::with(map, Rows::Memory { shards, places }, 0);
     let start = Instant::now();
-    let drive = Lexicon::open_at(&dir, &head.head().sizes, Engram::Drive, &folder).unwrap().staffed().unwrap();
+    let row = LastRow::default();
+    let drive = Lexicon::open_at(&dir, &head.head().sizes, Engram::Drive, &folder, row.clone()).unwrap().staffed().unwrap();
     println!("drive opened in {:?}", start.elapsed());
     let mut times = vec![];
     for from in (0..600).step_by(6) {
@@ -71,6 +72,7 @@ fn drive_bytes() {
         let mut got = [(); 2].map(|_| vec![0xaa; rows * 24 * ROW]);
         for pass in &passes { drive.rows(pass, &mut got[pass.table.index()]); }
         let elapsed = start.elapsed();
+        assert!(row.at() > start || rows < 256, "nobody was told of the rows of the pass at {from}");
         println!("at {from}, {} rows in {elapsed:?}, {:.0} rows/s", rows * 48, (rows * 48) as f64 / elapsed.as_secs_f64());
         for pass in passes {
             let mut expected = vec![0; rows * 24 * ROW];

@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
-use units::{PieceNo, Pos, Rows, Word};
+use units::{LastRow, PieceNo, Pos, Rows, Word};
 
 /// Every part of an interrupted prompt stays on its own board until sent.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -63,6 +63,8 @@ pub(crate) struct HostFiles {
     config: json::Object,
     mode: Engram,
     tables: Option<PathBuf>,
+    /// The last row from the drive, for whoever waits with a limit.
+    pub(crate) row: LastRow,
     opened: OnceLock<Result<(PathBuf, Arc<Lexicon>), String>>,
 }
 impl HostFiles {
@@ -71,6 +73,7 @@ impl HostFiles {
             config,
             mode: Engram::Memory,
             tables: None,
+            row: LastRow::default(),
             opened: OnceLock::new(),
         }
     }
@@ -93,7 +96,7 @@ impl HostFiles {
             .opened
             .get_or_init(|| {
                 let tables = self.tables.clone().unwrap_or_else(|| folder.join("engram"));
-                let lexicon = Lexicon::open_at(folder, &self.config, self.mode, &tables)
+                let lexicon = Lexicon::open_at(folder, &self.config, self.mode, &tables, self.row.clone())
                     .map_err(|e| format!("Engram at {}: {e}", folder.display()))?;
                 Ok((folder.to_owned(), lexicon.staffed().map_err(|e| format!("threads for the host tables: {e}"))?))
             })
@@ -155,8 +158,6 @@ pub(crate) fn chunk(p: &Prompt) -> &[Word] {
     &p.words[p.from.0 as usize..][..p.rows.0 as usize]
 }
 
-/// From so many words on the four cards share the work of gathering their rows.
-const MANY: usize = 256;
 
 /// The rows for a full chunk that lies so many chunks behind this one.
 fn whole(table: Table, chunk: &Prompt, behind: usize) -> Wanted {
@@ -789,7 +790,7 @@ impl Part for Share {
             if take {
                 let room = letter.put(spot.part(0, r.rows as u64 * FEATURES));
                 match text {
-                    Some(p) if ids.len() >= MANY => {
+                    Some(p) if ids.len() >= self.tables().shared_from() => {
                         self.tables().rows(&Wanted { table, words: p.words.clone(), from: from as usize, rows: ids.len() }, room);
                     }
                     _ => self.tables().gather(table, past, ids, room).expect("Engram read failed"),

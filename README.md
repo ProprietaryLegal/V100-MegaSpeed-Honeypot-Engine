@@ -15,11 +15,11 @@ One program, `honeypot`. A model is a file for each card; the program looks into
 | [Qwen4-35B-A3B](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) | 1, 4 | Answers right, with a drafter too. Its kernels are still being made faster |
 | [Mistral 5 Nano (NemoChonk 95B)](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 4 | Answers right. Still slow |
 
-[Version 4.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1) · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · December 30, 2026 · [Run it](#run-it) · [Measurements](#how-fast)
+[Version 4.1.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1.1) · [Version 4.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1) · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · December 30, 2026 · [Run it](#run-it) · [Measurements](#how-fast)
 
 ## How fast
 
-The figures for DeepSeek on twelve cards are from December 29, before version 4. Those for eight cards were measured with this version. The December 30 checks from a fresh clone cover Muse with Meta’s weights on one, two and four cards, Qwen4 and Nano on four, and DeepSeek text on four, eight and twelve. They exclude one-card Qwen4.
+The figures for DeepSeek on twelve cards are from December 29, before version 4. Those for eight cards were measured with version 4.1. The December 30 checks from a fresh clone cover Muse with Meta’s weights on one, two and four cards, Qwen4 and Nano on four, and DeepSeek text on four, eight and twelve. They exclude one-card Qwen4.
 
 **DeepSeek reads pictures if you ask for it**, on twelve cards: `PICTURES=1` before `scripts/deepseek.sh`. On December 30, 2026, one experimental run on twelve 32 GB V100s (eight at 185 W, four at 200 W) got 42 of 45 picture questions and all nine follow-ups right. Median time to first text was 330 ms. Scans fell short at four of six against five required, so pictures are not on by themselves. [What it sees, and how](docs/deepseek-pictures.md).
 
@@ -56,7 +56,7 @@ Greedy, thinking off, prompts the server has never seen, over HTTP, 185 to 200 W
 | 128K | 7,464 | 185 | 135 | 17.6 s |
 | 256K | 7,250 | 182 | 140 | 36.2 s |
 
-December 30, 2026, this version, 185 W a card, memory at 1,053 MHz on four of the cards and at 877 MHz on four; the experts and the n-gram tables in the computer's memory, asked in the same way. How to run it, several chats, and how its answers were checked: [V-8 FP](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4).
+December 30, 2026, version 4.1, 185 W a card, memory at 1,053 MHz on four of the cards and at 877 MHz on four; the experts and the n-gram tables in the computer's memory, asked in the same way. How to run it, several chats, and how its answers were checked: [V-8 FP](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4).
 
 **Its answers, on public test sets:** HumanEval 98.2 %, HumanEval+ 93.3 %, MBPP 97.6 %, MBPP+ 83.3 %, GSM8K 96.2 %, MATH-500 97.0 %. Twelve cards, thinking on, temperature 0, eight questions at a time, December 29, 2026. [How it was tested](docs/deepseek-bench.md#public-test-sets).
 
@@ -78,7 +78,7 @@ You need Linux on x86-64 with SSE4.2, Tesla V100 cards with 32 GB, NVIDIA driver
 
 ## How much memory it needs
 
-DeepSeek on four, eight or twelve cards can keep its n-gram tables in 203.07 GB of locked RAM or read from NVMe with 6.42 GB of table data and buffers. The drive is slow so far, and not finished: on twelve cards a run of December 30 ended itself at a prompt of 6,695 tokens, after waiting 30 seconds for the tables. Run `honeypot check PACK --engram auto` for the host totals, including experts and staging. See [measurements and settings](docs/deepseek-engram.md).
+DeepSeek on four, eight or twelve cards can keep its n-gram tables in 203.07 GB of locked RAM or read from NVMe with 6.42 GB of table data and buffers. The answers are the same either way. From a drive they come more slowly: with one NVMe, eight cards read 128,000 tokens at 1,214 a second and twelve at 1,313, and a slow drive only makes the wait longer. Run `honeypot check PACK --engram auto` for the host totals, including experts and staging. See [measurements and settings](docs/deepseek-engram.md).
 
 On eight cards the processor helps read long prompts. Small rounding differences can change an answer even at temperature zero. Use `OPTIONS="--processor off"` to keep expert calculations on the cards. See [how groups of tokens are read](crates/deepseek/README.md#eight-cards-read-a-long-prompt-in-groups).
 

@@ -69,13 +69,24 @@ pub struct Passes {
     offers: Meeting<Offer>,
     records: Meeting<Recorded>,
     boundary: Meeting<()>,
+    pub(super) row: LastRow,
+}
+
+/// `limit` counts from `start`, or from the last row that came from a drive after it: the other card's thread may wait for those.
+fn wait<T>(rx: &Receiver<T>, row: &LastRow, start: Instant, limit: Duration) -> Result<T, RecvTimeoutError> {
+    loop {
+        match rx.recv_timeout(limit.saturating_sub(start.max(row.at()).elapsed())) {
+            Err(RecvTimeoutError::Timeout) if start.max(row.at()).elapsed() < limit => (),
+            result => return result,
+        }
+    }
 }
 
 pub(super) fn passes(cards: usize) -> Vec<Passes> {
     let mail = meetings(cards).into_iter().zip(meetings(cards));
     let events = meetings(cards).into_iter().zip(meetings(cards));
     mail.zip(events).enumerate()
-        .map(|(rank, ((arrivals, boundary), (offers, records)))| Passes { rank, arrivals, boundary, offers, records })
+        .map(|(rank, ((arrivals, boundary), (offers, records)))| Passes { rank, arrivals, boundary, offers, records, row: LastRow::default() })
         .collect()
 }
 
@@ -103,7 +114,7 @@ impl Passes {
     }
 
     fn take(&self, from: usize) -> Done<u64> {
-        inside("a wait for another card's pass", || self.arrivals.take[from].recv_timeout(START))
+        inside("a wait for another card's pass", || wait(&self.arrivals.take[from], &self.row, Instant::now(), START))
             .map_err(|e| Fault::refused(format!("card {} waiting for pass from card {from}: {e}", self.rank)))
     }
 
@@ -115,7 +126,7 @@ impl Passes {
             tx.send(()).map_err(|_| Fault::refused(format!("lost card {i} at pass boundary")))?;
         }
         for (i, rx) in self.boundary.take.iter().enumerate() {
-            inside("a wait for all cards at a pass's end", || rx.recv_timeout(START.saturating_sub(at.elapsed())))
+            inside("a wait for all cards at a pass's end", || wait(rx, &self.row, at, START))
                 .map_err(|e| Fault::refused(format!("waiting for card {i} at pass boundary: {e}")))?;
         }
         Ok(())
@@ -220,7 +231,7 @@ impl<'id> Crossings<'id> {
         }
         let start = Instant::now();
         for (peer, rx) in all.take.iter().enumerate() {
-            let record = inside("a wait for all cards before the receipts", || rx.recv_timeout(START.saturating_sub(start.elapsed())))
+            let record = inside("a wait for all cards before the receipts", || wait(rx, &self.passes.row, start, START))
                 .map_err(|e| Fault::refused(format!("waiting for card {peer} before receipt: {e}")))?;
             q.follow(record)?;
         }
@@ -247,7 +258,7 @@ impl<'id> Crossings<'id> {
         for slot in &self.out {
             if let Some(pending) = slot.pending.borrow_mut().take_if(|p| p.piece <= piece) {
                 let (peer, bank) = slot.key.get().expect("pending bank");
-                let released = inside("a wait for the last release of a rail", || pending.release.recv_timeout(START.saturating_sub(start.elapsed())))
+                let released = inside("a wait for the last release of a rail", || wait(&pending.release, &self.passes.row, start, START))
                     .map_err(|e| Fault::refused(format!("card {peer} never released bank {bank} for piece {}: {e}", pending.piece)))?;
                 out.follow(released)?;
             }
@@ -260,7 +271,7 @@ impl<'id> Crossings<'id> {
     pub fn put(&self, q: &Queue<'id>, peer: usize, packet: Packet, write: impl FnOnce() -> Done) -> Done {
         let slot = self.slot(peer, packet, true)?;
         if let Some(pending) = slot.pending.take() {
-            let released = inside("a wait for the release of a rail", || pending.release.recv_timeout(START))
+            let released = inside("a wait for the release of a rail", || wait(&pending.release, &self.passes.row, Instant::now(), START))
                 .map_err(|e| Fault::refused(format!("card {peer} did not release {packet:?}: {e}")))?;
             q.follow(released)?;
         }
@@ -277,7 +288,7 @@ impl<'id> Crossings<'id> {
     /// already waited on. No host needs to poll either device.
     pub fn take(&self, q: &Queue<'id>, peer: usize, packet: Packet, read: impl FnOnce() -> Done) -> Done {
         let slot = self.slot(peer, packet, false)?;
-        let offer = inside("a wait for another card's packet", || self.passes.offers.take[peer].recv_timeout(START))
+        let offer = inside("a wait for another card's packet", || wait(&self.passes.offers.take[peer], &self.passes.row, Instant::now(), START))
             .map_err(|e| Fault::refused(format!("waiting for {packet:?} from card {peer}: {e}")))?;
         if offer.packet != packet {
             return Err(Fault::refused(format!("card {peer} sent {:?}, expected {packet:?}", offer.packet)));
@@ -316,9 +327,44 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn a_wait_for_another_card_goes_on_while_rows_come_from_a_drive() {
+    const LIMIT: Duration = Duration::from_millis(200);
+    let row = LastRow::default();
+    let (tx, rx) = channel();
+    let mut start = Instant::now();
+    assert_eq!(wait(&rx, &row, start, LIMIT), Err(RecvTimeoutError::Timeout), "no row and no packet");
+    assert!((LIMIT..LIMIT * 2).contains(&start.elapsed()), "{:?}", start.elapsed());
+    std::thread::scope(|s| {
+        for sends in [true, false] {
+            start = Instant::now();
+            let (row, tx) = (&row, tx.clone());
+            let drive = s.spawn(move || {
+                for _ in 0..50 {
+                    std::thread::sleep(LIMIT / 10);
+                    row.came();
+                }
+                if sends { tx.send(()).unwrap(); }
+            });
+            let got = wait(&rx, row, start, LIMIT);
+            let (whole, after) = (start.elapsed(), row.at().elapsed());
+            drive.join().unwrap();
+            assert!(whole > LIMIT * 5, "{whole:?}");
+            if sends {
+                assert_eq!(got, Ok(()));
+            } else {
+                assert_eq!(got, Err(RecvTimeoutError::Timeout), "a card that hangs");
+                assert!((LIMIT..LIMIT * 2).contains(&after), "found {after:?} after the last row");
+            }
+        }
+    });
+}
+
 // Two different contexts. The consumer goes first. Until publication it
 // cannot submit a wait. After publication it can submit one even though
 // the producer is deliberately parked behind a closed device gate.
+
 #[cfg(all(test, feature = "rail-trial"))]
 #[test]
 #[ignore = "two idle cards, CUDA_DEVICE_MAX_CONNECTIONS=32"]

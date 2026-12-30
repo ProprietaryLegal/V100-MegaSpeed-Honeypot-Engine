@@ -108,6 +108,8 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
     let count = u8::try_from(cards).ok().and_then(|cards| cards.try_into().ok()).ok_or("a pack for more cards than can be counted")?;
     let teams = NonZeroUsize::new(all / cards).unwrap_or(NonZeroUsize::MIN);
     let watches = Watch::teams(teams, count, engine::UNDER_WAY.try_into().expect("not zero"), START).map_err(|why| why.to_string())?;
+    let row = family.row();
+    watches.iter().for_each(|watch| watch.fed_by(&row));
     let machine: &'static Machine = Box::leak(Box::new(Machine::start(watches[0].stop()).map_err(refused)?));
     if all != teams.get() * cards {
         let there = card::seen::there().map_err(|why| format!("this pack is for {cards} cards or a multiple of it, {all} are named; the system does not say which there are: {why}"))?;
@@ -126,12 +128,12 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
     let mut threads = vec![];
     let mut waiting: Vec<Vec<Sender<Given<F::Part>>>> = vec![];
     for (team, (watch, buses)) in watches.iter().zip(options.cards.chunks(cards)).enumerate() {
-        let ports = if cards == 1 { vec![None] } else { peers::ports(cards).map_err(refused)?.into_iter().map(Some).collect() };
+        let ports = if cards == 1 { vec![None] } else { peers::ports(cards).map_err(refused)?.into_iter().map(|port| Some(port.fed_by(&row))).collect() };
         let mut givers = vec![];
         for (k, (bus, port)) in buses.iter().zip(ports).enumerate() {
             let (give, given) = channel();
             givers.push(give);
-            let (watch, bus, tell_room, tell_ready, me) = (watch.clone(), bus.clone(), tell_room.clone(), tell_ready.clone(), CardNo(k as u8));
+            let (watch, bus, tell_room, tell_ready, me, row) = (watch.clone(), bus.clone(), tell_room.clone(), tell_ready.clone(), CardNo(k as u8), row.clone());
             let ordinal = u8::try_from(team * cards + k).map_err(|_| "too many cards for one process")?;
             threads.push(thread(format!("card {ordinal}"), move || {
                 let mine = watch.clone();
@@ -143,7 +145,7 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
                         let _ = tell_room.send(bare.room()?);
                         let Ok(Given { part, pack, store, warm, trial, serve }) = given.recv() else { return Ok(()) };
                         let bare = if let Some(layout) = store { bare.with_store(layout)? } else { bare };
-                        let mut runner = bare.lay_with(part, &pack, port, ordinal)?;
+                        let mut runner = bare.lay_with(part, &pack, port, ordinal)?.fed_by(&row);
                         warm.send(runner.stages).map_err(|_| Fault::refused("team ended during warm-up"))?;
                         if let Some(trial) = trial {
                             let run = trial.recv().map_err(|_| Fault::refused("team ended before timing"))?;

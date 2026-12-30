@@ -14,7 +14,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
-use units::Word;
+use units::{LastRow, Word};
 
 #[path = "drive.rs"]
 mod drive;
@@ -169,10 +169,11 @@ fn words(raw: &[u8]) -> io::Result<Vec<u32>> {
 impl Lexicon {
     /// Check a built pack before sharing the two tables among the first four ranks.
     pub fn open(dir: &Path, config: &json::Object) -> io::Result<Self> {
-        Self::open_at(dir, config, Engram::Memory, &dir.join("engram"))
+        Self::open_at(dir, config, Engram::Memory, &dir.join("engram"), LastRow::default())
     }
 
-    pub fn open_at(dir: &Path, config: &json::Object, mode: Engram, tables: &Path) -> io::Result<Self> {
+    /// `row` hears of the rows that come from a drive.
+    pub fn open_at(dir: &Path, config: &json::Object, mode: Engram, tables: &Path, row: LastRow) -> io::Result<Self> {
         let map = fs::read(dir.join("token-map.bin"))?;
         let crc = Crc32c::new()?;
         let cfg = json::Value::Object(config.clone());
@@ -183,7 +184,7 @@ impl Lexicon {
         let sums = field("host_crc32c")?.list().map_err(bad)?.into_iter().map(|sum| sum.whole().map_err(bad)).collect::<io::Result<Vec<u32>>>()?;
         let map = words(&map)?;
         if mode == Engram::Drive {
-            let drive = drive::Drive::open(tables, &sums, crc)?;
+            let drive = drive::Drive::open(tables, &sums, crc, row)?;
             return Ok(Self::with(map, Rows::Drive(Box::new(drive)), HELPERS));
         }
         let shards = load(tables, &sums, PIECE, crc)?;
@@ -267,6 +268,15 @@ impl Lexicon {
     /// The rows for a prompt's pass. The four cards that ask for the same ones share the work.
     pub fn rows(&self, of: &Wanted, into: &mut [u8]) {
         self.shelf.take(of, 24 * ROW, &|of, words, into| self.piece(of, words, into), into);
+    }
+
+    /// From so many words on the four cards share the work of gathering their rows. In memory a few words' rows are there sooner than a helper is awake; a drive
+    /// reads none of them twice. Its shared answer for a round of writing has up to six words.
+    pub fn shared_from(&self) -> usize {
+        match self.rows {
+            Rows::Drive(_) => drive::WRITE + 1,
+            _ => 256,
+        }
     }
 
     /// A later order needs these rows: the helpers gather them from now on, and nobody waits.
