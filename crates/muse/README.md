@@ -12,9 +12,21 @@ scripts/muse.sh 0 1
 scripts/muse.sh 0 1 2 3
 WEIGHTS=maker scripts/muse.sh 0    # Meta's NVFP4
 PICTURES=1 scripts/muse.sh 0       # include the picture encoder
+WEIGHTS=exact scripts/muse.sh 0 1  # Meta's 16 bits but for the MLP layers
 ```
 
 The server listens on `127.0.0.1:8000`. [Send a request](../../docs/http.md). Stop the server with Ctrl+C before switching weights on the same cards. `WEIGHTS=pli` selects the default explicitly. Set `CARDS_EACH=1` to serve independent copies on unlinked cards.
+
+## Closest to the original
+
+[PLI Labs BF16-INT8](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-BF16-INT8) keeps Meta's 16 bits in attention, word table, output head and picture encoder and has 8 bits in the MLP layers. It wants two cards with 32 GB or four that share it, and picks the original's next token 99.5 times in 100. `WEIGHTS=exact` selects it and keeps chats in 8 bits as well (`--cache 8`). The word table and the picture encoder lie once in the computer's memory, 6.5 GB. `OPTIONS="--host-room 115000000000"` lets finished chats rest there too.
+
+| Cards | Read 1K | 8K | 30K | Code | Prose | Four chats | Room | One chat |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 2,128 | 2,181 | 2,064 | 152 | 101 | 366 | 3,604,848 | 1,048,576 |
+| 4 | 3,217 | 3,618 | 3,475 | 259 | 178 | 597 | 984,256 | 984,256 |
+
+Measured over HTTP on December 30, 2026, 200 W a card, memory at 1,053 MHz, as [below](#http-measurements); code and prose are the middle of 14 and 8 runs. On four cards each was held to 16,056,000,000 bytes (`--room`), about what a card with 16 GB has free. We have not tried cards with 16 GB themselves.
 
 ## Files
 
@@ -26,12 +38,15 @@ The launcher pins the downloads and checks the SHA-256 sums before packing. It p
 | 2 | 20 GB | 26 GB |
 | 4 | 23 GB | 34 GB |
 
+`WEIGHTS=exact` takes 42 GB for the model and the drafter, and 38 GB for a text pack on two cards or 44 GB on four (46 and 60 GB with pictures).
+
 Each card holds its own picture encoder when enabled. Unset `PICTURES` for text alone. Any nonempty value, even `0`, includes the encoder. Independent copies with the same number of cards can share a pack.
 
 | Choice | Model folder | Pack for two cards | Checksums |
 |---|---|---|---|
 | PLI Labs | `weights/muse-pli` | `packs/muse-pli-2` | [PLI Labs](../../config/muse-pli.sha256) |
 | [Meta](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4) | `weights/muse` | `packs/muse-2` | [Meta](../../config/muse.sha256) |
+| [PLI Labs BF16-INT8](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-BF16-INT8) | `weights/muse-exact` | `packs/muse-exact-2` | [PLI Labs](../../config/muse-exact.sha256) |
 
 The final number is the number of cards per copy. Packs with pictures add `-pictures`. Switching weights leaves existing packs in place. For manual packing use the model folder as `MODEL` and the shared [drafter](../../config/muse-drafter.sha256) folder as `DRAFTER`.
 
@@ -72,4 +87,4 @@ The [benchmark](../../tools/bench/README.md) takes its text from the Python stan
 
 ## Licence
 
-Meta released Muse Glimmer under the [Apache License, Version 2.0](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/LICENSE). [Meta's usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies. PLI Labs changed the language weights and both quantization configuration files on December 30, 2026. [Credits and changes](../../CREDITS.md#muse-glimmer-15-30b).
+Meta released Muse Glimmer under the [Apache License, Version 2.0](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/LICENSE). [Meta's usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md) applies. PLI Labs changed the language weights and the quantization configuration files on December 30, 2026. [Credits and changes](../../CREDITS.md#muse-glimmer-15-30b).

@@ -11,7 +11,7 @@ One program, `honeypot`. A model is a file for each card; the program looks into
 | Model | Cards | Today |
 |---|---|---|
 | [DeepSeek V4.1 Flash 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 4, 8, 12 | Text, tools, reasoning and DeepSeek's own drafter. On twelve cards pictures too, with `PICTURES=1`. Experts and word tables as published, attention and shared experts rounded to 8 and 5 bits. On eight cards the computer's memory holds what the cards cannot ([V-8 FP](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4)). Four cards work the same way and are still being made faster |
-| [Muse Glimmer 1.5 30B](crates/muse/README.md) | 1, 2, 4 | [PLI Labs NVFP4](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-NVFP4) by default, Meta's drafter. Text, pictures, tools and structured output |
+| [Muse Glimmer 1.5 30B](crates/muse/README.md) | 1, 2, 4 | [PLI Labs NVFP4](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-NVFP4) by default; on two or four cards also [BF16-INT8](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-BF16-INT8), the closest to Meta's original. Meta's drafter. Text, pictures, tools and structured output |
 | [Qwen4-35B-A3B](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) | 1, 4 | Answers right, with a drafter too. Its kernels are still being made faster |
 | [Mistral 5 Nano (NemoChonk 95B)](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 4 | Answers right. Still slow |
 
@@ -72,6 +72,8 @@ Rates are tokens per second. Prompt lengths are approximate and include 151 cach
 
 On [judge-final](crates/muse/README.md#how-close-to-the-original), mean next-token KL divergence from Meta's 16-bit original was 0.02121 nats with PLI Labs NVFP4 and 0.03360 with Meta's NVFP4. Set `WEIGHTS=maker` to use Meta's weights.
 
+**Closer still, on two or four cards:** [PLI Labs BF16-INT8](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-BF16-INT8) keeps Meta's 16 bits everywhere but in the MLP layers, which have 8. Its divergence is 0.00024 nats (0.00028 with chats in 8 bits, as the script starts it), and it picks the original's next token 99.5 times in 100. Two cards write code at 152 tokens a second and hold 3.6 million tokens of chats; four, each held to 16 GB, 259 and 1.0 million. `WEIGHTS=exact scripts/muse.sh 0 1`. [Figures](crates/muse/README.md#closest-to-the-original).
+
 ## Run it
 
 You need Linux on x86-64 with SSE4.2, Tesla V100 cards with 32 GB, NVIDIA driver 570 to 580, the [CUDA 12.8 toolkit](https://developer.nvidia.com/cuda-12-8-0-download-archive), g++ 13 and Rust with `rustup`. Muse wants 24 GB of free memory. Allow 45 GB of disk for one text pack on one or two cards, 50 GB for four cards and 60 GB with pictures. [Disk space per pack](crates/muse/README.md#files). DeepSeek needs Python 3.9 or later and 1.1 TB of disk to build its twelve-card pack. Allow another 45 GB to make a smaller cut.
@@ -90,11 +92,12 @@ scripts/muse.sh 0 1              # two linked by NVLink
 WEIGHTS=maker scripts/muse.sh 0  # Meta's NVFP4 on the same card
 scripts/muse.sh 0 1 2 3          # four linked by NVLink
 PICTURES=1 scripts/muse.sh 0     # include the picture encoder
+WEIGHTS=exact scripts/muse.sh 0 1  # Muse as near to Meta's original as two cards hold
 read -r -a cards -p "Enter four, eight or twelve space-separated nvidia-smi indices, four per NVLink board > "
 scripts/deepseek.sh "${cards[@]}"   # Add PICTURES=1 for pictures on twelve cards
 ```
 
-Choose one launch command. The script builds the engine, downloads the weights (about 19 GB for Muse, 510 GB for DeepSeek), checks each file, packs the model and starts the server. Muse keeps the two sets of weights and their packs separate. Both use Meta's drafter. See [the Muse guide](crates/muse/README.md) for the files, licence and tests.
+Choose one launch command. The script builds the engine, downloads the weights (about 19 GB for Muse, 41 GB with `WEIGHTS=exact`, 510 GB for DeepSeek), checks each file, packs the model and starts the server. Muse keeps the two sets of weights and their packs separate. Both use Meta's drafter. See [the Muse guide](crates/muse/README.md) for the files, licence and tests.
 
 In another window, ask the server a question.
 
