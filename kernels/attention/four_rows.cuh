@@ -34,8 +34,8 @@ struct Strip {
       const int page = tile + row >= first && tile + row < length ? (j < 2 ? pages.x : pages.y) : Nobody;
       if (page >= 0) {
         const int index = ((page * Page + row % Page) * Form::KvHeads + kv) * 16 + eight;
-        k[j] = __ldcs(reinterpret_cast<const uint4*>(a.keys) + index);
-        v[j] = __ldcs(reinterpret_cast<const uint4*>(a.values) + index);
+        k[j] = a.eight ? muse_ink::read<ink::kv8::Key>(a.keys, index) : __ldcs(reinterpret_cast<const uint4*>(a.keys) + index);
+        v[j] = a.eight ? muse_ink::read<ink::kv8::Value>(a.values, index) : __ldcs(reinterpret_cast<const uint4*>(a.values) + index);
       } else {
         k[j] = key_without_page(page);
         v[j] = uint4{};

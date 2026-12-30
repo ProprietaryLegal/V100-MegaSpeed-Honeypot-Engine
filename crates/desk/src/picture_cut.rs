@@ -11,18 +11,22 @@ pub(crate) fn limit(q: &Question, at: Pos, rows: Rows) -> Rows {
     let Some(more) = q.more.as_ref().filter(|m| !m.pictures.is_empty()) else {
         return rows;
     };
-    // The inline tower maps every prompt row, including the text between
-    // pictures. Its map has 4096 entries even on an 8192-row text pass.
-    let rows = rows.min(Rows(pictures::CELLS as u32));
     let mut seen = std::collections::BTreeSet::new();
     let mut cost = 0;
     let mut i = 0;
+    let mut rows = rows;
     while i < rows.0 as usize {
         let w = q.prompt[at.0 as usize + i];
         if !pictures::is_cell(w) {
             i += 1;
             continue;
         }
+        // Muse has one source index per prompt row in a picture pass.
+        // A text-only prefix may still use the entire read budget.
+        if i >= pictures::CELLS {
+            return Rows(i as u32);
+        }
+        rows = rows.min(Rows(pictures::CELLS as u32));
         let (p, cell) = more.pictures.iter().find_map(|p| p.cell(w).map(|cell| (&p.picture, cell))).expect("unbound picture word");
         if seen.insert(p.id()) {
             cost += p.cells();

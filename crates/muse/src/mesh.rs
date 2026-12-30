@@ -172,12 +172,12 @@ impl Mesh {
     /// Keep the single-card plan in one place. Only the boundary after an
     /// output or down projection, and the word selection, change on a mesh.
     pub fn join(&self, steps: Vec<Step>, pieces: &Pieces) -> Vec<Step> {
-        // Preserve the full model's partition of the keys. All four round
+        // Preserve the full model's partition of the keys. All round
         // doors carry these same fields, with the chat and window optional.
         macro_rules! attend {
-            ($d:ident, $soon:expr, $chats:expr, $tables:expr, $starts:expr, $whose:expr, $reach:expr, $positions:expr, $angles:expr) => {{
+            ($kind:ident, $d:ident, $soon:expr, $chats:expr, $tables:expr, $starts:expr, $whose:expr, $reach:expr, $positions:expr, $angles:expr) => {{
                 let Soon { soon_width, soon_codes, soon_scales } = $soon;
-                links::Attend {
+                links::$kind {
                     rows: $d.rows, chats: $chats, tables: $tables, heads: $d.heads, slots: $d.slots, pages: $d.pages,
                     reach: $reach, eps: $d.eps, scale: $d.scale, starts: $starts, length: $d.length, whose: $whose,
                     positions: $positions, places: $d.places, table: $d.table, family: $d.family, angles: $angles,
@@ -201,10 +201,12 @@ impl Mesh {
         while let Some(step) = steps.next() {
             let step = match step {
                 Step::Run(Launch::NormFirst(d)) => norm::First { words: d.words * cards, ..d }.into(),
-                Step::Run(Launch::AttentionRoundAll(d)) => attend!(d, soon(steps.peek(), 1), 1, 1, None, None, 0, None, None),
-                Step::Run(Launch::AttentionRoundWindow(d)) => attend!(d, soon(steps.peek(), 1), 1, 1, None, None, d.reach, Some(d.positions), Some(d.angles)),
-                Step::Run(Launch::AttentionRoundsAll(d)) => attend!(d, Soon::default(), d.chats, d.tables, Some(d.starts), Some(d.whose), 0, None, None),
-                Step::Run(Launch::AttentionRoundsWindow(d)) => attend!(d, Soon::default(), d.chats, d.tables, Some(d.starts), Some(d.whose), d.reach, Some(d.positions), Some(d.angles)),
+                Step::Run(Launch::AttentionRoundAll(d)) => attend!(Attend, d, soon(steps.peek(), 1), 1, 1, None, None, 0, None, None),
+                Step::Run(Launch::AttentionRoundEight(d)) => attend!(AttendEight, d, soon(steps.peek(), 1), 1, 1, None, None, 0, None, None),
+                Step::Run(Launch::AttentionRoundWindow(d)) => attend!(Attend, d, soon(steps.peek(), 1), 1, 1, None, None, d.reach, Some(d.positions), Some(d.angles)),
+                Step::Run(Launch::AttentionRoundsAll(d)) => attend!(Attend, d, Soon::default(), d.chats, d.tables, Some(d.starts), Some(d.whose), 0, None, None),
+                Step::Run(Launch::AttentionRoundsEight(d)) => attend!(AttendEight, d, Soon::default(), d.chats, d.tables, Some(d.starts), Some(d.whose), 0, None, None),
+                Step::Run(Launch::AttentionRoundsWindow(d)) => attend!(Attend, d, Soon::default(), d.chats, d.tables, Some(d.starts), Some(d.whose), d.reach, Some(d.positions), Some(d.angles)),
                 Step::Run(Launch::NormSandwich(n)) => {
                     let norm::Sandwich { rows, width, post_eps, next_eps, next_gemma, hidden, past, post, next } = n;
                     match out.pop() {
@@ -248,17 +250,46 @@ impl Mesh {
                             let Some(tap) = tap else { continue };
                             tap
                         }
-                        Some(Step::Run(Launch::MultiplyTallPlain(d))) => {
+                        Some(Step::Run(Launch::MultiplyTwelveRows(d))) => {
                             assert_eq!((d.output, d.rows, d.columns), (hidden, rows, width));
+                            if let Some(base) = residual.take() {
+                                assert_eq!(rows, 1);
+                                out.push(self.spread(past, ((past.at - base) / (width as u64 * 2)) as i32, rows));
+                            }
+                            links::Twelve {
+                                rank, cards, most, state, mail0, mail1, mail2, mail3, rows, width: d.width, columns: width,
+                                factor: d.scale, parts: d.parts, eight: d.eight, codes: d.codes, input: d.input, post_eps, next_eps, next_gemma,
+                                hidden, past, post, next,
+                            }.into()
+                        }
+                        Some(Step::Run(product @ (Launch::MultiplyTallPlain(_) | Launch::MultiplyTwelvePlain(_)))) => {
                             prompt_rows = rows;
                             residual = Some(past.at);
-                            out.push(links::Deal {
-                                rank, cards, stride, box0, box1, box2, box3, rows, width: d.width,
-                                codes: d.codes, scales: d.scales, input: d.input,
-                            }.into());
+                            let factor = match product {
+                                Launch::MultiplyTallPlain(d) => {
+                                    assert_eq!((d.output, d.rows, d.columns), (hidden, rows, width));
+                                    out.push(links::Deal {
+                                        rank, cards, stride, box0, box1, box2, box3, rows, width: d.width,
+                                        codes: d.codes, scales: d.scales, input: d.input,
+                                    }.into());
+                                    d.scale
+                                }
+                                Launch::MultiplyTwelvePlain(d) => {
+                                    assert_eq!((d.output, d.rows, d.columns), (hidden, rows, width));
+                                    let expanded = d.expanded.part(0, multiply::TwelveDeal::expanded_bytes(d.width).unwrap());
+                                    let sums = d.expanded.part(expanded.bytes, multiply::TwelveDeal::sums_bytes(rows).unwrap());
+                                    out.push(multiply::TwelveDeal {
+                                        rank, cards, stride, box0, box1, box2, box3, rows, width: d.width,
+                                        parts: d.parts, eight: d.eight, scale: d.scale, codes: d.codes, input: d.input, expanded, sums,
+                                    }.into());
+                                    // Own multiplies by NVFP4's Undone. These FP32 partials are already scaled.
+                                    1. / 128.
+                                }
+                                _ => unreachable!(),
+                            };
                             let (peer0, peer1, peer2) = self.peers(hidden);
                             let own = links::Own {
-                                rank, cards, stride, box0, box1, box2, box3, rows, factor: d.scale, post_eps, next_eps, next_gemma,
+                                rank, cards, stride, box0, box1, box2, box3, rows, factor, post_eps, next_eps, next_gemma,
                                 past, post, next, hidden, peer0, peer1, peer2,
                                 columns: 0, kv_columns: 0, scale: [0.; 4], codes: None, scales: None,
                                 q: None, gate: None, k: None, v: None,
@@ -414,6 +445,7 @@ impl Mesh {
                     multiply::Plain { columns, parts, sums, met, ..d }.into()
                 }
                 Step::Run(Launch::MultiplyTallPlain(d)) if drafting => multiply::TallPlain { columns: d.columns / cards, ..d }.into(),
+                Step::Run(Launch::MultiplyTwelveRows(d)) if drafting => multiply::TwelveRows { columns: d.columns / cards, ..d }.into(),
                 Step::Run(Launch::DraftRemember(d)) => links::Remember {
                     cards, rows: d.rows, slots: d.slots, path: d.path, places: d.places, angles: d.angles, weight: d.weight,
                     k: d.k, v: d.v, keys: d.keys, values: d.values,

@@ -1,6 +1,6 @@
 # Check the Muse vision tower
 
-Set `MODEL` to [Meta’s NVFP4 checkpoint](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4) and `PHOTOS` to the directory containing scikit-learn’s sample `china.jpg`. The reference uses Python, NumPy, Pillow, PyTorch, safetensors and Transformers 5.27.1. Run from the repository root.
+Set `MODEL` to [Meta’s NVFP4 checkpoint](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4) or to the [BF16 original](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B), whichever encoder the pack holds, and `PHOTOS` to the directory containing scikit-learn’s sample `china.jpg`. The reference uses Python, NumPy, Pillow, PyTorch, safetensors and Transformers 5.27.1. Run from the repository root.
 
 ## Prepare the 16 × 16 grid on the CPU
 
@@ -46,3 +46,11 @@ The comparison checks the picture vectors against Meta’s FP32 results and the 
 | 16×16 | .999987 | .999517 | .25696 | .998934 | 5.69211 |
 | 32×32 | .999972 | .996316 | .98399 | .996943 | 13.2224 |
 | 64×64 | .999942 | .988219 | 3.24529 | .998074 | 13.7028 |
+
+**The BF16 original's encoder, MEASURED** on a V100-SXM2-32GB, 200 W, memory at 1,053 MHz, 2026-12-30, one run. The launches of a picture took 114 ms for 16×16 cells and 475 ms for 32×32. Its half control strays further than the release's too. Each of the ten deliberate corruptions failed.
+
+| Cell grid | Picture cosine | Weakest row | Largest error | Half control cosine | Half largest error |
+|---|---:|---:|---:|---:|---:|
+| 1×1 | .999932 | .999932 | .17550 | .999944 | .16825 |
+| 16×16 | .999898 | .982956 | 1.19455 | .997321 | 6.90695 |
+| 32×32 | .999871 | .974337 | 3.43419 | .996774 | 15.7241 |

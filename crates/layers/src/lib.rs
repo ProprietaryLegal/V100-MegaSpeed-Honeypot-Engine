@@ -11,4 +11,4 @@ mod weights;
 pub use angles::Angles;
 pub use pages::{Held, Pool, Table, Tables};
 pub use pieces::Pieces;
-pub use weights::{Cursor, Matrix, Weights};
+pub use weights::{Cursor, Encoding, Matrix, Projection, Weights};

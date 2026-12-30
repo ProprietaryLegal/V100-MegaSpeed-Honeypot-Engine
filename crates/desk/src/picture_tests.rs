@@ -87,6 +87,17 @@ fn staged_picture_resumes_only_through_the_last_matching_cell() {
     let mut samples: Vec<_> = bytes.as_chunks::<4>().0.iter().map(|x| f32::from_le_bytes(*x)).collect();
     let photo = |id, data: &[f32]| Named::new(Picture::new(id, 16, 16, data.as_chunks::<1176>().0).unwrap()).unwrap();
     let a = photo(Id(std::fs::read(format!("{path}/ids")).unwrap().try_into().unwrap()), &samples);
+    // The first cell of the photograph, hashed with the 1 by 1 grid.
+    let id = Id([0x41, 0x27, 0x4a, 0x8b, 0x00, 0xbe, 0x6a, 0x56, 0x7b, 0x9f, 0x3b, 0x87, 0xa9, 0x4b, 0xa3, 0x1a,
+                 0xbb, 0xe0, 0x08, 0x7f, 0xf3, 0x0a, 0xd8, 0xfd, 0xed, 0x22, 0x5b, 0x27, 0x67, 0x0e, 0xf1, 0x07]);
+    let small = Named::new(Picture::new(id, 1, 1, &samples.as_chunks::<1176>().0[..4]).unwrap()).unwrap();
+    let question = Question {
+        prompt: small.words().chain(std::iter::repeat_n(Word(200081), 8192)).collect(),
+        draw: Draw::Greedy, ends: [].into(), most: Rows(1),
+        more: talk::More::with_pictures(None, vec![small.clone()]),
+    };
+    assert_eq!(super::limit(&question, Pos(0), Rows(8192)), Rows(4096));
+    assert_eq!(super::limit(&question, Pos(1), Rows(8192)), Rows(8192));
     // Independent SHA-256 of the same grid with the first patch moved to the end.
     samples.rotate_left(1176);
     let b = photo(

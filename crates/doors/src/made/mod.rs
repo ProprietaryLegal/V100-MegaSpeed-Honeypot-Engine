@@ -143,12 +143,17 @@ pub enum Launch {
     AttentionInkTable(attention::InkTable),
     AttentionInkLocal(attention::InkLocal),
     AttentionInkGlobal(attention::InkGlobal),
+    AttentionRoundEight(attention::RoundEight),
+    AttentionRoundsEight(attention::RoundsEight),
+    AttentionKeepEight(attention::KeepEight),
+    AttentionPromptEight(attention::PromptEight),
     DraftTap(draft::Tap),
     DraftFollow(draft::Follow),
     DraftShift(draft::Shift),
     DraftFeatures(draft::Features),
     DraftRemember(draft::Remember),
     DraftBegin(draft::Begin),
+    DraftShiftEight(draft::ShiftEight),
     DraftProject(draft::Project),
     DraftFilter(draft::Filter),
     DraftJoin(draft::Join),
@@ -215,6 +220,7 @@ pub enum Launch {
     DraftQwenScreen(draft::QwenScreen),
     DraftQwenJoin(draft::QwenJoin),
     DraftQwenPick(draft::QwenPick),
+    DraftBeginHalf(draft::BeginHalf),
     DrawTiles(draw::Tiles),
     DrawChoose(draw::Choose),
     DrawPick(draw::Pick),
@@ -337,6 +343,8 @@ pub enum Launch {
     LinksInkExit16(links::InkExit16),
     LinksInkExit32(links::InkExit32),
     LinksInkExit47(links::InkExit47),
+    LinksTwelve(links::Twelve),
+    LinksAttendEight(links::AttendEight),
     MultiplyPlain(multiply::Plain),
     MultiplySplit(multiply::Split),
     MultiplySilu(multiply::Silu),
@@ -354,9 +362,15 @@ pub enum Launch {
     MultiplyInkOpenGlobal(multiply::InkOpenGlobal),
     MultiplyInkOpenOut(multiply::InkOpenOut),
     MultiplyInkWide(multiply::InkWide),
+    MultiplyTwelvePlain(multiply::TwelvePlain),
+    MultiplyTwelveSplit(multiply::TwelveSplit),
+    MultiplyTwelveSilu(multiply::TwelveSilu),
+    MultiplyTwelveDeal(multiply::TwelveDeal),
+    MultiplyTwelveRows(multiply::TwelveRows),
     NormFirst(norm::First),
     NormSandwich(norm::Sandwich),
     NormRms(norm::Rms),
+    NormFirstHalf(norm::FirstHalf),
     RoundWalk(round::Walk),
     RoundQwen(round::Qwen),
     RoundQwenCards(round::QwenCards),
@@ -998,6 +1012,26 @@ impl From<attention::InkGlobal> for Launch {
         Launch::AttentionInkGlobal(door)
     }
 }
+impl From<attention::RoundEight> for Launch {
+    fn from(door: attention::RoundEight) -> Self {
+        Launch::AttentionRoundEight(door)
+    }
+}
+impl From<attention::RoundsEight> for Launch {
+    fn from(door: attention::RoundsEight) -> Self {
+        Launch::AttentionRoundsEight(door)
+    }
+}
+impl From<attention::KeepEight> for Launch {
+    fn from(door: attention::KeepEight) -> Self {
+        Launch::AttentionKeepEight(door)
+    }
+}
+impl From<attention::PromptEight> for Launch {
+    fn from(door: attention::PromptEight) -> Self {
+        Launch::AttentionPromptEight(door)
+    }
+}
 impl From<draft::Tap> for Launch {
     fn from(door: draft::Tap) -> Self {
         Launch::DraftTap(door)
@@ -1026,6 +1060,11 @@ impl From<draft::Remember> for Launch {
 impl From<draft::Begin> for Launch {
     fn from(door: draft::Begin) -> Self {
         Launch::DraftBegin(door)
+    }
+}
+impl From<draft::ShiftEight> for Launch {
+    fn from(door: draft::ShiftEight) -> Self {
+        Launch::DraftShiftEight(door)
     }
 }
 impl From<draft::Project> for Launch {
@@ -1356,6 +1395,11 @@ impl From<draft::QwenJoin> for Launch {
 impl From<draft::QwenPick> for Launch {
     fn from(door: draft::QwenPick) -> Self {
         Launch::DraftQwenPick(door)
+    }
+}
+impl From<draft::BeginHalf> for Launch {
+    fn from(door: draft::BeginHalf) -> Self {
+        Launch::DraftBeginHalf(door)
     }
 }
 impl From<draw::Tiles> for Launch {
@@ -1968,6 +2012,16 @@ impl From<links::InkExit47> for Launch {
         Launch::LinksInkExit47(door)
     }
 }
+impl From<links::Twelve> for Launch {
+    fn from(door: links::Twelve) -> Self {
+        Launch::LinksTwelve(door)
+    }
+}
+impl From<links::AttendEight> for Launch {
+    fn from(door: links::AttendEight) -> Self {
+        Launch::LinksAttendEight(door)
+    }
+}
 impl From<multiply::Plain> for Launch {
     fn from(door: multiply::Plain) -> Self {
         Launch::MultiplyPlain(door)
@@ -2053,6 +2107,31 @@ impl From<multiply::InkWide> for Launch {
         Launch::MultiplyInkWide(door)
     }
 }
+impl From<multiply::TwelvePlain> for Launch {
+    fn from(door: multiply::TwelvePlain) -> Self {
+        Launch::MultiplyTwelvePlain(door)
+    }
+}
+impl From<multiply::TwelveSplit> for Launch {
+    fn from(door: multiply::TwelveSplit) -> Self {
+        Launch::MultiplyTwelveSplit(door)
+    }
+}
+impl From<multiply::TwelveSilu> for Launch {
+    fn from(door: multiply::TwelveSilu) -> Self {
+        Launch::MultiplyTwelveSilu(door)
+    }
+}
+impl From<multiply::TwelveDeal> for Launch {
+    fn from(door: multiply::TwelveDeal) -> Self {
+        Launch::MultiplyTwelveDeal(door)
+    }
+}
+impl From<multiply::TwelveRows> for Launch {
+    fn from(door: multiply::TwelveRows) -> Self {
+        Launch::MultiplyTwelveRows(door)
+    }
+}
 impl From<norm::First> for Launch {
     fn from(door: norm::First) -> Self {
         Launch::NormFirst(door)
@@ -2066,6 +2145,11 @@ impl From<norm::Sandwich> for Launch {
 impl From<norm::Rms> for Launch {
     fn from(door: norm::Rms) -> Self {
         Launch::NormRms(door)
+    }
+}
+impl From<norm::FirstHalf> for Launch {
+    fn from(door: norm::FirstHalf) -> Self {
+        Launch::NormFirstHalf(door)
     }
 }
 impl From<round::Walk> for Launch {
@@ -2666,12 +2750,17 @@ impl Kernels {
             Launch::AttentionInkTable(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionInkLocal(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionInkGlobal(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionRoundEight(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionRoundsEight(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionKeepEight(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionPromptEight(door) => door.go(&self.attention, ground, on.handle()),
             Launch::DraftTap(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftFollow(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftShift(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftFeatures(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftRemember(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftBegin(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftShiftEight(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftProject(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftFilter(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftJoin(door) => door.go(&self.draft, ground, on.handle()),
@@ -2738,6 +2827,7 @@ impl Kernels {
             Launch::DraftQwenScreen(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftQwenJoin(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftQwenPick(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftBeginHalf(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DrawTiles(door) => door.go(&self.draw, ground, on.handle()),
             Launch::DrawChoose(door) => door.go(&self.draw, ground, on.handle()),
             Launch::DrawPick(door) => door.go(&self.draw, ground, on.handle()),
@@ -2860,6 +2950,8 @@ impl Kernels {
             Launch::LinksInkExit16(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksInkExit32(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksInkExit47(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksTwelve(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksAttendEight(door) => door.go(&self.links, ground, on.handle()),
             Launch::MultiplyPlain(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::MultiplySplit(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::MultiplySilu(door) => door.go(&self.multiply, ground, on.handle()),
@@ -2877,9 +2969,15 @@ impl Kernels {
             Launch::MultiplyInkOpenGlobal(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::MultiplyInkOpenOut(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::MultiplyInkWide(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyTwelvePlain(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyTwelveSplit(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyTwelveSilu(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyTwelveDeal(door) => door.go(&self.multiply, ground, on.handle()),
+            Launch::MultiplyTwelveRows(door) => door.go(&self.multiply, ground, on.handle()),
             Launch::NormFirst(door) => door.go(&self.norm, ground, on.handle()),
             Launch::NormSandwich(door) => door.go(&self.norm, ground, on.handle()),
             Launch::NormRms(door) => door.go(&self.norm, ground, on.handle()),
+            Launch::NormFirstHalf(door) => door.go(&self.norm, ground, on.handle()),
             Launch::RoundWalk(door) => door.go(&self.round, ground, on.handle()),
             Launch::RoundQwen(door) => door.go(&self.round, ground, on.handle()),
             Launch::RoundQwenCards(door) => door.go(&self.round, ground, on.handle()),
@@ -3087,12 +3185,17 @@ impl Launch {
             Launch::AttentionInkTable(_) => attention::InkTable::NAME,
             Launch::AttentionInkLocal(_) => attention::InkLocal::NAME,
             Launch::AttentionInkGlobal(_) => attention::InkGlobal::NAME,
+            Launch::AttentionRoundEight(_) => attention::RoundEight::NAME,
+            Launch::AttentionRoundsEight(_) => attention::RoundsEight::NAME,
+            Launch::AttentionKeepEight(_) => attention::KeepEight::NAME,
+            Launch::AttentionPromptEight(_) => attention::PromptEight::NAME,
             Launch::DraftTap(_) => draft::Tap::NAME,
             Launch::DraftFollow(_) => draft::Follow::NAME,
             Launch::DraftShift(_) => draft::Shift::NAME,
             Launch::DraftFeatures(_) => draft::Features::NAME,
             Launch::DraftRemember(_) => draft::Remember::NAME,
             Launch::DraftBegin(_) => draft::Begin::NAME,
+            Launch::DraftShiftEight(_) => draft::ShiftEight::NAME,
             Launch::DraftProject(_) => draft::Project::NAME,
             Launch::DraftFilter(_) => draft::Filter::NAME,
             Launch::DraftJoin(_) => draft::Join::NAME,
@@ -3159,6 +3262,7 @@ impl Launch {
             Launch::DraftQwenScreen(_) => draft::QwenScreen::NAME,
             Launch::DraftQwenJoin(_) => draft::QwenJoin::NAME,
             Launch::DraftQwenPick(_) => draft::QwenPick::NAME,
+            Launch::DraftBeginHalf(_) => draft::BeginHalf::NAME,
             Launch::DrawTiles(_) => draw::Tiles::NAME,
             Launch::DrawChoose(_) => draw::Choose::NAME,
             Launch::DrawPick(_) => draw::Pick::NAME,
@@ -3281,6 +3385,8 @@ impl Launch {
             Launch::LinksInkExit16(_) => links::InkExit16::NAME,
             Launch::LinksInkExit32(_) => links::InkExit32::NAME,
             Launch::LinksInkExit47(_) => links::InkExit47::NAME,
+            Launch::LinksTwelve(_) => links::Twelve::NAME,
+            Launch::LinksAttendEight(_) => links::AttendEight::NAME,
             Launch::MultiplyPlain(_) => multiply::Plain::NAME,
             Launch::MultiplySplit(_) => multiply::Split::NAME,
             Launch::MultiplySilu(_) => multiply::Silu::NAME,
@@ -3298,9 +3404,15 @@ impl Launch {
             Launch::MultiplyInkOpenGlobal(_) => multiply::InkOpenGlobal::NAME,
             Launch::MultiplyInkOpenOut(_) => multiply::InkOpenOut::NAME,
             Launch::MultiplyInkWide(_) => multiply::InkWide::NAME,
+            Launch::MultiplyTwelvePlain(_) => multiply::TwelvePlain::NAME,
+            Launch::MultiplyTwelveSplit(_) => multiply::TwelveSplit::NAME,
+            Launch::MultiplyTwelveSilu(_) => multiply::TwelveSilu::NAME,
+            Launch::MultiplyTwelveDeal(_) => multiply::TwelveDeal::NAME,
+            Launch::MultiplyTwelveRows(_) => multiply::TwelveRows::NAME,
             Launch::NormFirst(_) => norm::First::NAME,
             Launch::NormSandwich(_) => norm::Sandwich::NAME,
             Launch::NormRms(_) => norm::Rms::NAME,
+            Launch::NormFirstHalf(_) => norm::FirstHalf::NAME,
             Launch::RoundWalk(_) => round::Walk::NAME,
             Launch::RoundQwen(_) => round::Qwen::NAME,
             Launch::RoundQwenCards(_) => round::QwenCards::NAME,
@@ -3505,12 +3617,17 @@ impl Launch {
             Launch::AttentionInkTable(door) => door.check(),
             Launch::AttentionInkLocal(door) => door.check(),
             Launch::AttentionInkGlobal(door) => door.check(),
+            Launch::AttentionRoundEight(door) => door.check(),
+            Launch::AttentionRoundsEight(door) => door.check(),
+            Launch::AttentionKeepEight(door) => door.check(),
+            Launch::AttentionPromptEight(door) => door.check(),
             Launch::DraftTap(door) => door.check(),
             Launch::DraftFollow(door) => door.check(),
             Launch::DraftShift(door) => door.check(),
             Launch::DraftFeatures(door) => door.check(),
             Launch::DraftRemember(door) => door.check(),
             Launch::DraftBegin(door) => door.check(),
+            Launch::DraftShiftEight(door) => door.check(),
             Launch::DraftProject(door) => door.check(),
             Launch::DraftFilter(door) => door.check(),
             Launch::DraftJoin(door) => door.check(),
@@ -3577,6 +3694,7 @@ impl Launch {
             Launch::DraftQwenScreen(door) => door.check(),
             Launch::DraftQwenJoin(door) => door.check(),
             Launch::DraftQwenPick(door) => door.check(),
+            Launch::DraftBeginHalf(door) => door.check(),
             Launch::DrawTiles(door) => door.check(),
             Launch::DrawChoose(door) => door.check(),
             Launch::DrawPick(door) => door.check(),
@@ -3699,6 +3817,8 @@ impl Launch {
             Launch::LinksInkExit16(door) => door.check(),
             Launch::LinksInkExit32(door) => door.check(),
             Launch::LinksInkExit47(door) => door.check(),
+            Launch::LinksTwelve(door) => door.check(),
+            Launch::LinksAttendEight(door) => door.check(),
             Launch::MultiplyPlain(door) => door.check(),
             Launch::MultiplySplit(door) => door.check(),
             Launch::MultiplySilu(door) => door.check(),
@@ -3716,9 +3836,15 @@ impl Launch {
             Launch::MultiplyInkOpenGlobal(door) => door.check(),
             Launch::MultiplyInkOpenOut(door) => door.check(),
             Launch::MultiplyInkWide(door) => door.check(),
+            Launch::MultiplyTwelvePlain(door) => door.check(),
+            Launch::MultiplyTwelveSplit(door) => door.check(),
+            Launch::MultiplyTwelveSilu(door) => door.check(),
+            Launch::MultiplyTwelveDeal(door) => door.check(),
+            Launch::MultiplyTwelveRows(door) => door.check(),
             Launch::NormFirst(door) => door.check(),
             Launch::NormSandwich(door) => door.check(),
             Launch::NormRms(door) => door.check(),
+            Launch::NormFirstHalf(door) => door.check(),
             Launch::RoundWalk(door) => door.check(),
             Launch::RoundQwen(door) => door.check(),
             Launch::RoundQwenCards(door) => door.check(),
@@ -3923,12 +4049,17 @@ impl Launch {
             Launch::AttentionInkTable(door) => door.touches(),
             Launch::AttentionInkLocal(door) => door.touches(),
             Launch::AttentionInkGlobal(door) => door.touches(),
+            Launch::AttentionRoundEight(door) => door.touches(),
+            Launch::AttentionRoundsEight(door) => door.touches(),
+            Launch::AttentionKeepEight(door) => door.touches(),
+            Launch::AttentionPromptEight(door) => door.touches(),
             Launch::DraftTap(door) => door.touches(),
             Launch::DraftFollow(door) => door.touches(),
             Launch::DraftShift(door) => door.touches(),
             Launch::DraftFeatures(door) => door.touches(),
             Launch::DraftRemember(door) => door.touches(),
             Launch::DraftBegin(door) => door.touches(),
+            Launch::DraftShiftEight(door) => door.touches(),
             Launch::DraftProject(door) => door.touches(),
             Launch::DraftFilter(door) => door.touches(),
             Launch::DraftJoin(door) => door.touches(),
@@ -3995,6 +4126,7 @@ impl Launch {
             Launch::DraftQwenScreen(door) => door.touches(),
             Launch::DraftQwenJoin(door) => door.touches(),
             Launch::DraftQwenPick(door) => door.touches(),
+            Launch::DraftBeginHalf(door) => door.touches(),
             Launch::DrawTiles(door) => door.touches(),
             Launch::DrawChoose(door) => door.touches(),
             Launch::DrawPick(door) => door.touches(),
@@ -4117,6 +4249,8 @@ impl Launch {
             Launch::LinksInkExit16(door) => door.touches(),
             Launch::LinksInkExit32(door) => door.touches(),
             Launch::LinksInkExit47(door) => door.touches(),
+            Launch::LinksTwelve(door) => door.touches(),
+            Launch::LinksAttendEight(door) => door.touches(),
             Launch::MultiplyPlain(door) => door.touches(),
             Launch::MultiplySplit(door) => door.touches(),
             Launch::MultiplySilu(door) => door.touches(),
@@ -4134,9 +4268,15 @@ impl Launch {
             Launch::MultiplyInkOpenGlobal(door) => door.touches(),
             Launch::MultiplyInkOpenOut(door) => door.touches(),
             Launch::MultiplyInkWide(door) => door.touches(),
+            Launch::MultiplyTwelvePlain(door) => door.touches(),
+            Launch::MultiplyTwelveSplit(door) => door.touches(),
+            Launch::MultiplyTwelveSilu(door) => door.touches(),
+            Launch::MultiplyTwelveDeal(door) => door.touches(),
+            Launch::MultiplyTwelveRows(door) => door.touches(),
             Launch::NormFirst(door) => door.touches(),
             Launch::NormSandwich(door) => door.touches(),
             Launch::NormRms(door) => door.touches(),
+            Launch::NormFirstHalf(door) => door.touches(),
             Launch::RoundWalk(door) => door.touches(),
             Launch::RoundQwen(door) => door.touches(),
             Launch::RoundQwenCards(door) => door.touches(),

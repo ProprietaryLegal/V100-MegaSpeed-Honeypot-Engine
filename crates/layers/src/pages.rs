@@ -9,12 +9,13 @@ use units::{PAGE, Pos};
 
 const HEAD: u32 = 128;
 
-/// Keys and values of some layers, in half precision.
+/// Keys and values of some layers, in half precision or Ink's 8-place slabs.
 #[derive(Clone, Debug)]
 pub struct Pool {
     pub keys: Vec<Spot>,
     pub values: Vec<Spot>,
     pub pages: u32,
+    pub unit: model::PageUnit,
     /// Bytes of one row in one layer, of the keys as of the values.
     row: u64,
 }
@@ -34,8 +35,21 @@ impl Pool {
 
     pub fn with_head_width(lay: &mut Lay, layers: usize, heads: i32, pages: u32, head_width: u32) -> Self {
         let row = heads as u64 * u64::from(head_width) * 2;
+        Self::allocate(lay, layers, pages, row, model::PageUnit::Row)
+    }
+
+    pub fn ink(lay: &mut Lay, layers: usize, heads: i32, pages: u32) -> Self {
+        let unit = match heads {
+            1 => model::PageUnit::Eight,
+            2 => model::PageUnit::Four,
+            _ => unreachable!("one or two local Muse KV heads"),
+        };
+        Self::allocate(lay, layers, pages, heads as u64 * 144, unit)
+    }
+
+    fn allocate(lay: &mut Lay, layers: usize, pages: u32, row: u64, unit: model::PageUnit) -> Self {
         let mut each = || (0..layers).map(|_| lay.take(u64::from(pages * PAGE) * row)).collect();
-        Pool { keys: each(), values: each(), pages, row }
+        Pool { keys: each(), values: each(), pages, row, unit }
     }
 
     /// Rows that there is room for, as the doors take it.
@@ -45,7 +59,7 @@ impl Pool {
 
     /// The first `rows` rows of one page into another page.
     fn fork(&self, letter: &mut Letter, from: u32, to: u32, rows: u32) {
-        let (page, bytes) = (u64::from(PAGE) * self.row, u64::from(rows) * self.row);
+        let (page, bytes) = (u64::from(PAGE) * self.row, self.unit.covering(rows as usize) as u64 * self.row);
         for all in self.keys.iter().chain(&self.values) {
             letter.copy(all.part(u64::from(to) * page, bytes), all.part(u64::from(from) * page, bytes));
         }

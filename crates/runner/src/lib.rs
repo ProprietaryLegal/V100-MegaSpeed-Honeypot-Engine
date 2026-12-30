@@ -23,6 +23,7 @@ mod mail;
 mod pace;
 pub mod pipeline;
 mod rails;
+pub use rails::span as host_span;
 use beat::{Beat, Sleeps};
 use beside::Beside;
 use graphs::{Graphs, Joined, LISTS};
@@ -157,6 +158,19 @@ impl<'c, 'id> Bare<'c, 'id> {
             }
             range.end = range.end.checked_add(exchange).ok_or_else(|| Fault::refused("host exchange overflow"))?;
         }
+        let tail = part.replicated_tail();
+        let fill = match (tail, fill) {
+            (None, range) => range,
+            (Some(s), None) => {
+                if s.on != doors::On::Host || rank.count() < 2 || s.bytes < rank.count() as u64 ||
+                    weights.bytes.checked_add(s.bytes) != Some(pack.head().data_bytes as u64) {
+                    return Err(Fault::refused("replicated suffix does not complete the pack"));
+                }
+                let boundary = |r: usize| s.at + s.bytes * r as u64 / rank.count() as u64;
+                Some(boundary(rank.index())..boundary(rank.index() + 1))
+            }
+            (Some(_), Some(_)) => return Err(Fault::refused("two owners for one host load")),
+        };
         let span = if rank.count() > 4 || fill.is_some() { rails::span(plan)? } else { 0 };
         let (peers, ready, host, passes) = match port {
             Some(port) => {
@@ -168,23 +182,29 @@ impl<'c, 'id> Bare<'c, 'id> {
             }
             None => (vec![], None, None, None),
         };
+        let slice;
+        let mut suffix = None;
         if let Some(range) = fill {
-            let slice = host.and_then(|h| h.part(range.start, range.end - range.start))
+            slice = host.and_then(|h| h.part(range.start, range.end - range.start))
                 .ok_or_else(|| Fault::refused(format!("rank {} has no host mapping for {range:?}", rank.index())))?;
             // SAFETY: fabric checked the nonempty, disjoint ranges in the same
             // meeting. Only this rank can touch its own range before Ready.
             let bytes = unsafe { slice.on_host() }.ok_or_else(|| Fault::refused("load destination is not host memory"))?;
-            let (weights, words) = bytes.split_at_mut(bytes.len() - exchange as usize);
-            part.fill_host(weights).map_err(|why| Fault::refused(format!("rank {} host load {range:?}: {why}", rank.index())))?;
-            // SAFETY: fabric_for_load uses process-lifetime shared_pages for a
-            // declared load. The exclusive writer is finished. No later step
-            // changes the panel. The disjoint tail has checked word alignment.
-            let panel = unsafe { std::slice::from_raw_parts(weights.as_ptr(), weights.len()) };
-            let mail = if words.is_empty() { &[][..] } else {
-                // SAFETY: the same mapping, initialized to zero by mmap.
-                unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() / 4) }
-            };
-            part.host_loaded(panel, mail).map_err(|why| Fault::refused(format!("rank {} host binding: {why}", rank.index())))?;
+            if let Some(tail) = tail {
+                suffix = Some(((weights.bytes + (range.start - tail.at)) as usize, bytes));
+            } else {
+                let (weights, words) = bytes.split_at_mut(bytes.len() - exchange as usize);
+                part.fill_host(weights).map_err(|why| Fault::refused(format!("rank {} host load {range:?}: {why}", rank.index())))?;
+                // SAFETY: fabric_for_load uses process-lifetime shared_pages for a
+                // declared load. The exclusive writer is finished. No later step
+                // changes the panel. The disjoint tail has checked word alignment.
+                let panel = unsafe { std::slice::from_raw_parts(weights.as_ptr(), weights.len()) };
+                let mail = if words.is_empty() { &[][..] } else {
+                    // SAFETY: the same mapping, initialized to zero by mmap.
+                    unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() / 4) }
+                };
+                part.host_loaded(panel, mail).map_err(|why| Fault::refused(format!("rank {} host binding: {why}", rank.index())))?;
+            }
         }
         // so much of the host's memory for each order in line: its letter, then its answer
         let letter = letter.next_multiple_of(4096) + LISTS;
@@ -197,8 +217,8 @@ impl<'c, 'id> Bare<'c, 'id> {
         let mut ground = Ground { here: block, host: host.unwrap_or(nothing), peers };
 
         queue.fill(block, Fill::Bytes(0))?;
-        load(card, &queue, pack, ground.place(weights)?)?;
-        part.beside().iter().try_for_each(|(pack, spot)| load(card, &queue, pack, ground.place(*spot)?))?;
+        load(card, &queue, pack, ground.place(weights)?, suffix)?;
+        part.beside().iter().try_for_each(|(pack, spot)| load(card, &queue, pack, ground.place(*spot)?, None))?;
         let loaded = Instant::now();
         for (spot, bytes) in fixed {
             // Like the card's block, these constants survive even a failed startup with copies pending.
@@ -981,7 +1001,7 @@ fn until(card: &Card, queue: &Queue, tick: u32) -> Done {
 }
 
 /// The pack's data part to its place on the card: some threads read and check blocks into pinned memory, this one has the card fetch them.
-fn load<'id>(card: &Card<'id>, queue: &Queue<'id>, pack: &Pack, weights: Place<'id>) -> Done {
+fn load<'id>(card: &Card<'id>, queue: &Queue<'id>, pack: &Pack, weights: Place<'id>, mut suffix: Option<(usize, &mut [u8])>) -> Done {
     const READERS: usize = 8;
     /// One the card fetches from, one that is full, one that is read into, for each reader.
     const BUFFERS: usize = 3 * READERS;
@@ -994,7 +1014,27 @@ fn load<'id>(card: &Card<'id>, queue: &Queue<'id>, pack: &Pack, weights: Place<'
         let mut held = VecDeque::new();
         while let Some(block) = blocks.next() {
             let block = block?;
-            let bytes = block.bytes();
+            let mut bytes = block.bytes();
+            if let Some((start, dst)) = &mut suffix {
+                // Every rank still verifies every block. A block may straddle
+                // both the device boundary and an initial writer's range.
+                let lo = block.offset.max(*start);
+                let hi = (block.offset + bytes.len()).min(*start + dst.len());
+                if lo < hi {
+                    dst[lo - *start..hi - *start].copy_from_slice(&bytes[lo - block.offset..hi - block.offset]);
+                }
+                let n = (weights.bytes() as usize).saturating_sub(block.offset).min(bytes.len());
+                if n == 0 {
+                    // No more device copies will retire staging slots. The
+                    // last tick covers every earlier fetch on this queue.
+                    if let Some(&(tick, _)) = held.back() {
+                        until(card, queue, tick).inspect_err(|_| blocks.cancel())?;
+                        held.clear();
+                    }
+                    continue;
+                }
+                bytes = &bytes[..n];
+            }
             let from = pinned.part(bytes.as_ptr() as u64 - pinned.address(), bytes.len() as u64).expect("a block lies in the pinned memory");
             let to = weights.part(block.offset as u64, bytes.len() as u64).ok_or_else(|| Fault::refused("the pack's data is longer than its place"));
             let tick = to.and_then(|to| queue.copy(to, from)).and_then(|()| queue.tick()).inspect_err(|_| blocks.cancel())?;

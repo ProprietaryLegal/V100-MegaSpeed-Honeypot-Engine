@@ -11,6 +11,7 @@ pub struct Norm {
     first: unsafe extern "C" fn(*const RawFirst, Handle) -> i32,
     sandwich: unsafe extern "C" fn(*const RawSandwich, Handle) -> i32,
     rms: unsafe extern "C" fn(*const RawRms, Handle) -> i32,
+    first_half: unsafe extern "C" fn(*const RawFirstHalf, Handle) -> i32,
 }
 
 impl Norm {
@@ -18,13 +19,14 @@ impl Norm {
         let library = Library::own(&file(folder, "norm")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("norm", library.entry::<unsafe extern "C" fn() -> u64>("norm_doors")?(), 0x7cb4c3a3a2ac0dd1)?;
+            fits("norm", library.entry::<unsafe extern "C" fn() -> u64>("norm_doors")?(), 0xabef77a7a3c7d2ac)?;
             Ok(Self {
                 why: library.entry("norm_why")?,
                 ready: library.entry("norm_open")?,
                 first: library.entry("norm_first")?,
                 sandwich: library.entry("norm_sandwich")?,
                 rms: library.entry("norm_rms")?,
+                first_half: library.entry("norm_first_half")?,
             })
         }
     }
@@ -349,5 +351,111 @@ impl Rms {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.rms)(&raw, queue) }, of.why)
+    }
+}
+
+/// Muse word rows from an FP16 table, followed by the two input norms
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FirstHalf {
+    /// 1..=8192
+    pub rows: i32,
+    /// 202240..=202240
+    pub words: i32,
+    pub eps: f32,
+    /// read: i32 [rows], at a multiple of 4
+    pub word: Spot,
+    /// read: half [words][6656], at a multiple of 16
+    pub table: Spot,
+    /// read: half [6656], at a multiple of 16
+    pub next: Spot,
+    /// written: half [rows][6656], at a multiple of 16
+    pub past: Spot,
+    /// written: half [rows][6656], at a multiple of 16
+    pub hidden: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawFirstHalf {
+    rows: i32,
+    words: i32,
+    eps: f32,
+    word: u64,
+    table: u64,
+    next: u64,
+    past: u64,
+    hidden: u64,
+}
+const _: () = assert!(size_of::<RawFirstHalf>() == 56 && std::mem::offset_of!(RawFirstHalf, hidden) == 48);
+
+impl FirstHalf {
+    pub const NAME: &'static str = "norm_first_half";
+
+    /// So many bytes `word` has; none if the numbers make no size.
+    pub fn word_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes(words: i32) -> Option<u64> {
+        bytes(16, &[whole(words), whole(6656)])
+    }
+
+    /// So many bytes `next` has; none if the numbers make no size.
+    pub fn next_bytes() -> Option<u64> {
+        bytes(16, &[whole(6656)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(6656)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(6656)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=8192)?;
+        range("words", &[self.words], 202240..=202240)?;
+        self.word.takes("word", Self::word_bytes(self.rows), 4)?;
+        self.table.takes("table", Self::table_bytes(self.words), 16)?;
+        self.next.takes("next", Self::next_bytes(), 16)?;
+        self.past.takes("past", Self::past_bytes(self.rows), 16)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "word", self.word.first(Self::word_bytes(self.rows))),
+            (Use::In, "table", self.table.first(Self::table_bytes(self.words))),
+            (Use::In, "next", self.next.first(Self::next_bytes())),
+            (Use::Out, "past", self.past.first(Self::past_bytes(self.rows))),
+            (Use::Out, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawFirstHalf> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawFirstHalf {
+            rows: self.rows,
+            words: self.words,
+            eps: self.eps,
+            word: ground.address(self.word)?,
+            table: ground.address(self.table)?,
+            next: ground.address(self.next)?,
+            past: ground.address(self.past)?,
+            hidden: ground.address(self.hidden)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Norm, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.first_half)(&raw, queue) }, of.why)
     }
 }

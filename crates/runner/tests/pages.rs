@@ -25,7 +25,7 @@ fn round_trip(spoil: bool) {
                 Spot { on: On::Here, at, bytes }
             })
             .collect();
-        PagePool { pages, planes }
+        PagePool { pages, unit: model::PageUnit::Row, planes }
     };
     let layout = PageLayout::new(plan, pool(4, 13), pool(3, 39)).unwrap();
     assert_eq!(size as usize, COMMON * 4 + WINDOW * 3);
@@ -139,7 +139,7 @@ fn a_pool_that_has_been_full_does_not_scatter_a_chat() {
     // The cards have room for three such texts, the host for six.
     let plan = StorePlan { cards: 1, common: host(6 * 376, 1), window: host(6 * 33, 1), setup: Time(1) };
     let (common, window) = (3 * 376 + 100, 3 * 33 + 90);
-    let pool = |pages: u32, at: u64| PagePool { pages, planes: vec![Spot { on: On::Here, at, bytes: u64::from(pages * PAGE) }] };
+    let pool = |pages: u32, at: u64| PagePool { pages, unit: model::PageUnit::Row, planes: vec![Spot { on: On::Here, at, bytes: u64::from(pages * PAGE) }] };
     let layout = PageLayout::new(plan, pool(common, 0), pool(window, 1 << 20)).unwrap();
     let model = Batching {
         company: vec![],

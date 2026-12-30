@@ -43,7 +43,7 @@ impl Vision {
         let library = Library::own(&file(folder, "vision")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("vision", library.entry::<unsafe extern "C" fn() -> u64>("vision_doors")?(), 0x7f3cd3ad53eb64d6)?;
+            fits("vision", library.entry::<unsafe extern "C" fn() -> u64>("vision_doors")?(), 0x17078a54d04302c8)?;
             Ok(Self {
                 why: library.entry("vision_why")?,
                 ready: library.entry("vision_open")?,
@@ -162,14 +162,14 @@ impl Patch {
     }
 }
 
-/// FP16 rows times transposed FP16 weights. QKV with bias, adapter and projection
+/// FP16 rows times transposed FP16 weights. QKV with bias, feed-forward up, adapter and projection
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dense {
     /// 1..=16384
     pub rows: i32,
     /// 1536..=6144
     pub width: i32,
-    /// 4096..=6656
+    /// 4096..=8960
     pub columns: i32,
     /// read: half [rows][width], at a multiple of 16
     pub input: Spot,
@@ -220,7 +220,7 @@ impl Dense {
     pub fn check(&self) -> Result<(), String> {
         range("rows", &[self.rows], 1..=16384)?;
         range("width", &[self.width], 1536..=6144)?;
-        range("columns", &[self.columns], 4096..=6656)?;
+        range("columns", &[self.columns], 4096..=8960)?;
         self.input.takes("input", Self::input_bytes(self.rows, self.width), 16)?;
         self.weight.takes("weight", Self::weight_bytes(self.columns, self.width), 16)?;
         self.bias.map_or(Ok(()), |spot| spot.takes("bias", Self::bias_bytes(self.columns), 16))?;

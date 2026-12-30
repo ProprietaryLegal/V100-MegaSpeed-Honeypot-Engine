@@ -23,7 +23,7 @@ static_assert(3 * Apart <= ROUND_COUNTS);
 
 // What a step is. From Turns to Within: only where several cards share a layer's matrices, shared.cuh, and there the head too, head.cuh. Between them: the drafter's layers on several
 // cards, draft.cuh.
-enum class Kind : int32_t { Matrix = 1, Look, Sums, Norms, Turns, Send, Take, Within, Deltas, First, Back, Heads, Second, Head };
+enum class Kind : int32_t { Matrix = 1, Look, Sums, Norms, Turns, Send, Take, Within, Deltas, First, Back, Heads, Second, Head, Twelve };
 
 struct alignas(16) Step {
   Kind kind;

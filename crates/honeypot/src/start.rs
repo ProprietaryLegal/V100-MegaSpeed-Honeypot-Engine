@@ -198,6 +198,9 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
                 Some(plan) => u64::from(plan.common) * u64::from(units::PAGE),
                 None => u64::from(fit.settings.slots) * u64::from(fit.settings.longest.0),
             };
+            if let Some(tower) = crate::picture_place(packs[0].head(), fit.parts[0].plan().weights.bytes)? {
+                eprintln!("honeypot: team {team} Muse picture tower on {tower}, room for {capacity} tokens");
+            }
             let store = crate::store::plan(options, (team, teams), &fit, &packs, &libraries)?;
             let (store, layouts) = store.map(|store| ((store.plan, store.archive), store.layouts)).unzip();
             let mut layouts = layouts.into_iter().flatten();
@@ -221,7 +224,9 @@ fn launch<'a, S: desk::Model + 'a, F: Family<S> + 'a>(
             Ok(move || {
                 let stages: Vec<_> = warmed.iter().take(cards).collect();
                 if stages.len() != cards { return Err("a card did not warm up".to_string()) }
-                let rules = rules.finish(names, starts)?;
+                // The cards may still be running each other's timing launches.
+                // A normal process exit would tear down CUDA under live workers.
+                let rules = rules.finish(names, starts).unwrap_or_else(|why| watch.die(Fault::refused(why)));
                 let ((running, teller, work), takers) = match store {
                     Some((plan, archive)) => {
                         let (send, take): (Vec<_>, Vec<_>) = (0..cards).map(|_| {

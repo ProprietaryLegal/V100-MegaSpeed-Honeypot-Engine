@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from norm_doors(): the engine refuses one that was built for other doors. */
-#define NORM_DOORS 0x7cb4c3a3a2ac0dd1ull
+#define NORM_DOORS 0xabef77a7a3c7d2acull
 
 #ifdef __cplusplus
 extern "C" {
@@ -66,6 +66,21 @@ typedef struct norm_rms_t {
 DOORS_CHECK(sizeof(norm_rms_t) == 40, "layout");
 DOORS_CHECK(offsetof(norm_rms_t, output) == 32, "layout");
 int32_t norm_rms(const norm_rms_t* d, void* queue);
+
+/* Muse word rows from an FP16 table, followed by the two input norms */
+typedef struct norm_first_half_t {
+  int32_t rows; /* 1..=8192 */
+  int32_t words; /* 202240..=202240 */
+  float eps;
+  const void* word; /* read: i32 [rows], at a multiple of 4 */
+  const void* table; /* read: half [words][6656], at a multiple of 16 */
+  const void* next; /* read: half [6656], at a multiple of 16 */
+  void* past; /* written: half [rows][6656], at a multiple of 16 */
+  void* hidden; /* written: half [rows][6656], at a multiple of 16 */
+} norm_first_half_t;
+DOORS_CHECK(sizeof(norm_first_half_t) == 56, "layout");
+DOORS_CHECK(offsetof(norm_first_half_t, hidden) == 48, "layout");
+int32_t norm_first_half(const norm_first_half_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

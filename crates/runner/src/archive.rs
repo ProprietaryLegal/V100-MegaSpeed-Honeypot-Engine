@@ -89,7 +89,7 @@ fn spans(image: &[SavedStart], layout: &PageLayout, mut visit: impl FnMut(std::o
         for plane in planes {
             for (page, n) in pool {
                 let start = plane.host + page.0 as usize * PAGE as usize * plane.row;
-                visit(start..start + n.0 as usize * plane.row)?;
+                visit(start..start + plane.bytes(n.0 as usize))?;
             }
         }
     }
@@ -343,8 +343,8 @@ mod tests {
         };
         let layout = PageLayout::new(
             plan,
-            PagePool { pages: 2, planes: vec![Spot { on: On::Here, at: 0, bytes: 32 }] },
-            PagePool { pages: 0, planes: vec![] },
+            PagePool { pages: 2, unit: model::PageUnit::Row, planes: vec![Spot { on: On::Here, at: 0, bytes: 32 }] },
+            PagePool { pages: 0, unit: model::PageUnit::Row, planes: vec![] },
         )
         .unwrap();
         let open = |key: &str| Archive::open(&dir, key.as_bytes().to_vec(), 2);

@@ -4,6 +4,7 @@ use crate::layout::Split::*;
 use crate::plan::{Plan, Section, Source};
 use crate::{Rank, integer, invalid, wrong};
 use json::At;
+use std::collections::BTreeMap;
 use std::io::Result;
 
 pub(crate) const FAMILY: &str = "muse_glimmer";
@@ -38,13 +39,13 @@ fn dimensions(config: &At<'_>, layers: usize, kv: usize) -> Result<()> {
     Ok(())
 }
 
-fn outputs(s: &mut Section<'_, '_>) -> Result<()> {
-    s.panels(&[("self_attn.o_proj", H, QUERY, Inputs)])?;
-    s.panels(&[("mlp.gate_proj", MLP, H, Outputs), ("mlp.up_proj", MLP, H, Outputs)])?;
-    s.panels(&[("mlp.down_proj", H, MLP, Inputs)])
+fn outputs(s: &mut Section<'_, '_>, exact: &BTreeMap<String, u16>) -> Result<()> {
+    s.projections(&[("self_attn.o_proj", H, QUERY, Inputs)], exact)?;
+    s.projections(&[("mlp.gate_proj", MLP, H, Outputs), ("mlp.up_proj", MLP, H, Outputs)], exact)?;
+    s.projections(&[("mlp.down_proj", H, MLP, Inputs)], exact)
 }
 
-pub(crate) fn describe<'a>(src: &'a Source, draft: Option<&'a Source>, rank: Rank) -> Result<Plan<'a>> {
+pub(crate) fn describe<'a>(src: &'a Source, draft: Option<&'a Source>, rank: Rank, exact: &BTreeMap<String, u16>, pictures: bool) -> Result<Plan<'a>> {
     if !matches!(rank.count(), 1 | 2 | 4) {
         return Err(invalid("Muse runs on 1, 2 or 4 cards"));
     }
@@ -58,7 +59,11 @@ pub(crate) fn describe<'a>(src: &'a Source, draft: Option<&'a Source>, rank: Ran
     let mut p = Plan::new(FAMILY, sizes, rank);
     let shared = Vocabulary { padded: PADDED, shared: true };
     let local = Vocabulary { padded: PADDED, shared: false };
-    p.section(src, "model.language_model.", "").rows(("embed_tokens", VOCAB, H, shared))?;
+    let table = src.checkpoint.get("model.language_model.embed_tokens.weight")?.extent.dtype;
+    let half = matches!(table, crate::safetensors::Dtype::BF16 | crate::safetensors::Dtype::F16);
+    if !half {
+        p.section(src, "model.language_model.", "").rows(("embed_tokens", VOCAB, H, shared))?;
+    }
     for i in 0..LAYERS {
         let input = format!("model.language_model.layers.{i}.");
         let out = format!("layers.{i}.");
@@ -71,16 +76,16 @@ pub(crate) fn describe<'a>(src: &'a Source, draft: Option<&'a Source>, rank: Ran
         ] {
             s.half(norm, &[H], Whole)?;
         }
-        s.panels(&[
+        s.projections(&[
             ("self_attn.q_proj", QUERY, H, Outputs),
             ("self_attn.gate_proj", QUERY, H, Outputs),
             ("self_attn.k_proj", 2 * HEAD, H, Heads(2)),
             ("self_attn.v_proj", 2 * HEAD, H, Heads(2)),
-        ])?;
-        outputs(&mut s)?;
+        ], exact)?;
+        outputs(&mut s, exact)?;
     }
     p.section(src, "model.language_model.", "").half("norm.weight", &[H], Whole)?;
-    p.section(src, "", "").panels(&[("lm_head", VOCAB, H, local)])?;
+    p.section(src, "", "").projections(&[("lm_head", VOCAB, H, local)], exact)?;
 
     if let Some(d) = draft {
         let cfg = d.config.at("drafter");
@@ -120,8 +125,16 @@ pub(crate) fn describe<'a>(src: &'a Source, draft: Option<&'a Source>, rank: Ran
                 ("self_attn.k_proj", 8 * HEAD, H, Heads(8)),
                 ("self_attn.v_proj", 8 * HEAD, H, Heads(8)),
             ])?;
-            outputs(&mut s)?;
+            outputs(&mut s, &BTreeMap::new())?;
         }
+    }
+    // The replicated tail can live in one shared host allocation. Pictures
+    // can stay on the device even when the exact table is on the host.
+    if pictures {
+        crate::muse_eyes::append(src, &mut p)?;
+    }
+    if half {
+        p.section(src, "model.language_model.", "").half("embed_tokens.weight", &[VOCAB, H], shared)?;
     }
     Ok(p)
 }

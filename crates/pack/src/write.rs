@@ -170,7 +170,7 @@ pub(crate) fn build(
     let mut main = Source::open(source)?;
     let mut draft = drafter.map(Source::open).transpose()?;
     let family = main.config.at("config").field("model_type").and_then(|v| v.text()).map_err(wrong)?.to_owned();
-    let describe = match family.as_str() {
+    let exponents = match family.as_str() {
         crate::deepseek::FAMILY if !pictures => {
             return crate::deepseek::build(&main, draft.as_ref(), (source, output), 0..cards, workers);
         }
@@ -178,7 +178,7 @@ pub(crate) fn build(
             for source in std::iter::once(&mut main).chain(&mut draft) {
                 source.bases = bases::all(&source.checkpoint, workers)?;
             }
-            crate::muse::describe
+            crate::twelve::exponents(&main.checkpoint, workers)?
         }
         crate::qwen4::FAMILY if !pictures => {
             return crate::qwen4::build(&main, draft.as_ref(), (source, output), cards, workers, crate::qwen4::Form::Rows);
@@ -187,11 +187,7 @@ pub(crate) fn build(
     };
     let mut plans = Vec::new();
     for index in 0..cards {
-        let mut plan = describe(&main, draft.as_ref(), Rank::new(index, cards)?)?;
-        if pictures {
-            crate::muse_eyes::append(&main, &mut plan)?;
-        }
-        plans.push(plan);
+        plans.push(crate::muse::describe(&main, draft.as_ref(), Rank::new(index, cards)?, &exponents, pictures)?);
     }
     let mut assets = Vec::new();
     for name in ["tokenizer.json", "chat_template.jinja", "tokenizer_config.json", "generation_config.json"] {

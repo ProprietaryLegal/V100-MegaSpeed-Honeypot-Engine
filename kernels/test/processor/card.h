@@ -193,6 +193,7 @@ class Block {
 
  public:
   int number = 0;          // of the block
+  int many = 1;            // blocks of the launch
   char* shared = nullptr;  // its shared memory
   int shared_bytes = 0;
 
@@ -299,12 +300,15 @@ struct Spot {
 inline Spot thread_index() { return {block->thread()}; }
 inline Spot block_index() { return {block->number}; }
 inline Spot block_size() { return {block->size()}; }
+inline Spot grid_size() { return {block->many}; }
 
 template <class T>
 T load(const T* from) {
   if (reinterpret_cast<uintptr_t>(from) % sizeof(T)) wrong("block %d, thread %d: a load of %zu bytes that is not aligned", block->number, block->thread(), sizeof(T));
   return *from;
 }
+// Nobody uses what this reads, and it has to be there all the same.
+inline void ahead(const void* at) { (void)*static_cast<const volatile char*>(at); }
 // An index into something that is only known by its first number.
 template <class T>
 const T& within(const T* first, int i, int count) {
@@ -355,6 +359,7 @@ inline void launch(const void* program, int blocks, int threads, int shared, con
   for (int h = 0; h < std::min(blocks, hands()); ++h)
     players.emplace_back([&] {
       Block b(threads, shared);
+      b.many = blocks;
       for (int i; (i = next++) < blocks;) b.run(order[i], thread);
     });
 }
@@ -364,6 +369,7 @@ inline void launch(const void* program, int blocks, int threads, int shared, con
 #define threadIdx card::thread_index()
 #define blockIdx card::block_index()
 #define blockDim card::block_size()
+#define gridDim card::grid_size()
 
 // What a program says to the card, for the thread whose turn it is.
 template <class T> T __ldg(const T* from) { return card::load(from); }

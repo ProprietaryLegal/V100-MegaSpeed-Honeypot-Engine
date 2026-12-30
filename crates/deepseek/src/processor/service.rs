@@ -67,10 +67,31 @@ struct Board {
     done: u32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct RowPair {
+    input: Mail,
+    output: Mail,
+}
+
+impl RowPair {
+    pub(super) fn read(self) -> Row {
+        let mut row = [0; WIDTH];
+        for (x, pair) in row.as_chunks_mut::<2>().0.iter_mut().zip(self.input) {
+            let v = pair.load(Relaxed);
+            *x = [v as u16, (v >> 16) as u16];
+        }
+        row
+    }
+
+    pub(super) fn write(self, tile: usize, sum: [u16; 32]) {
+        for (word, &[a, b]) in self.output[tile * 16..].iter().zip(sum.as_chunks::<2>().0) {
+            word.store(u32::from(a) | (u32::from(b) << 16), Relaxed);
+        }
+    }
+}
+
 struct Rows {
-    indices: Vec<usize>,
-    input: Vec<Row>,
-    output: Vec<Row>,
+    pairs: Vec<RowPair>,
     jobs: Vec<Request<'static>>,
     picks: Vec<[Pick; MAX_VISITS]>,
 }
@@ -78,32 +99,38 @@ struct Rows {
 impl Rows {
     fn new() -> Self {
         Self {
-            indices: Vec::with_capacity(ROWS),
-            input: vec![[0; WIDTH]; ROWS],
-            output: vec![[0; WIDTH]; ROWS],
+            pairs: Vec::with_capacity(ROWS),
             jobs: Vec::with_capacity(super::capacity(ROWS)),
             picks: vec![[Pick::default(); MAX_VISITS]; EXPERTS],
         }
     }
 
-    // Interleave the four sizes. Otherwise a late first wake or a burst
-    // of startup work can land entirely on one size. Each sample reads
-    // a different expert, even across consecutive sizes.
+    // Use the same mailbox path as a round. The first pass wakes the workers.
+    // Rotate experts even between sizes so none of the samples reuses hot panels.
     fn measure(&mut self, board: &Board, team: &mut Processor<'static>, x: &[Row]) -> Result<(), &'static str> {
         const SAMPLES: usize = 9;
-        let mut times = [[0; 4]; SAMPLES];
-        let picks: [Pick; MAX_VISITS] = std::array::from_fn(|row| Pick { row, weight: 1. });
+        let words = board.words;
+        words[1].store(board.first as u32, Relaxed);
+        for (row, input) in x.iter().enumerate() {
+            let dst = &words[INPUT + row * PAIRS..][..PAIRS];
+            for (pair, &[a, b]) in dst.iter().zip(input.as_chunks::<2>().0) {
+                pair.store(u32::from(a) | (u32::from(b) << 16), Relaxed);
+            }
+            for pick in 0..PICKS {
+                let i = PICKS_AT + 2 * (row * PICKS + pick);
+                words[i].store(u32::MAX, Relaxed);
+                words[i + 1].store(1f32.to_bits(), Relaxed);
+            }
+        }
+        let mut times = [[0; 5]; SAMPLES + 1];
         for (sample, pass) in times.iter_mut().enumerate() {
-            for (slot, n) in [1, 4, 16, 64].into_iter().enumerate() {
-                let id = 4 * sample + slot;
-                let [a, b, c, d] = board.panels.map(|p| Quarter::panel(&p[..LAYER], id));
-                let panels = [a?, b?, c?, d?];
-                self.jobs.clear();
-                for block in picks[..n].chunks(LIMIT) {
-                    self.jobs.push(Request::new(panels, block)?);
+            for (slot, n) in [1, 2, 4, 16, 64].into_iter().enumerate() {
+                words[2].store(n as u32, Relaxed);
+                for row in 0..n {
+                    words[PICKS_AT + 2 * row * PICKS].store((5 * sample + slot) as u32, Relaxed);
                 }
                 let start = Instant::now();
-                team.compute(&x[..n], &self.jobs, &mut self.output[..n])?;
+                self.answer(board, team)?;
                 let us = u32::try_from(start.elapsed().as_nanos().div_ceil(1000))
                     .map_err(|_| "expert time does not fit the board clock")?;
                 if us == 0 {
@@ -112,15 +139,16 @@ impl Rows {
                 pass[slot] = us;
             }
         }
-        let costs: [u32; 4] = std::array::from_fn(|slot| {
+        let costs: [u32; 5] = std::array::from_fn(|slot| {
             let mut samples = times.map(|pass| pass[slot]);
-            samples.sort_unstable();
-            samples[SAMPLES / 2]
+            samples[1..].sort_unstable();
+            samples[1 + SAMPLES / 2]
         });
-        for (word, us) in board.words[20..24].iter().zip(costs) {
-            word.store(us, Release);
+        // The prompt planner reads 1/4/16/64 in consecutive words starting at 20.
+        for (word, us) in [20, 19, 21, 22, 23].into_iter().zip(costs) {
+            words[word].store(us, Release);
         }
-        eprintln!("1214 layer {} processor us per expert at 1/4/16/64 rows {costs:?}", board.first);
+        eprintln!("1214 layer {} processor us per expert at 1/2/4/16/64 rows {costs:?}", board.first);
         Ok(())
     }
 
@@ -136,11 +164,11 @@ impl Rows {
         }
         let start = (layer - board.first) * LAYER;
         let four = board.panels.map(|p| &p[start..][..LAYER]);
-        self.indices.clear();
+        self.pairs.clear();
         self.jobs.clear();
         let mut counts = [0usize; EXPERTS];
         for row in 0..rows {
-            let local = self.indices.len();
+            let local = self.pairs.len();
             let mut used = false;
             for pick in 0..PICKS {
                 let i = PICKS_AT + 2 * (row * PICKS + pick);
@@ -163,12 +191,10 @@ impl Rows {
                 used = true;
             }
             if used {
-                self.indices.push(row);
-                let src = &words[INPUT + row * PAIRS..][..PAIRS];
-                for (x, pair) in self.input[local].as_chunks_mut::<2>().0.iter_mut().zip(src) {
-                    let v = pair.load(Relaxed);
-                    *x = [v as u16, (v >> 16) as u16];
-                }
+                self.pairs.push(RowPair {
+                    input: &words[INPUT + row * PAIRS..][..PAIRS],
+                    output: &words[OUTPUT + row * PAIRS..][..PAIRS],
+                });
             }
         }
         for (id, count) in counts.into_iter().enumerate().filter(|&(_, n)| n != 0) {
@@ -178,15 +204,7 @@ impl Rows {
                 self.jobs.push(Request::new(panels, block)?);
             }
         }
-        let n = self.indices.len();
-        team.compute(&self.input[..n], &self.jobs, &mut self.output[..n])?;
-        for (&row, y) in self.indices.iter().zip(&self.output) {
-            let dst = &words[OUTPUT + row * PAIRS..][..PAIRS];
-            for (word, &[a, b]) in dst.iter().zip(y.as_chunks::<2>().0) {
-                word.store(u32::from(a) | (u32::from(b) << 16), Relaxed);
-            }
-        }
-        Ok(())
+        team.run(super::Source::Board(&self.pairs), &self.jobs)
     }
 }
 
@@ -247,7 +265,7 @@ fn start(mut boards: Vec<Board>, cpu: Vec<usize>, receiver: usize, x: Vec<Row>) 
                         }
                         last = Instant::now();
                     }
-                    if last.elapsed() > Duration::from_millis(2) {
+                    if last.elapsed() > super::IDLE {
                         thread::park_timeout(Duration::from_micros(50));
                     } else {
                         std::hint::spin_loop();

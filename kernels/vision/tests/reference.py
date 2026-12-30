@@ -16,7 +16,7 @@ from safetensors import safe_open
 def checkpoint(root: Path) -> dict[str, torch.Tensor]:
     index = json.loads((root / "model.safetensors.index.json").read_bytes())["weight_map"]
     names = {k: v for k, v in index.items() if k.startswith("model.vision_")}
-    assert len(names) == 1159
+    assert len(names) in (809, 1159), "neither the BF16 original nor the NVFP4 release"
     values = {}
     for file in sorted(set(names.values())):
         with safe_open(root / file, framework="pt", device="cpu") as shard:
@@ -54,12 +54,13 @@ def pack(root: Path, path: Path) -> None:
     assert head["pictures"] is True, "pictures is false"
     start = (size + 24 + 2097151) & -2097152
     tensors = head["tensors"]
-    assert all(t["name"].startswith("vision_") for t in tensors[-859:])
-    assert all(not t["name"].startswith("vision_") for t in tensors[:-859])
     src = checkpoint(root)
+    # The release holds the first matrix of each MLP in NVFP4: codes and scales, 50 entries more.
+    vision = [i for i, t in enumerate(tensors) if t["name"].startswith("vision_")]
+    assert len(vision) == (809 if len(src) == 809 else 859) and vision == list(range(vision[0], vision[-1] + 1))
     used = set()
     total = 0
-    for t in tensors[-859:]:
+    for t in tensors[vision[0]:vision[-1] + 1]:
         name = t["name"]
         data = np.memmap(path, mode="r", offset=start + t["offset"], dtype="u1", shape=t["bytes"])
         raw = src[name]
@@ -88,7 +89,7 @@ def pack(root: Path, path: Path) -> None:
         assert name not in used and np.array_equal(actual, expected), name
         used.add(name)
     assert used == set(src) and total == 1_921_845_760, (set(src) - used, total)
-    print(f"exact: {len(used)} checkpoint tensors, 859 packed entries, {total} logical values")
+    print(f"exact: {len(used)} checkpoint tensors, {len(vision)} packed entries, {total} logical values")
 
 
 def pictures(case: str, photos: Path) -> list[Image.Image]:

@@ -5,7 +5,7 @@ use crate::{Proposal, draft};
 use crate::memory::{Layer, Memory, ROUND, Sheet};
 use crate::sizes::{Reach, Sizes};
 use doors::{Launch, Spot, attention, draw, head, multiply, norm};
-use layers::{Matrix, Pieces, dice::Route};
+use layers::{Matrix, Pieces, Projection, dice::Route};
 use model::Step;
 
 /// Which rows of a group want a word.
@@ -235,15 +235,25 @@ impl Round<'_> {
 
     fn first(&mut self, rows: Rows) {
         let (sizes, memory) = (self.sizes, self.memory);
+        let table = match memory.table {
+            crate::Table::Half(table) => {
+                self.put(norm::FirstHalf {
+                    rows: rows.count, words: 202240, eps: sizes.eps, word: self.sheet().word, table,
+                    next: memory.layers[0].before_attention, past: memory.work.past, hidden: memory.work.hidden,
+                });
+                return;
+            }
+            crate::Table::Quantized(table) => table,
+        };
         self.put(norm::First {
             rows: rows.count,
             width: sizes.width,
             words: sizes.columns,
             eps: sizes.eps,
-            scale: memory.table.scale[0],
+            scale: table.scale[0],
             word: self.sheet().word,
-            codes: memory.table.codes,
-            scales: memory.table.scales,
+            codes: table.codes,
+            scales: table.scales,
             next: memory.layers[0].before_attention,
             past: memory.work.past,
             hidden: memory.work.hidden,
@@ -251,8 +261,21 @@ impl Round<'_> {
     }
 
     /// One matrix; `rows` counts for both places.
-    fn multiply(&mut self, rows: i32, matrix: Matrix<1>, more: f32, (width, input): (i32, Spot), (columns, output): (i32, Spot)) {
-        let Matrix { codes, scales, bases, scale: [scale] } = matrix;
+    fn multiply(&mut self, rows: i32, matrix: Projection<1>, more: f32, (width, input): (i32, Spot), (columns, output): (i32, Spot)) {
+        let Matrix { codes, scales, bases, scale: [scale] } = match matrix {
+            Projection::Strips { codes, parts, encoding } => {
+                let [factor] = encoding.factors();
+                let eight = encoding.eight();
+                if rows <= FEW {
+                    self.put(multiply::TwelveRows { rows, width, columns, parts, eight, scale: factor * more, codes, input, output });
+                    return;
+                }
+                let expanded = self.memory.work.twelve.expect("fp12 workspace");
+                self.put(multiply::TwelvePlain { rows, width, columns, parts, eight, scale: factor * more, codes, input, expanded, output });
+                return;
+            }
+            Projection::Panels(m) => m,
+        };
         let scale = scale * more;
         if rows <= FEW {
             let parts = Pieces::best(width, columns);
@@ -268,14 +291,23 @@ impl Round<'_> {
         let (sizes, memory, sheet) = (self.sizes, self.memory, self.sheet().clone());
         let work = &memory.work;
         let (rows, width, columns, kv_columns) = (all.count, sizes.width, sizes.q(), sizes.kv());
-        let Matrix { codes, scales, bases, scale } = layer.qgkv;
         let (input, q, gate, k, v) = (all.of(work.hidden, width), work.q, work.gate, work.k, work.v);
-        if rows <= FEW {
-            let parts = Pieces::best(width, 2 * (columns + kv_columns));
-            let (sums, met) = memory.pieces.places(parts);
-            self.put(multiply::Split { rows, width, columns, kv_columns, parts, scale, codes, scales, bases, input, sums, met, q, gate, k, v });
-        } else {
-            self.put(multiply::TallSplit { rows, width, columns, kv_columns, scale, codes, scales, input, q, gate, k, v });
+        match layer.qgkv {
+            Projection::Strips { codes, parts, encoding } => {
+                let scale = encoding.factors();
+                let space = work.twelve_split.expect("fp12 split workspace");
+                let expanded = space.part(0, multiply::TwelveSplit::expanded_bytes(columns, kv_columns, width).unwrap());
+                let sums = space.part(expanded.bytes, multiply::TwelveSplit::sums_bytes(rows, columns, kv_columns).unwrap());
+                self.put(multiply::TwelveSplit { rows, width, columns, kv_columns, parts, scale, codes, input, expanded, sums, q, gate, k, v });
+            }
+            Projection::Panels(Matrix { codes, scales, bases, scale }) if rows <= FEW => {
+                let parts = Pieces::best(width, 2 * (columns + kv_columns));
+                let (sums, met) = memory.pieces.places(parts);
+                self.put(multiply::Split { rows, width, columns, kv_columns, parts, scale, codes, scales, bases, input, sums, met, q, gate, k, v });
+            }
+            Projection::Panels(Matrix { codes, scales, scale, .. }) => {
+                self.put(multiply::TallSplit { rows, width, columns, kv_columns, scale, codes, scales, input, q, gate, k, v });
+            }
         }
 
         let (heads, kv_heads, eps, scale) = (sizes.heads, sizes.kv_heads, sizes.eps, sizes.attention);
@@ -293,6 +325,7 @@ impl Round<'_> {
                 let (length, table) = (sheet.length.part(0, 4), tables.lines.last().expect("a line for whoever is alone").spot);
                 match layer.reach {
                     Reach::Window => self.put(attention::RoundWindow { rows, heads, kv_heads, slots, pages, reach, eps, scale, length, positions, places, table, family, angles, gate, k, v, q, keys, values, sums, output }),
+                    Reach::All if sizes.cache == crate::Cache::Eight => self.put(attention::RoundEight { rows, heads, kv_heads, slots, pages, eps, scale, length, places, table, family, gate, k, v, q, keys, values, sums, output }),
                     Reach::All => self.put(attention::RoundAll { rows, heads, kv_heads, slots, pages, eps, scale, length, places, table, family, gate, k, v, q, keys, values, sums, output }),
                 }
             }
@@ -301,12 +334,14 @@ impl Round<'_> {
                 let (starts, length, whose) = (sheet.starts, sheet.length, sheet.whose);
                 match layer.reach {
                     Reach::Window => self.put(attention::RoundsWindow { rows, chats, tables: lines, heads, kv_heads, slots, pages, reach, eps, scale, starts, length, whose, positions, places, table, family, angles, gate, k, v, q, keys, values, sums, output }),
+                    Reach::All if sizes.cache == crate::Cache::Eight => self.put(attention::RoundsEight { rows, chats, tables: lines, heads, kv_heads, slots, pages, eps, scale, starts, length, whose, places, table, family, gate, k, v, q, keys, values, sums, output }),
                     Reach::All => self.put(attention::RoundsAll { rows, chats, tables: lines, heads, kv_heads, slots, pages, eps, scale, starts, length, whose, places, table, family, gate, k, v, q, keys, values, sums, output }),
                 }
             }
             Shape::Pass { chats, .. } => {
                 match layer.reach {
                     Reach::Window => self.put(attention::KeepWindow { rows, kv_heads, slots, reach, eps, positions, places, angles, k, v, keys, values }),
+                    Reach::All if sizes.cache == crate::Cache::Eight => self.put(attention::KeepEight { rows, kv_heads, slots, eps, places, k, v, keys, values }),
                     Reach::All => self.put(attention::KeepAll { rows, kv_heads, slots, eps, places, k, v, keys, values }),
                 }
                 let Some(look) = look else { return };
@@ -322,6 +357,7 @@ impl Round<'_> {
                     let (q, gate, output, positions) = (these.of(q, columns), these.of(gate, columns), these.of(output, columns), these.number(positions));
                     match layer.reach {
                         Reach::Window => self.put(attention::PromptWindow { rows, heads, kv_heads, slots, pages, reach, expected, eps, scale, length, positions, table, angles, q, gate, keys, values, sums, output }),
+                        Reach::All if sizes.cache == crate::Cache::Eight => self.put(attention::PromptEight { rows, heads, kv_heads, slots, pages, expected, eps, scale, length, table, q, gate, keys, values, sums, output }),
                         Reach::All => self.put(attention::PromptAll { rows, heads, kv_heads, slots, pages, expected, eps, scale, length, table, q, gate, keys, values, sums, output }),
                     }
                 }
@@ -337,14 +373,23 @@ impl Round<'_> {
 
     fn mlp(&mut self, layer: &Layer, next: Option<&Layer>, on: Rows) {
         let (rows, width, columns, work) = (on.count, self.sizes.width, self.sizes.mlp, &self.memory.work);
-        let Matrix { codes, scales, bases, scale } = layer.gate_up;
         let (input, output) = (on.of(work.hidden, width), on.of(work.mlp, columns));
-        if rows <= FEW {
-            let parts = Pieces::best(width, 2 * columns);
-            let (sums, met) = self.memory.pieces.places(parts);
-            self.put(multiply::Silu { rows, width, columns, parts, scale, codes, scales, bases, input, sums, met, output });
-        } else {
-            self.put(multiply::TallSilu { rows, width, columns, scale, codes, scales, input, output });
+        match layer.gate_up {
+            Projection::Strips { codes, parts, encoding } => {
+                let scale = encoding.factors();
+                let space = work.twelve.expect("fp12 workspace");
+                let expanded = space.part(0, multiply::TwelveSilu::expanded_bytes(columns, width).unwrap());
+                let sums = space.part(expanded.bytes, multiply::TwelveSilu::sums_bytes(rows, columns).unwrap());
+                self.put(multiply::TwelveSilu { rows, width, columns, parts, eight: encoding.eight(), scale, codes, input, expanded, sums, output });
+            }
+            Projection::Panels(Matrix { codes, scales, bases, scale }) if rows <= FEW => {
+                let parts = Pieces::best(width, 2 * columns);
+                let (sums, met) = self.memory.pieces.places(parts);
+                self.put(multiply::Silu { rows, width, columns, parts, scale, codes, scales, bases, input, sums, met, output });
+            }
+            Projection::Panels(Matrix { codes, scales, scale, .. }) => {
+                self.put(multiply::TallSilu { rows, width, columns, scale, codes, scales, input, output });
+            }
         }
         self.multiply(rows, layer.down, 1.0, (columns, output), (width, input));
         self.sandwich(on, layer.after_mlp, next.map(|next| next.before_attention));

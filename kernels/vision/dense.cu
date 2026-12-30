@@ -189,10 +189,11 @@ int32_t vision_patch(const vision_patch_t* d, void* queue) {
 int32_t vision_dense(const vision_dense_t* d, void* queue) {
   const int k = d->width, n = d->columns;
   const bool qkv = k == 1536 && n == 4608;
+  const bool up = k == 1536 && n == 8960;  // vision_gelu adds its bias
   const bool adapter = (k == 6144 || k == 4096) && n == 4096;
   const bool projection = k == 4096 && n == 6656;
-  if (!(qkv || adapter || projection) || (d->bias != nullptr) != qkv)
-    return refuse("vision_dense", "expected biased QKV, adapter or projection dimensions");
+  if (!(qkv || up || adapter || projection) || (d->bias != nullptr) != qkv)
+    return refuse("vision_dense", "expected biased QKV, feed-forward up, adapter or projection dimensions");
   return launch("vision_dense", product<vision_dense_t>, dim3(n / Side, (d->rows + Side - 1) / Side), Count, *d, queue);
 }
 

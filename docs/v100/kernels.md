@@ -297,6 +297,14 @@ In the engine (22:44 to 22:57 UTC, same card and clocks, scales → bases): a la
 
 **MEASURED** · PLI, 2026-12-30 03:44 UTC. Two laps of whole Muse rounds on one V100-SXM2-32GB at 185 W with memory at 877 MHz, with 1,000 words of history and bases for all 52 layers and the head. One chat took 23.65 ms for one row and 26.25 ms for eight. Two chats of eight rows took 32.18 ms, three of seven took 39.35 ms and four of eight took 49.26 ms. With bases in the drafter too (test pack, two laps at 02:26 UTC), one chat took 23.89 ms for one row and 26.47 ms for eight.
 
+**Rows shared by the warps of a block** (**MEASURED** · PLI, 2026-12-30 16:37 UTC, one V100-SXM2-32GB, 200 W, memory at 1,053 MHz, three laps, identical output bits, one rank of two of a Muse kept in 12 and 8 bits). Such weights come from the card's memory, which should be all that a product waits for. Whatever else a strip of eight outputs asks for decides.
+
+- **Each strip brings its own rows:** at six rows (12 bits) or four (8 bits) that is as many bytes from the second cache as of weights. From three rows on the time grew with the rows. Attention took 49, 101 and 180 µs at one, eight and sixteen rows, gate and up 143, 374 and 703.
+- **A block takes eight strips,** its warps at the same place in the width, and the rows come once, through a ring of three pieces in shared memory: 50, 50 and 53 µs, and 144, 147 and 164. The memory gives 820 to 940 GB/s at every count. The four products of a layer at eight rows 826 → 314 µs.
+- **Ahead of the work:** two units a warp in registers. Where few blocks run, ask the second cache for two more: without that attention and down lose up to 20 %. Never fewer than eight strips a block, never more than 160 blocks.
+- **24 to 80 rows** by separate launches: 2 to 5 times faster in the same way.
+- **In the engine,** 16:53 UTC, one chat with guesses, 8-bit cache: two cards 57 → 126 words a second, four cards 107 → 216.
+
 ## Not known, and how to find out
 
 - **Software costs.** No general V100 cycle penalty established for BF16 emulation, DPX, async library copies or software barriers. Compile the actual call with live operands. Compare dependency chains and independent throughput against native alternatives at the same occupancy. Record code, clocks, power and repetitions.

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from draft_doors(): the engine refuses one that was built for other doors. */
-#define DRAFT_DOORS 0x12a9554bc5bd8f55ull
+#define DRAFT_DOORS 0x482f5abbe33b663dull
 
 #ifdef __cplusplus
 extern "C" {
@@ -109,6 +109,20 @@ typedef struct draft_begin_t {
 DOORS_CHECK(sizeof(draft_begin_t) == 64, "layout");
 DOORS_CHECK(offsetof(draft_begin_t, hidden) == 56, "layout");
 int32_t draft_begin(const draft_begin_t* d, void* queue);
+
+/* Gather accepted Muse target rows before any overlapping write, including all four scales of each Ink head */
+typedef struct draft_shift_eight_t {
+  int32_t rows; /* 1..=64 */
+  int32_t layers; /* 1..=52 */
+  int32_t slots; /* 16..=67108848 */
+  int32_t kv_heads; /* 1..=2 */
+  const void* source; /* read: i32 [rows], at a multiple of 4 */
+  const void* to; /* read: i32 [rows], at a multiple of 4 */
+  void* pool; /* read and written: u8 [2][layers][slots][kv_heads][144], at a multiple of 16 */
+} draft_shift_eight_t;
+DOORS_CHECK(sizeof(draft_shift_eight_t) == 40, "layout");
+DOORS_CHECK(offsetof(draft_shift_eight_t, pool) == 32, "layout");
+int32_t draft_shift_eight(const draft_shift_eight_t* d, void* queue);
 
 /* Half matrix for the dynamic filter (1664) or selector (256) */
 typedef struct draft_project_t {
@@ -1328,6 +1342,20 @@ typedef struct draft_qwen_pick_t {
 DOORS_CHECK(sizeof(draft_qwen_pick_t) == 336, "layout");
 DOORS_CHECK(offsetof(draft_qwen_pick_t, answers) == 328, "layout");
 int32_t draft_qwen_pick(const draft_qwen_pick_t* d, void* queue);
+
+/* DFlash anchors and masks from the same FP16 word table as the target */
+typedef struct draft_begin_half_t {
+  int32_t chats; /* 1..=16 */
+  int32_t block; /* 2..=16 */
+  const void* anchor; /* read: i32 [chats], at a multiple of 4 */
+  const void* table; /* read: half [202240][6656], at a multiple of 16 */
+  const void* weight; /* read: half [6656], at a multiple of 16 */
+  void* past; /* written: f32 [chats * block][6656], at a multiple of 4 */
+  void* hidden; /* written: half [chats * block][6656], at a multiple of 16 */
+} draft_begin_half_t;
+DOORS_CHECK(sizeof(draft_begin_half_t) == 48, "layout");
+DOORS_CHECK(offsetof(draft_begin_half_t, hidden) == 40, "layout");
+int32_t draft_begin_half(const draft_begin_half_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

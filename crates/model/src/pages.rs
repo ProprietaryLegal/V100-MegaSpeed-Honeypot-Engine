@@ -3,9 +3,20 @@ use super::*;
 use desk::{HostPool, StorePlan, Window};
 use units::{PAGE, Time};
 
+/// Rows whose bytes must travel together, including interleaved scales.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageUnit { Row, Four, Eight }
+
+impl PageUnit {
+    pub fn covering(self, rows: usize) -> usize {
+        rows.next_multiple_of(match self { Self::Row => 1, Self::Four => 4, Self::Eight => 8 })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PagePool {
     pub pages: u32,
+    pub unit: PageUnit,
     pub planes: Vec<Spot>,
 }
 

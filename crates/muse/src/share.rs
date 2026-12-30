@@ -366,6 +366,7 @@ impl Part for Share {
     fn page_pools(&self) -> Option<model::PagePools> {
         let pool = |p: &layers::Pool| model::PagePool {
             pages: p.pages,
+            unit: p.unit,
             planes: p.keys.iter().chain(&p.values).copied().collect(),
         };
         let mut window = pool(&self.memory.window);

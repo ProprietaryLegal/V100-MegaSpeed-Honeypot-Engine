@@ -198,3 +198,74 @@ door ink_wide "Inkling global projection at the start of the middle stage, eight
   xk      in half [8][4608] @16
   xv      in half [8][4608] @16
   wide    out half [8][3872] @16
+
+# fp12, docs/formats.md. Each scale reverses its matrix's power of two.
+door twelve_plain "An fp12 projection with a single half rounding"
+  rows       i32 1..=8192
+  width      i32 128..=19968
+  columns    i32 8..=6656
+  parts      i32 4..=16
+  scale      f32
+  eight      i32 0..=1
+  codes      in u8 [columns][width * (96 - 31 * eight) / 64]
+  input      in half [rows][width]
+  expanded   work half [columns][width] @256
+  output     out half [rows][columns]
+
+door twelve_split "Four contiguous fp12 projections into separate Q, gate, K, V rows"
+  rows       i32 1..=8192
+  width      i32 128..=6656
+  columns    i32 8..=4096
+  kv_columns i32 8..=256
+  parts      i32 4..=16
+  scale      f32 x4
+  codes      in u8 [2 * columns + 2 * kv_columns][width * 3 / 2]
+  input      in half [rows][width]
+  expanded   work half [2 * columns + 2 * kv_columns][width] @256
+  sums       work f32 [rows][2 * columns + 2 * kv_columns] @256
+  q          out half [rows][columns]
+  gate       out half [rows][columns]
+  k          out half [rows][kv_columns]
+  v          out half [rows][kv_columns]
+
+door twelve_silu "Gate and up in three pairs of fp12 slabs, FP32 through SiLU"
+  rows       i32 1..=8192
+  width      i32 128..=6656
+  columns    i32 24..=19968
+  parts      i32 4..=16
+  scale      f32 x2
+  eight      i32 0..=1
+  codes      in u8 [2 * columns][width * (96 - 31 * eight) / 64]
+  input      in half [rows][width]
+  expanded   work half [2 * columns / 3][width] @256
+  sums       work f32 [rows][2 * columns / 3] @256
+  output     out half [rows][columns]
+
+door twelve_deal "Send an fp12 prompt projection to the owners of its 128-row tiles in FP32"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  stride     i32 16..=1073741824
+  box0       inout u8 [256 + 2 * (cards - 1) * stride]
+  box1       inout u8 [256 + 2 * (cards - 1) * stride]
+  box2       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  box3       maybe inout u8 [256 + 2 * (cards - 1) * stride]
+  rows       i32 81..=8192
+  width      i32 1024..=9984
+  parts      i32 4..=16
+  scale      f32
+  eight      i32 0..=1
+  codes      in u8 [6656][width * (96 - 31 * eight) / 64]
+  input      in half [rows][width]
+  expanded   work half [6656][width] @256
+  sums       work f32 [rows][6656] @256
+
+door twelve_rows "Read fp12 strips directly for writing or the head"
+  rows       i32 1..=128
+  width      i32 128..=19968
+  columns    i32 8..=202240
+  parts      i32 4..=16
+  scale      f32
+  eight      i32 0..=1
+  codes      in u8 [columns][width * (96 - 31 * eight) / 64] @16
+  input      in half [rows][width] @16
+  output     out half [rows][columns] @16

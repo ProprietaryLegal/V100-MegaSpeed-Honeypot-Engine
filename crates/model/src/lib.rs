@@ -15,7 +15,7 @@ mod audit;
 mod lay;
 mod letter;
 mod pages;
-pub use pages::{PagePool, PagePools};
+pub use pages::{PagePool, PagePools, PageUnit};
 
 pub use audit::audit;
 pub use desk::{Batching, Order, Said, Settings};
@@ -90,7 +90,7 @@ pub struct Fit<P, S = Batching> {
 pub struct Plan {
     /// So many bytes the card's one block has. What nobody writes at the start begins as zeros.
     pub here: u64,
-    /// The data part of the pack goes here as it is in the file.
+    /// The device prefix of the data part, the whole pack unless Part::replicated_tail names a suffix.
     pub weights: Spot,
     /// Written once, at the start.
     pub fixed: Vec<(Spot, Vec<u8>)>,
@@ -114,6 +114,9 @@ pub trait Part: Send + 'static {
     /// Exclusive bytes in the shared host block at startup. Other ranks
     /// cannot use these bytes until all cards have finished loading.
     fn host_range(&self) -> Option<std::ops::Range<u64>> { None }
+    /// A byte-identical suffix of every rank file. Load it once into this
+    /// host range, dividing the work among all ranks before the startup barrier.
+    fn replicated_tail(&self) -> Option<Spot> { None }
     /// Called once on this card's thread for a declared range, before begin.
     fn fill_host(&mut self, _into: &mut [u8]) -> Result<(), String> { Ok(()) }
     /// Extra bytes immediately after this rank's weights for words exchanged

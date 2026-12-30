@@ -12,6 +12,7 @@
 #include "../common/threads.cuh"
 #include "../include/attention_doors.h"
 #include "rows.cuh"
+#include "muse_ink.cuh"
 
 namespace honeypot {
 
@@ -28,7 +29,9 @@ struct Round {
   uint2 *keys, *values;
   float* sums;
   half* output;
-  int rows, first_page;  // of the chat in `table`
+  int rows : 31;
+  unsigned eight : 1;
+  int first_page;  // of the chat in `table`
   float eps, scale;
 };
 
@@ -101,8 +104,8 @@ struct Keys {
 #pragma unroll
     for (int i = 0; i < 2; ++i) {
       const int at = ((max(page, 0) * 16 + (t >> 3 & 15)) * KvHeads + kv_head) * 16 + i * 8 + (t & 7);
-      k[i] = __ldcs(reinterpret_cast<const uint4*>(a.keys) + at);
-      v[i] = __ldcs(reinterpret_cast<const uint4*>(a.values) + at);
+      k[i] = a.eight ? muse_ink::read<ink::kv8::Key>(a.keys, at) : __ldcs(reinterpret_cast<const uint4*>(a.keys) + at);
+      v[i] = a.eight ? muse_ink::read<ink::kv8::Value>(a.values, at) : __ldcs(reinterpret_cast<const uint4*>(a.values) + at);
     }
   }
 
@@ -170,8 +173,13 @@ __device__ __forceinline__ void keep_rows(const Round& a, int kv_head) {
   const int from = (row * Form::KvHeads + kv_head) * 32 + lane;
   const size_t to = (size_t(place) * Form::KvHeads + kv_head) * 32 + lane;
   const Kept x = kept<Form::Window>(__ldcg(a.k + from), __ldcg(a.v + from), angles_of<Form>(a, row), a.eps);
-  a.keys[to] = x.key;
-  a.values[to] = x.value;
+  if (a.eight) {
+    muse_ink::store<ink::kv8::Key>(a.keys, to, x.key);
+    muse_ink::store<ink::kv8::Value>(a.values, to, x.value);
+  } else {
+    a.keys[to] = x.key;
+    a.values[to] = x.value;
+  }
 }
 
 constexpr int RoomFloats = 64 * Head + 64 * 20;  // a block's shared memory
@@ -391,7 +399,7 @@ __device__ __forceinline__ void add_up(const Round& a, int group, int block_of_h
 
 // A door's fields that every round has, whoever it shares its programs with.
 template <class Door>
-Round round_of(const Door& d) {
+Round round_of(const Door& d, bool eight = false) {
   return {static_cast<uint2*>(d.q),
           static_cast<const uint2*>(d.k),
           static_cast<const uint2*>(d.v),
@@ -407,6 +415,7 @@ Round round_of(const Door& d) {
           static_cast<float*>(d.sums),
           static_cast<half*>(d.output),
           d.rows,
+          eight,
           0,
           d.eps,
           d.scale * Log2OfE};

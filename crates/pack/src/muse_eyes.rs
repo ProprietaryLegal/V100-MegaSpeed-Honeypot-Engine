@@ -102,15 +102,19 @@ fn mx<'a>(src: &'a Source, plan: &mut Plan<'a>, cfg: &At<'_>, name: String, widt
     Ok(())
 }
 
+/// The encoder as the original has it, all in BF16, or as the NVFP4 release has it: MXFP8, and NVFP4 for the feed-forward's way up.
+/// MXFP8 is opened to FP16 here, so only that one matrix differs in a pack.
 pub(crate) fn append<'a>(src: &'a Source, p: &mut Plan<'a>) -> Result<()> {
-    if p.family != crate::muse::FAMILY
-        || src.checkpoint.iter().filter(|(k, _)| k.starts_with("model.vision_")).count() != 1159
-    {
-        return Err(invalid("expected the 1159 Muse Glimmer 1.5 vision tensors"));
+    let tensors = src.checkpoint.iter().filter(|(k, _)| k.starts_with("model.vision_")).count();
+    if p.family != crate::muse::FAMILY || !matches!(tensors, 809 | 1159) {
+        return Err(invalid(format!("expected the 809 vision tensors of Muse Glimmer 1.5 or the 1159 of its NVFP4 release, not {tensors}")));
     }
     let root = src.config.at("config");
     settings(&root)?;
-    let cfg = root.field("quantization_config").and_then(|q| q.field("quantized_layers")).map_err(wrong)?;
+    let quantized_layers = match tensors {
+        809 => None,
+        _ => Some(root.field("quantization_config").and_then(|q| q.field("quantized_layers")).map_err(wrong)?),
+    };
     let mut section = p.section(src, "model.vision_tower.", "vision_tower.");
     section.half("patch_embedder.patch_embedding.weight", &[D, 1176], Whole)?;
     section.half("patch_embedder.position_embedding_table.weight", &[1024, D], Whole)?;
@@ -121,7 +125,11 @@ pub(crate) fn append<'a>(src: &'a Source, p: &mut Plan<'a>) -> Result<()> {
         let prefix = format!("vision_tower.layers.{i}.");
         // The QKV multiply consumes three adjacent weights and three adjacent biases.
         for part in ["attn.q_proj", "attn.k_proj", "attn.v_proj", "attn.proj", "mlp.fc2"] {
-            mx(src, p, &cfg, format!("{prefix}{part}"), if part == "mlp.fc2" { FF } else { D })?;
+            let width = if part == "mlp.fc2" { FF } else { D };
+            match &quantized_layers {
+                Some(cfg) => mx(src, p, cfg, format!("{prefix}{part}"), width)?,
+                None => p.section(src, "model.", "").half(&format!("{prefix}{part}.weight"), &[D, width], Whole)?,
+            }
         }
         let input = format!("model.{prefix}");
         let mut s = p.section(src, &input, &prefix);
@@ -138,8 +146,13 @@ pub(crate) fn append<'a>(src: &'a Source, p: &mut Plan<'a>) -> Result<()> {
         ] {
             s.half(key, &[D], Whole)?;
         }
-        quantized(&cfg, &format!("{prefix}mlp.fc1"), "W4A16_NVFP4", 16)?;
-        s.panels(&[("mlp.fc1", FF, D, Whole)])?;
+        match &quantized_layers {
+            Some(cfg) => {
+                quantized(cfg, &format!("{prefix}mlp.fc1"), "W4A16_NVFP4", 16)?;
+                s.panels(&[("mlp.fc1", FF, D, Whole)])?;
+            }
+            None => s.half("mlp.fc1.weight", &[FF, D], Whole)?,
+        }
         s.half("mlp.fc1.bias", &[FF], Whole)?;
     }
     let mut s = p.section(src, "model.", "");

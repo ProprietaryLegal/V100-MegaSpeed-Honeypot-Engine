@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A pinned image of each layer's key and value planes, with its own
-//! page numbers. Only committed leading rows cross the link.
+//! page numbers. Copy the smallest complete storage units covering the committed prefix.
 use super::*;
 use desk::{PageCopy, Pool, StorePlan, Transfer};
 use doors::On;
@@ -105,7 +105,7 @@ impl Run {
         let p = layout.planes[self.pool].get(self.plane)?;
         self.plane += 1;
         let page = PAGE as usize * p.row;
-        Some((p.device.part((self.card * page) as u64, (self.count * p.row) as u64), p.host + self.host * page))
+        Some((p.device.part((self.card * page) as u64, p.bytes(self.count) as u64), p.host + self.host * page))
     }
 }
 
@@ -317,6 +317,11 @@ struct Plane {
     device: Spot,
     host: usize,
     row: usize,
+    unit: model::PageUnit,
+}
+
+impl Plane {
+    fn bytes(&self, rows: usize) -> usize { self.unit.covering(rows) * self.row }
 }
 
 pub struct PageLayout {
@@ -353,7 +358,7 @@ impl PageLayout {
                 }
                 taken.push(device);
                 let row = usize::try_from(device.bytes / rows).map_err(|_| Fault::refused("page row too large"))?;
-                layout.planes[k].push(Plane { device, host: layout.bytes, row });
+                layout.planes[k].push(Plane { device, host: layout.bytes, row, unit: input.unit });
                 layout.bytes = row
                     .checked_mul(PAGE as usize)
                     .and_then(|b| b.checked_mul(n as usize))
@@ -416,13 +421,34 @@ mod tests {
     use desk::{HostPage, HostPool, PageNo, Rows, Time};
 
     #[test]
+    fn partial_ink_rows_include_their_group_scales() {
+        let plan = StorePlan {
+            cards: 2, common: HostPool { pages: 2, copy: Time(1) },
+            window: HostPool { pages: 0, copy: Time(0) }, setup: Time(0),
+        };
+        let layout = PageLayout::new(
+            plan,
+            PagePool { pages: 2, unit: model::PageUnit::Eight, planes: vec![Spot { on: On::Here, at: 0, bytes: 4608 }] },
+            PagePool { pages: 0, unit: model::PageUnit::Row, planes: vec![] },
+        ).unwrap();
+        for rows in 1..=16 {
+            let transfer = Transfer { piece: PieceNo(2), pages: vec![PageCopy {
+                pool: Pool::Common, card: PageNo(1), host: HostPage(1), generation: PieceNo(1), rows: Rows(rows),
+            }] };
+            let mut seen = vec![];
+            layout.spans(&transfer, |spot, host| { seen.push((spot.at, spot.bytes, host)); Ok(()) }).unwrap();
+            assert_eq!(seen, [(2304, if rows <= 8 { 1152 } else { 2304 }, 2304)]);
+        }
+    }
+
+    #[test]
     fn only_completed_current_generations_can_move() {
         let common = HostPool { pages: 2, copy: Time(1) };
         let plan = StorePlan { cards: 1, common, window: HostPool { pages: 0, copy: Time(0) }, setup: Time(0) };
         let layout = PageLayout::new(
             plan,
-            PagePool { pages: 2, planes: vec![Spot { on: On::Here, at: 0, bytes: 32 }] },
-            PagePool { pages: 0, planes: vec![] },
+            PagePool { pages: 2, unit: model::PageUnit::Row, planes: vec![Spot { on: On::Here, at: 0, bytes: 32 }] },
+            PagePool { pages: 0, unit: model::PageUnit::Row, planes: vec![] },
         )
         .unwrap();
         let transfer = |piece, generation, card, rows| Transfer {

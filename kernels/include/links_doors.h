@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from links_doors(): the engine refuses one that was built for other doors. */
-#define LINKS_DOORS 0xc56d6eaebd8a2daaull
+#define LINKS_DOORS 0xf20e7e1963eaaa58ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -1240,6 +1240,71 @@ typedef struct links_ink_exit_47_t {
 DOORS_CHECK(sizeof(links_ink_exit_47_t) == 120, "layout");
 DOORS_CHECK(offsetof(links_ink_exit_47_t, status) == 112, "layout");
 int32_t links_ink_exit_47(const links_ink_exit_47_t* d, void* queue);
+
+/* Send fp12 O or down and take the same mail and norms as sandwich */
+typedef struct links_twelve_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t most; /* 1..=4096 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  void* mail3; /* read and written: u8 [(768 * most) + (((4 * cards) * most) * columns)], at a multiple of 16; may be missing */
+  int32_t rows; /* 1..=80 */
+  int32_t width; /* 1024..=9984 */
+  int32_t columns; /* 6656..=6656 */
+  int32_t parts; /* 4..=16 */
+  float factor;
+  int32_t eight; /* 0..=1 */
+  const void* codes; /* read: u8 [columns][(width * (96 - (31 * eight))) / 64], at a multiple of 16 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  float post_eps;
+  float next_eps;
+  int32_t next_gemma;
+  void* hidden; /* written: half [rows][columns], at a multiple of 16 */
+  void* past; /* read and written: half [rows][columns], at a multiple of 16 */
+  const void* post; /* read: half [columns], at a multiple of 16 */
+  const void* next; /* read: half [columns], at a multiple of 16 */
+} links_twelve_t;
+DOORS_CHECK(sizeof(links_twelve_t) == 144, "layout");
+DOORS_CHECK(offsetof(links_twelve_t, next) == 136, "layout");
+int32_t links_twelve(const links_twelve_t* d, void* queue);
+
+/* Muse attend with full attention in Ink slabs of eight places */
+typedef struct links_attend_eight_t {
+  int32_t rows; /* 1..=64 */
+  int32_t chats; /* 1..=64 */
+  int32_t tables; /* 1..=256 */
+  int32_t heads; /* 8..=16 */
+  int32_t slots; /* 16..=67108848 */
+  int32_t pages; /* 1..=8388608 */
+  int32_t reach; /* 0..=134217728 */
+  float eps;
+  float scale;
+  const void* starts; /* read: i32 [chats + 1], at a multiple of 4; may be missing */
+  const void* length; /* read: i32 [chats], at a multiple of 4 */
+  const void* whose; /* read: i32 [chats], at a multiple of 4; may be missing */
+  const void* positions; /* read: i32 [rows], at a multiple of 4; may be missing */
+  const void* places; /* read: i32 [rows], at a multiple of 4 */
+  const void* table; /* read: i32 [tables][pages], at a multiple of 4 */
+  const void* family; /* read: i32 [rows], at a multiple of 4 */
+  const void* angles; /* read: f32 [reach][128], at a multiple of 16; may be missing */
+  const void* gate; /* read: half [rows][heads][128], at a multiple of 16 */
+  const void* k; /* read: half [rows][128], at a multiple of 16 */
+  const void* v; /* read: half [rows][128], at a multiple of 16 */
+  void* q; /* read and written: half [rows][heads][128], at a multiple of 16 */
+  void* keys; /* read and written: u8 [slots][144], at a multiple of 16 */
+  void* values; /* read and written: u8 [slots][144], at a multiple of 16 */
+  void* sums; /* work space: f32 [rows][heads][40][67], at a multiple of 16 */
+  void* output; /* written: half [rows][heads][128], at a multiple of 16 */
+  int32_t soon_width; /* 0..=32768 */
+  const void* soon_codes; /* read: u4 [6656][soon_width], at a multiple of 16; may be missing */
+  const void* soon_scales; /* read: u8 [6656][soon_width / 16], at a multiple of 16; may be missing */
+} links_attend_eight_t;
+DOORS_CHECK(sizeof(links_attend_eight_t) == 192, "layout");
+DOORS_CHECK(offsetof(links_attend_eight_t, soon_scales) == 184, "layout");
+int32_t links_attend_eight(const links_attend_eight_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

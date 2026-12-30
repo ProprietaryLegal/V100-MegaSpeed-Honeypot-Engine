@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from attention_doors(): the engine refuses one that was built for other doors. */
-#define ATTENTION_DOORS 0x7dbf829420dc790eull
+#define ATTENTION_DOORS 0x3760ec0b561bde10ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -2066,6 +2066,101 @@ typedef struct attention_ink_global_t {
 DOORS_CHECK(sizeof(attention_ink_global_t) == 96, "layout");
 DOORS_CHECK(offsetof(attention_ink_global_t, status) == 88, "layout");
 int32_t attention_ink_global(const attention_ink_global_t* d, void* queue);
+
+/* Muse round_all with full attention in Ink slabs of eight places */
+typedef struct attention_round_eight_t {
+  int32_t rows; /* 1..=8 */
+  int32_t heads; /* 8..=32. of Q: 8 or 16 over one head of K and V, 32 over two */
+  int32_t kv_heads; /* 1..=2 */
+  int32_t slots; /* 16..=67108848. rows that keys and values have room for */
+  int32_t pages; /* 1..=8388608. entries of the page table */
+  float eps;
+  float scale; /* of the scores, before the softmax */
+  const void* length; /* read: i32 [1], at a multiple of 4. rows of the chat, those of this round among them */
+  const void* places; /* read: i32 [rows], at a multiple of 4. the slot for K and V of each row; -1: they are not kept */
+  const void* table; /* read: i32 [pages], at a multiple of 4. page of the chat -> page of keys and values */
+  const void* family; /* read: i32 [rows], at a multiple of 4. as in round_window */
+  const void* gate; /* read: half [rows][heads][128], at a multiple of 16 */
+  const void* k; /* read: half [rows][kv_heads][128], at a multiple of 16 */
+  const void* v; /* read: half [rows][kv_heads][128], at a multiple of 16 */
+  void* q; /* read and written: half [rows][heads][128], at a multiple of 16. normed where it lies */
+  void* keys; /* read and written: u8 [slots][kv_heads][144], at a multiple of 16 */
+  void* values; /* read and written: u8 [slots][kv_heads][144], at a multiple of 16 */
+  void* sums; /* work space: f32 [rows][85760], at a multiple of 16 */
+  void* output; /* written: half [rows][heads][128], at a multiple of 16 */
+} attention_round_eight_t;
+DOORS_CHECK(sizeof(attention_round_eight_t) == 128, "layout");
+DOORS_CHECK(offsetof(attention_round_eight_t, output) == 120, "layout");
+int32_t attention_round_eight(const attention_round_eight_t* d, void* queue);
+
+/* Muse rounds_all with full attention in Ink slabs of eight places */
+typedef struct attention_rounds_eight_t {
+  int32_t rows; /* 1..=64. of all chats together */
+  int32_t chats; /* 1..=64. entries: a chat with 1 to 8 of its rows, or with none */
+  int32_t tables; /* 1..=256. lines of the page tables */
+  int32_t heads; /* 8..=32. of Q: 8 or 16 over one head of K and V, 32 over two */
+  int32_t kv_heads; /* 1..=2 */
+  int32_t slots; /* 16..=67108848 */
+  int32_t pages; /* 1..=8388608. entries of each chat's page table */
+  float eps;
+  float scale;
+  const void* starts; /* read: i32 [chats + 1], at a multiple of 4. a chat's first row in this round, no more than 8 before the next chat's; the last number is `rows` */
+  const void* length; /* read: i32 [chats], at a multiple of 4. rows of each entry's chat up to its last row here */
+  const void* whose; /* read: i32 [chats], at a multiple of 4. each entry's line in `table` */
+  const void* places; /* read: i32 [rows], at a multiple of 4. the slot for K and V of each row; -1: they are not kept */
+  const void* table; /* read: i32 [tables][pages], at a multiple of 4. page of the chat -> page of keys and values */
+  const void* family; /* read: i32 [rows], at a multiple of 4. as in round_window; bit 0 is the chat's first row */
+  const void* gate; /* read: half [rows][heads][128], at a multiple of 16 */
+  const void* k; /* read: half [rows][kv_heads][128], at a multiple of 16 */
+  const void* v; /* read: half [rows][kv_heads][128], at a multiple of 16 */
+  void* q; /* read and written: half [rows][heads][128], at a multiple of 16 */
+  void* keys; /* read and written: u8 [slots][kv_heads][144], at a multiple of 16 */
+  void* values; /* read and written: u8 [slots][kv_heads][144], at a multiple of 16 */
+  void* sums; /* work space: f32 [rows][85760], at a multiple of 16 */
+  void* output; /* written: half [rows][heads][128], at a multiple of 16 */
+} attention_rounds_eight_t;
+DOORS_CHECK(sizeof(attention_rounds_eight_t) == 152, "layout");
+DOORS_CHECK(offsetof(attention_rounds_eight_t, output) == 144, "layout");
+int32_t attention_rounds_eight(const attention_rounds_eight_t* d, void* queue);
+
+/* Muse keep_all with full attention in Ink slabs of eight places */
+typedef struct attention_keep_eight_t {
+  int32_t rows; /* 1..=16384 */
+  int32_t kv_heads; /* 1..=2 */
+  int32_t slots; /* 16..=67108848 */
+  float eps;
+  const void* places; /* read: i32 [rows], at a multiple of 4. the slot of each row; -1: it is not kept */
+  const void* k; /* read: half [rows][kv_heads][128], at a multiple of 16 */
+  const void* v; /* read: half [rows][kv_heads][128], at a multiple of 16 */
+  void* keys; /* read and written: u8 [slots][kv_heads][144], at a multiple of 16 */
+  void* values; /* read and written: u8 [slots][kv_heads][144], at a multiple of 16 */
+} attention_keep_eight_t;
+DOORS_CHECK(sizeof(attention_keep_eight_t) == 56, "layout");
+DOORS_CHECK(offsetof(attention_keep_eight_t, values) == 48, "layout");
+int32_t attention_keep_eight(const attention_keep_eight_t* d, void* queue);
+
+/* Muse prompt_all with full attention in Ink slabs of eight places */
+typedef struct attention_prompt_eight_t {
+  int32_t rows; /* 1..=16384 */
+  int32_t heads; /* 8..=32. of Q: 8 or 16 for each head of K and V */
+  int32_t kv_heads; /* 1..=2 */
+  int32_t slots; /* 16..=67108848 */
+  int32_t pages; /* 1..=8388608 */
+  int32_t expected; /* 1..=134217728. rows that the chat has, as far as is known: only the time hangs on it */
+  float eps;
+  float scale;
+  const void* length; /* read: i32 [1], at a multiple of 4. rows of the chat, those of this pass among them */
+  const void* table; /* read: i32 [pages], at a multiple of 4. page of the chat -> page of keys and values */
+  const void* q; /* read: half [rows][heads][128], at a multiple of 16 */
+  const void* gate; /* read: half [rows][heads][128], at a multiple of 16 */
+  const void* keys; /* read: u8 [slots][kv_heads][144], at a multiple of 16 */
+  const void* values; /* read: u8 [slots][kv_heads][144], at a multiple of 16 */
+  void* sums; /* work space: f32 [320][16640], at a multiple of 16. 21 MB, however many rows */
+  void* output; /* written: half [rows][heads][128], at a multiple of 16 */
+} attention_prompt_eight_t;
+DOORS_CHECK(sizeof(attention_prompt_eight_t) == 96, "layout");
+DOORS_CHECK(offsetof(attention_prompt_eight_t, output) == 88, "layout");
+int32_t attention_prompt_eight(const attention_prompt_eight_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

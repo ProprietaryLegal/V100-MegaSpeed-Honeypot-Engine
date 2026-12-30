@@ -181,7 +181,8 @@ pub(crate) fn extent<P: Part>(part: &P, rank: usize, cards: usize) -> Done<u64> 
 pub(crate) const STATUS: u64 = 64;
 pub(crate) const POCKET: u64 = STATUS + 16;
 
-pub(crate) fn span(plan: &Plan) -> Done<u64> {
+/// Pinned allocation shared by the ranks of one team.
+pub fn span(plan: &Plan) -> Done<u64> {
     plan.kept.iter().filter(|s| s.on == On::Host)
         .map(|s| s.at.checked_add(s.bytes).ok_or_else(|| Fault::refused("rail address overflow")))
         .try_fold(0u64, |end, next| next.map(|n| end.max(n)))?

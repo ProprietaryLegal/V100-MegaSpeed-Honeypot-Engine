@@ -2,21 +2,22 @@
 // Copyright 2026 Proprietary Legal Intelligence LLC
 //! PLI Labs V-4 a0a16b1c, v41ram/lane.cpp, adapted to the engine's four
 //! borrowed planes. Workers own a core until the team is dropped. They sleep
-//! on a channel between requests. No thread keeps a borrowed row after a turn.
+//! after five idle seconds. No thread keeps a borrowed row after a turn.
 
-mod simd;
 pub mod service;
+mod simd;
 
 use pack::deepseek::QUARTER;
 use simd::{Block, Machine, Plane};
 use std::{
     fs, io,
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 const WIDTH: usize = 5120;
@@ -100,63 +101,206 @@ impl<'a> Request<'a> {
 }
 
 struct Work<'a> {
+    turn: usize,
     requests: Vec<Request<'a>>,
-    input: Vec<[Block; TILES]>,
+    local: Vec<Row>,
+    pairs: Vec<service::RowPair>,
+    input: Vec<OnceLock<[Block; TILES]>>,
     inner: Vec<OnceLock<Block>>,
     output: Vec<OnceLock<[u16; 32]>>,
-    next: AtomicUsize,
+    next: Counter,
+    gates: Ranges,
+    columns: Ranges,
+    gate_help: Vec<AtomicBool>,
+    writers: [Writer; TILES / 2],
+    finished: Counter,
+    nonfinite: AtomicBool,
     rows: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Phase {
-    Up,
-    Down,
-}
-
-impl Work<'_> {
-    fn new(rows: usize) -> Self {
-        let max = capacity(rows);
+impl<'a> Work<'a> {
+    fn new(rows: usize, workers: usize, max: usize) -> Self {
         Self {
+            turn: 0,
             requests: Vec::with_capacity(max),
-            input: vec![[Block::default(); TILES]; rows],
+            local: Vec::new(),
+            pairs: Vec::with_capacity(rows),
+            input: (0..rows).map(|_| OnceLock::new()).collect(),
             inner: (0..max * LIMIT * 4 * INNER)
                 .map(|_| OnceLock::new())
                 .collect(),
             output: (0..rows * TILES).map(|_| OnceLock::new()).collect(),
-            next: AtomicUsize::new(0),
+            next: Counter::new(),
+            gates: Ranges::new(workers),
+            columns: Ranges::new(workers),
+            gate_help: (0..max * 4 * INNER)
+                .map(|_| AtomicBool::new(false))
+                .collect(),
+            writers: std::array::from_fn(|_| Writer::default()),
+            finished: Counter::new(),
+            nonfinite: AtomicBool::new(false),
             rows: 0,
         }
     }
-    fn block(&self, job: usize, rank: usize, tile: usize, r: usize) -> &OnceLock<Block> {
-        &self.inner[(((job * 4 + rank) * INNER + tile) * LIMIT) + r]
+
+    fn prepare(&mut self, rows: usize, jobs: &[Request<'a>], source: Source<'_>) {
+        // Only touch the tiles this turn will use. A small writing turn
+        // need not clear a preceding prompt's thousands of rows.
+        for cell in &mut self.input[..rows] {
+            cell.take();
+        }
+        if matches!(source, Source::Local(_)) {
+            for cell in &mut self.output[..rows * TILES] {
+                cell.take();
+            }
+        }
+        for (job, cells) in jobs
+            .iter()
+            .zip(self.inner.chunks_exact_mut(4 * INNER * LIMIT))
+        {
+            for cell in &mut cells[..job.rows * 4 * INNER] {
+                cell.take();
+            }
+        }
+        self.requests.clear();
+        self.requests.extend_from_slice(jobs);
+        self.local.clear();
+        self.pairs.clear();
+        match source {
+            Source::Local(x) => self.local.extend_from_slice(x),
+            Source::Board(pairs) => self.pairs.extend_from_slice(pairs),
+        }
+        self.rows = rows;
+        for helping in &mut self.gate_help[..jobs.len() * 4 * INNER] {
+            *helping.get_mut() = false;
+        }
+        for writer in &mut self.writers {
+            *writer = Writer::default();
+        }
+        self.next.reset();
+        self.gates.split(jobs.len() * 4 * INNER);
+        self.columns.split(TILES / 2);
+        self.finished.reset();
+        *self.nonfinite.get_mut() = false;
     }
-    fn up<const R: usize>(&self, m: &Machine, j: usize, rank: usize, tile: usize) {
+
+    fn pack_row(&self, m: &Machine, row: usize) {
+        let mut packed = [Block::default(); TILES];
+        if let Some(pair) = self.pairs.get(row) {
+            m.input(&pair.read(), &mut packed);
+        } else {
+            m.input(&self.local[row], &mut packed);
+        }
+        assert!(self.input[row].set(packed).is_ok());
+    }
+
+    fn block(&self, job: usize, rank: usize, tile: usize, r: usize) -> &OnceLock<Block> {
+        &self.inner[((job * LIMIT + r) * 4 + rank) * INNER + tile]
+    }
+    fn up<const R: usize>(
+        &self,
+        m: &Machine,
+        j: usize,
+        rank: usize,
+        tile: usize,
+        next: Option<Plane<'_>>,
+        stopped: &AtomicBool,
+    ) {
         let req = &self.requests[j];
-        let x = |r: usize, b: usize| &self.input[req.picks[r].row][b];
-        let gate = m.product::<R>(req.four[rank].up, TILES, tile, x);
-        let up = m.product::<R>(req.four[rank].up, TILES, INNER + tile, x);
-        for r in 0..R {
+        let plane = req.four[rank].up;
+        let gate = plane.tile(tile, TILES);
+        let up = plane.tile(INNER + tile, TILES);
+        // Only the worker that claimed the row packs it. Others fetch
+        // their own weights while it writes, without parking on the row.
+        let mut ahead = 0;
+        for pick in &req.picks[..R] {
+            while self.input[pick.row].get().is_none() {
+                if stopped.load(Ordering::Acquire) {
+                    return;
+                }
+                if ahead < TILES {
+                    m.prefetch(gate, ahead);
+                    ahead += 2;
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        let input: [_; R] =
+            std::array::from_fn(|r| self.input[req.picks[r].row].get().expect("packed row"));
+        let x = |r: usize, b: usize| &input[r][b];
+        let gate = m.product::<R>(gate, Some(up), x);
+        let up = m.product::<R>(up, next, x);
+        // Row zero publishes the tile after every other row is present.
+        for r in (0..R).rev() {
             let block = m.inner(&gate[r], &up[r], req.picks[r].weight);
-            assert!(self.block(j, rank, tile, r).set(block).is_ok());
+            // A helper computes the identical values. Whichever arrives
+            // first publishes the block. A late worker cannot replace it.
+            let _ = self.block(j, rank, tile, r).set(block);
         }
     }
-    fn down<const R: usize>(&self, m: &Machine, j: usize, tile: usize, acc: &mut [[f32; 32]]) {
+    fn down<const R: usize>(
+        &self,
+        m: &Machine,
+        j: usize,
+        tile: usize,
+        acc: &mut [[f32; 32]],
+        next: Option<Plane<'_>>,
+        stopped: &AtomicBool,
+    ) {
         let req = &self.requests[j];
         for (rank, quarter) in req.four.iter().enumerate() {
-            let part = m.product::<R>(quarter.down, INNER, tile, |r, b| {
-                self.block(j, rank, b, r).get().expect("all gates complete")
-            });
-            for (pick, values) in req.picks.iter().zip(part) {
-                let row = &mut acc[pick.row];
-                for (dst, v) in row.iter_mut().zip(values) {
-                    *dst += v;
+            // Start down as soon as this quarter is ready. While waiting,
+            // pull the next sixteen cache lines of this tile into our core.
+            let mut ahead = 0;
+            for b in 0..INNER {
+                while self.block(j, rank, b, 0).get().is_none() {
+                    if stopped.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if ahead < INNER {
+                        m.prefetch(quarter.down, tile * INNER + ahead);
+                        ahead += 2;
+                    } else {
+                        let help = &self.gate_help[(j * 4 + rank) * INNER + b];
+                        if !help.load(Ordering::Relaxed) && !help.swap(true, Ordering::Relaxed) {
+                            self.up::<R>(m, j, rank, b, None, stopped);
+                        } else {
+                            std::hint::spin_loop();
+                        }
+                    }
+                }
+            }
+            // Read adjacent tiles before crossing to another plane. Each
+            // output still adds the four ranks in order, expert by expert.
+            let second = quarter.down.tile(tile + 1, INNER);
+            let after = if rank < 3 {
+                Some(req.four[rank + 1].down.tile(tile, INNER))
+            } else {
+                self.requests
+                    .get(j + 1)
+                    .map(|next| next.four[0].down.tile(tile, INNER))
+                    .or(next)
+            };
+            let tiles = [
+                (quarter.down.tile(tile, INNER), Some(second)),
+                (second, after),
+            ];
+            for (rows, (current, next)) in acc.chunks_exact_mut(self.rows).zip(tiles) {
+                let part = m.product::<R>(current, next, |r, b| {
+                    self.block(j, rank, b, r).get().expect("quarter ready")
+                });
+                for (pick, values) in req.picks.iter().zip(part) {
+                    let row = &mut rows[pick.row];
+                    for (dst, v) in row.iter_mut().zip(values) {
+                        *dst += v;
+                    }
                 }
             }
         }
     }
 
-    fn work(&self, m: &Machine, phase: Phase, acc: &mut [[f32; 32]]) {
+    fn work(&self, worker: usize, m: &Machine, acc: &mut [[f32; 32]], stopped: &AtomicBool) {
         // Keep row count constant inside the multiply, including a ragged last job.
         macro_rules! by_rows {
             ($j:expr, $f:ident, $($arg:expr),*) => {
@@ -170,61 +314,290 @@ impl Work<'_> {
             }
         }
         loop {
-            let unit = self.next.fetch_add(1, Ordering::Relaxed);
-            match phase {
-                Phase::Up => {
-                    let j = unit / (4 * INNER);
-                    if j >= self.requests.len() {
-                        break;
+            let unit = self.next.claim();
+            if unit >= self.rows {
+                break;
+            }
+            self.pack_row(m, unit);
+        }
+        for (unit, following) in self.gates.take(worker) {
+            let j = unit / (4 * INNER);
+            let next = following.map(|u| {
+                self.requests[u / (4 * INNER)].four[u / INNER % 4]
+                    .up
+                    .tile(u % INNER, TILES)
+            });
+            by_rows!(j, up, unit / INNER % 4, unit % INNER, next, stopped);
+        }
+        // Once the ranges are empty a worker can finish an interrupted
+        // pair. At most one helper may join the original worker.
+        let help = self
+            .writers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| w.help().then_some((i, None)));
+        for (unit, following) in self.columns.take(worker).chain(help) {
+            let tile = 2 * unit;
+            let next = following.and_then(|n| {
+                self.requests
+                    .first()
+                    .map(|r| r.four[0].down.tile(2 * n, INNER))
+            });
+            let rows = &mut acc[..2 * self.rows];
+            rows.fill([0.; 32]);
+            for j in 0..self.requests.len() {
+                by_rows!(j, down, tile, rows, next, stopped);
+            }
+            if !self.writers[unit].own() {
+                continue;
+            }
+            for (offset, chunk) in rows.chunks_exact(self.rows).enumerate() {
+                let tile = tile + offset;
+                for (r, row) in chunk.iter().enumerate() {
+                    let sum = m.half(row);
+                    if sum.iter().any(|v| v & 0x7c00 == 0x7c00) {
+                        self.nonfinite.store(true, Ordering::Relaxed);
                     }
-                    by_rows!(j, up, unit / INNER % 4, unit % INNER);
+                    if let Some(pair) = self.pairs.get(r) {
+                        pair.write(tile, sum);
+                    } else {
+                        assert!(self.output[r * TILES + tile].set(sum).is_ok());
+                    }
                 }
-                Phase::Down => {
-                    if unit >= TILES {
-                        break;
+            }
+            self.finished.0.fetch_add(2, Ordering::Release);
+        }
+    }
+}
+
+// Only the thread that changes a pair to WRITING can touch the mailbox.
+// A late multiply can still finish in its own scratch after the reply.
+#[derive(Default)]
+struct Writer(AtomicUsize);
+
+impl Writer {
+    const UNASSISTED: usize = 0;
+    const ASSISTED: usize = 1;
+    const WRITING: usize = 2;
+
+    fn help(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == Self::UNASSISTED
+            && self
+                .0
+                .compare_exchange(
+                    Self::UNASSISTED,
+                    Self::ASSISTED,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+    }
+
+    fn own(&self) -> bool {
+        self.0.swap(Self::WRITING, Ordering::Relaxed) != Self::WRITING
+    }
+}
+
+// Each writer publishes an immutable request. Readers can join it late or
+// miss it entirely. The last tile, not the last thread, ends the turn.
+#[repr(align(64))]
+struct Counter(AtomicUsize);
+impl Counter {
+    fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+    fn claim(&self) -> usize {
+        self.0.fetch_add(1, Ordering::Relaxed)
+    }
+    fn reset(&mut self) {
+        *self.0.get_mut() = 0;
+    }
+}
+
+// A worker walks forward through a contiguous range. Idle workers take
+// from the far ends. Both ends fit in a word, so a tile has one owner.
+struct Ranges(Vec<Counter>);
+
+impl Ranges {
+    fn new(workers: usize) -> Self {
+        Self((0..workers).map(|_| Counter::new()).collect())
+    }
+
+    fn split(&mut self, count: usize) {
+        let workers = self.0.len();
+        for (i, range) in self.0.iter_mut().enumerate() {
+            let first = count * i / workers;
+            let end = count * (i + 1) / workers;
+            *range.0.get_mut() = (end << 32) | first;
+        }
+    }
+
+    fn take(&self, worker: usize) -> impl Iterator<Item = (usize, Option<usize>)> + '_ {
+        (0..self.0.len()).flat_map(move |offset| {
+            let range = &self.0[(worker + offset) % self.0.len()].0;
+            std::iter::from_fn(move || {
+                let mut state = range.load(Ordering::Relaxed);
+                loop {
+                    let first = state as u32 as usize;
+                    let end = state >> 32;
+                    if first == end {
+                        return None;
                     }
-                    let rows = &mut acc[..self.rows];
-                    rows.fill([0.; 32]);
-                    for j in 0..self.requests.len() {
-                        by_rows!(j, down, unit, rows);
-                    }
-                    for (r, row) in rows.iter().enumerate() {
-                        assert!(self.output[r * TILES + unit].set(m.half(row)).is_ok());
+                    let (new, unit, next) = if offset == 0 {
+                        (state + 1, first, first + 1)
+                    } else {
+                        (state - (1 << 32), end - 1, end.saturating_sub(2))
+                    };
+                    match range.compare_exchange_weak(
+                        state,
+                        new,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => return Some((unit, (end - first > 1).then_some(next))),
+                        Err(changed) => state = changed,
                     }
                 }
+            })
+        })
+    }
+}
+
+struct Shared<'a> {
+    turn: Counter,
+    sleeping: AtomicUsize,
+    stopped: AtomicBool,
+    slot: AtomicUsize,
+    work: Vec<RwLock<Work<'a>>>,
+}
+
+const IDLE: Duration = Duration::from_secs(5);
+const SHORT_ROWS: usize = 64;
+const SHORT_JOBS: usize = 6 * PICKS;
+
+impl<'a> Shared<'a> {
+    fn current(&self) -> &RwLock<Work<'a>> {
+        &self.work[self.slot.load(Ordering::Acquire)]
+    }
+
+    // One full prompt workspace, plus room for short turns that arrive
+    // before an interrupted worker has let go of a previous request.
+    fn reserve(
+        &self,
+        rows: usize,
+        jobs: usize,
+    ) -> Result<(usize, std::sync::RwLockWriteGuard<'_, Work<'a>>), &'static str> {
+        if rows <= SHORT_ROWS && jobs <= SHORT_JOBS {
+            for (slot, work) in self.work.iter().enumerate() {
+                match work.try_write() {
+                    Ok(guard) => return Ok((slot, guard)),
+                    Err(std::sync::TryLockError::WouldBlock) => continue,
+                    Err(std::sync::TryLockError::Poisoned(_)) => return Err("host worker failed"),
+                }
+            }
+        }
+        Ok((0, self.work[0].write().map_err(|_| "host worker failed")?))
+    }
+    fn listen(&self, worker: usize, m: Machine, acc: &mut [[f32; 32]]) {
+        let mut seen = 0;
+        let mut last = Instant::now();
+        let mut polls = 0u16;
+        while !self.stopped.load(Ordering::Acquire) {
+            let turn = self.turn.0.load(Ordering::Acquire);
+            if seen != turn {
+                seen = turn;
+                let work = self.current().read().expect("expert turn");
+                if work.turn == turn {
+                    work.work(worker, &m, acc, &self.stopped);
+                }
+                last = Instant::now();
+                continue;
+            }
+            std::hint::spin_loop();
+            polls = polls.wrapping_add(1);
+            if polls == 0 && last.elapsed() >= IDLE {
+                // With these operations in a single order either the sender
+                // sees a sleeper or this second check sees the new turn.
+                self.sleeping.fetch_add(1, Ordering::SeqCst);
+                if self.turn.0.load(Ordering::SeqCst) == seen
+                    && !self.stopped.load(Ordering::SeqCst)
+                {
+                    thread::park();
+                }
+                self.sleeping.fetch_sub(1, Ordering::SeqCst);
             }
         }
     }
 }
 
-struct Worker<'a> {
-    start: SyncSender<(Phase, Arc<Work<'a>>)>,
-    finished: Receiver<()>,
+// An unwinding worker must release anyone still waiting for its tiles.
+struct OnExit<'a>(&'a AtomicBool);
+impl Drop for OnExit<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 pub struct Processor<'a> {
-    workers: Vec<Worker<'a>>,
-    work: Arc<Work<'a>>,
-    machine: Machine,
+    workers: Vec<thread::Thread>,
+    shared: Arc<Shared<'a>>,
+}
+
+impl Drop for Processor<'_> {
+    fn drop(&mut self) {
+        self.shared.stopped.store(true, Ordering::SeqCst);
+        for worker in &self.workers {
+            worker.unpark();
+        }
+    }
+}
+
+enum Source<'a> {
+    Local(&'a [Row]),
+    Board(&'a [service::RowPair]),
 }
 
 impl<'a> Processor<'a> {
-    fn run(&self, phase: Phase) -> Result<(), &'static str> {
-        self.work.next.store(0, Ordering::Relaxed);
-        for worker in &self.workers {
-            worker
-                .start
-                .send((phase, self.work.clone()))
-                .map_err(|_| "host worker exited before its job")?;
+    fn run(&mut self, source: Source<'_>, jobs: &[Request<'a>]) -> Result<(), &'static str> {
+        let shared = &self.shared;
+        let rows = match source {
+            Source::Local(x) => x.len(),
+            Source::Board(pairs) => pairs.len(),
+        };
+        let (slot, mut work) = shared.reserve(rows, jobs.len())?;
+        if rows == 0 || rows > work.input.len() || jobs.len() > work.requests.capacity() {
+            return Err("expert layer outside reserved host workspace");
         }
-        for worker in &self.workers {
-            worker
-                .finished
-                .recv()
-                .map_err(|_| "host worker exited during a job")?;
+        if jobs.iter().any(|j| j.picks[j.rows - 1].row >= rows) {
+            return Err("expert pick outside hidden rows");
+        }
+        work.prepare(rows, jobs, source);
+        let turn = shared.turn.0.load(Ordering::Relaxed).wrapping_add(1);
+        work.turn = turn;
+        drop(work);
+        shared.slot.store(slot, Ordering::Release);
+        shared.turn.0.store(turn, Ordering::SeqCst);
+        if shared.sleeping.load(Ordering::SeqCst) != 0 {
+            for worker in &self.workers {
+                worker.unpark();
+            }
+        }
+        let work = shared.current().read().map_err(|_| "host worker failed")?;
+        while work.finished.0.load(Ordering::Acquire) < TILES {
+            if shared.stopped.load(Ordering::Acquire) {
+                return Err("host worker exited during a job");
+            }
+            std::hint::spin_loop();
+        }
+        if shared.stopped.load(Ordering::Acquire) {
+            return Err("host worker exited during a job");
+        }
+        if work.nonfinite.load(Ordering::Relaxed) {
+            return Err("nonfinite host expert sum");
         }
         Ok(())
     }
+
     /// One layer. Outputs include the gains. A row with no picks gets zero.
     pub fn compute(
         &mut self,
@@ -232,36 +605,18 @@ impl<'a> Processor<'a> {
         jobs: &[Request<'a>],
         y: &mut [Row],
     ) -> Result<(), &'static str> {
-        let work = Arc::get_mut(&mut self.work).expect("workers released the last layer");
-        if x.is_empty()
-            || x.len() > work.input.len()
-            || x.len() != y.len()
-            || jobs.len() > work.requests.capacity()
-        {
+        if x.len() != y.len() {
             return Err("expert layer outside reserved host workspace");
         }
-        if jobs.iter().any(|j| j.picks[j.rows - 1].row >= x.len()) {
-            return Err("expert pick outside hidden rows");
-        }
-        work.rows = x.len();
-        work.requests.clear();
-        work.requests.extend_from_slice(jobs);
-        for (input, row) in work.input.iter_mut().zip(x) {
-            self.machine.input(row, input);
-        }
-        for cell in &mut work.inner[..jobs.len() * 4 * INNER * LIMIT] {
-            cell.take();
-        }
-        self.run(Phase::Up)?;
-        self.run(Phase::Down)?;
-        let work = Arc::get_mut(&mut self.work).expect("workers released the sums");
-        for (dst, src) in y.iter_mut().zip(work.output.chunks_exact_mut(TILES)) {
+        self.run(Source::Local(x), jobs)?;
+        let work = self
+            .shared
+            .current()
+            .read()
+            .map_err(|_| "host worker failed")?;
+        for (dst, src) in y.iter_mut().zip(work.output.chunks_exact(TILES)) {
             for (tile, cell) in dst.chunks_exact_mut(32).zip(src) {
-                let sum = cell.take().expect("all output tiles complete");
-                if sum.iter().any(|v| v & 0x7c00 == 0x7c00) {
-                    return Err("nonfinite host expert sum");
-                }
-                tile.copy_from_slice(&sum);
+                tile.copy_from_slice(cell.get().expect("all output tiles complete"));
             }
         }
         Ok(())
@@ -326,7 +681,7 @@ fn pin(cpu: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// Start once, before any work arrives. Dropping the senders wakes and
+/// Start once, before any work arrives. Dropping the processor wakes and
 /// stops the workers. Scope joins them before the borrowed weights can go.
 pub fn with_workers<'a, R>(
     cores: &[usize],
@@ -344,37 +699,44 @@ pub fn with_workers<'a, R>(
     }
     let machine = Machine::detect().map_err(io::Error::other)?;
     thread::scope(|scope| {
-        let mut workers = Vec::with_capacity(cores.len());
-        for &cpu in cores {
-            let (start, rx) = mpsc::sync_channel::<(Phase, Arc<Work<'a>>)>(1);
-            let (tx, finished) = mpsc::sync_channel(1);
+        let mut team = Processor {
+            workers: Vec::with_capacity(cores.len()),
+            shared: Arc::new(Shared {
+                turn: Counter::new(),
+                sleeping: AtomicUsize::new(0),
+                stopped: AtomicBool::new(false),
+                slot: AtomicUsize::new(0),
+                work: (0..=cores.len())
+                    .map(|i| {
+                        let max = capacity(rows);
+                        let workspace = if i == 0 {
+                            Work::new(rows, cores.len(), max)
+                        } else {
+                            Work::new(rows.min(SHORT_ROWS), cores.len(), max.min(SHORT_JOBS))
+                        };
+                        RwLock::new(workspace)
+                    })
+                    .collect(),
+            }),
+        };
+        for (worker, &cpu) in cores.iter().enumerate() {
+            let shared = team.shared.clone();
             let (ready, at) = mpsc::sync_channel(1);
-            thread::Builder::new()
+            let handle = thread::Builder::new()
                 .name(format!("expert {cpu}"))
                 .spawn_scoped(scope, move || {
-                    let mut acc = vec![[0.; 32]; rows];
+                    let _exit = OnExit(&shared.stopped);
+                    let mut acc = vec![[0.; 32]; 2 * rows];
                     let status = pin(cpu);
                     let ok = status.is_ok();
-                    ready.send(status).expect("team waiting for startup");
-                    if ok {
-                        while let Ok((phase, work)) = rx.recv() {
-                            work.work(&machine, phase, &mut acc);
-                            drop(work);
-                            if tx.send(()).is_err() {
-                                break;
-                            }
-                        }
+                    if ready.send(status).is_ok() && ok {
+                        shared.listen(worker, machine, &mut acc);
                     }
                 })?;
+            team.workers.push(handle.thread().clone());
             at.recv()
                 .map_err(|_| io::Error::other("expert worker lost at startup"))??;
-            workers.push(Worker { start, finished });
         }
-        let mut team = Processor {
-            workers,
-            work: Arc::new(Work::new(rows)),
-            machine,
-        };
         Ok(serve(&mut team))
     })
 }

@@ -63,6 +63,15 @@ door begin "Raw NVFP4 embedding of anchors and masks, float residual and first R
   past        out f32 [chats*block][6656]
   hidden      out half [chats*block][6656]
 
+door shift_eight "Gather accepted Muse target rows before any overlapping write, including all four scales of each Ink head"
+  rows        i32 1..=64
+  layers      i32 1..=52
+  slots       i32 16..=67108848
+  kv_heads    i32 1..=2
+  source      in i32 [rows]
+  to          in i32 [rows]
+  pool        inout u8 [2][layers][slots][kv_heads][144] @16
+
 door project "Half matrix for the dynamic filter (1664) or selector (256)"
   rows        i32 1..=256
   columns     i32 256..=1664
@@ -1029,3 +1038,12 @@ door qwen_pick "Qwen4 drafts a chain for each writer from up to sixteen masks on
   sheets in u8 [slots][stride] @4
   letters in u8 [slots][pitch] @4
   answers inout u8 [slots][answered] @4
+
+door begin_half "DFlash anchors and masks from the same FP16 word table as the target"
+  chats       i32 1..=16
+  block       i32 2..=16
+  anchor      in i32 [chats]
+  table       in half [202240][6656] @16
+  weight      in half [6656]
+  past        out f32 [chats*block][6656]
+  hidden      out half [chats*block][6656]

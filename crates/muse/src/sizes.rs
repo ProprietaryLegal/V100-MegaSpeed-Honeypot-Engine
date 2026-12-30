@@ -17,8 +17,17 @@ pub enum Reach {
 pub const WINDOW: u32 = 2048;
 pub const HEAD: i32 = 128;
 
+/// Only the thirteen global layers change their cache format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cache {
+    #[default]
+    Half,
+    Eight,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sizes {
+    pub cache: Cache,
     pub layers: Vec<Reach>,
     pub width: i32,
     pub mlp: i32,
@@ -74,6 +83,7 @@ impl Sizes {
             }
         }
         Ok(Sizes {
+            cache: Cache::Half,
             layers,
             width: whole("hidden_size")?,
             mlp: whole("intermediate_size")?,

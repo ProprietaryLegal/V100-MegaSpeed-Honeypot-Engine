@@ -80,6 +80,12 @@ fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
         return Err("--engram and --engram-dir require a DeepSeek pack".into());
     }
     // the only place that knows which families there are
+    if options.cache.is_some() && packs[0].head().family != muse::FAMILY {
+        return Err("--cache applies to Muse full attention".into());
+    }
+    if options.tower != muse::Tower::Auto && packs[0].head().family != muse::FAMILY {
+        return Err("--tower applies to Muse pictures".into());
+    }
     match packs[0].head().family.as_str() {
         nano::FAMILY => with::<nano::Nano>(options, packs),
         qwen4::FAMILY => {
@@ -114,7 +120,16 @@ fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
                 _ => Err("DeepSeek 1214 needs four, eight or twelve ranks. Paper runs one rank.".into()),
             }
         }
-        muse::FAMILY => with::<muse::Muse>(options, packs),
+        muse::FAMILY => {
+            let mut family = muse::Muse::read(&packs.iter().map(Pack::head).collect::<Vec<_>>())?;
+            family.tower(options.tower)?;
+            family.sizes.cache = options.cache.unwrap_or_default();
+            if family.sizes.cache == muse::Cache::Eight {
+                eprintln!("honeypot: Muse full attention uses 8-bit Ink cells, windows use FP16");
+            }
+            let pictures = packs[0].head().pictures;
+            loaded(options, packs, family, pictures)
+        }
         other => Err(format!("{}: a model of the family {other:?}, which this engine does not know", options.pack.display())),
     }
 }
@@ -143,6 +158,14 @@ fn with<F: Family>(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
     loaded(options, packs, family, pictures)
 }
 
+fn picture_place(head: &Head, device: u64) -> Result<Option<&'static str>, String> {
+    if head.family != muse::FAMILY || !head.pictures {
+        return Ok(None);
+    }
+    let last = head.weight("vision_projection.weight").map_err(|e| e.to_string())?;
+    Ok(Some(if (last.offset as u64) < device { "card" } else { "host" }))
+}
+
 fn loaded<F: Family>(options: &Options, packs: Vec<Pack>, family: F, pictures: bool) -> Result<(), String> {
     let is_nano = packs[0].head().family == nano::FAMILY;
     if is_nano && options.command == Command::Check {
@@ -156,13 +179,27 @@ fn loaded<F: Family>(options: &Options, packs: Vec<Pack>, family: F, pictures: b
             if head.family == qwen4::FAMILY && head.sizes.get("host_tables") != Some(&pack::qwen4::host_tables().into()) {
                 return Err("missing or incorrect PLE host table size, rebuild this pack".into());
             }
-            host_weights(head)?;
             let mut fit = family.fit(options.without_a_card(), &options.wishes)?;
+            if let Some(tail) = fit.parts.first().and_then(model::Part::replicated_tail) {
+                let ranks = fit.parts.len();
+                let cards = if options.cards.is_empty() { ranks } else { options.cards.len() };
+                if !cards.is_multiple_of(ranks) {
+                    return Err(format!("cannot split {cards} cards into teams of {ranks}"));
+                }
+                let pinned = runner::host_span(model::Part::plan(&fit.parts[0])).map_err(|e| e.to_string())?;
+                let total = pinned.checked_mul((cards / ranks) as u64).ok_or("host weight size overflow")?;
+                println!("host weights {} bytes shared across ranks, {pinned} bytes pinned per team, {total} bytes pinned in all", tail.bytes);
+            } else {
+                host_weights(head)?;
+            }
             if is_nano {
                 // Only a bound plan includes the optional projected vocabulary.
                 for part in &mut fit.parts {
                     model::Part::bind(part, &options.pack)?;
                 }
+            }
+            if let Some(tower) = picture_place(head, model::Part::plan(&fit.parts[0]).weights.bytes)? {
+                println!("Muse picture tower on {tower}");
             }
             audit(&fit, options)
         },

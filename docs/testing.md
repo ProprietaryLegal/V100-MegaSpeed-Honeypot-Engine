@@ -53,7 +53,8 @@ Run these checks on the CPU before using a card. They run the kernels with table
 
 ```sh
 CUDA=/usr/local/cuda-12.8 python3 kernels/test/on_processor.py            # the rounds' multiplies with Muse's matrices: about ten minutes on 16 threads
-CUDA=/usr/local/cuda-12.8 python3 kernels/test/on_processor.py --faults   # ten wrong lines, each of which has to be caught
+CUDA=/usr/local/cuda-12.8 python3 kernels/test/on_processor.py --only bits   # the products with weights of twelve and eight bits alone: about one
+CUDA=/usr/local/cuda-12.8 python3 kernels/test/on_processor.py --faults   # eighteen wrong lines, each of which has to be caught
 ```
 
 It takes only the headers of CUDA, g++ 13 or later and an x86-64 processor. `kernels/test/processor/card.h` plays the card, its barriers, shuffles and tensor steps included, so the results are checked as well. What it cannot show is how a V100 orders two blocks that meet in the card's memory, or how fast anything is.

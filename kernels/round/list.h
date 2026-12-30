@@ -26,7 +26,14 @@ enum round_kind {
   ROUND_ALLS,      /* attention_rounds_all_t */
   ROUND_INLET,     /* links_inlet_t: with this and the next two a walk goes through the drafter's layers, and through nothing else */
   ROUND_BACK,      /* links_look_t */
-  ROUND_OUTLET     /* links_outlet_t */
+  ROUND_OUTLET,    /* links_outlet_t */
+  ROUND_TWELVE_ROWS,   /* multiply_twelve_rows_t */
+  ROUND_TWELVE_SPLIT,  /* multiply_twelve_split_t */
+  ROUND_TWELVE_SILU,   /* multiply_twelve_silu_t */
+  ROUND_TWELVE_SHARED, /* links_twelve_t */
+  ROUND_EIGHT,         /* attention_round_eight_t */
+  ROUND_EIGHTS,        /* attention_rounds_eight_t */
+  ROUND_ATTEND_EIGHT   /* links_attend_eight_t */
 };
 
 typedef struct {

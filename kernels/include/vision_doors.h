@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from vision_doors(): the engine refuses one that was built for other doors. */
-#define VISION_DOORS 0x7f3cd3ad53eb64d6ull
+#define VISION_DOORS 0x17078a54d04302c8ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,11 +30,11 @@ DOORS_CHECK(sizeof(vision_patch_t) == 32, "layout");
 DOORS_CHECK(offsetof(vision_patch_t, past) == 24, "layout");
 int32_t vision_patch(const vision_patch_t* d, void* queue);
 
-/* FP16 rows times transposed FP16 weights. QKV with bias, adapter and projection */
+/* FP16 rows times transposed FP16 weights. QKV with bias, feed-forward up, adapter and projection */
 typedef struct vision_dense_t {
   int32_t rows; /* 1..=16384 */
   int32_t width; /* 1536..=6144 */
-  int32_t columns; /* 4096..=6656 */
+  int32_t columns; /* 4096..=8960 */
   const void* input; /* read: half [rows][width], at a multiple of 16 */
   const void* weight; /* read: half [columns][width], at a multiple of 16 */
   const void* bias; /* read: half [columns], at a multiple of 16; may be missing. only QKV */

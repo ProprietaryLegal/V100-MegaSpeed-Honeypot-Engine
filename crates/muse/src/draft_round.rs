@@ -5,7 +5,7 @@ use super::memory::{DraftMemory, Filter, Work};
 use super::{H, MLP, ODDS, PADDED, Proposal, Q, TAPS};
 use crate::{Memory, Shape, round::FEW};
 use doors::{Spot, draft as d, multiply, norm};
-use layers::{Matrix, Pieces, dice};
+use layers::{Matrix, Pieces, Projection, dice};
 use model::Step;
 
 /// A matrix of the context, for all rows of a pass.
@@ -96,9 +96,16 @@ pub(crate) fn finish(steps: &mut Vec<Step>, m: &Memory, draft: &DraftMemory, sha
         for (pool, source, to) in [(&m.common, w.from_common, sheet.common), (&m.window, w.from_window, sheet.window)] {
             let layers = pool.keys.len() as i32;
             let slots = pool.slots();
+            let unit = pool.unit;
             let mut pool = pool.keys[0];
             pool.bytes *= 2 * layers as u64;
-            steps.push(d::Shift { rows, layers, slots, source, to, pool }.into());
+            match unit {
+                model::PageUnit::Row => steps.push(d::Shift { rows, layers, slots, source, to, pool }.into()),
+                model::PageUnit::Four | model::PageUnit::Eight => {
+                    let kv_heads = if unit == model::PageUnit::Four { 2 } else { 1 };
+                    steps.push(d::ShiftEight { rows, layers, slots, kv_heads, source, to, pool }.into());
+                }
+            }
         }
     }
     let skip = unseen(shape);
@@ -167,20 +174,23 @@ fn propose(steps: &mut Vec<Step>, m: &Memory, draft: &DraftMemory, proposal: Pro
         let join = d::Join { rows, input: temp, weight, past: w.past, hidden };
         [second.into(), join.into()]
     };
-    steps.push(
-        d::Begin {
+    steps.push(match m.table {
+        crate::Table::Half(table) => d::BeginHalf {
+            chats, block, anchor, table, weight: weights.layers[0].input, past: w.past, hidden,
+        }.into(),
+        crate::Table::Quantized(table) => d::Begin {
             chats,
             block,
-            scale: m.table.scale[0],
+            scale: table.scale[0],
             anchor,
-            codes: m.table.codes,
-            scales: m.table.scales,
+            codes: table.codes,
+            scales: table.scales,
             weight: weights.layers[0].input,
             past: w.past,
             hidden,
         }
         .into(),
-    );
+    });
     for (i, layer) in weights.layers.iter().enumerate() {
         steps.extend(prepare(layer.attention, 1.));
         steps.push(plain(m, rows, layer.q, H, Q, temp, t.q, 1.));
@@ -225,7 +235,12 @@ fn propose(steps: &mut Vec<Step>, m: &Memory, draft: &DraftMemory, proposal: Pro
         temp
     };
     let count = chats * (block - 1);
-    steps.push(plain(m, count, m.head, H, PADDED, masks, t.scores, 1.));
+    steps.push(match m.head {
+        Projection::Panels(head) => plain(m, count, head, H, PADDED, masks, t.scores, 1.),
+        Projection::Strips { codes, parts, encoding } => multiply::TwelveRows {
+            rows: count, width: H, columns: PADDED, parts, scale: encoding.factors()[0], eight: encoding.eight(), codes, input: masks, output: t.scores,
+        }.into(),
+    });
     steps.push(d::Lists { steps: count, logits: t.scores, partial: w.partial }.into());
     steps.push(d::Rank { steps: count, logits: t.scores, partial: w.partial, ids: w.ids, scores: w.scores }.into());
     steps.push(d::Project { rows: count, columns: 256, input: masks, weight: weights.projection, output: w.delta }.into());

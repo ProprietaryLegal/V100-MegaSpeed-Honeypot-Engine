@@ -4,8 +4,9 @@
   on_processor.py [--only WORDS] [--faults]
 
 CUDA names a CUDA 12.x toolkit, of which only the headers are used; g++ 13 or later, x86-64. It plays the doors multiply_plain, multiply_split and multiply_silu with the matrices of Muse as one, two
-and four cards have them, with scales and with bases, and what comes out has to be the plain product, number for number. Where a door says that scales are not read, nobody may read them. --only plays
-the cases whose names hold WORDS. --faults breaks the programs in turn and wants each of them caught. processor/card.h plays the card. Ends with 0 if every case held, 1 if one did not."""
+and four cards have them, with scales and with bases, and what comes out has to be the plain product, number for number. Where a door says that scales are not read, nobody may read them. Then it plays
+multiply/strips.cuh, the products of up to sixteen rows with weights of twelve and eight bits, for which the order of the sums has to be right as well. --only plays the cases whose names hold WORDS.
+--faults breaks the programs in turn and wants each of them caught. processor/card.h plays the card. Ends with 0 if every case held, 1 if one did not."""
 from __future__ import annotations
 
 import argparse
@@ -40,6 +41,8 @@ WORDS = [(re.escape(old), new) for old, new in {
     (r'asm volatile\(\s*"mma\.sync\.aligned\.m8n8k4\.row\.col\.f32\.f16\.f16\.f32 "[^;]*;\\n"[^;]*;', "card::block->row_column({&v0, &v1, &v2, &v3, &v4, &v5, &v6, &v7}, a, b);"),
     (r"^( *)__shared__ (?:__align__\(16\) )?([\w:]+(?:<[^;]*>)?) (\w+);", r"\1auto& \3 = card::shared<\2>();"),
     (r"^( *)(\w+)<<<(\w+), (\w+)>>>\((.*)\);", r"\1card::launch(reinterpret_cast<const void*>(&\2), \3, \4, 0, [=] { \2(\5); });"),
+    # What is brought to the second cache has to be there too.
+    (r'asm volatile\("prefetch\.global\.L2 \[%0\];" ::"l"\((.*)\)\);', r"card::ahead(\1);"),
     # An index into a part of the shared memory that is handed on by its first number: the compiler does not know there where it ends.
     (r"\bsecond\[(n(?: \+ step - 1)?)\]", r"card::within(second, \1, Ways)"),
     (r"float\* error = pair\.error\[warp\];", "auto& error = pair.error[warp];"),
@@ -99,6 +102,17 @@ FAULTS = [
     {"name": "gather-a-row-too-many", "file": "multiply/gather.cuh", "only": "Q, gate, K, V, 4 cards, 25 rows, scales", "old": "if (eight < Eights && top + eight * 8 + k % 2 * 4 + row4 < a.rows)", "new": "if (eight < Eights)"},
     {"name": "gather-shared-too-far", "file": "multiply/gather.cuh", "only": "Q, gate, K, V, 4 cards, 24 rows, scales", "old": "k % F::Half][seat.row]", "new": "k % F::Half + F::Half][seat.row]"},
 ]
+# The same for multiply/strips.cuh; some of these give a wrong number and stay inside.
+STRIP_FAULTS = [
+    {"name": "strips-pieces-by-steps", "file": "multiply/strips.cuh", "only": "three phases of odd length, twelve bits, 3 rows", "old": "first_two = laid % S::Piece == 0", "new": "first_two = step % Steps == 0"},
+    {"name": "strips-scales-too-late", "file": "multiply/strips.cuh", "only": "three phases of odd length, eight bits, 3 rows", "old": "    __syncwarp();  // the next step", "new": "    // the next step"},
+    {"name": "strips-scales-behind-the-last", "file": "multiply/strips.cuh", "only": "down of two cards, eight bits, 3 rows", "old": "if (k * 32 + lane < units()) asm", "new": "asm"},
+    {"name": "strips-units-behind-the-last", "file": "multiply/strips.cuh", "only": "down of four cards, eight bits, 3 rows, two", "old": "if (togo > Near && of.near)", "new": "if (of.near)"},
+    {"name": "strips-a-strip-too-many", "file": "multiply/strips.cuh", "only": "attention, twelve bits, 3 rows", "old": "min(task * wide + warp % wide, all - 1)", "new": "task * wide + warp % wide"},
+    {"name": "strips-a-row-too-many", "file": "multiply/strips.cuh", "only": "attention, twelve bits, 3 rows", "old": "if (b.row >= share.rows() || at >= units())", "new": "if (at >= units())"},
+    {"name": "strips-old-sums", "file": "multiply/strips.cuh", "only": "gate and up, twelve bits, 9 rows", "old": "if (until >= of.span >> 5) v.x", "new": "v.x"},
+    {"name": "strips-other-order", "file": "multiply/strips.cuh", "only": "O of two cards, twelve bits, 9 rows", "old": "const float a = add(s.v0, 4), b = add(s.v1, 4), c = add(s.v2, 4), d = add(s.v3, 4);", "new": "const float a = add(s.v0, 8), b = add(s.v1, 4), c = add(s.v2, 4), d = add(s.v3, 4);"},
+]
 
 
 def doors(folder: Path, faults: list[dict[str, str]]) -> Path:
@@ -109,6 +123,15 @@ def doors(folder: Path, faults: list[dict[str, str]]) -> Path:
     return folder / "doors"
 
 
+def strips(folder: Path, faults: list[dict[str, str]]) -> Path:
+    """The products with weights of twelve and eight bits: processor/strips.cpp."""
+    files = {file: folder / file.relative_to(KERNELS) for part in ("common", "include", "multiply") for file in (KERNELS / part).iterdir() if file.suffix in (".h", ".hpp", ".cuh")}
+    prepared(files, faults)
+    shutil.copy(HERE / "processor/strips.cpp", folder / "strips.cpp")
+    compiled(folder / "strips.cpp", folder / "strips", "-x", "c++")
+    return folder / "strips"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", default="")
@@ -116,20 +139,26 @@ def main() -> int:
     said = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         if not said.faults:
-            ran = run(doors(Path(folder), []), said.only)
-            print(ran.stdout, end="")
-            if ran.returncode:
-                print("NOT all held:", reason(ran))
-            return int(ran.returncode != 0)
+            held = played = 0
+            for made in (strips, doors):
+                ran = run(made(Path(folder, made.__name__), []), said.only)
+                if "nothing was played" in ran.stdout:
+                    continue
+                print(ran.stdout, end="")
+                if ran.returncode:
+                    print("NOT all held:", reason(ran))
+                played, held = played + 1, held + (ran.returncode == 0)
+            return int(not played or held < played)
 
         def tried(fault: dict[str, str]) -> bool:
-            ran = run(doors(Path(folder, fault["name"]), [fault]), fault["only"])
+            made = strips if fault in STRIP_FAULTS else doors
+            ran = run(made(Path(folder, fault["name"]), [fault]), fault["only"])
             caught = ran.returncode != 0
             print(f"{'caught' if caught else 'MISSED'}  {fault['name']}: {reason(ran) if caught else 'every case held'}", flush=True)
             return caught
 
         with ThreadPoolExecutor(4) as pool:
-            return int(not all(pool.map(tried, [fault for fault in FAULTS if said.only in fault["name"]])))
+            return int(not all(pool.map(tried, [fault for fault in STRIP_FAULTS + FAULTS if said.only in fault["name"]])))
 
 
 if __name__ == "__main__":

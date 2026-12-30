@@ -45,6 +45,8 @@ impl Rank {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Layout {
     Native,
+    Fp12 { by: u16, parts: usize },
+    Qpn8Strips,
     Fp16,
     Fp32,
     Mxfp4Rows,
@@ -73,6 +75,8 @@ impl Layout {
     fn label(self) -> &'static str {
         match self {
             Self::Native => "native",
+            Self::Fp12 { .. } => "fp12",
+            Self::Qpn8Strips => "qpn8_strips",
             Self::Fp16 => "fp16",
             Self::Fp32 => "fp32",
             Self::Mxfp4Rows => "mxfp4_rows",
@@ -97,6 +101,17 @@ impl Layout {
         }
         match (self, shape) {
             (Self::Native, [_]) => Ok(count),
+            // Every pack must also run short rounds. Their shared scale array
+            // holds 78 groups of 128 inputs per strip (multiply/strips.cuh).
+            (Self::Qpn8Strips, [_, k]) if *k > 9984 =>
+                Err(invalid(format!("W8 width {k} exceeds 9984 per card, use two or four cards for Muse down projections"))),
+            (Self::Qpn8Strips, [n, k]) if n % 8 == 0 && k % 128 == 0 && (k % 512 == 0 || k % 384 == 0) =>
+                (count / 64).checked_mul(65).ok_or_else(|| invalid("W8 size overflows")),
+            (Self::Fp12 { parts, .. }, _) if !matches!(parts, 4 | 8 | 12 | 16) =>
+                Err(invalid(format!("fp12 has {parts} parts, expected 4, 8, 12 or 16"))),
+            (Self::Fp12 { by, parts }, [n, k]) if by <= 18 && n % 8 == 0
+                && k % parts == 0 && (k / parts).is_multiple_of(32) =>
+                (count / 2).checked_mul(3).ok_or_else(|| invalid("FP12 size overflows")),
             (Self::Fp16, _) => count.checked_mul(2).ok_or_else(|| invalid("FP16 size overflows")),
             (Self::Fp32, _) => count.checked_mul(4).ok_or_else(|| invalid("FP32 size overflows")),
             (Self::Mxfp4Rows, [_, k]) if k % 32 == 0 => Ok(count / 2),
@@ -132,6 +147,11 @@ impl Weight {
         let scale = || -> Result<f32> { Ok(field(&at, "global_scale")?.real().map_err(wrong)? as f32) };
         let layout = match text(&at, "layout")? {
             "native" => Layout::Native,
+            "qpn8_strips" => Layout::Qpn8Strips,
+            "fp12" => Layout::Fp12 {
+                by: u16::try_from(integer(field(&at, "by")?)?).map_err(wrong)?,
+                parts: integer(field(&at, "parts")?)?,
+            },
             "fp16" => Layout::Fp16,
             "fp32" => Layout::Fp32,
             "mxfp4_rows" => Layout::Mxfp4Rows,
@@ -143,7 +163,8 @@ impl Weight {
             "nvfp4_rows_scales" => Layout::Nvfp4RowsScales,
             other => return Err(invalid(format!("unknown layout {other}"))),
         };
-        if at.object().map_err(wrong)?.len() != 5 + usize::from(layout.global_scale().is_some()) {
+        let fields = if matches!(layout, Layout::Fp12 { .. }) { 7 } else { 5 + usize::from(layout.global_scale().is_some()) };
+        if at.object().map_err(wrong)?.len() != fields {
             return Err(invalid(format!("unexpected fields in {}", at.way)));
         }
         Ok(Self {
@@ -156,10 +177,15 @@ impl Weight {
     }
 
     fn json(&self) -> Value {
+        let order = match self.layout {
+            Layout::Fp12 { by, parts } => Some((usize::from(by), parts)),
+            _ => None,
+        };
         object! {
             "name" => self.name.clone(), "layout" => self.layout.label(), "shape" => self.shape.clone(),
             "offset" => self.offset, "bytes" => self.bytes,
             "global_scale" => json::Perhaps(self.layout.global_scale().map(f64::from)),
+            "by" => json::Perhaps(order.map(|o| o.0)), "parts" => json::Perhaps(order.map(|o| o.1)),
         }
     }
 }
@@ -233,7 +259,7 @@ impl Head {
         }
         for t in &self.tensors {
             match t.layout {
-                Layout::Fp16 | Layout::Fp32 | Layout::Native => (),
+                Layout::Qpn8Strips | Layout::Fp12 { .. } | Layout::Fp16 | Layout::Fp32 | Layout::Native => (),
                 Layout::Mxfp4Rows => {
                     if !names.get(format!("{}_scale", t.name).as_str()).is_some_and(|s|
                         s.layout == Layout::Mxfp4Scales && s.shape == [t.shape[0], t.shape[1] / 32]) {
@@ -328,6 +354,42 @@ impl Head {
             "data_bytes" => self.data_bytes,
             "tensors" => self.tensors.iter().map(Weight::json).collect::<Vec<_>>(),
             "crc32c" => self.crc32c.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn muse_strips_fit_the_round_kernel() {
+        // A full down projection has 19,968 inputs. Its W8 scales fit after a two- or four-way split.
+        let down = |width| Layout::Qpn8Strips.bytes(&[6656, width]);
+        for width in [9984, 4992] {
+            assert_eq!(down(width).unwrap(), 6656 * width / 64 * 65);
+        }
+        assert!(down(19968).is_err());
+    }
+
+    #[test]
+    fn fp12_parts_fit_the_multiply_door() {
+        // The four-card O projection divides evenly into 32 parts, but the door accepts at most 16.
+        let size = |parts| Layout::Fp12 { by: 0, parts }.bytes(&[6656, 1024]);
+        assert_eq!(size(16).unwrap(), 6656 * 1024 * 3 / 2);
+        assert!(size(32).is_err());
+    }
+
+    #[test]
+    fn fp12_head_keeps_exponent_and_order() {
+        let raw = br#"{"name":"q.weight","shape":[8,128],"layout":"fp12","by":4,"parts":4,"offset":0,"bytes":1536}"#;
+        let value = json::parse(raw).unwrap();
+        let weight = Weight::parse(value.at("q")).unwrap();
+        assert_eq!(weight.json().at("q").field("by").unwrap().whole::<usize>().unwrap(), 4);
+        assert_eq!(weight.json().at("q").field("parts").unwrap().whole::<usize>().unwrap(), 4);
+        assert_eq!(weight.layout.bytes(&[8, 128]).unwrap(), 1536);
+        for shape in [[7, 128], [8, 96], [8, 160]] {
+            assert!(weight.layout.bytes(&shape).is_err());
         }
     }
 }

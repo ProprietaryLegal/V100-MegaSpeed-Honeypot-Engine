@@ -26,7 +26,8 @@ __device__ __forceinline__ void normalize(float sum, const float* past, const vo
     hidden[c] = __float2half_rn(bf(past[c] * factor * bf(number(weight, c))));
 }
 
-__global__ void seed(draft_begin_t d) {
+template<class Door>
+__global__ void seed(Door d) {
   const int id = blockIdx.x % d.block ? Mask : index_of(d.anchor, blockIdx.x / d.block);
   float* past = write<float>(d.past) + blockIdx.x * H;
   float sum = 0.f;
@@ -34,9 +35,13 @@ __global__ void seed(draft_begin_t d) {
     float x = 0;
     if (id >= 0 && id < Words) {
       const int i = id * H + c;
-      const unsigned code = (read<uint8_t>(d.codes)[i / 2] >> (4 * (i & 1))) & 15u;
-      const float value = value_of_code(code) * value_of_scale(read<uint8_t>(d.scales)[i / 16]);
-      x = __half2float(__float2half_rn(value * d.scale));
+      if constexpr (std::is_same_v<Door, draft_begin_half_t>) {
+        x = __half2float(read<half>(d.table)[i]);
+      } else {
+        const unsigned code = (read<uint8_t>(d.codes)[i / 2] >> (4 * (i & 1))) & 15u;
+        const float value = value_of_code(code) * value_of_scale(read<uint8_t>(d.scales)[i / 16]);
+        x = __half2float(__float2half_rn(value * d.scale));
+      }
     }
     past[c] = x;
     sum = fmaf(x, x, sum);
@@ -116,7 +121,7 @@ __global__ void masks(draft_masks_t d) {
     write<uint4>(d.output)[row * (H / 8) + i] = read<uint4>(d.hidden)[source * (H / 8) + i];
 }
 
-const Kernels kernels(seed, residual, convolve<draft_filter_t>, convolve<draft_sized_filter_t>, product<26, 3, true>, product<8, 3, true>,
+const Kernels kernels(seed<draft_begin_t>, seed<draft_begin_half_t>, residual, convolve<draft_filter_t>, convolve<draft_sized_filter_t>, product<26, 3, true>, product<8, 3, true>,
                       product<20, 2, false>, product<20, 1, false>, masks);
 }  // namespace
 }  // namespace honeypot::drafting
@@ -126,7 +131,11 @@ using namespace honeypot::drafting;
 
 int32_t draft_begin(const draft_begin_t* d, void* queue) {
   if (!chats_ok(d->chats) || !block_ok(d->block)) return refuse("draft_begin", "expected a block of 2 to 16 rows");
-  return launch("draft_begin", seed, d->chats * d->block, 256, *d, queue);
+  return launch("draft_begin", seed<draft_begin_t>, d->chats * d->block, 256, *d, queue);
+}
+int32_t draft_begin_half(const draft_begin_half_t* d, void* queue) {
+  if (!chats_ok(d->chats) || !block_ok(d->block)) return refuse("draft_begin_half", "expected a block of 2 to 16 rows");
+  return launch("draft_begin_half", seed<draft_begin_half_t>, d->chats * d->block, 256, *d, queue);
 }
 int32_t draft_join(const draft_join_t* d, void* queue) {
   if (d->rows < 2 || d->rows > 256) return refuse("draft_join", "expected 2 to 256 rows");

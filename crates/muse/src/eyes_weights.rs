@@ -12,20 +12,28 @@ pub(super) struct Affine {
     pub bias: Spot,
 }
 
+/// The feed-forward's way up: NVFP4 as in Meta's release, or FP16 from the original.
+#[derive(Debug)]
+pub(super) enum Up {
+    Panels(Matrix<1>),
+    Half(Spot),
+}
+
 #[derive(Debug)]
 pub(super) struct Block {
     pub before: Affine,
     pub qkv: Affine,
     pub project: Affine,
     pub after: Affine,
-    pub up: Matrix<1>,
+    pub up: Up,
     pub up_bias: Spot,
     pub down: Affine,
 }
 
 #[derive(Debug)]
 pub struct Eyes {
-    pub(super) all: Spot,
+    pub(crate) all: Spot,
+    pub(super) copies: Option<Vec<model::Step>>,
     pub(super) patch: Spot,
     pub(super) positions: Spot,
     pub(super) start: Affine,
@@ -74,18 +82,24 @@ impl Eyes {
             let q = affine("attn.q_proj", D)?;
             let k = affine("attn.k_proj", D)?;
             let v = affine("attn.v_proj", D)?;
+            let name = format!("{prefix}.mlp.fc1.weight");
+            let up = match head.weight(&name).map_err(|e| e.to_string())?.layout {
+                Layout::Fp16 => Up::Half(matrix(&name, FF, D)?),
+                _ => Up::Panels(weights.panels([(&name, FF)], D)?),
+            };
             layers.push(Block {
                 before: norm(&format!("{prefix}.norm1"))?,
                 qkv: Affine { weight: adjacent([q.weight, k.weight, v.weight])?, bias: adjacent([q.bias, k.bias, v.bias])? },
                 project: affine("attn.proj", D)?,
                 after: norm(&format!("{prefix}.norm2"))?,
-                up: weights.panels([(&format!("{prefix}.mlp.fc1.weight"), FF)], D)?,
+                up,
                 up_bias: weights.vector(&format!("{prefix}.mlp.fc1.bias"), FF)?,
                 down: affine("mlp.fc2", FF)?,
             });
         }
         Ok(Self {
             all,
+            copies: None,
             patch: matrix("vision_tower.patch_embedder.patch_embedding.weight", D, 1176)?,
             positions: matrix("vision_tower.patch_embedder.position_embedding_table.weight", 1024, D)?,
             start: norm("vision_tower.ln_pre")?,

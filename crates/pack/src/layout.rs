@@ -86,6 +86,8 @@ enum Transform<'a> {
     Native(crate::deepseek::Stripe),
     Rows,
     Bf16,
+    Twelve(crate::twelve::Strips),
+    Eight(crate::muse_eight::Strips<'a>),
     MxFp8(Tensor<'a>),
     Panel { source_stride: usize, width: usize, codes: bool },
 }
@@ -152,10 +154,28 @@ impl<'a> Piece<'a> {
         whole(weight, source, Transform::MxFp8(scales))
     }
 
+    pub fn eight(weight: Weight, source: Tensor<'a>, scales: Tensor<'a>, slice: &Slice) -> Result<Self> {
+        if !slice.cuts_at(128) || slice.valid != slice.rows {
+            return Err(invalid(format!("{} needs whole W8 groups and no padding", weight.name)));
+        }
+        let stride = source.extent.bytes / source.extent.shape[0];
+        let origin = slice.first * stride + slice.column;
+        let transform = Transform::Eight(crate::muse_eight::Strips { scales, stride, width: slice.width });
+        let valid_bytes = weight.bytes;
+        Ok(Self { weight, origin: Origin::Tensor(Cut { source, origin, valid_bytes, transform }) })
+    }
+
     pub fn new(weight: Weight, source: Tensor<'a>, slice: &Slice) -> Result<Self> {
         let width = weight.bytes / slice.rows;
         let stride = source.extent.bytes / source.extent.shape[0];
         let (transform, column) = match weight.layout {
+            Layout::Fp12 { by, parts } => {
+                if source.extent.dtype != Dtype::BF16 || !slice.valid.is_multiple_of(8) {
+                    return Err(invalid(format!("{} needs whole strips of eight BF16 rows", weight.name)));
+                }
+                let strips = crate::twelve::Strips { by, parts, stride, width: slice.width };
+                (Transform::Twelve(strips), 2 * slice.column)
+            }
             Layout::Qpn2 { .. } | Layout::Qpn2Scales => {
                 let codes = matches!(weight.layout, Layout::Qpn2 { .. });
                 if !slice.column.is_multiple_of(16) || !slice.valid.is_multiple_of(32) {
@@ -203,6 +223,8 @@ impl Cut<'_> {
             Transform::Native(ref stripe) => stripe.read_with(self.source, offset, dst, scratch),
             Transform::MxFp8(scales) => crate::muse_eyes::fill(self.source, scales, offset, dst, scratch),
             Transform::Rows => self.source.read_at(self.origin + offset, dst),
+            Transform::Twelve(ref strips) => strips.fill(self.source, self.origin, offset, dst, scratch),
+            Transform::Eight(ref strips) => strips.fill(self.source, self.origin, offset, dst, scratch),
             Transform::Bf16 => {
                 self.source.read_at(self.origin + offset, dst)?;
                 for word in dst.as_chunks_mut::<2>().0 {

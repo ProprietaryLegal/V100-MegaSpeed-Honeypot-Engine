@@ -2,10 +2,11 @@
 //! Run the same launch list on a card or audit it without one.
 use card::{Done, Fault, Fill, Orders};
 use doors::{Ground, Kernels, Launch, On, Spot, Use, norm};
-use layers::{Matrix, Weights};
+use layers::Weights;
 use model::{Lay, Letter, Step};
+use muse::Table;
 use muse::eyes::{Batch, Eyes, Id, Picture, Prompt, Row};
-use pack::Pack;
+use pack::{Layout, Pack};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::os::unix::fs::FileExt;
@@ -32,7 +33,7 @@ fn read_numbers(data: &[u8], parts: &[(Spot, usize)], spot: Spot) -> Vec<i32> {
     model::numbers(&data[at..at + spot.bytes as usize]).collect()
 }
 
-fn exercise(eyes: &Eyes, weights: Spot, table: Matrix<1>, first: Spot, folder: PathBuf) -> Trial {
+fn exercise(eyes: &Eyes, weights: Spot, table: Table, first: Spot, folder: PathBuf) -> Trial {
     let grid = fs::read_to_string(folder.join("grid")).unwrap();
     let input = if std::env::var_os("VISION_FROM_IMAGES").is_some() { "images" } else { "patches" };
     let file = fs::read(folder.join(input)).unwrap();
@@ -104,29 +105,28 @@ fn exercise(eyes: &Eyes, weights: Spot, table: Matrix<1>, first: Spot, folder: P
     assert!(eyes.place(&batch, work, bad, &mut letter).is_err());
     assert!(letter.parts().is_empty());
     letter.numbers(word, tokens);
-    let mut steps = vec![
-        norm::First {
-            rows: rows.len() as i32,
-            width: 6656,
-            words: 202240,
-            eps: 1e-5,
-            scale: table.scale[0],
-            word,
-            codes: table.codes,
-            scales: table.scales,
-            next: first,
-            past,
-            hidden,
+    let (many, eps, next) = (rows.len() as i32, 1e-5, first);
+    let (words, mut given) = match table {
+        Table::Quantized(table) => {
+            let step = norm::First {
+                rows: many, width: 6656, words: 202240, eps, scale: table.scale[0],
+                word, codes: table.codes, scales: table.scales, next, past, hidden,
+            };
+            (Step::from(step), vec![weights, first, table.codes, table.scales])
         }
-        .into(),
-    ];
+        Table::Half(table) => {
+            (norm::FirstHalf { rows: many, words: 202240, eps, word, table, next, past, hidden }.into(), vec![weights, first])
+        }
+    };
+    let mut steps = vec![words];
     let pass = eyes.place(&batch, work, prompt, &mut letter).unwrap();
     steps.extend(eyes.steps(pass));
     let parts = letter.parts().to_vec();
-    let mut given = vec![weights, first, table.codes, table.scales];
+    let mut short = given.clone();
+    short.push(word);
     given.extend(parts.iter().map(|p| p.0));
     model::audit(&steps, &given).unwrap();
-    assert!(model::audit(&steps, &[weights, first, table.codes, table.scales, word]).is_err());
+    assert!(model::audit(&steps, &short).is_err());
     assert!(model::audit(&steps[1..], &given).is_err());
     let numbers = |s| read_numbers(&data, &parts, s);
     let ends = fs::read(folder.join("windows")).unwrap();
@@ -215,7 +215,7 @@ impl Device<'_, '_> {
         for &(to, from) in &trial.parts {
             q.copy(self.ground.place(to)?, host.part(from as u64, to.bytes).unwrap())?;
         }
-        let [Step::Run(first @ Launch::NormFirst(_)), steps @ ..] = &trial.steps[..] else { unreachable!() };
+        let [Step::Run(first @ (Launch::NormFirst(_) | Launch::NormFirstHalf(_))), steps @ ..] = &trial.steps[..] else { unreachable!() };
         self.kernels.launch(q, &self.ground, first)?;
         let Prompt { past, hidden, .. } = trial.prompt;
         let initial = [(hidden, self.read(hidden)?), (past, self.read(past)?)];
@@ -290,11 +290,12 @@ fn main() -> Done {
     head.pictures = false;
     assert!(Eyes::read(&head, all).is_err());
     head.pictures = true;
-    // Only the table, layer zero's norm and the picture section go to the card.
+    // Only the table, layer zero's norm and the picture section go to the card. An FP16 table stands behind the pictures.
     let prefix = Weights::new(&head, all);
     let first = prefix.vector("layers.0.input_layernorm.weight", 6656).unwrap();
-    let table = prefix.rows("embed_tokens.weight", 202240, 6656).unwrap();
-    assert!(table.codes.end() <= first.at && table.scales.end() <= first.at);
+    let words = head.weight("embed_tokens.weight").unwrap().clone();
+    let quantized = (words.layout != Layout::Fp16).then(|| prefix.rows("embed_tokens.weight", 202240, 6656).unwrap());
+    assert!(quantized.is_none_or(|t| t.codes.end() <= first.at && t.scales.end() <= first.at));
     head.tensors.retain(|w| w.name.starts_with("vision_"));
     let base = head.tensors[0].offset;
     for t in &mut head.tensors {
@@ -305,6 +306,13 @@ fn main() -> Done {
     let text = lay.take(first.end());
     let weights = lay.take(head.data_bytes as u64);
     let eyes = Eyes::read(&head, weights).unwrap();
+    let table = quantized.map_or_else(
+        || {
+            assert_eq!(words.shape, [202240, 6656]);
+            Table::Half(weights.part((words.offset - base) as u64, words.bytes as u64))
+        },
+        Table::Quantized,
+    );
     let trials: Vec<_> = names.iter().map(|name| exercise(&eyes, weights, table, first, cases.join(name))).collect();
     if libraries.as_path() == Path::new("cpu") {
         return Ok(());
@@ -314,7 +322,7 @@ fn main() -> Done {
     let cards = machine.cards()?;
     let [(bus, model)] = cards.as_slice() else { return Err(Fault::refused("pin one card by UUID")) };
     let bytes = trials.iter().map(|t| t.bytes).max().unwrap().next_multiple_of(card::Sort::Card.page());
-    assert!(bytes < 5_000_000_000);
+    assert!(bytes < 8_000_000_000);
     println!("{model}, {bytes} device bytes");
     let f = File::open(path).map_err(io_error)?;
     let start = pack.data_offset();

@@ -8,10 +8,10 @@ door patch "Repeat planar RGB, project exact signed numerators and divide by 255
   weight     in half [1536][1176]
   past       out f32 [rows][1536]
 
-door dense "FP16 rows times transposed FP16 weights. QKV with bias, adapter and projection"
+door dense "FP16 rows times transposed FP16 weights. QKV with bias, feed-forward up, adapter and projection"
   rows       i32 1..=16384
   width      i32 1536..=6144
-  columns    i32 4096..=6656
+  columns    i32 4096..=8960
   input      in half [rows][width]
   weight     in half [columns][width]
   bias       maybe in half [columns]       # only QKV

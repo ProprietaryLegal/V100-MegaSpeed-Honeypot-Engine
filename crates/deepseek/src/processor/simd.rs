@@ -19,6 +19,16 @@ pub(super) struct Plane<'a> {
     pub scales: &'a [u8],
 }
 
+impl<'a> Plane<'a> {
+    pub fn tile(self, tile: usize, blocks: usize) -> Self {
+        let start = tile * blocks;
+        Self {
+            codes: &self.codes[start * 512..][..blocks * 512],
+            scales: &self.scales[start * 32..][..blocks * 32],
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Machine(());
 
@@ -34,6 +44,13 @@ impl Machine {
         }
     }
 
+    pub fn prefetch(&self, plane: Plane<'_>, first: usize) {
+        for line in plane.codes[first * 512..][..1024].chunks_exact(64) {
+            // SAFETY: SSE is present on x86-64 and this is a complete cache line.
+            unsafe { _mm_prefetch::<_MM_HINT_T0>(line.as_ptr().cast()) };
+        }
+    }
+
     pub fn input(&self, row: &[u16; 5120], to: &mut [Block; 160]) {
         // SAFETY: only detect constructs Machine. Both rows have 160 complete blocks.
         unsafe { pack(row, to) }
@@ -41,16 +58,12 @@ impl Machine {
 
     pub fn product<'a, const R: usize>(
         &self,
-        plane: Plane<'_>,
-        blocks: usize,
-        tile: usize,
+        tile: Plane<'_>,
+        next: Option<Plane<'_>>,
         x: impl Fn(usize, usize) -> &'a Block,
     ) -> [[f32; 32]; R] {
-        let start = tile * blocks;
-        let codes = &plane.codes[start * 512..][..blocks * 512];
-        let scales = &plane.scales[start * 32..][..blocks * 32];
         // SAFETY: detect checked all features. The slices contain complete tiles.
-        unsafe { sums(codes, scales, x) }
+        unsafe { sums(tile, next, x) }
     }
 
     pub fn inner(&self, g: &[f32; 32], u: &[f32; 32], weight: f32) -> Block {
@@ -122,8 +135,8 @@ fn narrow(sum: &[f32; 32]) -> [u16; 32] {
 
 #[target_feature(enable = "avx2,fma,f16c")]
 fn sums<'a, const R: usize>(
-    codes: &[u8],
-    scales: &[u8],
+    tile: Plane<'_>,
+    next: Option<Plane<'_>>,
     x: impl Fn(usize, usize) -> &'a Block,
 ) -> [[f32; 32]; R] {
     let mut total = [[_mm256_setzero_ps(); R]; 8];
@@ -132,17 +145,30 @@ fn sums<'a, const R: usize>(
     let twice = _mm256_broadcastsi128_si256(_mm_setr_epi8(
         0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12,
     ));
-    for (b, (strip, scale)) in codes
-        .as_chunks::<512>()
-        .0
-        .iter()
-        .zip(scales.as_chunks::<32>().0)
-        .enumerate()
-    {
+    let codes = tile.codes.as_chunks::<512>().0;
+    let scales = tile.scales.as_chunks::<32>().0;
+    assert_eq!(codes.len(), scales.len());
+    for b in 0..codes.len() {
+        let strip = &codes[b];
+        let scale = &scales[b];
         let inputs: [_; R] = std::array::from_fn(|i| x(i, b));
-        if let Some(next) = codes.as_chunks::<512>().0.get(b + 2) {
-            for cache_line in next.chunks_exact(64) {
-                _mm_prefetch::<_MM_HINT_T0>(cache_line.as_ptr().cast());
+        // Keep the same 1,024-byte lead across short down tiles. The next
+        // tile can belong to a different rank or even a different expert.
+        let ahead = b + 2;
+        if let Some((lines, power)) = if ahead < codes.len() {
+            Some((&codes[ahead], &scales[ahead]))
+        } else {
+            next.map(|p| {
+                let i = ahead - codes.len();
+                (
+                    &p.codes.as_chunks::<512>().0[i],
+                    &p.scales.as_chunks::<32>().0[i],
+                )
+            })
+        } {
+            _mm_prefetch::<_MM_HINT_T0>(power.as_ptr().cast());
+            for line in lines.chunks_exact(64) {
+                _mm_prefetch::<_MM_HINT_T0>(line.as_ptr().cast());
             }
         }
         for (q, acc) in total.iter_mut().enumerate() {

@@ -31,10 +31,10 @@ __global__ __launch_bounds__(Threads, 2) void alone(Alone all) {
   add_up<F>(a, group, block, room);
 }
 
-template <class F>
-int32_t slice(const links_attend_t& d, void* queue) {
+template <class F, class D>
+int32_t slice(const D& d, void* queue, bool eight) {
   constexpr char Door[] = "links_attend";
-  const Round a = F::Window ? round_in_window(d) : round_of(d);
+  const Round a = F::Window ? round_in_window(d) : round_of(d, eight);
   if (!d.starts)
     return launch_together(Door, alone<F>, dim3(F::Tiles, F::Groups), Threads, Alone{a, soon_of(d)}, queue);
   return grouped::run<F>(Door, d, a, queue);
@@ -60,12 +60,22 @@ const Kernels kernels(alone<W1>, alone<W2>, alone<A1>, alone<A2>,
 using namespace honeypot;
 using namespace honeypot::links;
 
-int32_t links_attend(const links_attend_t* d, void* queue) {
+template <class D>
+static int32_t attend_muse(const D* d, void* queue, bool eight) {
+  if (eight && d->angles) return refuse("links_attend_eight", "a Muse window keeps FP16 keys and values");
   if ((d->heads != 8 && d->heads != 16) || bool(d->starts) != bool(d->whose) ||
       (!d->starts && (d->chats != 1 || d->tables != 1 || d->rows > 8)) ||
       bool(d->angles) != bool(d->positions) || bool(d->reach) != bool(d->angles))
     return refuse("links_attend", "bad Muse slice, chat offsets or window");
   if (const char* error = wrong_soon(*d)) return refuse("links_attend", error);
-  if (d->angles) return d->heads == 8 ? slice<W1>(*d, queue) : slice<W2>(*d, queue);
-  return d->heads == 8 ? slice<A1>(*d, queue) : slice<A2>(*d, queue);
+  if (d->angles) return d->heads == 8 ? slice<W1>(*d, queue, eight) : slice<W2>(*d, queue, eight);
+  return d->heads == 8 ? slice<A1>(*d, queue, eight) : slice<A2>(*d, queue, eight);
+}
+
+int32_t links_attend(const links_attend_t* d, void* queue) {
+  return attend_muse(d, queue, false);
+}
+
+int32_t links_attend_eight(const links_attend_eight_t* d, void* queue) {
+  return attend_muse(d, queue, true);
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Muse Glimmer 1.5 (Meta): 52 layers. Three of four look back 2,048 rows and turn queries and keys by their place; every fourth sees the whole chat and knows no
-//! places. Attention has a gate, every part stands between two norms, all matrices of the text half are NVFP4.
+//! places. Attention has a gate, every part stands between two norms, and each multiply reads the layout of its weights.
 //!
 //! [`Muse`] is the model as its packs give it, [`Share`] what one card does of it.
 
@@ -54,7 +54,7 @@ mod times {
 mod sizes;
 
 pub use assistant::Proposal;
-pub use memory::{Memory, Need};
+pub use memory::{Memory, Need, Table};
 pub use round::{Asks, Look, Shape};
 /// The keys of warm bodies stay with their recordings for the life of the card. When
 /// timing changes the solo proposal, record the new round with its draw and draft together,
@@ -82,6 +82,7 @@ impl model::Part for Share {
     fn bind(&mut self, folder: &std::path::Path) -> Result<(), String> { self.inner.bind(folder) }
     fn settle(&mut self) -> Result<(), String> { self.inner.settle() }
     fn plan(&self) -> &model::Plan { self.inner.plan() }
+    fn replicated_tail(&self) -> Option<doors::Spot> { self.memory().replicated }
     fn verification(&self, batching: Batching) -> Batching { self.inner.verification(batching) }
     fn page_pools(&self) -> Option<model::PagePools> { self.inner.page_pools() }
     fn answer_bytes(&self, shape: &Shape) -> u64 { self.inner.answer_bytes(shape) }
@@ -93,7 +94,7 @@ impl model::Part for Share {
     fn letter(&mut self, order: &desk::Order, letter: &mut model::Letter) -> Shape { self.inner.letter(order, letter) }
     fn said(&self, order: &desk::Order, answer: &[u8]) -> Result<Vec<desk::Said>, String> { self.inner.said(order, answer) }
 }
-pub use sizes::{Reach, Sizes};
+pub use sizes::{Cache, Reach, Sizes};
 
 use desk::{Batching, Pass, Settings, Window};
 use layers::Angles;
@@ -112,8 +113,17 @@ pub struct Pages {
     pub window: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tower {
+    #[default]
+    Auto,
+    Host,
+    Card,
+}
+
 pub struct Muse {
     head: Head,
+    tower: Tower,
     others: Vec<Head>,
     drafter: Option<draft::DraftWeights>,
     pub sizes: Sizes,
@@ -133,9 +143,24 @@ fn greedy_tree(ranks: usize) -> [u32; 5] {
 }
 
 impl Muse {
+    /// Resolve automatic placement only when the free bytes and window count are known.
+    pub fn tower(&mut self, choice: Tower) -> Result<(), String> {
+        if choice == Tower::Host && (!self.head.pictures || self.others.is_empty()) {
+            return Err("a host tower requires a two- or four-card Muse pack with pictures".into());
+        }
+        self.tower = choice;
+        Ok(())
+    }
+
+    fn groups(&self, automatic: bool) -> Result<Option<eyes::Groups>, String> {
+        let table = memory::resident(&self.head) < self.head.data_bytes as u64;
+        let host = self.tower == Tower::Host || (self.tower == Tower::Auto && self.head.pictures && (table || automatic));
+        host.then(|| eyes::Groups::read(&self.head)).transpose()
+    }
+
     /// The pages that fit a card with so many bytes free. `windows`: so many chats can be there with their windows at the same time.
     pub fn pages(&self, room: u64, windows: u32, need: Need) -> Result<Pages, String> {
-        memory::pages(&self.sizes, &self.head, room, windows, need, self.drafter.is_some())
+        memory::pages(&self.sizes, &self.head, room, windows, need, self.drafter.is_some(), self.groups(false)?.as_ref())
     }
 
     /// One card's share with these pages.
@@ -154,10 +179,10 @@ impl Muse {
 
     /// All ranks with an explicit page budget, including streamed weight tests.
     pub fn shares(&self, pages: Pages, need: Need, wishes: &Wishes) -> Result<Vec<Share>, String> {
-        self.planned(pages, need, wishes).map(|(parts, _)| parts)
+        self.planned(pages, need, wishes, self.groups(false)?.as_ref()).map(|(parts, _)| parts)
     }
 
-    fn planned(&self, pages: Pages, need: Need, wishes: &Wishes) -> Result<(Vec<Share>, Pass), String> {
+    fn planned(&self, pages: Pages, need: Need, wishes: &Wishes, groups: Option<&eyes::Groups>) -> Result<(Vec<Share>, Pass), String> {
         let draft = self.drafter.as_ref().filter(|_| self.drafting(wishes)).cloned();
         // Use the read estimate for the planning bound until the team has timed its writes.
         let bound = Pass::new(memory::ROUND, 30_000 + u64::from(memory::ROUND) * 770);
@@ -172,7 +197,7 @@ impl Muse {
         let angles = Arc::new(Angles::new(self.sizes.theta, Pos(need.longest.0 + extra)));
         let parts = std::iter::once(&self.head).chain(&self.others).map(|head| {
             let policy = draft.as_ref().map(|_| draft::Policy::new(units::CardNo(head.rank.index() as u8), &pass, need.chats, wishes));
-            let memory = Memory::with(&self.sizes, head, pages, need, draft.clone())?;
+            let memory = Memory::with(&self.sizes, head, pages, need, draft.clone(), groups)?;
             let inner = share::Share::new(self.sizes.clone(), memory, need.chats.into(), angles.clone(), policy);
             Ok(Share { warm: model::Part::recorded(&inner), inner })
         }).collect::<Result<_, String>>()?;
@@ -191,7 +216,7 @@ impl Family for Muse {
         let sizes = mesh::read(heads)?;
         let head = heads[0];
         let drafter = head.drafter.as_ref().map(|_| draft::DraftWeights::read(head, &sizes)).transpose()?;
-        Ok(Muse { head: head.clone(), others: heads[1..].iter().copied().cloned().collect(), sizes, drafter })
+        Ok(Muse { head: head.clone(), tower: Tower::Auto, others: heads[1..].iter().copied().cloned().collect(), sizes, drafter })
     }
 
     fn fit(&self, room: u64, wishes: &Wishes) -> Result<Fit<Share>, String> {
@@ -206,7 +231,10 @@ impl Family for Muse {
         // the tables of pages are cut for the longest chat there can be; that costs little
         let need = Need { longest: self.sizes.longest, chats, pass };
         let windows = wishes.windows.unwrap_or_else(|| memory::windows(&self.sizes, &self.head, room, need, self.drafting(wishes)));
-        let pages = memory::pages(&self.sizes, &self.head, room, windows, need, self.drafting(wishes))?;
+        let automatic = self.tower == Tower::Auto && self.head.pictures && !self.others.is_empty()
+            && memory::stage_tower(&self.sizes, &self.head, room, windows, need, self.drafting(wishes), wishes.longest)?;
+        let groups = self.groups(automatic)?;
+        let pages = memory::pages(&self.sizes, &self.head, room, windows, need, self.drafting(wishes), groups.as_ref())?;
         let most = Pos((pages.common * units::PAGE).min(self.sizes.longest.0));
         let longest = wishes.longest.unwrap_or(most);
         if longest > most || longest == Pos::ZERO {
@@ -215,7 +243,7 @@ impl Family for Muse {
         let cards = 1 + self.others.len();
         let sizes = [8, 64, 256, 512, 1024, 2048, 4096].into_iter().filter(|rows| *rows < pass).chain([pass]);
         let read = sizes.map(|rows| reading(rows, cards)).collect();
-        let (parts, write) = self.planned(pages, Need { longest, ..need }, wishes)?;
+        let (parts, write) = self.planned(pages, Need { longest, ..need }, wishes, groups.as_ref())?;
         let batching = Batching {
             company: vec![],
             common: pages.common,

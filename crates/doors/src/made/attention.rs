@@ -118,6 +118,10 @@ pub struct Attention {
     ink_table: unsafe extern "C" fn(*const RawInkTable, Handle) -> i32,
     ink_local: unsafe extern "C" fn(*const RawInkLocal, Handle) -> i32,
     ink_global: unsafe extern "C" fn(*const RawInkGlobal, Handle) -> i32,
+    round_eight: unsafe extern "C" fn(*const RawRoundEight, Handle) -> i32,
+    rounds_eight: unsafe extern "C" fn(*const RawRoundsEight, Handle) -> i32,
+    keep_eight: unsafe extern "C" fn(*const RawKeepEight, Handle) -> i32,
+    prompt_eight: unsafe extern "C" fn(*const RawPromptEight, Handle) -> i32,
 }
 
 impl Attention {
@@ -125,7 +129,7 @@ impl Attention {
         let library = Library::own(&file(folder, "attention")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x7dbf829420dc790e)?;
+            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x3760ec0b561bde10)?;
             Ok(Self {
                 why: library.entry("attention_why")?,
                 ready: library.entry("attention_open")?,
@@ -239,6 +243,10 @@ impl Attention {
                 ink_table: library.entry("attention_ink_table")?,
                 ink_local: library.entry("attention_ink_local")?,
                 ink_global: library.entry("attention_ink_global")?,
+                round_eight: library.entry("attention_round_eight")?,
+                rounds_eight: library.entry("attention_rounds_eight")?,
+                keep_eight: library.entry("attention_keep_eight")?,
+                prompt_eight: library.entry("attention_prompt_eight")?,
             })
         }
     }
@@ -16191,5 +16199,713 @@ impl InkGlobal {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.ink_global)(&raw, queue) }, of.why)
+    }
+}
+
+/// Muse round_all with full attention in Ink slabs of eight places
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundEight {
+    /// 1..=8
+    pub rows: i32,
+    /// 8..=32. of Q: 8 or 16 over one head of K and V, 32 over two
+    pub heads: i32,
+    /// 1..=2
+    pub kv_heads: i32,
+    /// 16..=67108848. rows that keys and values have room for
+    pub slots: i32,
+    /// 1..=8388608. entries of the page table
+    pub pages: i32,
+    pub eps: f32,
+    /// of the scores, before the softmax
+    pub scale: f32,
+    /// read: i32 [1], at a multiple of 4. rows of the chat, those of this round among them
+    pub length: Spot,
+    /// read: i32 [rows], at a multiple of 4. the slot for K and V of each row; -1: they are not kept
+    pub places: Spot,
+    /// read: i32 [pages], at a multiple of 4. page of the chat -> page of keys and values
+    pub table: Spot,
+    /// read: i32 [rows], at a multiple of 4. as in round_window
+    pub family: Spot,
+    /// read: half [rows][heads][128], at a multiple of 16
+    pub gate: Spot,
+    /// read: half [rows][kv_heads][128], at a multiple of 16
+    pub k: Spot,
+    /// read: half [rows][kv_heads][128], at a multiple of 16
+    pub v: Spot,
+    /// read and written: half [rows][heads][128], at a multiple of 16. normed where it lies
+    pub q: Spot,
+    /// read and written: u8 [slots][kv_heads][144], at a multiple of 16
+    pub keys: Spot,
+    /// read and written: u8 [slots][kv_heads][144], at a multiple of 16
+    pub values: Spot,
+    /// work space: f32 [rows][85760], at a multiple of 16
+    pub sums: Spot,
+    /// written: half [rows][heads][128], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawRoundEight {
+    rows: i32,
+    heads: i32,
+    kv_heads: i32,
+    slots: i32,
+    pages: i32,
+    eps: f32,
+    scale: f32,
+    length: u64,
+    places: u64,
+    table: u64,
+    family: u64,
+    gate: u64,
+    k: u64,
+    v: u64,
+    q: u64,
+    keys: u64,
+    values: u64,
+    sums: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawRoundEight>() == 128 && std::mem::offset_of!(RawRoundEight, output) == 120);
+
+impl RoundEight {
+    pub const NAME: &'static str = "attention_round_eight";
+
+    /// So many bytes `length` has; none if the numbers make no size.
+    pub fn length_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes(pages: i32) -> Option<u64> {
+        bytes(32, &[whole(pages)])
+    }
+
+    /// So many bytes `family` has; none if the numbers make no size.
+    pub fn family_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `gate` has; none if the numbers make no size.
+    pub fn gate_bytes(rows: i32, heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(heads), whole(128)])
+    }
+
+    /// So many bytes `k` has; none if the numbers make no size.
+    pub fn k_bytes(rows: i32, kv_heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(kv_heads), whole(128)])
+    }
+
+    /// So many bytes `v` has; none if the numbers make no size.
+    pub fn v_bytes(rows: i32, kv_heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(kv_heads), whole(128)])
+    }
+
+    /// So many bytes `q` has; none if the numbers make no size.
+    pub fn q_bytes(rows: i32, heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(heads), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(slots: i32, kv_heads: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(kv_heads), whole(144)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(slots: i32, kv_heads: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(kv_heads), whole(144)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(85760)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32, heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(heads), whole(128)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=8)?;
+        range("heads", &[self.heads], 8..=32)?;
+        range("kv_heads", &[self.kv_heads], 1..=2)?;
+        range("slots", &[self.slots], 16..=67108848)?;
+        range("pages", &[self.pages], 1..=8388608)?;
+        self.length.takes("length", Self::length_bytes(), 4)?;
+        self.places.takes("places", Self::places_bytes(self.rows), 4)?;
+        self.table.takes("table", Self::table_bytes(self.pages), 4)?;
+        self.family.takes("family", Self::family_bytes(self.rows), 4)?;
+        self.gate.takes("gate", Self::gate_bytes(self.rows, self.heads), 16)?;
+        self.k.takes("k", Self::k_bytes(self.rows, self.kv_heads), 16)?;
+        self.v.takes("v", Self::v_bytes(self.rows, self.kv_heads), 16)?;
+        self.q.takes("q", Self::q_bytes(self.rows, self.heads), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.slots, self.kv_heads), 16)?;
+        self.values.takes("values", Self::values_bytes(self.slots, self.kv_heads), 16)?;
+        self.sums.takes("sums", Self::sums_bytes(self.rows), 16)?;
+        self.output.takes("output", Self::output_bytes(self.rows, self.heads), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "length", self.length.first(Self::length_bytes())),
+            (Use::In, "places", self.places.first(Self::places_bytes(self.rows))),
+            (Use::In, "table", self.table.first(Self::table_bytes(self.pages))),
+            (Use::In, "family", self.family.first(Self::family_bytes(self.rows))),
+            (Use::In, "gate", self.gate.first(Self::gate_bytes(self.rows, self.heads))),
+            (Use::In, "k", self.k.first(Self::k_bytes(self.rows, self.kv_heads))),
+            (Use::In, "v", self.v.first(Self::v_bytes(self.rows, self.kv_heads))),
+            (Use::InOut, "q", self.q.first(Self::q_bytes(self.rows, self.heads))),
+            (Use::InOut, "keys", self.keys.first(Self::keys_bytes(self.slots, self.kv_heads))),
+            (Use::InOut, "values", self.values.first(Self::values_bytes(self.slots, self.kv_heads))),
+            (Use::Work, "sums", self.sums.first(Self::sums_bytes(self.rows))),
+            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows, self.heads))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawRoundEight> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawRoundEight {
+            rows: self.rows,
+            heads: self.heads,
+            kv_heads: self.kv_heads,
+            slots: self.slots,
+            pages: self.pages,
+            eps: self.eps,
+            scale: self.scale,
+            length: ground.address(self.length)?,
+            places: ground.address(self.places)?,
+            table: ground.address(self.table)?,
+            family: ground.address(self.family)?,
+            gate: ground.address(self.gate)?,
+            k: ground.address(self.k)?,
+            v: ground.address(self.v)?,
+            q: ground.address(self.q)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+            sums: ground.address(self.sums)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.round_eight)(&raw, queue) }, of.why)
+    }
+}
+
+/// Muse rounds_all with full attention in Ink slabs of eight places
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundsEight {
+    /// 1..=64. of all chats together
+    pub rows: i32,
+    /// 1..=64. entries: a chat with 1 to 8 of its rows, or with none
+    pub chats: i32,
+    /// 1..=256. lines of the page tables
+    pub tables: i32,
+    /// 8..=32. of Q: 8 or 16 over one head of K and V, 32 over two
+    pub heads: i32,
+    /// 1..=2
+    pub kv_heads: i32,
+    /// 16..=67108848
+    pub slots: i32,
+    /// 1..=8388608. entries of each chat's page table
+    pub pages: i32,
+    pub eps: f32,
+    pub scale: f32,
+    /// read: i32 [chats + 1], at a multiple of 4. a chat's first row in this round, no more than 8 before the next chat's; the last number is `rows`
+    pub starts: Spot,
+    /// read: i32 [chats], at a multiple of 4. rows of each entry's chat up to its last row here
+    pub length: Spot,
+    /// read: i32 [chats], at a multiple of 4. each entry's line in `table`
+    pub whose: Spot,
+    /// read: i32 [rows], at a multiple of 4. the slot for K and V of each row; -1: they are not kept
+    pub places: Spot,
+    /// read: i32 [tables][pages], at a multiple of 4. page of the chat -> page of keys and values
+    pub table: Spot,
+    /// read: i32 [rows], at a multiple of 4. as in round_window; bit 0 is the chat's first row
+    pub family: Spot,
+    /// read: half [rows][heads][128], at a multiple of 16
+    pub gate: Spot,
+    /// read: half [rows][kv_heads][128], at a multiple of 16
+    pub k: Spot,
+    /// read: half [rows][kv_heads][128], at a multiple of 16
+    pub v: Spot,
+    /// read and written: half [rows][heads][128], at a multiple of 16
+    pub q: Spot,
+    /// read and written: u8 [slots][kv_heads][144], at a multiple of 16
+    pub keys: Spot,
+    /// read and written: u8 [slots][kv_heads][144], at a multiple of 16
+    pub values: Spot,
+    /// work space: f32 [rows][85760], at a multiple of 16
+    pub sums: Spot,
+    /// written: half [rows][heads][128], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawRoundsEight {
+    rows: i32,
+    chats: i32,
+    tables: i32,
+    heads: i32,
+    kv_heads: i32,
+    slots: i32,
+    pages: i32,
+    eps: f32,
+    scale: f32,
+    starts: u64,
+    length: u64,
+    whose: u64,
+    places: u64,
+    table: u64,
+    family: u64,
+    gate: u64,
+    k: u64,
+    v: u64,
+    q: u64,
+    keys: u64,
+    values: u64,
+    sums: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawRoundsEight>() == 152 && std::mem::offset_of!(RawRoundsEight, output) == 144);
+
+impl RoundsEight {
+    pub const NAME: &'static str = "attention_rounds_eight";
+
+    /// So many bytes `starts` has; none if the numbers make no size.
+    pub fn starts_bytes(chats: i32) -> Option<u64> {
+        bytes(32, &[plus(whole(chats), whole(1))])
+    }
+
+    /// So many bytes `length` has; none if the numbers make no size.
+    pub fn length_bytes(chats: i32) -> Option<u64> {
+        bytes(32, &[whole(chats)])
+    }
+
+    /// So many bytes `whose` has; none if the numbers make no size.
+    pub fn whose_bytes(chats: i32) -> Option<u64> {
+        bytes(32, &[whole(chats)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes(tables: i32, pages: i32) -> Option<u64> {
+        bytes(32, &[whole(tables), whole(pages)])
+    }
+
+    /// So many bytes `family` has; none if the numbers make no size.
+    pub fn family_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `gate` has; none if the numbers make no size.
+    pub fn gate_bytes(rows: i32, heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(heads), whole(128)])
+    }
+
+    /// So many bytes `k` has; none if the numbers make no size.
+    pub fn k_bytes(rows: i32, kv_heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(kv_heads), whole(128)])
+    }
+
+    /// So many bytes `v` has; none if the numbers make no size.
+    pub fn v_bytes(rows: i32, kv_heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(kv_heads), whole(128)])
+    }
+
+    /// So many bytes `q` has; none if the numbers make no size.
+    pub fn q_bytes(rows: i32, heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(heads), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(slots: i32, kv_heads: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(kv_heads), whole(144)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(slots: i32, kv_heads: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(kv_heads), whole(144)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(85760)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32, heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(heads), whole(128)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=64)?;
+        range("chats", &[self.chats], 1..=64)?;
+        range("tables", &[self.tables], 1..=256)?;
+        range("heads", &[self.heads], 8..=32)?;
+        range("kv_heads", &[self.kv_heads], 1..=2)?;
+        range("slots", &[self.slots], 16..=67108848)?;
+        range("pages", &[self.pages], 1..=8388608)?;
+        self.starts.takes("starts", Self::starts_bytes(self.chats), 4)?;
+        self.length.takes("length", Self::length_bytes(self.chats), 4)?;
+        self.whose.takes("whose", Self::whose_bytes(self.chats), 4)?;
+        self.places.takes("places", Self::places_bytes(self.rows), 4)?;
+        self.table.takes("table", Self::table_bytes(self.tables, self.pages), 4)?;
+        self.family.takes("family", Self::family_bytes(self.rows), 4)?;
+        self.gate.takes("gate", Self::gate_bytes(self.rows, self.heads), 16)?;
+        self.k.takes("k", Self::k_bytes(self.rows, self.kv_heads), 16)?;
+        self.v.takes("v", Self::v_bytes(self.rows, self.kv_heads), 16)?;
+        self.q.takes("q", Self::q_bytes(self.rows, self.heads), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.slots, self.kv_heads), 16)?;
+        self.values.takes("values", Self::values_bytes(self.slots, self.kv_heads), 16)?;
+        self.sums.takes("sums", Self::sums_bytes(self.rows), 16)?;
+        self.output.takes("output", Self::output_bytes(self.rows, self.heads), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "starts", self.starts.first(Self::starts_bytes(self.chats))),
+            (Use::In, "length", self.length.first(Self::length_bytes(self.chats))),
+            (Use::In, "whose", self.whose.first(Self::whose_bytes(self.chats))),
+            (Use::In, "places", self.places.first(Self::places_bytes(self.rows))),
+            (Use::In, "table", self.table.first(Self::table_bytes(self.tables, self.pages))),
+            (Use::In, "family", self.family.first(Self::family_bytes(self.rows))),
+            (Use::In, "gate", self.gate.first(Self::gate_bytes(self.rows, self.heads))),
+            (Use::In, "k", self.k.first(Self::k_bytes(self.rows, self.kv_heads))),
+            (Use::In, "v", self.v.first(Self::v_bytes(self.rows, self.kv_heads))),
+            (Use::InOut, "q", self.q.first(Self::q_bytes(self.rows, self.heads))),
+            (Use::InOut, "keys", self.keys.first(Self::keys_bytes(self.slots, self.kv_heads))),
+            (Use::InOut, "values", self.values.first(Self::values_bytes(self.slots, self.kv_heads))),
+            (Use::Work, "sums", self.sums.first(Self::sums_bytes(self.rows))),
+            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows, self.heads))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawRoundsEight> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawRoundsEight {
+            rows: self.rows,
+            chats: self.chats,
+            tables: self.tables,
+            heads: self.heads,
+            kv_heads: self.kv_heads,
+            slots: self.slots,
+            pages: self.pages,
+            eps: self.eps,
+            scale: self.scale,
+            starts: ground.address(self.starts)?,
+            length: ground.address(self.length)?,
+            whose: ground.address(self.whose)?,
+            places: ground.address(self.places)?,
+            table: ground.address(self.table)?,
+            family: ground.address(self.family)?,
+            gate: ground.address(self.gate)?,
+            k: ground.address(self.k)?,
+            v: ground.address(self.v)?,
+            q: ground.address(self.q)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+            sums: ground.address(self.sums)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.rounds_eight)(&raw, queue) }, of.why)
+    }
+}
+
+/// Muse keep_all with full attention in Ink slabs of eight places
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeepEight {
+    /// 1..=16384
+    pub rows: i32,
+    /// 1..=2
+    pub kv_heads: i32,
+    /// 16..=67108848
+    pub slots: i32,
+    pub eps: f32,
+    /// read: i32 [rows], at a multiple of 4. the slot of each row; -1: it is not kept
+    pub places: Spot,
+    /// read: half [rows][kv_heads][128], at a multiple of 16
+    pub k: Spot,
+    /// read: half [rows][kv_heads][128], at a multiple of 16
+    pub v: Spot,
+    /// read and written: u8 [slots][kv_heads][144], at a multiple of 16
+    pub keys: Spot,
+    /// read and written: u8 [slots][kv_heads][144], at a multiple of 16
+    pub values: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawKeepEight {
+    rows: i32,
+    kv_heads: i32,
+    slots: i32,
+    eps: f32,
+    places: u64,
+    k: u64,
+    v: u64,
+    keys: u64,
+    values: u64,
+}
+const _: () = assert!(size_of::<RawKeepEight>() == 56 && std::mem::offset_of!(RawKeepEight, values) == 48);
+
+impl KeepEight {
+    pub const NAME: &'static str = "attention_keep_eight";
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `k` has; none if the numbers make no size.
+    pub fn k_bytes(rows: i32, kv_heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(kv_heads), whole(128)])
+    }
+
+    /// So many bytes `v` has; none if the numbers make no size.
+    pub fn v_bytes(rows: i32, kv_heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(kv_heads), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(slots: i32, kv_heads: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(kv_heads), whole(144)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(slots: i32, kv_heads: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(kv_heads), whole(144)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=16384)?;
+        range("kv_heads", &[self.kv_heads], 1..=2)?;
+        range("slots", &[self.slots], 16..=67108848)?;
+        self.places.takes("places", Self::places_bytes(self.rows), 4)?;
+        self.k.takes("k", Self::k_bytes(self.rows, self.kv_heads), 16)?;
+        self.v.takes("v", Self::v_bytes(self.rows, self.kv_heads), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.slots, self.kv_heads), 16)?;
+        self.values.takes("values", Self::values_bytes(self.slots, self.kv_heads), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "places", self.places.first(Self::places_bytes(self.rows))),
+            (Use::In, "k", self.k.first(Self::k_bytes(self.rows, self.kv_heads))),
+            (Use::In, "v", self.v.first(Self::v_bytes(self.rows, self.kv_heads))),
+            (Use::InOut, "keys", self.keys.first(Self::keys_bytes(self.slots, self.kv_heads))),
+            (Use::InOut, "values", self.values.first(Self::values_bytes(self.slots, self.kv_heads))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawKeepEight> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawKeepEight {
+            rows: self.rows,
+            kv_heads: self.kv_heads,
+            slots: self.slots,
+            eps: self.eps,
+            places: ground.address(self.places)?,
+            k: ground.address(self.k)?,
+            v: ground.address(self.v)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.keep_eight)(&raw, queue) }, of.why)
+    }
+}
+
+/// Muse prompt_all with full attention in Ink slabs of eight places
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PromptEight {
+    /// 1..=16384
+    pub rows: i32,
+    /// 8..=32. of Q: 8 or 16 for each head of K and V
+    pub heads: i32,
+    /// 1..=2
+    pub kv_heads: i32,
+    /// 16..=67108848
+    pub slots: i32,
+    /// 1..=8388608
+    pub pages: i32,
+    /// 1..=134217728. rows that the chat has, as far as is known: only the time hangs on it
+    pub expected: i32,
+    pub eps: f32,
+    pub scale: f32,
+    /// read: i32 [1], at a multiple of 4. rows of the chat, those of this pass among them
+    pub length: Spot,
+    /// read: i32 [pages], at a multiple of 4. page of the chat -> page of keys and values
+    pub table: Spot,
+    /// read: half [rows][heads][128], at a multiple of 16
+    pub q: Spot,
+    /// read: half [rows][heads][128], at a multiple of 16
+    pub gate: Spot,
+    /// read: u8 [slots][kv_heads][144], at a multiple of 16
+    pub keys: Spot,
+    /// read: u8 [slots][kv_heads][144], at a multiple of 16
+    pub values: Spot,
+    /// work space: f32 [320][16640], at a multiple of 16. 21 MB, however many rows
+    pub sums: Spot,
+    /// written: half [rows][heads][128], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawPromptEight {
+    rows: i32,
+    heads: i32,
+    kv_heads: i32,
+    slots: i32,
+    pages: i32,
+    expected: i32,
+    eps: f32,
+    scale: f32,
+    length: u64,
+    table: u64,
+    q: u64,
+    gate: u64,
+    keys: u64,
+    values: u64,
+    sums: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawPromptEight>() == 96 && std::mem::offset_of!(RawPromptEight, output) == 88);
+
+impl PromptEight {
+    pub const NAME: &'static str = "attention_prompt_eight";
+
+    /// So many bytes `length` has; none if the numbers make no size.
+    pub fn length_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes(pages: i32) -> Option<u64> {
+        bytes(32, &[whole(pages)])
+    }
+
+    /// So many bytes `q` has; none if the numbers make no size.
+    pub fn q_bytes(rows: i32, heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(heads), whole(128)])
+    }
+
+    /// So many bytes `gate` has; none if the numbers make no size.
+    pub fn gate_bytes(rows: i32, heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(heads), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(slots: i32, kv_heads: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(kv_heads), whole(144)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(slots: i32, kv_heads: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(kv_heads), whole(144)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes() -> Option<u64> {
+        bytes(32, &[whole(320), whole(16640)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32, heads: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(heads), whole(128)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=16384)?;
+        range("heads", &[self.heads], 8..=32)?;
+        range("kv_heads", &[self.kv_heads], 1..=2)?;
+        range("slots", &[self.slots], 16..=67108848)?;
+        range("pages", &[self.pages], 1..=8388608)?;
+        range("expected", &[self.expected], 1..=134217728)?;
+        self.length.takes("length", Self::length_bytes(), 4)?;
+        self.table.takes("table", Self::table_bytes(self.pages), 4)?;
+        self.q.takes("q", Self::q_bytes(self.rows, self.heads), 16)?;
+        self.gate.takes("gate", Self::gate_bytes(self.rows, self.heads), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.slots, self.kv_heads), 16)?;
+        self.values.takes("values", Self::values_bytes(self.slots, self.kv_heads), 16)?;
+        self.sums.takes("sums", Self::sums_bytes(), 16)?;
+        self.output.takes("output", Self::output_bytes(self.rows, self.heads), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "length", self.length.first(Self::length_bytes())),
+            (Use::In, "table", self.table.first(Self::table_bytes(self.pages))),
+            (Use::In, "q", self.q.first(Self::q_bytes(self.rows, self.heads))),
+            (Use::In, "gate", self.gate.first(Self::gate_bytes(self.rows, self.heads))),
+            (Use::In, "keys", self.keys.first(Self::keys_bytes(self.slots, self.kv_heads))),
+            (Use::In, "values", self.values.first(Self::values_bytes(self.slots, self.kv_heads))),
+            (Use::Work, "sums", self.sums.first(Self::sums_bytes())),
+            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows, self.heads))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawPromptEight> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawPromptEight {
+            rows: self.rows,
+            heads: self.heads,
+            kv_heads: self.kv_heads,
+            slots: self.slots,
+            pages: self.pages,
+            expected: self.expected,
+            eps: self.eps,
+            scale: self.scale,
+            length: ground.address(self.length)?,
+            table: ground.address(self.table)?,
+            q: ground.address(self.q)?,
+            gate: ground.address(self.gate)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+            sums: ground.address(self.sums)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.prompt_eight)(&raw, queue) }, of.why)
     }
 }

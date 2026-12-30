@@ -985,3 +985,59 @@ door ink_exit_47 "Settle the four expert contributions at layer 47 and mix the n
   x          out half [1][8][4608] @16
   meet       inout u8 [166272] @16
   status     inout u32 [1]
+
+door twelve "Send fp12 O or down and take the same mail and norms as sandwich"
+  rank       i32 0..=3
+  cards      i32 2..=4
+  most       i32 1..=4096
+  state      inout u8 [256]
+  mail0      inout u8 [768 * most + 4 * cards * most * columns]
+  mail1      inout u8 [768 * most + 4 * cards * most * columns]
+  mail2      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  mail3      maybe inout u8 [768 * most + 4 * cards * most * columns]
+  rows       i32 1..=80
+  width      i32 1024..=9984
+  columns    i32 6656..=6656
+  parts      i32 4..=16
+  factor     f32
+  eight      i32 0..=1
+  codes      in u8 [columns][width * (96 - 31 * eight) / 64] @16
+  input      in half [rows][width] @16
+  post_eps   f32
+  next_eps   f32
+  next_gemma bool
+  hidden     out half [rows][columns]
+  past       inout half [rows][columns]
+  post       in half [columns]
+  next       in half [columns]
+
+door attend_eight "Muse attend with full attention in Ink slabs of eight places"
+  rows       i32 1..=64
+  chats      i32 1..=64
+  tables     i32 1..=256
+  heads      i32 8..=16
+  slots      i32 16..=67108848
+  pages      i32 1..=8388608
+  reach      i32 0..=134217728
+  eps        f32
+  scale      f32
+  starts     maybe in i32 [chats + 1]
+  length     in i32 [chats]
+  whose      maybe in i32 [chats]
+  positions  maybe in i32 [rows]
+  places     in i32 [rows]
+  table      in i32 [tables][pages]
+  family     in i32 [rows]
+  angles     maybe in f32 [reach][128] @16
+  gate       in half [rows][heads][128]
+  k          in half [rows][128]
+  v          in half [rows][128]
+  q          inout half [rows][heads][128]
+  keys       inout u8 [slots][144] @16
+  values     inout u8 [slots][144] @16
+  sums       work f32 [rows][heads][40][67] @16
+  output     out half [rows][heads][128]
+  # O or down, if it is multiplied right behind: its first codes are asked for while the card's memory is idle.
+  soon_width  i32 0..=32768
+  soon_codes  maybe in u4 [6656][soon_width]
+  soon_scales maybe in u8 [6656][soon_width / 16]

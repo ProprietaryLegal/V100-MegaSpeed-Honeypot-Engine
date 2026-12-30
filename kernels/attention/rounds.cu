@@ -39,3 +39,7 @@ int32_t attention_rounds_window(const attention_rounds_window_t* d, void* queue)
 int32_t attention_rounds_all(const attention_rounds_all_t* d, void* queue) {
   return go<false>("attention_rounds_all", *d, round_of(*d), queue);
 }
+
+int32_t attention_rounds_eight(const attention_rounds_eight_t* d, void* queue) {
+  return go<false>("attention_rounds_eight", *d, round_of(*d, true), queue);
+}

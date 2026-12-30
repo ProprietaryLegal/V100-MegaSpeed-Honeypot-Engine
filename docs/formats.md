@@ -75,7 +75,11 @@ A group of sixteen codes of 0 may have any scale. A base is at least 0x08 and at
 
 ## Twelve-bit weights
 
-`fp12` holds a matrix that was published in BF16 in three quarters of FP16's bytes. No pack has it yet: `pack build` does not write it and no model's kernels read it. `kernels/common/twelve.cuh` opens it on a card, `kernels/test/twelve.py` makes it with NumPy, and `kernels/test/test_twelve.py` fetches every weight by the sums on this page. A reader needs two numbers beside the bytes: the exponent `by` and the number of `parts`.
+`fp12` holds a BF16 matrix in three quarters of FP16's bytes. Muse's packer takes each layer projection and the vocabulary head from its own checkpoint type. U8 with the two scales gives QPN2. BF16 gives fp12. Q, attention gate, K and V must agree, as must MLP gate and up. A BF16 word table goes into the pack as FP16.
+
+An fp12 entry has shape [N,K], 3NK/2 bytes and two unsigned fields. The exponent `by` belongs to the whole source matrix, so every rank sees the same scale. The number of `parts` belongs to the rank's width. Muse uses 16 except for widths 9984 and 4992, which need 12 for whole units of 32. The packer rounds directly from BF16 to avoid rounding twice at the bottom of the range. It refuses values outside finite FP16.
+
+After `pack build CHECKPOINT PACK CARDS THREADS DRAFTER --pictures`, the pack example `check_muse ORIGINAL CHECKPOINT PACK` compares every fp12 weight on every rank to the original. Its `--spoil` option flips one bit in memory after checking the block checksum.
 
 **One weight.** `by` is the smallest integer from 0 on for which every |w| is below 2^(by-2). The code is the FP16 number h = 2^(3-by) w, rounded to one whose last three bits are zero, ties to even. Its second highest bit is then zero too. The other twelve bits are kept: the sign, four of the exponent, seven behind the point. A sum over h is 2^(3-by) times too large.
 
@@ -103,6 +107,12 @@ at    = 16*(32*(3*(S/32*(parts/4*strip + phase) + unit) + w/4) + lane) + 4*(w % 
 ```
 
 So a unit is 1,536 bytes: three loads of 16 bytes for each of a warp's 32 threads, and each thread gets the 32 inputs of its output and its part that a tensor step takes from it. A strip of eight outputs lies in one piece of 12K bytes. `parts` belongs to the order in which the products are added up and so to a sum's last bits. Nano has 16 for 3072, 1024 and 6144 inputs, 8 for 768 and 12 for 384.
+
+## Muse 8-bit MLP strips
+
+MLP projections of a checkpoint may have eight bits. Gate and up have them both or neither. The checkpoint uses symmetric compressed-tensors W8A16 groups of 128 consecutive inputs. For [N,K], `weight_packed` is I32 [N,K/4] with four bytes in input order, low byte first. `weight_scale` is BF16 [N,K/128] and `weight_shape` is I64 [2] with N and K. Round each group's maximum absolute weight divided by 127 up to BF16. Round weights divided by that scale to nearest even and add 128. A zero group has zero scale and bytes of 128.
+
+The pack layout `qpn8_strips` spans 65NK/64 bytes. Each strip of eight outputs has 8K code bytes followed by K/16 FP16 scales in units of 128 times the checkpoint scale. Each 128 inputs take 64 vectors of 16 code bytes. Four groups of eight lanes each read 32 inputs from each output, in the same order as the fp12 dot product. The first 16 bytes per lane precede the second 16. The eight scales for those inputs are in output order. Each code opens to FP16 as (code / 128 − 1) times the stored scale. Both the short product and the transpose for Lt read this order.
 
 ## Qwen4 panel profile
 
@@ -151,11 +161,11 @@ compares with those bytes and checks the remaining FP16 planes.
 
 ## Muse Glimmer 1.5
 
-The common sizes are hidden width 6656, MLP width 19968 and head width 128. Strip `model.language_model.` from text names. Prefix DFlash2 names with `dflash2.`. All matrices below use panels except the embedding and the explicitly listed FP16 weights.
+The common sizes are hidden width 6656, MLP width 19968 and head width 128. Strip `model.language_model.` from text names. Prefix DFlash2 names with `dflash2.`. The same row and column cuts apply to panels and fp12 strips.
 
 | Part | Rank R of T, where T is 1, 2 or 4 |
 |---|---|
-| Embedding | Every rank has all NVFP4 rows. Pad vocabulary 202048 to 202240 with zero codes and scales. |
+| Embedding | Every rank file has all rows. Pad vocabulary 202048 to 202240 with zeros. NVFP4 stays local. The FP16 table ends the file and is shared in pinned memory on two or four cards. |
 | Text attention, 52 layers | Fuse Q, output gate, K, V in that order. Q and gate each take R's consecutive 32/T heads. For K and V take both heads on one card, head R on two, head floor(R/2) on four. |
 | Draft attention, 5 layers | Fuse Q, K, V. Take 32/T Q heads and 8/T KV heads. |
 | Both MLPs | Fuse gate then up. Take output rows R*(19968/T) through (R+1)*(19968/T) exclusive in each. |
@@ -163,7 +173,7 @@ The common sizes are hidden width 6656, MLP width 19968 and head width 128. Stri
 | LM head and both draft codebooks | Pad as above, then take range R of 202240/T consecutive rows. Codebooks are FP16. Valid token IDs stop before 202048. |
 | Other weights | Replicate draft `fc` in panels. Replicate norms, draft convolution weights and selector projection in FP16. |
 
-The head carries the layer types, RoPE settings, normalization parameters, output multiplier and draft targets. Activation calibration entries named `input_scale` are unused for FP16 activations. Use `--pictures` for the [vision tower](vision.md).
+The head carries the layer types, RoPE settings, normalization parameters, output multiplier and draft targets. Activation calibration entries named `input_scale` are unused for FP16 activations. Use `--pictures` for the [vision tower](vision.md), from the release or from the BF16 original.
 
 ## Using it
 

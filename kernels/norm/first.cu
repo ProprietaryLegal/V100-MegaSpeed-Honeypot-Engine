@@ -53,12 +53,50 @@ __global__ __launch_bounds__(Threads, 2) void first_kernel(First a) {
   for (int i = t; i < eights; i += Threads) hidden[i] = times<true>(past[i], __ldg(a.next + i), second);
 }
 
-const Kernels kernels(first_kernel);
+// Keep the single read from the mapped table in registers through the
+// first norm. The rounded residual is exactly the input to the second.
+__global__ __launch_bounds__(Threads, 2) void first_half(norm_first_half_t d) {
+  constexpr int Width = 6656, Eights = Width / 8;
+  __shared__ float room[2][Threads / 32];
+  const int word = static_cast<const int*>(d.word)[blockIdx.x];
+  const auto* table = static_cast<const uint4*>(d.table);
+  auto* past = static_cast<uint4*>(d.past) + blockIdx.x * Eights;
+  auto* hidden = static_cast<uint4*>(d.hidden) + blockIdx.x * Eights;
+  const uint4 ones = make_uint4(0x3c003c00u, 0x3c003c00u, 0x3c003c00u, 0x3c003c00u);
+  uint4 x[4]{};
+  float sum = 0;
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const int i = j * Threads + threadIdx.x;
+    if (word >= 0 && word < d.words && i < Eights) x[j] = table[word * Eights + i];
+    sum += squares(x[j]);
+  }
+  const float first = to_unit(block_sum(sum, room[0]), Width, d.eps);
+  sum = 0;
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const int i = j * Threads + threadIdx.x;
+    x[j] = times<false>(x[j], ones, first);
+    if (i < Eights) past[i] = x[j];
+    sum += squares(x[j]);
+  }
+  const float second = to_unit(block_sum(sum, room[1]), Width, d.eps);
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const int i = j * Threads + threadIdx.x;
+    if (i < Eights) hidden[i] = times<true>(x[j], static_cast<const uint4*>(d.next)[i], second);
+  }
+}
+const Kernels kernels(first_kernel, first_half);
 
 }  // namespace
 }  // namespace honeypot
 
 using namespace honeypot;
+
+int32_t norm_first_half(const norm_first_half_t* d, void* queue) {
+  return launch("norm_first_half", first_half, d->rows, Threads, *d, queue);
+}
 
 int32_t norm_first(const norm_first_t* d, void* queue) {
   constexpr char Door[] = "norm_first";

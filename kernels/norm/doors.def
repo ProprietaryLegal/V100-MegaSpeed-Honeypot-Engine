@@ -33,3 +33,13 @@ door rms "RMS norm of whole rows"
   input      in    half [rows][width]
   weight     in    half [width]
   output     out   half [rows][width]       # may be the input itself
+
+door first_half "Muse word rows from an FP16 table, followed by the two input norms"
+  rows       i32 1..=8192
+  words      i32 202240..=202240
+  eps        f32
+  word       in i32 [rows]
+  table      in half [words][6656] @16
+  next       in half [6656] @16
+  past       out half [rows][6656] @16
+  hidden     out half [rows][6656] @16

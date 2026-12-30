@@ -14,6 +14,7 @@ pub struct Draft {
     features: unsafe extern "C" fn(*const RawFeatures, Handle) -> i32,
     remember: unsafe extern "C" fn(*const RawRemember, Handle) -> i32,
     begin: unsafe extern "C" fn(*const RawBegin, Handle) -> i32,
+    shift_eight: unsafe extern "C" fn(*const RawShiftEight, Handle) -> i32,
     project: unsafe extern "C" fn(*const RawProject, Handle) -> i32,
     filter: unsafe extern "C" fn(*const RawFilter, Handle) -> i32,
     join: unsafe extern "C" fn(*const RawJoin, Handle) -> i32,
@@ -80,6 +81,7 @@ pub struct Draft {
     qwen_screen: unsafe extern "C" fn(*const RawQwenScreen, Handle) -> i32,
     qwen_join: unsafe extern "C" fn(*const RawQwenJoin, Handle) -> i32,
     qwen_pick: unsafe extern "C" fn(*const RawQwenPick, Handle) -> i32,
+    begin_half: unsafe extern "C" fn(*const RawBeginHalf, Handle) -> i32,
 }
 
 impl Draft {
@@ -87,7 +89,7 @@ impl Draft {
         let library = Library::own(&file(folder, "draft")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x12a9554bc5bd8f55)?;
+            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x482f5abbe33b663d)?;
             Ok(Self {
                 why: library.entry("draft_why")?,
                 ready: library.entry("draft_open")?,
@@ -97,6 +99,7 @@ impl Draft {
                 features: library.entry("draft_features")?,
                 remember: library.entry("draft_remember")?,
                 begin: library.entry("draft_begin")?,
+                shift_eight: library.entry("draft_shift_eight")?,
                 project: library.entry("draft_project")?,
                 filter: library.entry("draft_filter")?,
                 join: library.entry("draft_join")?,
@@ -163,6 +166,7 @@ impl Draft {
                 qwen_screen: library.entry("draft_qwen_screen")?,
                 qwen_join: library.entry("draft_qwen_join")?,
                 qwen_pick: library.entry("draft_qwen_pick")?,
+                begin_half: library.entry("draft_begin_half")?,
             })
         }
     }
@@ -844,6 +848,97 @@ impl Begin {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.begin)(&raw, queue) }, of.why)
+    }
+}
+
+/// Gather accepted Muse target rows before any overlapping write, including all four scales of each Ink head
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShiftEight {
+    /// 1..=64
+    pub rows: i32,
+    /// 1..=52
+    pub layers: i32,
+    /// 16..=67108848
+    pub slots: i32,
+    /// 1..=2
+    pub kv_heads: i32,
+    /// read: i32 [rows], at a multiple of 4
+    pub source: Spot,
+    /// read: i32 [rows], at a multiple of 4
+    pub to: Spot,
+    /// read and written: u8 [2][layers][slots][kv_heads][144], at a multiple of 16
+    pub pool: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawShiftEight {
+    rows: i32,
+    layers: i32,
+    slots: i32,
+    kv_heads: i32,
+    source: u64,
+    to: u64,
+    pool: u64,
+}
+const _: () = assert!(size_of::<RawShiftEight>() == 40 && std::mem::offset_of!(RawShiftEight, pool) == 32);
+
+impl ShiftEight {
+    pub const NAME: &'static str = "draft_shift_eight";
+
+    /// So many bytes `source` has; none if the numbers make no size.
+    pub fn source_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `to` has; none if the numbers make no size.
+    pub fn to_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `pool` has; none if the numbers make no size.
+    pub fn pool_bytes(layers: i32, slots: i32, kv_heads: i32) -> Option<u64> {
+        bytes(8, &[whole(2), whole(layers), whole(slots), whole(kv_heads), whole(144)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=64)?;
+        range("layers", &[self.layers], 1..=52)?;
+        range("slots", &[self.slots], 16..=67108848)?;
+        range("kv_heads", &[self.kv_heads], 1..=2)?;
+        self.source.takes("source", Self::source_bytes(self.rows), 4)?;
+        self.to.takes("to", Self::to_bytes(self.rows), 4)?;
+        self.pool.takes("pool", Self::pool_bytes(self.layers, self.slots, self.kv_heads), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "source", self.source.first(Self::source_bytes(self.rows))),
+            (Use::In, "to", self.to.first(Self::to_bytes(self.rows))),
+            (Use::InOut, "pool", self.pool.first(Self::pool_bytes(self.layers, self.slots, self.kv_heads))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawShiftEight> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawShiftEight {
+            rows: self.rows,
+            layers: self.layers,
+            slots: self.slots,
+            kv_heads: self.kv_heads,
+            source: ground.address(self.source)?,
+            to: ground.address(self.to)?,
+            pool: ground.address(self.pool)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.shift_eight)(&raw, queue) }, of.why)
     }
 }
 
@@ -10595,5 +10690,108 @@ impl QwenPick {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_pick)(&raw, queue) }, of.why)
+    }
+}
+
+/// DFlash anchors and masks from the same FP16 word table as the target
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeginHalf {
+    /// 1..=16
+    pub chats: i32,
+    /// 2..=16
+    pub block: i32,
+    /// read: i32 [chats], at a multiple of 4
+    pub anchor: Spot,
+    /// read: half [202240][6656], at a multiple of 16
+    pub table: Spot,
+    /// read: half [6656], at a multiple of 16
+    pub weight: Spot,
+    /// written: f32 [chats * block][6656], at a multiple of 4
+    pub past: Spot,
+    /// written: half [chats * block][6656], at a multiple of 16
+    pub hidden: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawBeginHalf {
+    chats: i32,
+    block: i32,
+    anchor: u64,
+    table: u64,
+    weight: u64,
+    past: u64,
+    hidden: u64,
+}
+const _: () = assert!(size_of::<RawBeginHalf>() == 48 && std::mem::offset_of!(RawBeginHalf, hidden) == 40);
+
+impl BeginHalf {
+    pub const NAME: &'static str = "draft_begin_half";
+
+    /// So many bytes `anchor` has; none if the numbers make no size.
+    pub fn anchor_bytes(chats: i32) -> Option<u64> {
+        bytes(32, &[whole(chats)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes() -> Option<u64> {
+        bytes(16, &[whole(202240), whole(6656)])
+    }
+
+    /// So many bytes `weight` has; none if the numbers make no size.
+    pub fn weight_bytes() -> Option<u64> {
+        bytes(16, &[whole(6656)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes(chats: i32, block: i32) -> Option<u64> {
+        bytes(32, &[times(whole(chats), whole(block)), whole(6656)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(chats: i32, block: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(block)), whole(6656)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("chats", &[self.chats], 1..=16)?;
+        range("block", &[self.block], 2..=16)?;
+        self.anchor.takes("anchor", Self::anchor_bytes(self.chats), 4)?;
+        self.table.takes("table", Self::table_bytes(), 16)?;
+        self.weight.takes("weight", Self::weight_bytes(), 16)?;
+        self.past.takes("past", Self::past_bytes(self.chats, self.block), 4)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.chats, self.block), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "anchor", self.anchor.first(Self::anchor_bytes(self.chats))),
+            (Use::In, "table", self.table.first(Self::table_bytes())),
+            (Use::In, "weight", self.weight.first(Self::weight_bytes())),
+            (Use::Out, "past", self.past.first(Self::past_bytes(self.chats, self.block))),
+            (Use::Out, "hidden", self.hidden.first(Self::hidden_bytes(self.chats, self.block))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawBeginHalf> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawBeginHalf {
+            chats: self.chats,
+            block: self.block,
+            anchor: ground.address(self.anchor)?,
+            table: ground.address(self.table)?,
+            weight: ground.address(self.weight)?,
+            past: ground.address(self.past)?,
+            hidden: ground.address(self.hidden)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.begin_half)(&raw, queue) }, of.why)
     }
 }

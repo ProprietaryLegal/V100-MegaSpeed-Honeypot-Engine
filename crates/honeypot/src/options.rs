@@ -32,6 +32,8 @@ honeypot time PACK --card BUS [...]   how long a round takes, and each kind of s
   --longest N      the most words of a chat (as many as fit)
   --chats N        so many chats of a team have an answer under way at the same time
   --windows N      so many chats of a team can be there with their windows
+  --tower PLACE    Muse pictures: auto (default), card or host
+  --cache BITS     Muse full attention: 16 (default) or 8. Windows always use 16
   --pass N         so many words of prompts are read at once
   --drafts N       at most N drafts per chat (0 turns drafting off, paper takes only 0)
   --chain          use a chain even for one chat
@@ -71,6 +73,8 @@ pub struct Options {
     pub host: String,
     pub port: u16,
     pub wishes: Wishes,
+    pub tower: muse::Tower,
+    pub cache: Option<muse::Cache>,
     pub behind: u32,
     pub rounds: Vec<(u32, u32)>,
     pub drawn: bool,
@@ -134,6 +138,8 @@ impl Options {
             host: "127.0.0.1".into(),
             port: 8000,
             wishes: Wishes::default(),
+            tower: muse::Tower::Auto,
+            cache: None,
             behind: 1000,
             rounds: vec![],
             drawn: false,
@@ -208,6 +214,17 @@ impl Options {
                 "--longest" => options.wishes.longest = Some(Pos(number(&name, &value)?)),
                 "--chats" => options.wishes.chats = Some(number(&name, &value)?),
                 "--windows" => options.wishes.windows = Some(number(&name, &value)?),
+                "--cache" => options.cache = Some(match value.as_str() {
+                    "8" => muse::Cache::Eight,
+                    "16" => muse::Cache::Half,
+                    _ => return Err(format!("--cache {value}: use 8 or 16")),
+                }),
+                "--tower" => options.tower = match value.as_str() {
+                    "auto" => muse::Tower::Auto,
+                    "host" => muse::Tower::Host,
+                    "card" => muse::Tower::Card,
+                    _ => return Err(format!("--tower {value}: use auto, host or card")),
+                },
                 "--drafts" => options.wishes.drafts = Some(Rows(number(&name, &value)?)),
                 "--pass" => options.wishes.pass = Some(Rows(number(&name, &value)?)),
                 "--behind" => options.behind = number(&name, &value)?,
@@ -273,6 +290,22 @@ mod tests {
             }
         }
         assert!(read("time pack --engram drive").is_err());
+    }
+
+    #[test]
+    fn muse_cache() {
+        assert_eq!(read("check pack").unwrap().cache, None);
+        assert_eq!(read("serve pack --cache 8").unwrap().cache, Some(muse::Cache::Eight));
+        assert_eq!(read("words pack --cache 16").unwrap().cache, Some(muse::Cache::Half));
+        assert!(read("check pack --cache 4").is_err());
+    }
+
+    #[test]
+    fn tower_placement() {
+        assert_eq!(read("check pack").unwrap().tower, muse::Tower::Auto);
+        assert_eq!(read("serve pack --tower host").unwrap().tower, muse::Tower::Host);
+        assert_eq!(read("words pack --tower card").unwrap().tower, muse::Tower::Card);
+        assert!(read("check pack --tower gpu").is_err());
     }
 
     #[test]

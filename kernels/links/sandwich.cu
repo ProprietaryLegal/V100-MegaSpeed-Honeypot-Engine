@@ -6,6 +6,7 @@
 #include "../round/fresh.cuh"
 
 #include "joined.hpp"
+#include "../multiply/strips.cuh"
 
 namespace honeypot::links {
 namespace {
@@ -38,6 +39,37 @@ Kernels all() {
   return Kernels(Rounds<Cards, Eights>[0], Rounds<Cards, Eights>[1], Rounds<Cards, Eights>[2], Rounds<Cards, Eights>[3]);
 }
 const Kernels two_few = all<2, 1>(), two_more = all<2, 2>(), four_few = all<4, 1>(), four_more = all<4, 2>();
+
+struct Exact {
+  Mail mail;
+  strips::Product product;
+  float factor;
+  int rows;
+};
+
+// The blocks stand in one row, those of the first rows before those of the next: round/fresh.cuh knows no blockIdx.y.
+struct InOneRow {
+  int all, tasks;
+  __device__ __forceinline__ int rows() const { return all; }
+  __device__ __forceinline__ int block() const { return int(blockIdx.x) % tasks; }
+  __device__ __forceinline__ int blocks() const { return tasks; }
+};
+
+template<int Tall>
+__global__ __launch_bounds__(BlockThreads, 2) void send_exact(Exact d) {
+  __shared__ strips::Stage<Tall> stage;
+  if (d.mail.box->fault) return;
+  const int tasks = strips::tasks(d.product), first = int(blockIdx.x) / tasks * 8 * Tall;
+  auto p = d.product;
+  p.input += first * p.width;
+  strips::run<Tall>(p, stage, InOneRow{d.rows - first, tasks}, [] {}, [&](int row, int col, float2 v) {
+    row += first;
+    const unsigned turn = d.mail.head(row).turn[col / PieceWidth];
+    const unsigned word = pack(v.x * d.factor, v.y * d.factor) | mark(turn);
+    for (int k = 0; k < d.mail.cards; ++k) d.mail.row(k, d.mail.rank, row, turn)[col / 2] = word;
+  });
+}
+const Kernels exact(send_exact<1>, send_exact<2>);
 
 struct Sending {
   Mail mail;
@@ -100,6 +132,22 @@ int32_t go(const char* door, const Door& d, int shares, Behind behind, const Nor
 
 using namespace honeypot;
 using namespace honeypot::links;
+
+int32_t links_twelve(const links_twelve_t* d, void* queue) {
+  constexpr char door[] = "links_twelve";
+  if (const char* why = wrong_round(*d, 1)) return refuse(door, why);
+  if (!strips::valid(*d) || !(d->post_eps > 0) || !(d->next_eps > 0)) return refuse(door, "bad fp12 shape or epsilon");
+  const Mail mail = mail_of(*d);
+  const Exact args{mail, strips::product(*d, RowWidth), d->factor, d->rows};
+  if (launch(door, d->rows <= 8 ? send_exact<1> : send_exact<2>, strips::tasks(args.product) * ((d->rows + 15) / 16), BlockThreads, args, queue)) return 1;
+  Round a{};
+  a.mail = mail;
+  a.share.rows = d->rows;
+  a.norms = {static_cast<uint4*>(d->hidden), static_cast<uint4*>(d->past), static_cast<const uint4*>(d->post),
+             static_cast<const uint4*>(d->next), d->post_eps, d->next_eps};
+  const auto programs = d->cards == 2 ? Rounds<2, 1> : Rounds<4, 1>;
+  return launch(door, programs[int(d->next_gemma ? Behind::Gemma : Behind::Plain)], waiting_blocks(d->rows), BlockThreads, a, queue);
+}
 
 int32_t links_finish(const links_finish_t* d, void* queue) {
   constexpr char Door[] = "links_finish";

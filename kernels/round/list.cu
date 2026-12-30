@@ -13,6 +13,7 @@
 #include "head.cuh"
 #include "look.cuh"
 #include "shared.cuh"
+#include "twelve.cuh"
 
 namespace honeypot::walk {
 namespace {
@@ -110,12 +111,13 @@ class Steps {
 class List : public Steps {
  public:
   // `shared`: a launch in which this card and others share a matrix, if there is one; then the whole list is for the program of several cards.
-  List(void* to, int room, const links_sandwich_t* shared) : Steps(to, room, shared), cards_(shared ? shared->cards : 1) {
-    if (shared) mail_ = links::mail_of(*shared);
-  }
+  List(void* to, int room, Mail mail) : Steps(to, room, mail.cards != 0), cards_(mail.cards ? mail.cards : 1), mail_(mail) {}
 
   // Takes a launch in, or says why it cannot stand in this walk and leaves the list as it was.
   const char* add(const round_launch_t& l) {
+    // The one-card program has no room for the paired product's registers.
+    if (cards_ == 1 && l.kind >= ROUND_TWELVE_ROWS && l.kind <= ROUND_TWELVE_SHARED)
+      return "one-card fp12 products use their own launches";
     switch (l.kind) {
       case ROUND_SPLIT: return add(*static_cast<const multiply_split_t*>(l.door));
       case ROUND_PLAIN: return add(*static_cast<const multiply_plain_t*>(l.door));
@@ -126,8 +128,32 @@ class List : public Steps {
       case ROUND_ALLS: return add_look<false>(*static_cast<const attention_rounds_all_t*>(l.door));
       case ROUND_SANDWICH: return add(*static_cast<const norm_sandwich_t*>(l.door));
       case ROUND_TAP: return add(*static_cast<const draft_tap_t*>(l.door));
-      case ROUND_ATTEND: return add(*static_cast<const links_attend_t*>(l.door));
+      case ROUND_ATTEND: return add_attend(*static_cast<const links_attend_t*>(l.door), false);
+      case ROUND_EIGHT: return add_look<false>(*static_cast<const attention_round_eight_t*>(l.door), true);
+      case ROUND_EIGHTS: return add_look<false>(*static_cast<const attention_rounds_eight_t*>(l.door), true);
+      case ROUND_ATTEND_EIGHT: return add_attend(*static_cast<const links_attend_eight_t*>(l.door), true);
       case ROUND_SHARED: return add(*static_cast<const links_sandwich_t*>(l.door));
+      case ROUND_TWELVE_ROWS: {
+        const auto& d = *static_cast<const multiply_twelve_rows_t*>(l.door);
+        return exact(d, d.columns, strips::plain(d));
+      }
+      case ROUND_TWELVE_SPLIT: {
+        const auto& d = *static_cast<const multiply_twelve_split_t*>(l.door);
+        if (d.kv_columns % 8) return "incomplete fp12 KV strip";
+        return exact(d, 2 * (d.columns + d.kv_columns), strips::split(d));
+      }
+      case ROUND_TWELVE_SHARED: return add(*static_cast<const links_twelve_t*>(l.door));
+      case ROUND_TWELVE_SILU: {
+        const auto& d = *static_cast<const multiply_twelve_silu_t*>(l.door);
+        if (const char* what = too_many(d.rows)) return what;
+        if (!strips::valid(d) || d.columns % 24) return "incomplete fp12 gate or up";
+        if (const char* what = full(1)) return what;
+        const strips::Results dst{{static_cast<half*>(d.output)}, {1.f}, d.columns, 0};
+        const auto product = strips::gated(d);
+        const int blocks = min(Blocks, strips::tasks(product));
+        step(Kind::Twelve, d.rows, 0, blocks, blocks).as<TwelveStep>() = {product, dst, {}, 0};
+        return nullptr;
+      }
       default: return "a walk does not know this kind of launch";
     }
   }
@@ -143,6 +169,17 @@ class List : public Steps {
   const char* too_many(int rows) const {
     if (rows > (cards_ > 1 ? MostRows : 8)) return "a walk is for up to eight rows, on several cards for sixteen";
     return rows > 8 && heads_ && !several_ ? "more rows than one chat has in a walk" : nullptr;
+  }
+
+  template<class Door>
+  const char* exact(const Door& d, int columns, const strips::Results& dst) {
+    if (const char* what = too_many(d.rows)) return what;
+    if (!strips::valid(d)) return "incomplete fp12 strip or unit";
+    if (const char* what = full(1)) return what;
+    const auto product = strips::product(d, columns);
+    const int blocks = min(Blocks, strips::tasks(product));
+    step(Kind::Twelve, d.rows, 0, blocks, blocks).as<TwelveStep>() = {product, dst, {}, 0};
+    return nullptr;
   }
 
   template <class Door>
@@ -178,25 +215,27 @@ class List : public Steps {
   }
 
   template <bool Window, class Door>
-  const char* add_look(const Door& d) {
+  const char* add_look(const Door& d, bool eight = false) {
     if (cards_ > 1) return "the attention of one card among the launches of several";
     const char* what = nullptr;
-    const auto go = [&]<class F>(F) { return what = look<F>(d, round_from<Window>(d)), 0; };
+    const auto go = [&]<class F>(F) { return what = look<F>(d, round_from<Window>(d, eight)), 0; };
     if (with_form<Window>("round_list", d.heads, d.kv_heads, go)) return "attention has 8 or 16 heads over one head of K and V, or 32 over two";
     return what;
   }
   template <bool Window, class Door>
-  static Round round_from(const Door& d) {
+  static Round round_from(const Door& d, bool eight) {
     if constexpr (Window) return round_in_window(d);
-    else return round_of(d);
+    else return round_of(d, eight);
   }
-  const char* add(const links_attend_t& d) {
+  template <class Door>
+  const char* add_attend(const Door& d, bool eight) {
+    if (eight && d.angles) return "a Muse window keeps FP16 keys and values";
     if (cards_ == 1) return "a share of the attention, and nothing behind it that cards share";
     if (bool(d.starts) != bool(d.whose) || (!d.starts && (d.chats != 1 || d.tables != 1))) return "several chats have starts and a line of the tables each";
     if (bool(d.angles) != bool(d.positions) || bool(d.reach) != bool(d.angles)) return "a window has angles, positions and a reach";
     if (d.heads != 8 && d.heads != 16) return "one of several cards has 8 or 16 heads";
     if (d.angles) return d.heads == 8 ? look<Slice<true, 1>>(d, round_in_window(d)) : look<Slice<true, 2>>(d, round_in_window(d));
-    return d.heads == 8 ? look<Slice<false, 1>>(d, round_of(d)) : look<Slice<false, 2>>(d, round_of(d));
+    return d.heads == 8 ? look<Slice<false, 1>>(d, round_of(d, eight)) : look<Slice<false, 2>>(d, round_of(d, eight));
   }
   template <class F, class Door>
   const char* look(const Door& d, const Round& round) {
@@ -240,6 +279,29 @@ class List : public Steps {
         {static_cast<const uint2*>(d.codes), static_cast<const uint8_t*>(d.scales), static_cast<const uint8_t*>(d.bases), static_cast<const half*>(d.input), d.width / 16, Senders,
          BlockWarps, 2, 1},
         mail, d.factor * Undone, exchanges_, Doubled, static_cast<uint4*>(d.hidden)};
+    receive(d, mail);
+    return d.what ? within(d.next_codes, d.next_scales, d.next_bases, d.hidden, RowWidth, panels, silu, d.parts, d.rows, places) : nullptr;
+  }
+
+  const char* add(const links_twelve_t& d) {
+    if (const char* what = too_many(d.rows)) return what;
+    if (const char* what = links::wrong_mail(d, d.rows)) return what;
+    const Mail mail = links::mail_of(d);
+    if (std::memcmp(&mail, &mail_, sizeof mail)) return "another mail than that of the launches before";
+    if (!strips::valid(d) || d.columns != RowWidth || !(d.factor > 0) || !(d.post_eps > 0) || !(d.next_eps > 0))
+      return "bad fp12 shape, factor or epsilon";
+    if (take_ && d.rows > take_->rows) return "more rows than in the preceding exchange";
+    if (const char* what = full(2)) return what;
+    strips::Results dst{};
+    dst.scale[0] = d.factor;
+    static_assert(Senders * strips::BlockStrips * 8 == RowWidth);
+    step(Kind::Twelve, d.rows, 0, Senders, 0).as<TwelveStep>() = {strips::product(d, RowWidth), dst, mail, exchanges_};
+    receive(d, mail);
+    return nullptr;
+  }
+
+  template<class Door>
+  void receive(const Door& d, const Mail& mail) {
     // The last exchange of a row brings its count in the mail up to date. Until now the one before this was the last.
     if (take_ && d.rows == take_->rows) take_->as<TakeStep>().raise = 0;
     else since_ = 0;
@@ -248,7 +310,6 @@ class List : public Steps {
                             d.post_eps, d.next_eps, exchanges_, ++since_, d.next_gemma};
     ++exchanges_;
     take_ = &takes;
-    return d.what ? within(d.next_codes, d.next_scales, d.next_bases, d.hidden, RowWidth, panels, silu, d.parts, d.rows, places) : nullptr;
   }
 
   const char* add(const norm_sandwich_t& d) {
@@ -404,9 +465,11 @@ extern "C" round_list_t round_list(const round_launch_t* launches, int32_t count
     const int32_t taken = walk::take_in(made, launches, count);
     return {taken, made.steps(), 0, made.cards(), ROUND_DRAFTS, made.rows()};
   }
-  const links_sandwich_t* shared = nullptr;
-  for (int32_t i = 0; i < count && !shared; ++i)
-    if (launches[i].kind == ROUND_SHARED) shared = static_cast<const links_sandwich_t*>(launches[i].door);
+  links::Mail shared{};
+  for (int32_t i = 0; i < count && !shared.cards; ++i) {
+    if (launches[i].kind == ROUND_SHARED) shared = links::mail_of(*static_cast<const links_sandwich_t*>(launches[i].door));
+    if (launches[i].kind == ROUND_TWELVE_SHARED) shared = links::mail_of(*static_cast<const links_twelve_t*>(launches[i].door));
+  }
   walk::List made(list, room, shared);
   const int32_t taken = walk::take_in(made, launches, count);
   return {taken, made.steps(), made.heads(), made.cards(), made.several() ? ROUND_SEVERAL : ROUND_ONE, made.rows()};

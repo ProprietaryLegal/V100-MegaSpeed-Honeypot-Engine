@@ -22,7 +22,9 @@ use units::Pos;
 // From Muse Glimmer 1.5 text_config and modeling_muse_glimmer.py, Transformers 5.27.1.
 #[test]
 fn text_layers_follow_meta() {
-    let model = Muse::read(&[&head()]).unwrap();
+    let header = head();
+    let scale = |name| header.weight(name).unwrap().layout.global_scale().unwrap();
+    let model = Muse::read(&[&header]).unwrap();
     let s = &model.sizes;
     assert_eq!((s.width, s.mlp, s.heads, s.kv_heads, s.words, s.columns), (6656, 19968, 32, 2, 202048, 202240));
     assert_eq!((s.longest, s.theta), (Pos(1048576), 500000.0));
@@ -30,7 +32,7 @@ fn text_layers_follow_meta() {
     let steps = part.steps(&Shape::Alone { rows: 1, asks: Asks::All, route: Route::Greedy, drafts: muse::Proposal::None });
     let m = part.memory();
     let Step::Run(Launch::NormFirst(first)) = steps[0] else { panic!("missing embedding norm") };
-    assert_eq!((first.eps, first.next, first.scale), (1e-5, m.layers[0].before_attention, m.table.scale[0]));
+    assert_eq!((first.eps, first.next, first.scale), (1e-5, m.layers[0].before_attention, scale("embed_tokens.weight")));
     let mut layers = 0;
     let mut norms = 0;
     for step in &steps {
@@ -56,7 +58,7 @@ fn text_layers_follow_meta() {
     }
     assert_eq!((layers, norms), (52, 104));
     let [.., Step::Run(Launch::MultiplyPlain(score)), Step::Run(Launch::HeadCapped(cap))] = &steps[..] else { panic!("missing head") };
-    assert_eq!(score.scale, m.head.scale[0] * (1.0 / 26_f32.sqrt()));
+    assert_eq!(score.scale, scale("lm_head.weight") * (1.0 / 26_f32.sqrt()));
     assert_eq!((cap.words, cap.columns, cap.cap), (202048, 202240, 20.0));
 }
 

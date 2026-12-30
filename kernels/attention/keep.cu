@@ -3,6 +3,7 @@
 #include "../common/door.hpp"
 #include "../include/attention_doors.h"
 #include "rows.cuh"
+#include "muse_ink.cuh"
 
 namespace honeypot {
 namespace {
@@ -14,6 +15,7 @@ struct Keep {
   uint2 *keys, *values;
   int rows, kv_heads;  // one or two heads
   float eps;
+  bool eight;
 };
 
 constexpr int Threads = 128;
@@ -28,16 +30,21 @@ __global__ __launch_bounds__(Threads) void keep_kernel(Keep a) {
   const size_t from = size_t(warp) * 32 + lane, to = (size_t(place) * a.kv_heads + head) * 32 + lane;
   const float* angles = Turn ? a.angles + size_t(__ldg(a.positions + row)) * Head : nullptr;
   const Kept x = kept<Turn>(__ldcs(a.k + from), __ldcs(a.v + from), angles, a.eps);
-  a.keys[to] = x.key;
-  a.values[to] = x.value;
+  if (a.eight) {
+    muse_ink::store<ink::kv8::Key>(a.keys, to, x.key);
+    muse_ink::store<ink::kv8::Value>(a.values, to, x.value);
+  } else {
+    a.keys[to] = x.key;
+    a.values[to] = x.value;
+  }
 }
 
 const Kernels kernels(keep_kernel<true>, keep_kernel<false>);
 
 template <class Door>
-Keep common(const Door& d) {
+Keep common(const Door& d, bool eight = false) {
   return {static_cast<const uint2*>(d.k), static_cast<const uint2*>(d.v), nullptr, nullptr, static_cast<const int*>(d.places),
-          static_cast<uint2*>(d.keys),    static_cast<uint2*>(d.values),  d.rows,  d.kv_heads, d.eps};
+          static_cast<uint2*>(d.keys),    static_cast<uint2*>(d.values),  d.rows,  d.kv_heads, d.eps, eight};
 }
 
 template <bool Turn>
@@ -59,4 +66,8 @@ int32_t attention_keep_window(const attention_keep_window_t* d, void* queue) {
 
 int32_t attention_keep_all(const attention_keep_all_t* d, void* queue) {
   return go<false>("attention_keep_all", common(*d), queue);
+}
+
+int32_t attention_keep_eight(const attention_keep_eight_t* d, void* queue) {
+  return go<false>("attention_keep_eight", common(*d, true), queue);
 }

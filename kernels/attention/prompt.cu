@@ -8,6 +8,7 @@
 #include "../common/door.hpp"
 #include "../include/attention_doors.h"
 #include "rows.cuh"
+#include "muse_ink.cuh"
 
 namespace honeypot {
 namespace {
@@ -42,6 +43,7 @@ struct Prompt {
   // Tiles of 128 queries, in the order of their rows. The first `shared` ones have `parts` blocks each, the `whole` ones
   // behind them have one.
   int whole, shared, parts;
+  bool eight;
 
   __device__ __forceinline__ int together() const { return heads / kv_heads; }
   // Row of the pass, and place in the outputs of the pass, of a tile's query n.
@@ -82,8 +84,13 @@ struct Ahead {
 #pragma unroll
     for (int i = 0; i < Pages; ++i) {
       const int at = ((page[i] * Page + (threadIdx.x >> 4)) * a.kv_heads + kv_head) * (Head / 8) + (threadIdx.x & 15);
-      k[i] = page[i] >= 0 ? __ldg(a.keys + at) : key_without_page(page[i]);
-      v[i] = page[i] >= 0 ? __ldg(a.values + at) : uint4{};
+      if (page[i] >= 0 && a.eight) {
+        k[i] = muse_ink::read<ink::kv8::Key>(a.keys, at);
+        v[i] = muse_ink::read<ink::kv8::Value>(a.values, at);
+      } else {
+        k[i] = page[i] >= 0 ? __ldg(a.keys + at) : key_without_page(page[i]);
+        v[i] = page[i] >= 0 ? __ldg(a.values + at) : uint4{};
+      }
     }
   }
   // In V, eight lanes read two groups of four rows. Bits zero and two of
@@ -601,7 +608,7 @@ const Kernels histories(sizeof(LongRoom), long_kernel);
 const Kernels adders(gather_kernel);
 
 template <class Door>
-Prompt common(const Door& d) {
+Prompt common(const Door& d, bool eight = false) {
   return {static_cast<const uint2*>(d.q),
           static_cast<const half*>(d.gate),
           nullptr,
@@ -619,7 +626,8 @@ Prompt common(const Door& d) {
           d.scale * Log2OfE,
           0,
           0,
-          1};
+          1,
+          eight};
 }
 
 // Into how many parts the keys of `tiles` tiles are cut, if each walks along `steps`. A block costs as much as `Start`
@@ -693,4 +701,8 @@ int32_t attention_prompt_window(const attention_prompt_window_t* d, void* queue)
 
 int32_t attention_prompt_all(const attention_prompt_all_t* d, void* queue) {
   return go<false>("attention_prompt_all", common(*d), d->expected, queue);
+}
+
+int32_t attention_prompt_eight(const attention_prompt_eight_t* d, void* queue) {
+  return go<false>("attention_prompt_eight", common(*d, true), d->expected, queue);
 }

@@ -113,6 +113,62 @@ impl<'a> Section<'a, '_> {
         self.nvfp4(&[matrix], false)
     }
 
+    /// A multiply consumes one layout. Each of its matrices keeps its own exponent or scale.
+    pub fn projections(&mut self, group: &[Matrix<'_>], exponents: &BTreeMap<String, u16>) -> Result<()> {
+        let key = |part: &str| format!("{}{part}.weight", self.input);
+        let first = key(group[0].0);
+        let storage = |part: &str| -> Result<Dtype> {
+            let name = key(part);
+            let src = &self.source.checkpoint;
+            if src.contains(&format!("{name}_packed")) {
+                if !part.starts_with("mlp.") || src.contains(&name) || src.contains(&format!("{name}_scale_2")) {
+                    return Err(invalid(format!("{name}_packed needs an MLP projection with no competing weights")));
+                }
+                return Ok(Dtype::I32);
+            }
+            match src.get(&name)?.extent.dtype {
+                t @ (Dtype::U8 | Dtype::BF16) => Ok(t),
+                t => Err(invalid(format!("{name} must be BF16 or NVFP4, got {t:?}"))),
+            }
+        };
+        let dtype = storage(group[0].0)?;
+        for &(part, ..) in group {
+            let name = key(part);
+            let other = storage(part)?;
+            if other != dtype {
+                if matches!((dtype, other), (Dtype::I32, _) | (_, Dtype::I32)) {
+                    return Err(invalid(format!("{first} and {name} are multiplied together and must both use W8A16")));
+                }
+                return Err(invalid(format!("{first} and {name} are multiplied together and must both be BF16 or both NVFP4")));
+            }
+        }
+        if dtype == Dtype::U8 {
+            return self.panels(group);
+        }
+        for &(part, n, k, split) in group {
+            let name = format!("{part}.weight");
+            let slice = split.select(self.plan.rank, n, k)?;
+            if dtype == Dtype::I32 {
+                let codes = self.require(&format!("{name}_packed"), &[Dtype::I32], &[n, k / 4])?;
+                let scales = self.require(&format!("{name}_scale"), &[Dtype::BF16], &[n, k / 128])?;
+                let shape = self.require(&format!("{name}_shape"), &[Dtype::I64], &[2])?;
+                let mut bytes = [0; 16];
+                shape.read_at(0, &mut bytes)?;
+                if bytes[..8] != (n as i64).to_le_bytes() || bytes[8..] != (k as i64).to_le_bytes() {
+                    return Err(invalid(format!("{}{name}_shape must contain [{n}, {k}]", self.input)));
+                }
+                let weight = self.plan.next(format!("{}{name}", self.output), Layout::Qpn8Strips, vec![slice.rows, slice.width])?;
+                self.plan.pieces.push(Piece::eight(weight, codes, scales, &slice)?);
+                continue;
+            }
+            let src = self.require(&name, &[Dtype::BF16], &[n, k])?;
+            let by = *exponents.get(&key(part)).ok_or_else(|| invalid(format!("no exponent for {}", key(part))))?;
+            let parts = if slice.width.is_multiple_of(16 * 32) { 16 } else { 12 };
+            self.plan.append(src, format!("{}{name}", self.output), Layout::Fp12 { by, parts }, vec![slice.rows, slice.width], &slice)?;
+        }
+        Ok(())
+    }
+
     /// The fused group's codes, its scales and, where every matrix of it has them, its bases.
     pub fn panels(&mut self, group: &[Matrix<'_>]) -> Result<()> {
         self.nvfp4(group, true)?;

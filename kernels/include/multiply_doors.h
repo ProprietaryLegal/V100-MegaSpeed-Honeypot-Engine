@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from multiply_doors(): the engine refuses one that was built for other doors. */
-#define MULTIPLY_DOORS 0xa4999ddbdadc21c7ull
+#define MULTIPLY_DOORS 0x8b660753ba3859a1ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -280,6 +280,101 @@ typedef struct multiply_ink_wide_t {
 DOORS_CHECK(sizeof(multiply_ink_wide_t) == 48, "layout");
 DOORS_CHECK(offsetof(multiply_ink_wide_t, wide) == 40, "layout");
 int32_t multiply_ink_wide(const multiply_ink_wide_t* d, void* queue);
+
+/* An fp12 projection with a single half rounding */
+typedef struct multiply_twelve_plain_t {
+  int32_t rows; /* 1..=8192 */
+  int32_t width; /* 128..=19968 */
+  int32_t columns; /* 8..=6656 */
+  int32_t parts; /* 4..=16 */
+  float scale;
+  int32_t eight; /* 0..=1 */
+  const void* codes; /* read: u8 [columns][(width * (96 - (31 * eight))) / 64], at a multiple of 16 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  void* expanded; /* work space: half [columns][width], at a multiple of 256 */
+  void* output; /* written: half [rows][columns], at a multiple of 16 */
+} multiply_twelve_plain_t;
+DOORS_CHECK(sizeof(multiply_twelve_plain_t) == 56, "layout");
+DOORS_CHECK(offsetof(multiply_twelve_plain_t, output) == 48, "layout");
+int32_t multiply_twelve_plain(const multiply_twelve_plain_t* d, void* queue);
+
+/* Four contiguous fp12 projections into separate Q, gate, K, V rows */
+typedef struct multiply_twelve_split_t {
+  int32_t rows; /* 1..=8192 */
+  int32_t width; /* 128..=6656 */
+  int32_t columns; /* 8..=4096 */
+  int32_t kv_columns; /* 8..=256 */
+  int32_t parts; /* 4..=16 */
+  float scale[4];
+  const void* codes; /* read: u8 [(2 * columns) + (2 * kv_columns)][(width * 3) / 2], at a multiple of 16 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  void* expanded; /* work space: half [(2 * columns) + (2 * kv_columns)][width], at a multiple of 256 */
+  void* sums; /* work space: f32 [rows][(2 * columns) + (2 * kv_columns)], at a multiple of 256 */
+  void* q; /* written: half [rows][columns], at a multiple of 16 */
+  void* gate; /* written: half [rows][columns], at a multiple of 16 */
+  void* k; /* written: half [rows][kv_columns], at a multiple of 16 */
+  void* v; /* written: half [rows][kv_columns], at a multiple of 16 */
+} multiply_twelve_split_t;
+DOORS_CHECK(sizeof(multiply_twelve_split_t) == 104, "layout");
+DOORS_CHECK(offsetof(multiply_twelve_split_t, v) == 96, "layout");
+int32_t multiply_twelve_split(const multiply_twelve_split_t* d, void* queue);
+
+/* Gate and up in three pairs of fp12 slabs, FP32 through SiLU */
+typedef struct multiply_twelve_silu_t {
+  int32_t rows; /* 1..=8192 */
+  int32_t width; /* 128..=6656 */
+  int32_t columns; /* 24..=19968 */
+  int32_t parts; /* 4..=16 */
+  float scale[2];
+  int32_t eight; /* 0..=1 */
+  const void* codes; /* read: u8 [2 * columns][(width * (96 - (31 * eight))) / 64], at a multiple of 16 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  void* expanded; /* work space: half [(2 * columns) / 3][width], at a multiple of 256 */
+  void* sums; /* work space: f32 [rows][(2 * columns) / 3], at a multiple of 256 */
+  void* output; /* written: half [rows][columns], at a multiple of 16 */
+} multiply_twelve_silu_t;
+DOORS_CHECK(sizeof(multiply_twelve_silu_t) == 72, "layout");
+DOORS_CHECK(offsetof(multiply_twelve_silu_t, output) == 64, "layout");
+int32_t multiply_twelve_silu(const multiply_twelve_silu_t* d, void* queue);
+
+/* Send an fp12 prompt projection to the owners of its 128-row tiles in FP32 */
+typedef struct multiply_twelve_deal_t {
+  int32_t rank; /* 0..=3 */
+  int32_t cards; /* 2..=4 */
+  int32_t stride; /* 16..=1073741824 */
+  void* box0; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box1; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16 */
+  void* box2; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  void* box3; /* read and written: u8 [256 + ((2 * (cards - 1)) * stride)], at a multiple of 16; may be missing */
+  int32_t rows; /* 81..=8192 */
+  int32_t width; /* 1024..=9984 */
+  int32_t parts; /* 4..=16 */
+  float scale;
+  int32_t eight; /* 0..=1 */
+  const void* codes; /* read: u8 [6656][(width * (96 - (31 * eight))) / 64], at a multiple of 16 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  void* expanded; /* work space: half [6656][width], at a multiple of 256 */
+  void* sums; /* work space: f32 [rows][6656], at a multiple of 256 */
+} multiply_twelve_deal_t;
+DOORS_CHECK(sizeof(multiply_twelve_deal_t) == 104, "layout");
+DOORS_CHECK(offsetof(multiply_twelve_deal_t, sums) == 96, "layout");
+int32_t multiply_twelve_deal(const multiply_twelve_deal_t* d, void* queue);
+
+/* Read fp12 strips directly for writing or the head */
+typedef struct multiply_twelve_rows_t {
+  int32_t rows; /* 1..=128 */
+  int32_t width; /* 128..=19968 */
+  int32_t columns; /* 8..=202240 */
+  int32_t parts; /* 4..=16 */
+  float scale;
+  int32_t eight; /* 0..=1 */
+  const void* codes; /* read: u8 [columns][(width * (96 - (31 * eight))) / 64], at a multiple of 16 */
+  const void* input; /* read: half [rows][width], at a multiple of 16 */
+  void* output; /* written: half [rows][columns], at a multiple of 16 */
+} multiply_twelve_rows_t;
+DOORS_CHECK(sizeof(multiply_twelve_rows_t) == 48, "layout");
+DOORS_CHECK(offsetof(multiply_twelve_rows_t, output) == 40, "layout");
+int32_t multiply_twelve_rows(const multiply_twelve_rows_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

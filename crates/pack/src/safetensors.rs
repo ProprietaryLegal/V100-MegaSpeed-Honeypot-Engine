@@ -297,6 +297,10 @@ impl Checkpoint {
         Ok(result)
     }
 
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
     pub fn get(&self, name: &str) -> Result<Tensor<'_>> {
         let (shard, extent) = self.entries.get(name).ok_or_else(|| missing(name))?;
         Ok(Tensor { file: &self.files[shard], shard, extent })

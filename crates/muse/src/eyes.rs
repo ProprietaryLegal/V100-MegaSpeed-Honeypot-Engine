@@ -10,12 +10,15 @@ mod order;
 pub(crate) use order::{place_order, scratch, stage};
 #[path = "eyes_weights.rs"]
 mod weights;
+#[path = "eyes_stage.rs"]
+mod staging;
+pub(crate) use staging::Groups;
 
 use doors::{On, Spot, multiply, norm, vision};
 use grid::Geometry;
 use model::{Lay, Letter, Step};
 use std::collections::BTreeMap;
-use weights::Affine;
+use weights::{Affine, Up};
 pub use weights::Eyes;
 
 const CELLS: usize = 4096;
@@ -331,6 +334,7 @@ impl Eyes {
         let chunks = (patches as usize).div_ceil(CHUNK as usize);
         let mut steps = Vec::with_capacity(12 + self.layers.len() * (6 + 3 * chunks));
         if first == 0 {
+            self.bring(&mut steps, 0);
             steps.push(vision::Patch { rows: patches, input, weight: self.patch, past: w.past }.into());
             steps.push(
                 vision::Start {
@@ -346,6 +350,7 @@ impl Eyes {
             );
         }
         for (i, layer) in self.layers.iter().enumerate().take(end).skip(first) {
+            self.bring(&mut steps, i + 1);
             steps.push(center(patches, &w, layer.before));
             steps.push(
                 vision::Dense {
@@ -379,19 +384,11 @@ impl Eyes {
             for start in (0..patches).step_by(CHUNK as usize) {
                 let n = (patches - start).min(CHUNK);
                 let at = start as u64 * D as u64;
-                steps.push(
-                    multiply::TallPlain {
-                        rows: n,
-                        width: D,
-                        columns: FF,
-                        scale: layer.up.scale[0],
-                        codes: layer.up.codes,
-                        scales: layer.up.scales,
-                        input: w.hidden.from(at * 2),
-                        output: w.wide,
-                    }
-                    .into(),
-                );
+                let (rows, width, columns, input, output) = (n, D, FF, w.hidden.from(at * 2), w.wide);
+                steps.push(match &layer.up {
+                    Up::Panels(m) => multiply::TallPlain { rows, width, columns, scale: m.scale[0], codes: m.codes, scales: m.scales, input, output }.into(),
+                    Up::Half(weight) => vision::Dense { rows, width, columns, input, weight: *weight, bias: None, output }.into(),
+                });
                 steps.push(vision::Gelu { rows: n, width: FF, bias: Some(layer.up_bias), values: w.wide }.into());
                 steps.push(
                     vision::Add {
@@ -410,13 +407,16 @@ impl Eyes {
         if end < self.layers.len() {
             return steps;
         }
+        self.bring(&mut steps, 0); // the last norm is beside the first
         steps.push(center(patches, &w, self.end));
         steps.push(vision::Shuffle { cells, source: w.shuffle, input: w.hidden, output: w.wide }.into());
-        for (input, output, weight, width) in [(w.wide, w.hidden, self.adapter[0], 6144), (w.hidden, w.wide, self.adapter[1], 4096)]
+        for (group, input, output, weight, width) in [(51, w.wide, w.hidden, self.adapter[0], 6144), (52, w.hidden, w.wide, self.adapter[1], 4096)]
         {
+            self.bring(&mut steps, group);
             steps.push(vision::Dense { rows: cells, width, columns: 4096, input, weight, bias: None, output }.into());
             steps.push(vision::Gelu { rows: cells, width: 4096, bias: None, values: output }.into());
         }
+        self.bring(&mut steps, 53);
         steps.push(
             vision::Dense {
                 rows: cells,

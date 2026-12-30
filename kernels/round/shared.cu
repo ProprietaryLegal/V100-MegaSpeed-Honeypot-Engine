@@ -6,6 +6,7 @@
 #include "look.cuh"
 #include "shared.cuh"
 #include "shared.hpp"
+#include "twelve.cuh"
 #include "walk.cuh"
 
 namespace honeypot::walk {
@@ -21,6 +22,7 @@ __global__ __launch_bounds__(BlockThreads, 2) void shared_kernel(Walk w) {
     else if (kind == Kind::Take) take_step<Cards>(here);
     else if (kind == Kind::Turns) turns_step(here);
     else if (kind == Kind::Head) head_step<Tall>(here);
+    else if (kind == Kind::Twelve) twelve_step<Tall>(here);
     else look_or_sums<Slice<true, Groups>, Slice<false, Groups>, Several>(here, kind);
   });
 }
