@@ -17,9 +17,9 @@ STAND_INS = {
     # The round is not the last to be linked: a build that breaks off leaves this library behind.
     "kernels/build.sh": 'note kernels; mkdir -p "$1"; touch "$1/libhoneypot_round.so"; [[ ! -e kernels/broken ]]',
     "bin/nvidia-smi": 'echo "00000000:1$2:00.0, Tesla V100-SXM2-32GB, 32768, 4"',
-    "bin/curl": 'while (($#)); do [[ $1 == -o ]] && out=$2; url=$1; shift; done; note "curl ${url##*/}"; cp "hub/${url##*/}" "$out"',
-    "bin/pack": 'if [[ $1 == pictures ]]; then note pictures; touch "$3/pictures.hpk"; else note pack; mkdir "$3"; touch "$3/rank0.hpk"; fi',
-    "bin/honeypot": 'note "$1"',
+    "bin/curl": 'while (($#)); do [[ $1 == -o ]] && out=$2; url=$1; shift; done; echo "$url" >> urls; note "curl ${url##*/}"; cp "hub/${url##*/}" "$out"',
+    "bin/pack": 'if [[ $1 == pictures ]]; then note pictures; touch "$3/pictures.hpk"; else note pack; echo "$2" >> packed; mkdir "$3"; touch "$3/rank0.hpk"; fi',
+    "bin/honeypot": 'note "$1"; echo "$2" >> served',
     # DeepSeek wants a computer with 256 GB of memory; the leave to lock it is taken as given in start().
     "bin/awk": 'if [[ $* == *meminfo ]]; then echo 256; else exec "$(type -ap awk | tail -n 1)" "$@"; fi',
 }
@@ -43,15 +43,17 @@ class Scripts(unittest.TestCase):
             self.write(f"config/{sums}.sha256", "".join(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in files))
             for name in files:
                 self.write(f"hub/{name}", name)
+        shutil.copy(self.top / "config/muse.sha256", self.top / "config/muse-pli.sha256")
 
     def write(self, name: str, text: str) -> Path:
         (self.top / name).write_text(text)
         return self.top / name
 
-    def start(self, script: str = "muse.sh", *cards: str) -> tuple[int, list[str], str]:
+    def start(self, script: str = "muse.sh", *cards: str, **settings: str) -> tuple[int, list[str], str]:
         """The script's exit code, the calls it made and what it said."""
         calls = self.write("calls", "")
-        env = {k: v for k, v in os.environ.items() if k not in ("HONEYPOT_HOME", "CARDS_EACH", "PICTURES", "OPTIONS")}
+        env = {k: v for k, v in os.environ.items() if k not in ("HONEYPOT_HOME", "CARDS_EACH", "PICTURES", "OPTIONS", "WEIGHTS")}
+        env.update(settings)
         env |= {"CALLS": str(calls), "PATH": f"{self.top / 'bin'}:{env['PATH']}", "BASH_FUNC_ulimit%%": "() { :; }"}
         run = subprocess.run([self.top / "scripts" / script, *cards], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return run.returncode, calls.read_text().splitlines(), run.stdout
@@ -59,6 +61,36 @@ class Scripts(unittest.TestCase):
     def test_what_is_there_is_not_made_again(self) -> None:
         self.assertEqual(self.start()[:2], (0, ["build", "kernels", "curl config.json", "curl weights", "curl drafter", "pack", "serve"]))
         self.assertEqual(self.start()[:2], (0, ["serve"]))
+
+    def test_muse_choices(self) -> None:
+        # Begin with a working installation from before the switch.
+        self.assertEqual(self.start(WEIGHTS="maker")[0], 0)
+        self.assertEqual(self.start()[:2], (0, ["curl config.json", "curl weights", "pack", "serve"]))
+        urls = (self.top / "urls").read_text().splitlines()
+        self.assertIn("/meta-models/Muse-Glimmer-1.5-30B-NVFP4/resolve/10be8b0abc62ea899ac715f7d9ad29517b203604/", urls[0])
+        for n in (1, 2, 4):
+            cards = tuple(map(str, range(n)))
+            for setting, name in (("maker", "muse"), ("pli", "muse-pli")):
+                for pictures in ("", "1"):
+                    with self.subTest(cards=n, weights=setting, pictures=pictures):
+                        opts = {"WEIGHTS": setting, "PICTURES": pictures}
+                        self.assertEqual(self.start("muse.sh", *cards, **opts)[0], 0)
+                        self.assertEqual(self.start("muse.sh", *cards, **opts)[:2], (0, ["serve"]))
+                        served = (self.top / "served").read_text().splitlines()[-1]
+                        suffix = "-pictures" if pictures else ""
+                        self.assertEqual(Path(served), self.top.resolve() / f"out/packs/{name}-{n}{suffix}")
+        self.assertEqual((self.top / "urls").read_text().splitlines(), urls)
+        sources = (self.top / "packed").read_text().splitlines()
+        self.assertEqual(sources[:2], [str(self.top.resolve() / "out/weights" / v) for v in ("muse", "muse-pli")])
+        self.assertIn("/meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant/resolve/29586efd3008f8df8f0c6fd573ec283e3cd85e43/", urls[2])
+        self.assertRegex(urls[-1], r"^https://huggingface\.co/ProprietaryLegal/Muse-Glimmer-1\.5-30B-Megaspeed-Honeypot-NVFP4/resolve/[0-9a-f]{40}/weights$")
+
+    def test_unknown_weights(self) -> None:
+        for bad in ("", "other"):
+            code, calls, said = self.start(WEIGHTS=bad)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(calls, [])
+            self.assertIn("WEIGHTS", said)
 
     def test_a_changed_source_is_built_again(self) -> None:
         self.start()
@@ -77,11 +109,11 @@ class Scripts(unittest.TestCase):
 
     def test_a_wrong_file_is_named_and_fetched_again(self) -> None:
         self.write("hub/weights", "a page that says: come back later")
-        code, calls, said = self.start()
+        code, calls, said = self.start(WEIGHTS="maker")
         self.assertEqual((code != 0, calls), (True, ["build", "kernels", "curl config.json", "curl weights"]))
         self.assertIn("out/weights/muse/weights is not the published file", said)
         self.write("hub/weights", "weights")
-        self.assertEqual(self.start()[:2], (0, ["curl weights", "curl drafter", "pack", "serve"]))
+        self.assertEqual(self.start(WEIGHTS="maker")[:2], (0, ["curl weights", "curl drafter", "pack", "serve"]))
 
     def test_what_a_link_leads_to_stays_as_it_is(self) -> None:
         """Weights of another revision behind a link: another server may be running from them."""
@@ -94,7 +126,7 @@ class Scripts(unittest.TestCase):
                 here = self.top / "out/weights" / link
                 here.parent.mkdir(parents=True)
                 here.symlink_to(target)
-                code, _, said = self.start()
+                code, _, said = self.start(WEIGHTS="maker")
                 self.assertNotEqual(code, 0)
                 self.assertIn(f"A link leads to {theirs}/weights", said)
                 self.assertEqual((theirs / "weights").read_text(), "another revision")
@@ -104,6 +136,18 @@ class Scripts(unittest.TestCase):
         code, calls, said = self.start()
         self.assertEqual((code != 0, calls), (True, ["build", "kernels"]))
         self.assertIn("/ has 39 GB left and this wants 40 more", said)
+
+    def test_muse_space_per_copy(self) -> None:
+        self.write("bin/df", '#!/bin/sh\necho Head\ncase $1 in --output=target) echo / ;; *) echo "$FREE_GB" ;; esac\n').chmod(0o755)
+        # Free space after compilation. One copy is shared across the named cards unless CARDS_EACH says otherwise.
+        for n, each, pictures, need in ((1, 1, "1", 42), (2, 2, "1", 46), (4, 4, "1", 54),
+                                        (4, 4, "", 43), (4, 2, "1", 46), (4, 1, "0", 42)):
+            with self.subTest(cards=n, per_copy=each, pictures=pictures):
+                cards = tuple(map(str, range(n)))
+                code, calls, said = self.start("muse.sh", *cards, CARDS_EACH=str(each), PICTURES=pictures, FREE_GB=str(need - 1))
+                self.assertNotEqual(code, 0)
+                self.assertIn(f"/ has {need - 1} GB left and this wants {need} more", said)
+                self.assertFalse(any(c.startswith("curl ") for c in calls))
 
     def test_deepseek(self) -> None:
         self.write("bin/df", '#!/bin/sh\necho Head\ncase $1 in --output=target) echo / ;; *) echo 1051 ;; esac\n').chmod(0o755)

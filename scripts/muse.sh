@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # scripts/muse.sh [CARD ...]: Meta's Muse Glimmer 1.5 30B on one, two or four V100s with 32 GB, from nothing to a server that answers.
 # CARD is a number as nvidia-smi counts; card 0 alone if none is named. Cards that share one model need NVLink between them.
-# It builds the engine, fetches Meta's weights and drafter at fixed revisions, checks every file, packs both for so many cards and
+# It builds the engine, fetches the chosen weights and Meta's drafter at fixed revisions, checks every file, packs both for so many cards and
 # starts the server on 127.0.0.1. What is already there is neither made nor fetched again, unless its source has changed. Nothing is installed outside HONEYPOT_HOME.
-#   HONEYPOT_HOME  where all of it goes (out/ in this folder): 20 GB for the weights, 20 more for each number of cards
+#   HONEYPOT_HOME  where all of it goes (out/ in this folder): 20 GB for weights, plus 20 to 34 GB per pack
 #   CUDA           the CUDA 12.8 toolkit (/usr/local/cuda-12.8)
 #   PORT           8000
+#   WEIGHTS        pli (PLI Labs NVFP4, the default) or maker (Meta NVFP4)
 #   CARDS_EACH     so many cards share one copy of the model (all that are named). 1 puts a whole copy on each: for cards without NVLink
-#   PICTURES       1 packs the part that reads pictures too
+#   PICTURES       any nonempty value includes the picture encoder. Leave unset for text only.
 #   OPTIONS        more words for `honeypot serve`, as "--api-key KEY" or "--chats 8"
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,7 +19,22 @@ each=${CARDS_EACH:-$#}
 case $each in 1 | 2 | 4) ;; *) echo "one, two or four cards share a copy, not $each" >&2; exit 1 ;; esac
 (($# % each == 0)) || { echo "$# cards cannot be shared out by $each" >&2; exit 1; }
 home=$(realpath -m "${HONEYPOT_HOME:-out}")
-engine=$home/build/release weights=$home/weights pack=$home/packs/muse-$each${PICTURES:+-pictures}
+# Keep Meta's existing packs usable. A warm start must select the weights before it looks for a pack.
+case ${WEIGHTS-pli} in
+  pli)
+    variant=muse-pli
+    repo=ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-NVFP4
+    revision=892fb43674f252b77ad1dc0255b0cba11e50d079
+    ;;
+  maker)
+    variant=muse
+    repo=meta-models/Muse-Glimmer-1.5-30B-NVFP4
+    revision=10be8b0abc62ea899ac715f7d9ad29517b203604
+    ;;
+  *) echo "WEIGHTS must be pli or maker" >&2; exit 1 ;;
+esac
+engine=$home/build/release weights=$home/weights pack=$home/packs/$variant-$each${PICTURES:+-pictures}
+echo "Muse weights: $repo at $revision" >&2
 
 cards=()
 for card in "$@"; do
@@ -35,11 +51,19 @@ if [[ ! -e $pack/rank0.hpk ]]; then
   new=$pack.part
   mkdir -p "$home/packs"
   rm -rf -- "${new:?}"  # what an earlier run left unfinished
-  room "$weights" "$(missing 20 "$weights/muse" "$weights/muse-drafter")" "$home/packs" 20
-  fetch meta-models/Muse-Glimmer-1.5-30B-NVFP4 10be8b0abc62ea899ac715f7d9ad29517b203604 "$weights/muse" config/muse.sha256
+  # GB for the whole pack, including headers and one picture encoder per rank when requested.
+  case "$each${PICTURES:+-pictures}" in
+    1 | 2) pack_gb=20 ;;
+    4) pack_gb=23 ;;
+    1-pictures) pack_gb=22 ;;
+    2-pictures) pack_gb=26 ;;
+    4-pictures) pack_gb=34 ;;
+  esac
+  room "$weights" "$(missing 20 "$weights/$variant" "$weights/muse-drafter")" "$home/packs" "$pack_gb"
+  fetch "$repo" "$revision" "$weights/$variant" "config/$variant.sha256"
   fetch meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant 29586efd3008f8df8f0c6fd573ec283e3cd85e43 "$weights/muse-drafter" config/muse-drafter.sha256
   threads=$(nproc)
-  "$engine/pack" build "$weights/muse" "$new" "$each" $((threads < 8 ? threads : 8)) "$weights/muse-drafter" ${PICTURES:+--pictures}
+  "$engine/pack" build "$weights/$variant" "$new" "$each" $((threads < 8 ? threads : 8)) "$weights/muse-drafter" ${PICTURES:+--pictures}
   mv -T "$new" "$pack"
 fi
 exec "$engine/honeypot" serve "$pack" "${cards[@]}" --name muse --port "${PORT:-8000}" ${OPTIONS:-}

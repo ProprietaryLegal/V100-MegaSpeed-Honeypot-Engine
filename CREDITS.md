@@ -4,6 +4,15 @@ Everything not named here is PLI Labs' own.
 
 NVIDIA owns cuBLASLt. The multiply library links to it in the CUDA 12.8 toolkit and ships no copy.
 
+## Muse Glimmer 1.5 30B
+
+Meta released the [original model](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B), its [NVFP4 weights](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4) and the [assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant).
+On December 30, 2026, PLI Labs quantized the language weights from the 16-bit original and changed `config.json` and `hf_quant_config.json` to describe them. The four weight files, their index and both configuration files carry change notices. The picture encoder comes unchanged from Meta's NVFP4 release. The assistant is unchanged.
+
+The [PLI Labs release](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-NVFP4) carries the [Apache License, Version 2.0](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/LICENSE) and [Meta's usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md). The launcher downloads both files with the weights.
+
+## Files in this repository
+
 | Files | From | Licence | What was changed |
 |---|---|---|---|
 | `crates/text/tests/data/muse.json`, `crates/text/tests/data/inkling2.json` | Meta Muse Glimmer 1.5 30B NVFP4 and Thinking Machines Inkling 2 Small checkpoint tokenizers | Apache-2.0 | shortened vocabularies and merges, reassigned special token IDs |
