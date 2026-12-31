@@ -140,6 +140,11 @@ fn read_shards(file: &File, table: &mut [u8], checksums: &[u32]) -> Result<(), S
 }
 
 impl Lexicon {
+    #[cfg(test)]
+    pub(crate) fn zero(entries: usize) -> Self {
+        Self(vec![0; entries * 128])
+    }
+
     pub fn open(folder: &Path, sizes: &Sizes) -> Result<Self, String> {
         let file = File::open(folder.join(TABLE)).map_err(|e| format!("{TABLE}: {e}"))?;
         let bytes = SHARD_BYTES * SHARDS;

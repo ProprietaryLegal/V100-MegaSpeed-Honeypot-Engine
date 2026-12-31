@@ -8,6 +8,8 @@ One program, `honeypot`. A model is a file for each card; the program looks into
 
 **It is young: begun on December 28, 2026.** DeepSeek, Muse Glimmer and Qwen4 run well today. The other models follow one by one.
 
+**If you run an earlier version, please update.** Until version 5.0.1 a DeepSeek or Qwen4 chat that rested for 30 seconds on a quiet server could be damaged. [What happened](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5.0.1).
+
 | Model | Cards | Today |
 |---|---|---|
 | [DeepSeek V4.1 Flash 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 4, 8, 12 | Text, tools, reasoning and DeepSeek's own drafter. On twelve cards pictures too, with `PICTURES=1`. Experts and word tables as published, attention and shared experts rounded to 8 and 5 bits. On eight cards the computer's memory holds what the cards cannot ([V-8 FP](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4)). Four cards work the same way and are still being made faster |
@@ -15,7 +17,7 @@ One program, `honeypot`. A model is a file for each card; the program looks into
 | [Qwen4-35B-A3B](docs/qwen4-run.md) | 4 | On four cards with 16 or 32 GB and NVLink. [RadixArk's NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) by default, or [PLI Labs' NVFP4](https://huggingface.co/ProprietaryLegal/Qwen4-35B-A3B-Megaspeed-Honeypot-NVFP4). Inco AI's drafter. Text, tools and reasoning, and pictures with `PICTURES=1` |
 | [Mistral 5 Nano (NemoChonk 95B)](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 4 | Answers right. Still slow |
 
-[Version 5](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5) · December 31, 2026 · Before it: [Version 4.1.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1.1) · [Version 4.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1) · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · [Run it](#run-it) · [Measurements](#how-fast)
+[Version 5.0.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5.0.1) · December 31, 2026 · Before it: [Version 5](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5) · [Version 4.1.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1.1) · [Version 4.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1) · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · [Run it](#run-it) · [Measurements](#how-fast)
 
 ## How fast
 

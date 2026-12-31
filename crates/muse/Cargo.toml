@@ -17,6 +17,7 @@ units.workspace = true
 
 [dev-dependencies]
 card.workspace = true
+runner.workspace = true
 
 [lints]
 workspace = true

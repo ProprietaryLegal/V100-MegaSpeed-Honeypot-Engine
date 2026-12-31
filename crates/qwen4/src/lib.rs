@@ -26,3 +26,6 @@ pub use {
     round::{Batch, End, Shape},
     share::Share,
 };
+
+#[cfg(test)]
+mod idle_probe_tests;

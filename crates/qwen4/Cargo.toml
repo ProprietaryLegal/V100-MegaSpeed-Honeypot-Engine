@@ -29,5 +29,8 @@ path = "examples/qwen4-paper.rs"
 required-features = ["registered"]
 test = false
 
+[dev-dependencies]
+runner.workspace = true
+
 [lints]
 workspace = true

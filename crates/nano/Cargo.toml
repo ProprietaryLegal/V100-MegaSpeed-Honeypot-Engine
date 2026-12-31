@@ -30,5 +30,8 @@ name = "nano-paper"
 path = "examples/nano-paper.rs"
 test = false
 
+[dev-dependencies]
+runner.workspace = true
+
 [lints]
 workspace = true

@@ -22,6 +22,7 @@ pub mod graphs;
 mod mail;
 mod pace;
 pub mod pipeline;
+pub mod probe;
 mod rails;
 pub use rails::span as host_span;
 use beat::{Beat, Sleeps};
@@ -59,7 +60,7 @@ impl Errand {
     fn piece(&self) -> PieceNo {
         match self {
             Self::Order(order, _) => order.piece(),
-            Self::Probe(_) => PieceNo(0), // Part::blank, as at warm-up
+            Self::Probe(_) => PieceNo(0), // probes never wait on a staged receipt
         }
     }
 }
@@ -131,9 +132,8 @@ impl<'c, 'id> Bare<'c, 'id> {
         if rank.index() != usize::from(me.0) || (rank.count() > 1) != port.is_some() {
             return Err(Fault::refused(format!("wrong pack or peer group for card {}", me.0)));
         }
-        let Plan { here, weights, fixed, letter, answer, .. } = part.plan().clone();
-        let here = if rank.count() > 4 { rails::extent(&part, rank.index(), rank.count())? } else { here };
-        let (base, bytes) = (BLOCKS + u64::from(ordinal) * APART, here.next_multiple_of(card::Sort::Card.page()));
+        let Plan { weights, fixed, letter, answer, .. } = part.plan().clone();
+        let (base, bytes) = (BLOCKS + u64::from(ordinal) * APART, probe::block_bytes(&part, rank.index(), rank.count())?);
         if bytes > APART {
             return Err(Fault::refused("model exceeds the terabyte reserved for its card"));
         }
@@ -209,11 +209,13 @@ impl<'c, 'id> Bare<'c, 'id> {
         // so much of the host's memory for each order in line: its letter, then its answer
         let letter = letter.next_multiple_of(4096) + LISTS;
         let rails = passes.map(|p| rails::Rails::new(card, p, &part)).transpose()?;
-        let reply = if rails.is_some() { rails::POCKET } else { answer.bytes };
+        let reply = if rails.is_some() { rails::POCKET } else { answer.bytes.max(probe::REPLY) };
         let each = letter + reply.next_multiple_of(4096);
         let desks = (0..AHEAD).map(|_| card.host_block(each as usize)).collect::<Done<Vec<_>>>()?;
         let desks: Vec<_> = desks.into_iter().map(|block| Desk::new(block, letter, reply)).collect();
         let nothing = desks[0].letter.part(0, 0).expect("no bytes lie anywhere");
+        let peer_bytes: Vec<u64> = peers.iter().copied().map(Place::bytes).collect();
+        let probe = probe::Probe::new(me, block.bytes(), &peer_bytes)?;
         let mut ground = Ground { here: block, host: host.unwrap_or(nothing), peers };
 
         queue.fill(block, Fill::Bytes(0))?;
@@ -244,7 +246,7 @@ impl<'c, 'id> Bare<'c, 'id> {
         let times = std::env::var_os("HONEYPOT_TRACE_LINE").filter(|_| rails.is_some());
         let times = times.map(|_| times::Times::new(card, me, &queue)).transpose()?;
         let stages = Stages { loaded, recorded, warm: recorded };
-        let mut runner = Runner { stages, trace, times, card, me, kernels, queue, ground, part, rounds, desks, rails, line: VecDeque::new(), pace: Pace::default(), beat: Beat::new(LastRow::default()), turn: Turn::default(), sleeps: Sleeps::default(), store: None };
+        let mut runner = Runner { stages, trace, times, card, me, kernels, queue, ground, part, probe, rounds, desks, rails, line: VecDeque::new(), pace: Pace::default(), beat: Beat::new(LastRow::default()), turn: Turn::default(), sleeps: Sleeps::default(), store: None };
         // The host's tables first, and no card goes on before they are there, also one that has none: from a slow drive they can come minutes after the weights. While 32
         // threads still read and lock them the driver waits for them, and at a first run cards already wait for each other, but not for ever. The same for a store's memory.
         let mut settled = || -> Done {
@@ -310,6 +312,7 @@ struct InLine<'id> {
     errand: Errand,
     state: State<'id>,
     desk: usize,
+    probe: u64,
     size: Size,
     /// The card did not come to it before.
     begun: Instant,
@@ -335,7 +338,11 @@ impl<'id> InLine<'id> {
             Errand::Order(order, _) => Size::from(&**order),
             Errand::Probe(_) => Size::Probe,
         };
-        Self { errand, state, desk, size, begun, seen: begun, end: End::Far }
+        Self { errand, state, desk, probe: 0, size, begun, seen: begun, end: End::Far }
+    }
+
+    fn probe(errand: Errand, tick: u32, expected: u64, desk: usize, begun: Instant) -> Self {
+        Self { errand, state: State::OnCard(Tick::Main(tick)), desk, probe: expected, size: Size::Probe, begun, seen: begun, end: End::Far }
     }
 }
 
@@ -347,6 +354,7 @@ pub struct Runner<'c, 'id, P: Part> {
     queue: Queue<'id>,
     ground: Ground<'id>,
     part: P,
+    probe: probe::Probe,
     rounds: Graphs<'id, P::Shape>,
     desks: Vec<Desk<'id>>,
     rails: Option<rails::Rails<'id>>,
@@ -532,7 +540,9 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
                 times.first(&shape, [met, sent, clock()], &calls);
             }
         }
-        Ok(())
+        // Bring the probe's own exchange kernels to the card before serving.
+        self.rails.as_ref().map_or(Ok(()), rails::Rails::meet)?;
+        self.warm_probe()
     }
 
     /// A card that waits for no other need not keep step with one.
@@ -545,7 +555,15 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             self.post(0, letter.parts(), letter.copies())?;
             steps.iter().try_for_each(|step| self.put(&self.queue, step)).and_then(|()| self.queue.finish(START)).at(|| format!("the first kernels of {shape:?}"))?;
         }
-        Ok(())
+        self.warm_probe()
+    }
+
+    fn warm_probe(&mut self) -> Done {
+        let (_, expected) = self.probe.queue(&self.queue, self.kernels, &self.ground, self.desks[0].letter, self.desks[0].answer)?;
+        self.queue.finish(START).at(|| "the first probe".into())?;
+        // SAFETY: the queue has finished and nothing else is in line.
+        let reply = unsafe { self.desks[0].answer.on_host() }.expect("an answer lies on the host");
+        self.probe.verify(self.me, expected, reply).at(|| "the first probe".into())
     }
 
     /// Trace one actual writer. Repeating an isolated step would break
@@ -607,6 +625,12 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         }
         let used: Vec<_> = self.line.iter().map(|one| one.desk).collect();
         let desk = (0..AHEAD).find(|desk| !used.contains(desk)).expect("no more errands are taken than there are desks");
+        if let Errand::Probe(_) = &errand {
+            let (tick, expected) = self.probe.queue(&self.queue, self.kernels, &self.ground, self.desks[desk].letter, self.desks[desk].answer)?;
+            self.line.push_back(InLine::probe(errand, tick, expected, desk, begun));
+            self.beat.here(Instant::now());
+            return Ok(());
+        }
         if let Errand::Order(order, _) = &errand && order.passes_by(self.me.0.into(), self.ground.peers.len()) {
             // Only one board has anything to do, and the round behind it is not to wait for a letter that says nothing.
             self.line.push_back(InLine::new(errand, State::Answered, desk, begun));
@@ -615,16 +639,10 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         // SAFETY: nothing in line has this desk, so the card is through with it.
         let room = unsafe { self.desks[desk].letter.on_host() }.expect("a letter lies on the host");
         let mut letter = Letter::new(room);
-        let shape = match &errand {
-            // Rows of the host's tables are gathered here, and other cards' threads may have a share in that work.
-            Errand::Order(order, _) => card::stands::inside("an order's letter", || self.part.letter(order, &mut letter)),
-            Errand::Probe(_) => {
-                let shape = self.part.recorded().swap_remove(0);
-                self.part.blank(&shape, &mut letter);
-                shape
-            }
-        };
-        let pass = matches!(&errand, Errand::Order(o, _) if o.reads());
+        let Errand::Order(order, _) = &errand else { unreachable!("probe handled above") };
+        // Rows of the host's tables are gathered here, and other cards' threads may have a share in that work.
+        let shape = card::stands::inside("an order's letter", || self.part.letter(order, &mut letter));
+        let pass = order.reads();
         if !pass && self.rails.is_none() {
             self.rounds.ready(self.kernels, &self.ground, &self.part, &shape, &mut letter)?;
         }
@@ -683,7 +701,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         // SAFETY: the answer copy is complete and the desk has not been reused.
         let answer = unsafe { self.desks[desk].answer.on_host() }.expect("an answer lies on the host");
         if self.ground.peers.is_empty() {
-            return Ok(answer);
+            return Ok(&answer[..self.part.plan().answer.bytes as usize]);
         }
         if self.rails.is_some() {
             // The staged tick already checked this pocket's local status.
@@ -721,6 +739,13 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             next.begun = next.begun.max(now);
             next.seen = next.begun;
         }
+        if let Errand::Probe(round) = one.errand {
+            // SAFETY: the probe's copy finished before its tick, and the desk has not been reused.
+            let reply = unsafe { self.desks[one.desk].answer.on_host() }.expect("an answer lies on the host");
+            self.probe.verify(self.me, one.probe, reply)?;
+            round.done(self.me, round.number())?;
+            return Ok(Some(None));
+        }
         if let (Some(times), Errand::Order(order, _)) = (&mut self.times, &one.errand) {
             times.ends(order.piece());
         }
@@ -730,13 +755,12 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         {
             rails.returned(*piece)?;
         }
-        let (told, round) = match one.errand {
-            Errand::Order(order, round) if usize::from(self.me.0) != order.teller(self.ground.peers.len()) => (Some(Receipt::Checked(order.piece())), round),
-            Errand::Order(order, round) => {
-                let said = self.part.said(&order, answer).map_err(Fault::refused).at(|| format!("{:?}", order.piece()))?;
-                (Some(Receipt::Answer(order.piece(), said)), round)
-            }
-            Errand::Probe(round) => (None, round),
+        let Errand::Order(order, round) = one.errand else { unreachable!("probe handled above") };
+        let told = if usize::from(self.me.0) != order.teller(self.ground.peers.len()) {
+            Some(Receipt::Checked(order.piece()))
+        } else {
+            let said = self.part.said(&order, answer).map_err(Fault::refused).at(|| format!("{:?}", order.piece()))?;
+            Some(Receipt::Answer(order.piece(), said))
         };
         round.done(self.me, round.number())?;
         Ok(Some(told))
