@@ -118,3 +118,17 @@ fn three_rounds_of_one_quote_share_two_parities() {
         }
     }
 }
+
+#[test]
+#[ignore = "finding 2"]
+fn wrapped_u32_tick_is_not_already_complete() {
+    let next = u32::MAX.wrapping_add(1);
+    let mut main = State::OnCard(Tick::Main(next));
+    main.observe(u32::MAX, 0, || Ok(())).unwrap();
+    assert!(!main.ready(PieceNo(1), |_| {}).unwrap(), "tick wrapped past u32::MAX was treated as already done");
+
+    let mail = packet(0, 0);
+    let mut write = order(&mail, next);
+    write.observe(u32::MAX, 0, || panic!("checked card status before wrapped tick finished")).unwrap();
+    assert!(matches!(write, State::OnCard(_)), "wrapped write tick left OnCard prematurely");
+}

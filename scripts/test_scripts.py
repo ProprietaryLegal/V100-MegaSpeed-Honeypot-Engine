@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""scripts/test_scripts.py: what muse.sh and deepseek.sh do before the server starts. It needs no card, compiler, network or package.
+"""scripts/test_scripts.py: what muse.sh, qwen4.sh and deepseek.sh do before the server starts. It needs no card, compiler, network or package.
 Each test runs a script in an empty folder, where the builds, the download, the packer and the server are stand-ins that note their call."""
 import hashlib
 import os
@@ -94,6 +94,26 @@ class Scripts(unittest.TestCase):
             code, calls, said = self.start(WEIGHTS=bad)
             self.assertNotEqual(code, 0)
             self.assertEqual(calls, [])
+            self.assertIn("WEIGHTS", said)
+
+    def test_qwen4_weights(self) -> None:
+        """Each choice fetches its own files, has a pack of its own, and makes nothing twice."""
+        names = " ".join([f"rank{n}.hpk" for n in range(4)] + ["ple.fp8", "tokenizer.json", "chat_template.jinja", "generation_config.json", "tokenizer_config.json"])
+        self.write("bin/pack", NOTE + f'note pack; echo "$2" >> packed; mkdir "$3"; for f in {names}; do echo x > "$3/$f"; done\n').chmod(0o755)
+        for sums, files in {"qwen4": ["config.json", "weights"], "qwen4-pli": ["config.json", "weights"], "qwen4-drafter": ["drafter"]}.items():
+            self.write(f"config/{sums}.sha256", "".join(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in files))
+        self.assertEqual(self.start("qwen4.sh", "--prepare")[:2], (0, ["curl config.json", "curl weights", "curl drafter", "build", "kernels", "pack", "check"]))
+        self.assertEqual(self.start("qwen4.sh", "--prepare", WEIGHTS="pli")[:2], (0, ["curl config.json", "curl weights", "pack", "check"]))
+        self.assertEqual(self.start("qwen4.sh", "--prepare", WEIGHTS="pli")[:2], (0, ["check"]))
+        out = self.top.resolve() / "out"
+        self.assertEqual((self.top / "packed").read_text().splitlines(), [str(out / "weights" / v) for v in ("qwen4", "qwen4-pli")])
+        self.assertEqual((self.top / "served").read_text().splitlines(), [str(out / "packs" / v) for v in ("qwen4", "qwen4-pli", "qwen4-pli")])
+        urls = (self.top / "urls").read_text().splitlines()
+        self.assertRegex(urls[0], r"^https://huggingface\.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/[0-9a-f]{40}/config\.json$")
+        self.assertRegex(urls[-1], r"^https://huggingface\.co/ProprietaryLegal/Qwen4-35B-A3B-Megaspeed-Honeypot-NVFP4/resolve/[0-9a-f]{40}/weights$")
+        for bad in ("", "maker"):
+            code, calls, said = self.start("qwen4.sh", "--prepare", WEIGHTS=bad)
+            self.assertEqual((code != 0, calls), (True, []))
             self.assertIn("WEIGHTS", said)
 
     def test_the_exact_weights(self) -> None:

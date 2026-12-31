@@ -38,20 +38,23 @@ fn small_pictures_share_the_row_limit_with_text() {
 
 #[test]
 fn portable_cell_and_bad_archive() {
-    let last = Saved::Cell(PHOTO, 23).word().unwrap();
+    let hold = crate::pictures::Number::of(PHOTO).unwrap();
+    let last = hold.word(23).unwrap();
     assert_eq!(last.0 & 0x80000fff, 0x80000017);
     assert_eq!(vocabulary(last), PATCH);
     assert_eq!(vocabulary(Word(200081)), Word(200081));
     let mut record = vec![23, 0, 0, 128];
     record.extend(PHOTO.0);
     let mut saved = vec![];
-    Saved::from_word(last).unwrap().append(&mut saved);
+    Saved::from_word(last, std::slice::from_ref(&hold)).unwrap().append(&mut saved);
     assert_eq!(saved, record);
     let read = |bytes: &[u8]| Saved::read(&mut bytes.chunks_exact(4).map(|s| u32::from_le_bytes(s.try_into().unwrap())));
-    assert_eq!(read(&record), Ok(last));
+    assert_eq!(read(&record), Ok(Saved::Cell(PHOTO, 23)));
+    assert_eq!(read(&record).unwrap().word(), Ok(last));
     assert!(read(&record[..32]).is_err());
     record[1] = 16;
     assert!(read(&record).is_err());
+    assert!(hold.word(4096).is_err());
     assert!(Saved::Cell(PHOTO, 4096).word().is_err());
 }
 

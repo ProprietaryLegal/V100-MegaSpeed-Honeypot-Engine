@@ -136,6 +136,8 @@ pub enum Piece {
     Call { id: String, name: String },
     Arguments(String),
     CallEnds,
+    /// A call that had begun cannot be finished; carries what the model wrote for it so far.
+    CallBreaks(String),
 }
 
 /// A conversation this model cannot read, in words for whoever sent it.

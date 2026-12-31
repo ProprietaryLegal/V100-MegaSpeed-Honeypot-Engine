@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::{Calls, Dialect, Piece, atem::Atem, invoke::Invoke, overlap};
+use super::{Calls, Dialect, Piece, atem::Atem, invoke::{Braces, Invoke}, overlap};
 
 const START: &str = "<|start|>assistant";
 const MESSAGE: &str = "<|message|>";
@@ -33,7 +33,8 @@ enum State {
     MuseHeader,
     InklingHeader,
     NanoName,
-    NanoArgs,
+    /// The tool, and how far the object of its arguments has been counted.
+    NanoArgs { name: String, braces: Braces, counted: usize },
     Body(Channel),
     Functions(Atem),
     Json(Invoke),
@@ -70,7 +71,9 @@ impl Envelope {
     }
 
     pub(super) fn holds_text(&self) -> bool {
-        !self.buf.is_empty() || matches!(&self.state, State::DeepSeek(s) if s.holds_text())
+        !self.buf.is_empty()
+            || matches!(&self.state, State::NanoName | State::NanoArgs { .. })
+            || matches!(&self.state, State::DeepSeek(s) if s.holds_text())
     }
 
     pub(super) fn feed(&mut self, s: &str, out: &mut Vec<Piece>) {
@@ -115,24 +118,31 @@ impl Envelope {
                     self.state = State::Body(channel);
                 }
                 State::NanoName => {
-                    let Some(i) = self.buf.find("[ARGS]") else {return};
-                    let name = &self.buf[..i];
-                    if !self.calls.tools.iter().any(|t| t.name==name) {
-                        Channel::Text.emit("[TOOL_CALLS]",out);
-                        self.state=State::Body(Channel::Text);
+                    let Some(i) = self.buf.find("[ARGS]") else { return };
+                    let name = self.buf[..i].to_owned();
+                    if !self.calls.tools.iter().any(|t| t.name == name) {
+                        Channel::Text.emit("[TOOL_CALLS]", out);
+                        self.state = State::Body(Channel::Text);
                         continue;
                     }
-                    self.calls.begin(name,out);
-                    self.buf.drain(..i+6);
-                    self.state=State::NanoArgs;
+                    self.buf.drain(..i + 6);
+                    self.state = State::NanoArgs { name, braces: Braces::default(), counted: 0 };
                 }
-                State::NanoArgs => {
-                    let Some(i) = self.buf.find('}') else { return };
-                    let Some(last) = self.buf[i..].match_indices('}').map(|(j,_)| i+j+1)
-                        .find(|&end| matches!(json::parse(&self.buf.as_bytes()[..end]),Ok(json::Value::Object(_)))) else {return};
-                    out.push(Piece::Arguments(self.buf.drain(..last).collect()));
-                    out.push(Piece::CallEnds);
-                    self.state=State::Body(Channel::Text);
+                State::NanoArgs { name, braces, counted } => {
+                    let Some(end) = self.buf[*counted..].char_indices().find_map(|(i, c)| braces.closes(c).then_some(*counted + i + 1)) else {
+                        *counted = self.buf.len();
+                        return;
+                    };
+                    let name = std::mem::take(name);
+                    if matches!(json::parse(&self.buf.as_bytes()[..end]), Ok(json::Value::Object(_))) {
+                        self.calls.begin(&name, out);
+                        out.push(Piece::Arguments(self.buf.drain(..end).collect()));
+                        out.push(Piece::CallEnds);
+                    } else {
+                        // No call ever began. What the model wrote for one is text.
+                        Channel::Text.emit(&format!("[TOOL_CALLS]{name}[ARGS]"), out);
+                    }
+                    self.state = State::Body(Channel::Text);
                 }
                 State::InklingHeader => {
                     let Some((i, mark)) = earliest(&self.buf, &[THINK, SAY, INVOKE, END]) else {
@@ -201,10 +211,24 @@ impl Envelope {
         }
     }
     pub(super) fn end(&mut self, out: &mut Vec<Piece>, eos: bool) {
-        match self.state {
-            State::DeepSeek(ref mut s) => s.end(&mut self.calls, out, eos),
+        match &mut self.state {
+            State::DeepSeek(s) => s.end(&mut self.calls, out, eos),
             State::Body(channel) => channel.emit(&self.buf, out),
             State::MuseStart if !self.buf.starts_with("<|") => Channel::Text.emit(&self.buf, out),
+            State::NanoName => {
+                let held = format!("[TOOL_CALLS]{}", self.buf);
+                self.buf.clear();
+                Channel::Text.emit(&held, out);
+                self.state = State::Body(Channel::Text);
+            }
+            State::NanoArgs { name, .. } => {
+                let held = format!("[TOOL_CALLS]{name}[ARGS]{}", self.buf);
+                self.buf.clear();
+                Channel::Text.emit(&held, out);
+                self.state = State::Body(Channel::Text);
+            }
+            State::Functions(a) => a.end(&mut self.buf, out, eos),
+            State::Json(call) => call.end(&mut self.buf, out, eos),
             // No completion event for an incomplete header or a truncated call.
             _ => (),
         }

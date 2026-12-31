@@ -73,6 +73,7 @@ fn every_byte() {
                             ]));
                             args.clear();
                         }
+                        Piece::CallBreaks(raw) => panic!("unexpected broken call: {raw:?}"),
                     }
                 }
                 assert!(opened.is_none());

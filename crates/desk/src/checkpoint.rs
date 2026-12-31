@@ -19,10 +19,13 @@ fn picture_digest_counts_towards_the_index_limit() {
         0xc8, 0x0c, 0x32, 0x93, 0xb0, 0x63, 0x14, 0xae, 0x2d, 0x57, 0x62, 0xa7, 0xb3, 0xcd, 0xa7, 0x70,
         0x80, 0x7d, 0x0f, 0x71, 0xa1, 0x25, 0x55, 0x01, 0x1e, 0x35, 0x64, 0xae, 0x62, 0xc6, 0x17, 0x9a,
     ]);
+    let hold = pictures::Number::of(photo).unwrap();
     let mut words = vec![Word(200080)];
-    words.extend((0..24).map(|i| pictures::Saved::Cell(photo, i).word().unwrap()));
+    words.extend((0..24).map(|i| hold.word(i).unwrap()));
     words.push(Word(200081));
-    let image = [SavedStart { words, common: vec![HostPage(0), HostPage(1)], window: vec![] }];
+    let mut pictures = pictures::Held::default();
+    pictures.insert(hold);
+    let image = [SavedStart { words, pictures, common: vec![HostPage(0), HostPage(1)], window: vec![] }];
     let restored = desk.restore(&image).unwrap();
     let bytes = 4 * (3 + 26 + 2) + 32 * 24;
     assert_eq!(restored.checkpoint_up_to(bytes).unwrap(), image);
@@ -48,6 +51,7 @@ impl<M: Model> Desk<M> {
             let Some(room) = left.checked_sub(3 + set.keys.len()) else { break };
             left = room;
             let mut words = Vec::new();
+            let mut pictures = pictures::Held::default();
             let mut id = set.tip;
             while id != ROOT {
                 let node = &b.tree[&id];
@@ -57,6 +61,9 @@ impl<M: Model> Desk<M> {
                 }
                 left -= size;
                 words.extend(node.words.iter().rev().copied());
+                if let Some(held) = node.pictures() {
+                    pictures.extend_from(held);
+                }
                 id = node.parent;
             }
             if id != ROOT {
@@ -64,7 +71,7 @@ impl<M: Model> Desk<M> {
             }
             words.reverse();
             let pages = |k| set.keys.iter().filter(|key| key.0 == k).map(|key| store.blocks[key].host).collect();
-            out.push(SavedStart { words, common: pages(COMMON), window: pages(WINDOW) });
+            out.push(SavedStart { words, pictures, common: pages(COMMON), window: pages(WINDOW) });
         }
         out.reverse();
         Ok(out)
@@ -97,7 +104,7 @@ impl<M: Model> Desk<M> {
             let mut keys = vec![];
             let mut id = ROOT;
             for (i, words) in set.words.chunks(PAGE as usize).enumerate() {
-                id = b.tree.grow(id, words, words.len()); // where its last question ended is not known
+                id = b.tree.grow(id, words, words.len(), set.pictures.as_slice())?; // where its last question ended is not known
                 for (k, list) in [&set.common, &set.window].into_iter().enumerate() {
                     let Some(at) = i.checked_sub(n - list.len()) else { continue };
                     let host = list[at];

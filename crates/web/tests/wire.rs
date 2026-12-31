@@ -293,3 +293,266 @@ fn retry_hint_for_a_model_still_starting() {
     socket.read_to_string(&mut reply).unwrap();
     assert!(reply.starts_with("HTTP/1.1 503 ") && reply.contains("\r\nRetry-After: 1\r\n"));
 }
+
+#[test]
+fn logprobs_handles_invalid_utf8_lead_followed_by_held_byte() {
+    use std::sync::{Arc, mpsc};
+    use talk::{Answer, End, Engine, Facts, Health, Listening, Log, Logs, News, Pos, Question, Refusal, Rows, Word};
+    use text::{Form, Tokenizer};
+
+    struct Fixed {
+        facts: Facts,
+        words: Vec<Word>,
+    }
+    impl Engine for Fixed {
+        fn facts(&self) -> &Facts { &self.facts }
+        fn health(&self) -> Health { Health::Well }
+        fn ask(&self, _q: Question) -> Result<Answer, Refusal> {
+            let (tx, news) = mpsc::channel();
+            let _ = tx.send(News::Read { known: Rows(0) });
+            for &word in &self.words {
+                let _ = tx.send(News::Scored(vec![Logs { drawn: Log::new(word, -0.5).unwrap(), top: vec![] }]));
+            }
+            let _ = tx.send(News::End(End::Length));
+            Ok(Answer { news, listening: Listening::new(|| {}) })
+        }
+    }
+
+    let tok = Tokenizer::from_bytes(include_bytes!("../../text/tests/data/muse.json")).unwrap();
+    let byte = |b: u8| {
+        (0..tok.vocab_size()).map(|i| Word(i as u32)).find(|&w| tok.bytes(w).unwrap() == [b]).unwrap()
+    };
+    let words = [0xc3, 0xe2, 0x82, 0xac].into_iter().map(byte).collect();
+    let form = Arc::new(text::form("muse", tok).unwrap());
+    let engine = Arc::new(Fixed {
+        facts: Facts { name: "muse".into(), longest: Pos(1024), words: form.tokenizer().unwrap().vocab_size() as u32 },
+        words,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let door = Door::new(vec![web::Model::new(engine, form)]).unwrap();
+    let connection = thread::spawn(move || door.serve_connection(server));
+    let body = r#"{"prompt":"hi","max_tokens":4,"logprobs":0}"#;
+    write!(client, "POST /v1/completions HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).unwrap();
+    let logged = connection.join().unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "reply={reply}\nlogged={logged:?}");
+    assert!(reply.contains("\u{FFFD}€"), "{reply}");
+}
+
+#[test]
+fn responses_endpoint_ignores_thinking_blocks() {
+    use std::sync::{Arc, mpsc};
+    use talk::{Answer, End, Engine, Facts, Health, Listening, News, Pos, Question, Refusal, Rows, Word};
+    use text::{Form, Tokenizer};
+
+    struct Fixed {
+        facts: Facts,
+        words: Vec<Word>,
+    }
+    impl Engine for Fixed {
+        fn facts(&self) -> &Facts { &self.facts }
+        fn health(&self) -> Health { Health::Well }
+        fn ask(&self, _q: Question) -> Result<Answer, Refusal> {
+            let (tx, news) = mpsc::channel();
+            let _ = tx.send(News::Read { known: Rows(0) });
+            let _ = tx.send(News::Words(self.words.clone()));
+            let _ = tx.send(News::End(End::Word(Word(515))));
+            Ok(Answer { news, listening: Listening::new(|| {}) })
+        }
+    }
+
+    let tok = Tokenizer::from_bytes(include_bytes!("../../text/tests/data/muse.json")).unwrap();
+    let form = Arc::new(text::form("muse", tok).unwrap());
+    let words = form.plain(" to=self<|message|>plan<|eom|><|start|>assistant to=user<|message|>hi");
+    let engine = Arc::new(Fixed {
+        facts: Facts { name: "muse".into(), longest: Pos(1024), words: form.tokenizer().unwrap().vocab_size() as u32 },
+        words,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let door = Door::new(vec![web::Model::new(engine, form)]).unwrap();
+    let connection = thread::spawn(move || door.serve_connection(server));
+    let body = r#"{"input":"hello","max_output_tokens":64}"#;
+    write!(client, "POST /v1/responses HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).unwrap();
+    let logged = connection.join().unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "reply={reply}\nlogged={logged:?}");
+    assert!(reply.contains(r#""text":"hi""#), "{reply}");
+}
+
+#[test]
+fn keepalive_idle_wait_does_not_eat_next_request_deadline() {
+    let mut socket = connect();
+    socket.write_all(b"GET /health HTTP/1.1\r\nHost: local\r\n\r\n").unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut line = String::new();
+    let mut len = 0usize;
+    loop {
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        if let Some(v) = line.strip_prefix("Content-Length: ") {
+            len = v.trim().parse().unwrap();
+        }
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut first = vec![0; len];
+    reader.read_exact(&mut first).unwrap();
+    // Stay idle for 180 ms (< 250 ms keep-alive limit), then upload a request in 100 ms (< 250 ms request limit).
+    thread::sleep(Duration::from_millis(180));
+    let body = r#"{"prompt":"A"}"#;
+    write!(
+        reader.get_mut(),
+        "POST /tokenize HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let _ = reader.get_mut().write_all(body.as_bytes());
+    let mut reply = String::new();
+    reader.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "idle keep-alive time triggered 408: {reply}");
+}
+
+#[test]
+fn broken_tool_call_in_whole_and_stream_answers() {
+    use std::sync::{Arc, mpsc};
+    use talk::{Answer, End, Engine, Facts, Health, Listening, News, Pos, Question, Refusal, Rows, Word};
+    use text::{Form, Tokenizer};
+
+    struct Fixed {
+        facts: Facts,
+        words: Vec<Word>,
+        eos: Word,
+    }
+    impl Engine for Fixed {
+        fn facts(&self) -> &Facts { &self.facts }
+        fn health(&self) -> Health { Health::Well }
+        fn ask(&self, _q: Question) -> Result<Answer, Refusal> {
+            let (tx, news) = mpsc::channel();
+            let _ = tx.send(News::Read { known: Rows(0) });
+            let _ = tx.send(News::Words(self.words.clone()));
+            let _ = tx.send(News::End(End::Word(self.eos)));
+            Ok(Answer { news, listening: Listening::new(|| {}) })
+        }
+    }
+
+    let ask_muse = |raw: &str, path: &str, body: &str| -> String {
+        let tok = Tokenizer::from_bytes(include_bytes!("../../text/tests/data/muse.json")).unwrap();
+        let eos = tok.added_word("<|eot|>").unwrap();
+        let form = Arc::new(text::form("muse", tok).unwrap());
+        let words = form.plain(raw);
+        let engine = Arc::new(Fixed {
+            facts: Facts { name: "muse".into(), longest: Pos(8192), words: form.tokenizer().unwrap().vocab_size() as u32 },
+            words,
+            eos,
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let door = Door::new(vec![web::Model::new(engine, form)]).unwrap();
+        let connection = thread::spawn(move || door.serve_connection(server));
+        write!(client, "POST {path} HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        // The log says what happened once, and not that the client could not be told.
+        if let Err(why) = connection.join().unwrap() {
+            assert!(!why.to_string().contains("could not be told"), "{why}");
+        }
+        reply
+    };
+
+    let broken = r#" to=count<|message|><atem:function_calls><atem:invoke name="count"><atem:parameter name="q">open<|eot|>"#;
+    let raw_call = r#"<atem:invoke name="count"><atem:parameter name="q">open"#;
+    let openai_tools = r#""tools":[{"type":"function","function":{"name":"count","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}]"#;
+    let msg_tools = r#""tools":[{"name":"count","input_schema":{"type":"object","properties":{"q":{"type":"string"}}}}]"#;
+
+    // Whole answer (OpenAI): 200 without that call, raw text in its place, finish_reason "stop".
+    let reply = ask_muse(
+        broken,
+        "/v1/chat/completions",
+        &format!(r#"{{"messages":[{{"role":"user","content":"go"}}],{openai_tools}}}"#),
+    );
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    let body = json::parse(reply.split_once("\r\n\r\n").unwrap().1.as_bytes()).unwrap();
+    let choice = body.at("").field("choices").unwrap().list().unwrap()[0].clone();
+    assert_eq!(choice.field("finish_reason").unwrap().text().unwrap(), "stop", "{reply}");
+    let msg = choice.field("message").unwrap();
+    assert!(msg.may("tool_calls").unwrap().is_none(), "{reply}");
+    assert_eq!(msg.field("content").unwrap().text().unwrap(), raw_call, "{reply}");
+
+    // Whole answer (Anthropic Messages): 200 without that call, raw text in its place, stop_reason "end_turn".
+    let reply = ask_muse(
+        broken,
+        "/v1/messages",
+        &format!(r#"{{"messages":[{{"role":"user","content":"go"}}],"max_tokens":64,{msg_tools}}}"#),
+    );
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    let body = json::parse(reply.split_once("\r\n\r\n").unwrap().1.as_bytes()).unwrap();
+    assert_eq!(body.at("").field("stop_reason").unwrap().text().unwrap(), "end_turn", "{reply}");
+    let content = body.at("").field("content").unwrap().list().unwrap();
+    assert_eq!(content.len(), 1, "{reply}");
+    assert_eq!(content[0].field("type").unwrap().text().unwrap(), "text", "{reply}");
+    assert_eq!(content[0].field("text").unwrap().text().unwrap(), raw_call, "{reply}");
+
+    // Whole answer with required tool_choice and no whole call: fails as today without a call.
+    let reply = ask_muse(
+        broken,
+        "/v1/chat/completions",
+        &format!(r#"{{"messages":[{{"role":"user","content":"go"}}],"tool_choice":"required",{openai_tools}}}"#),
+    );
+    assert!(reply.starts_with("HTTP/1.1 500 "), "{reply}");
+
+    // Whole answer with one whole call followed by a broken call: keeps the whole call and raw text, finish_reason "tool_calls".
+    let mixed = r#" to=count<|message|><atem:function_calls><atem:invoke name="count"><atem:parameter name="q">ok</atem:parameter></atem:invoke><atem:invoke name="count"><atem:parameter name="q">cut<|eot|>"#;
+    let reply = ask_muse(
+        mixed,
+        "/v1/chat/completions",
+        &format!(r#"{{"messages":[{{"role":"user","content":"go"}}],{openai_tools}}}"#),
+    );
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    let body = json::parse(reply.split_once("\r\n\r\n").unwrap().1.as_bytes()).unwrap();
+    let choice = body.at("").field("choices").unwrap().list().unwrap()[0].clone();
+    assert_eq!(choice.field("finish_reason").unwrap().text().unwrap(), "tool_calls", "{reply}");
+    let msg = choice.field("message").unwrap();
+    assert_eq!(msg.field("tool_calls").unwrap().list().unwrap().len(), 1, "{reply}");
+    assert_eq!(msg.field("content").unwrap().text().unwrap(), r#"<atem:invoke name="count"><atem:parameter name="q">cut"#, "{reply}");
+
+    // Stream (OpenAI): ends with error carrying the exact message, no finish_reason, no [DONE].
+    let expected_err = "the model broke off its call to count; nothing of it may be run";
+    let reply = ask_muse(
+        broken,
+        "/v1/chat/completions",
+        &format!(r#"{{"messages":[{{"role":"user","content":"go"}}],"stream":true,{openai_tools}}}"#),
+    );
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    assert!(reply.contains(expected_err), "{reply}");
+    assert!(reply.contains(r#""type":"server_error""#), "{reply}");
+    assert!(!reply.contains("[DONE]"), "{reply}");
+    assert!(!reply.contains(r#""finish_reason":"stop""#) && !reply.contains(r#""finish_reason":"tool_calls""#), "{reply}");
+    assert!(reply.ends_with("0\r\n\r\n"), "{reply}");
+
+    // Stream (Anthropic Messages): ends with error carrying the exact message, no content_block_stop for that call, no stop_reason, no message_stop.
+    let reply = ask_muse(
+        broken,
+        "/v1/messages",
+        &format!(r#"{{"messages":[{{"role":"user","content":"go"}}],"max_tokens":64,"stream":true,{msg_tools}}}"#),
+    );
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    assert!(reply.contains("event: error\n"), "{reply}");
+    assert!(reply.contains(expected_err), "{reply}");
+    assert!(reply.contains(r#""type":"api_error""#), "{reply}");
+    assert!(!reply.contains("event: content_block_stop"), "{reply}");
+    assert!(!reply.contains("event: message_delta"), "{reply}");
+    assert!(!reply.contains("event: message_stop"), "{reply}");
+    assert!(reply.ends_with("0\r\n\r\n"), "{reply}");
+}

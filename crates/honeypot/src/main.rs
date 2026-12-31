@@ -30,7 +30,8 @@ fn staged_text_draws() {
     assert!(deepseek_request(&q).is_ok());
     q.prompt = [Word(129264)].into();
     assert!(deepseek_request(&q).unwrap_err().contains("text"));
-    let Ok(row) = talk::pictures::Saved::Cell(talk::pictures::Id([7; 32]), 0).word() else { panic!("a row of a picture") };
+    let Ok(hold) = talk::pictures::Number::of(talk::pictures::Id([7; 32])) else { panic!("a number for a picture") };
+    let Ok(row) = hold.word(0) else { panic!("a row of a picture") };
     q.prompt = [Word(2581), row].into();
     assert!(deepseek_request(&q).is_ok());
     q.more = talk::More::new([0.0, 0.0, 1.0], vec![(Word(270), 1.0)], 129280, None, None).unwrap();

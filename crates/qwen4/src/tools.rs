@@ -15,7 +15,7 @@ fn spaced(v: &Value) -> String {
     }
 }
 
-pub fn offer(out: &mut String, tools: &[Tool]) {
+pub fn offer(out: &mut String, tools: &[Tool], mut mark: impl FnMut(&mut String, u32)) {
     if tools.is_empty() {
         return;
     }
@@ -24,12 +24,16 @@ pub fn offer(out: &mut String, tools: &[Tool]) {
         let f = object! {"name"=>tool.name.as_str(), "description"=>json::Perhaps(tool.description.as_deref()), "parameters"=>tool.parameters.clone()};
         writeln!(out, "{}", spaced(&object! {"type"=>"function","function"=>f})).unwrap();
     }
-    out.push_str("</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>");
+    out.push_str("</tools>\n\nIf you choose to call a function, use exactly this format:\n");
+    mark(out, 248058);
+    out.push_str("\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n");
+    mark(out, 248059);
 }
 
-pub fn history(out: &mut String, calls: &[Call]) {
+pub fn history(out: &mut String, calls: &[Call], mut mark: impl FnMut(&mut String, u32)) {
     for call in calls {
-        writeln!(out, "<tool_call>\n<function={}>", call.name).unwrap();
+        mark(out, 248058);
+        writeln!(out, "\n<function={}>", call.name).unwrap();
         for (key, v) in call.arguments.iter() {
             let value = match v {
                 Value::Text(s) => s.clone(),
@@ -37,7 +41,8 @@ pub fn history(out: &mut String, calls: &[Call]) {
             };
             writeln!(out, "<parameter={key}>\n{value}\n</parameter>").unwrap();
         }
-        out.push_str("</function>\n</tool_call>");
+        out.push_str("</function>\n");
+        mark(out, 248059);
     }
 }
 
@@ -72,7 +77,7 @@ pub fn ordered(messages: &[Message]) -> Vec<&Message> {
 }
 
 /// An incomplete or malformed call must never ask a client to execute anything.
-pub fn parse(bytes: &[u8], tools: &[Tool], index: usize) -> Option<[Piece; 3]> {
+pub fn parse(bytes: &[u8], tools: &[Tool], next_id: impl FnOnce() -> String) -> Option<[Piece; 3]> {
     let data = std::str::from_utf8(bytes).ok()?.replace("\r\n", "\n");
     let body = data.strip_prefix("<tool_call>\n<function=")?.strip_suffix("</function>\n</tool_call>")?;
     let (name, mut rest) = body.split_once(">\n")?;
@@ -97,5 +102,5 @@ pub fn parse(bytes: &[u8], tools: &[Tool], index: usize) -> Option<[Piece; 3]> {
         args.set(key, arg);
         rest = tail;
     }
-    Some([Piece::Call { id: format!("call_{index}"), name: name.into() }, Piece::Arguments(Value::from(args).to_string()), Piece::CallEnds])
+    Some([Piece::Call { id: next_id(), name: name.into() }, Piece::Arguments(Value::from(args).to_string()), Piece::CallEnds])
 }

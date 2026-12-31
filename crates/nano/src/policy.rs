@@ -147,7 +147,7 @@ mod tests {
         // The last eight rows of a repeat need their own head. A hit is
         // valid only if every word up through row 976 is unchanged.
         let prompt: Arc<[Word]> = [2599, 9056, 1398, 10188, 1460].map(Word).into_iter().cycle().take(984).collect();
-        let record = Record { prompt: prompt.clone(), answer: vec![], done: r.end };
+        let record = Record { prompt: prompt.clone(), pictures: Default::default(), answer: vec![], done: r.end };
         let mut memory = policy.unused();
         policy.begin(&mut memory, Start::Empty, None);
         let cut = policy.next_chunk(&r);

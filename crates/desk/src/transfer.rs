@@ -25,6 +25,8 @@ pub struct HostPage(pub u32);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedStart {
     pub words: Vec<crate::Word>,
+    /// Holds the process numbers for every picture cell in `words`.
+    pub pictures: crate::pictures::Held,
     pub common: Vec<HostPage>,
     pub window: Vec<HostPage>,
 }

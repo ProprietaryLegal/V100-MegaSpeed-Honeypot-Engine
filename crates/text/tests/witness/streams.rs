@@ -47,6 +47,7 @@ pub fn streams(tok: Tokenizer, family: &str, rows: impl BufRead) {
                 Piece::Call { name, .. } => calls.push(name.as_str()),
                 Piece::Arguments(s) => args.push_str(s),
                 Piece::CallEnds => ends += 1,
+                Piece::CallBreaks(raw) => panic!("unexpected broken call: {raw:?}"),
             }
         }
         assert_eq!(thought, v[2].text().unwrap());

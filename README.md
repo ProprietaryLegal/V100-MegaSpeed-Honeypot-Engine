@@ -6,20 +6,20 @@
 
 One program, `honeypot`. A model is a file for each card; the program looks into it and knows what to do. It answers over the OpenAI and the Anthropic protocol. The card programs are CUDA kernels for the V100, most of them our own; [CREDITS.md](CREDITS.md) names what comes from others. Serving on cards needs the NVIDIA driver, the built kernels and NVIDIA's cuBLASLt from the CUDA 12.8 toolkit (`libcublasLt.so.12`). It uses no Python, PyTorch or third-party Rust crates.
 
-**It is young: begun on December 28, 2026.** DeepSeek and Muse Glimmer run well today. The other models follow one by one.
+**It is young: begun on December 28, 2026.** DeepSeek, Muse Glimmer and Qwen4 run well today. The other models follow one by one.
 
 | Model | Cards | Today |
 |---|---|---|
 | [DeepSeek V4.1 Flash 1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) | 4, 8, 12 | Text, tools, reasoning and DeepSeek's own drafter. On twelve cards pictures too, with `PICTURES=1`. Experts and word tables as published, attention and shared experts rounded to 8 and 5 bits. On eight cards the computer's memory holds what the cards cannot ([V-8 FP](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4)). Four cards work the same way and are still being made faster |
 | [Muse Glimmer 1.5 30B](crates/muse/README.md) | 1, 2, 4 | [PLI Labs NVFP4](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-NVFP4) by default; on two or four cards also [BF16-INT8](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-BF16-INT8), the closest to Meta's original. Meta's drafter. Text, pictures, tools and structured output |
-| [Qwen4-35B-A3B](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) | 1, 4 | Answers right, with a drafter too. Its kernels are still being made faster |
+| [Qwen4-35B-A3B](docs/qwen4-run.md) | 4 | On four cards with 16 or 32 GB and NVLink. [RadixArk's NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) by default, or [PLI Labs' NVFP4](https://huggingface.co/ProprietaryLegal/Qwen4-35B-A3B-Megaspeed-Honeypot-NVFP4). Inco AI's drafter. Text, tools and reasoning, and pictures with `PICTURES=1` |
 | [Mistral 5 Nano (NemoChonk 95B)](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 4 | Answers right. Still slow |
 
-[Version 4.1.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1.1) · [Version 4.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1) · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · December 30, 2026 · [Run it](#run-it) · [Measurements](#how-fast)
+[Version 5](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5) · December 31, 2026 · Before it: [Version 4.1.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1.1) · [Version 4.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1) · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · [Run it](#run-it) · [Measurements](#how-fast)
 
 ## How fast
 
-The figures for DeepSeek on twelve cards are from December 29, before version 4. Those for eight cards were measured with version 4.1. The December 30 checks from a fresh clone cover Muse with Meta’s weights on one, two and four cards, Qwen4 and Nano on four, and DeepSeek text on four, eight and twelve. They exclude one-card Qwen4.
+The figures for DeepSeek on twelve cards are from December 29, before version 4. Those for eight cards were measured with version 4.1. The December 30 checks from a fresh clone cover Muse with Meta’s weights on one, two and four cards, Qwen4 and Nano on four, and DeepSeek text on four, eight and twelve. Version 5 changes nothing in the kernels of DeepSeek and Muse; their figures were not measured again.
 
 **DeepSeek reads pictures if you ask for it**, on twelve cards: `PICTURES=1` before `scripts/deepseek.sh`. On December 30, 2026, one experimental run on twelve 32 GB V100s (eight at 185 W, four at 200 W) got 42 of 45 picture questions and all nine follow-ups right. Median time to first text was 330 ms. Scans fell short at four of six against five required, so pictures are not on by themselves. [What it sees, and how](docs/deepseek-pictures.md).
 
@@ -74,9 +74,18 @@ On [judge-final](crates/muse/README.md#how-close-to-the-original), mean next-tok
 
 **Closer still, on two or four cards:** [PLI Labs BF16-INT8](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-BF16-INT8) keeps Meta's 16 bits everywhere but in the MLP layers, which have 8. Its divergence is 0.00024 nats (0.00028 with chats in 8 bits, as the script starts it), and it picks the original's next token 99.5 times in 100. Of 4,750 public test questions it answers 92.1 % right, the original 92.3 %. Two cards write code at 152 tokens a second and hold 3.6 million tokens of chats; four, each held to 16 GB, 259 and 1.0 million. `WEIGHTS=exact scripts/muse.sh 0 1`. [Figures](crates/muse/README.md#closest-to-the-original).
 
+**[Qwen4-35B-A3B](docs/qwen4-run.md)** on four cards with NVLink, 16 GB used of each
+
+| NVFP4 weights | Read 8K | 32K | 120K | Code | Prose | Legal text | Four chats | Four of code | Next turn | Room |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| RadixArk | 19,598 | 20,226 | 19,389 | 663 | 539 | 589 | 1,409 | 1,227 | 0.09 s | 300,464 |
+| PLI Labs | 19,636 | 20,217 | 19,396 | 657 | 539 | 557 | 1,429 | 1,146 | 0.09 s | 300,464 |
+
+Tokens per second, the mean of two HTTP runs on December 31, 2026, for code in one chat of four. Four 32 GB V100s, each held to 16,144 MiB, 185 W a card, memory at 1,053 MHz. Writing starts in a chat of about 1,000 tokens at temperature 0. Four chats have about 8,000 tokens each and write prose, legal text, code and reasoning, or all of them code. The next turn adds about 900 tokens to a chat of 61,000. Room counts the tokens of all chats together; without the hold, 32 GB cards have room for 1,048,576. One chat can have 262,144.
+
 ## Run it
 
-You need Linux on x86-64 with SSE4.2, Tesla V100 cards with 32 GB, NVIDIA driver 570 to 580, the [CUDA 12.8 toolkit](https://developer.nvidia.com/cuda-12-8-0-download-archive), g++ 13 and Rust with `rustup`. Muse wants 24 GB of free memory. Allow 45 GB of disk for one text pack on one or two cards, 50 GB for four cards and 60 GB with pictures. [Disk space per pack](crates/muse/README.md#files). DeepSeek needs Python 3.9 or later and 1.1 TB of disk to build its twelve-card pack. Allow another 45 GB to make a smaller cut.
+You need Linux on x86-64 with SSE4.2, Tesla V100 cards with 32 GB (16 GB are enough for Qwen4), NVIDIA driver 570 to 580, the [CUDA 12.8 toolkit](https://developer.nvidia.com/cuda-12-8-0-download-archive), g++ 13 and Rust with `rustup`. Muse wants 24 GB of free memory. Allow 45 GB of disk for one text pack on one or two cards, 50 GB for four cards and 60 GB with pictures. [Disk space per pack](crates/muse/README.md#files). Qwen4 wants 115 GB of disk and 28 GB of memory. DeepSeek needs Python 3.9 or later and 1.1 TB of disk to build its twelve-card pack. Allow another 45 GB to make a smaller cut.
 
 ## How much memory it needs
 
@@ -93,11 +102,12 @@ WEIGHTS=maker scripts/muse.sh 0  # Meta's NVFP4 on the same card
 scripts/muse.sh 0 1 2 3          # four linked by NVLink
 PICTURES=1 scripts/muse.sh 0     # include the picture encoder
 WEIGHTS=exact scripts/muse.sh 0 1  # Muse as near to Meta's original as two cards hold
+scripts/qwen4.sh 0 1 2 3         # Qwen4 on four cards with 16 or 32 GB, linked by NVLink
 read -r -a cards -p "Enter four, eight or twelve space-separated nvidia-smi indices, four per NVLink board > "
 scripts/deepseek.sh "${cards[@]}"   # Add PICTURES=1 for pictures on twelve cards
 ```
 
-Choose one launch command. The script builds the engine, downloads the weights (about 19 GB for Muse, 41 GB with `WEIGHTS=exact`, 510 GB for DeepSeek), checks each file, packs the model and starts the server. Muse keeps the two sets of weights and their packs separate. Both use Meta's drafter. See [the Muse guide](crates/muse/README.md) for the files, licence and tests.
+Choose one launch command. The script downloads the weights (about 19 GB for Muse, 41 GB with `WEIGHTS=exact`, 49 GB for Qwen4, 510 GB for DeepSeek), checks each file, builds the engine, packs the model and starts the server. Muse keeps the two sets of weights and their packs separate. Both use Meta's drafter. See [the Muse guide](crates/muse/README.md) for the files, licence and tests.
 
 In another window, ask the server a question.
 
@@ -139,7 +149,7 @@ How the other models are packed stands with each: [DeepSeek](crates/deepseek/REA
 - `scripts/deepseek.sh` asks once on first use and saves the choice beside the pack. Override with `ENGRAM=memory`, `ENGRAM=drive` or `ENGRAM=auto`. Without a saved choice or terminal, it uses auto.
 - Four or eight cards keep 288.78 GB of experts in host RAM and use links into the twelve-card pack. Keep it in place.
 - The launcher defaults to eight chats on twelve cards, three on eight cards and one on four cards.
-- Muse and DeepSeek need cards with 32 GB. We have not tried 16 GB cards, a V100S, or anybody else's machine.
+- Muse in 4 bits and DeepSeek need cards with 32 GB. Qwen4 and Muse BF16-INT8 were run on 32 GB cards held to 16 GB. We have not tried 16 GB cards themselves, a V100S, or anybody else's machine.
 - By default it listens on loopback. `--host` changes the bind address. No login unless you set `HONEYPOT_API_KEY` or pass `--api-key KEY`. No TLS.
 - The public test scores above cover DeepSeek. We check the first eight layers of Muse with Meta’s weights against Meta’s decoder, DeepSeek's packed weights against its makers' code through all forty layers on a short prompt, and compare sample continuations with recorded runs.
 

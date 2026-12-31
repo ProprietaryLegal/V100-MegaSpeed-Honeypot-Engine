@@ -70,10 +70,12 @@ impl Scores {
         // a withheld stop prefix. Use the original bytes even for split UTF-8.
         // Use the first pending occurrence. With stop "llx", both l's in
         // "Hello" become visible together and must keep their separate logs.
-        let (start, end) = if let Some(start) = bytes.windows(text.len()).position(|w| w == text.as_bytes()) {
+        let (start, end) = if !text.contains(char::REPLACEMENT_CHARACTER)
+            && let Some(start) = bytes.windows(text.len()).position(|w| w == text.as_bytes())
+        {
             (start, start + text.len())
-        } else if String::from_utf8_lossy(&bytes) == text.as_str() {
-            (0, bytes.len())
+        } else if let Some(span) = locate_lossy(&bytes, text) {
+            span
         } else {
             return Err(fault("visible text missing from scored words"));
         };
@@ -132,4 +134,39 @@ impl Scores {
         }).collect::<Vec<_>>();
         Some(object! { "content" => content, "refusal" => Value::Null })
     }
+}
+
+/// Decode `bytes` with the same UTF-8 error boundaries as `Answer::decode` and `from_utf8_lossy`,
+/// mapping the first match of `text` back to its exact byte span in `bytes`.
+fn locate_lossy(bytes: &[u8], text: &str) -> Option<(usize, usize)> {
+    let mut decoded = String::with_capacity(bytes.len());
+    let mut boundaries = Vec::with_capacity(bytes.len() + 1);
+    let mut pos = 0;
+    while pos < bytes.len() {
+        match std::str::from_utf8(&bytes[pos..]) {
+            Ok(valid) => {
+                for (offset, ch) in valid.char_indices() {
+                    boundaries.push((decoded.len(), pos + offset));
+                    decoded.push(ch);
+                }
+                pos = bytes.len();
+            }
+            Err(err) => {
+                let valid = std::str::from_utf8(&bytes[pos..pos + err.valid_up_to()]).unwrap();
+                for (offset, ch) in valid.char_indices() {
+                    boundaries.push((decoded.len(), pos + offset));
+                    decoded.push(ch);
+                }
+                pos += err.valid_up_to();
+                boundaries.push((decoded.len(), pos));
+                decoded.push(char::REPLACEMENT_CHARACTER);
+                pos += err.error_len().unwrap_or(bytes.len() - pos);
+            }
+        }
+    }
+    boundaries.push((decoded.len(), pos));
+    let at = decoded.find(text)?;
+    let start = boundaries.binary_search_by_key(&at, |&(d, _)| d).ok()?;
+    let end = boundaries.binary_search_by_key(&(at + text.len()), |&(d, _)| d).ok()?;
+    Some((boundaries[start].1, boundaries[end].1))
 }

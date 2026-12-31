@@ -235,11 +235,20 @@ mod tests {
         assert_eq!(SUMS.load(Relaxed), 2, "a file on the shelf is only summed");
 
         let one = first[0].named.picture.samples().len();
+        let green_num = (first[1].words.iter().copied().find(|w| is_cell(*w)).unwrap().0 & !(1 << 31)) >> 12;
+        drop((first, again));
         support.shelf.get_mut().unwrap().most = 2 * one;
         support.all(&[&red], false, row).unwrap();
-        support.all(&[&blue], false, row).unwrap();
+        let placed = support.all(&[&blue], false, row).unwrap();
+        let blue_num = (placed[0].words.iter().copied().find(|w| is_cell(*w)).unwrap().0 & !(1 << 31)) >> 12;
         let shelf = support.shelf.get_mut().unwrap();
         assert_eq!((shelf.held, shelf.row.len()), (2 * one, 2));
         assert!(shelf.take(&digest(&green)).is_none() && shelf.take(&digest(&red)).is_some() && shelf.take(&digest(&blue)).is_some());
+        // Blue was prepared before green left the shelf; once green is gone, a new picture reuses its number.
+        assert_ne!(blue_num, green_num);
+        let yellow = dot(4);
+        let after = support.all(&[&yellow], false, row).unwrap();
+        let yellow_num = (after[0].words.iter().copied().find(|w| is_cell(*w)).unwrap().0 & !(1 << 31)) >> 12;
+        assert_eq!(yellow_num, green_num);
     }
 }

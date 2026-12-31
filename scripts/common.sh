@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# What muse.sh and deepseek.sh have in common. They read it in from the top folder; it is not run by itself.
+# What muse.sh, qwen4.sh and deepseek.sh have in common. They read it in from the top folder; it is not run by itself.
 
 digest() { # digest NAME ...: one sum over every file below these names
   find "$@" -type f ! -name '*.pyc' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1

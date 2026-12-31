@@ -180,10 +180,10 @@ impl Wire {
     pub fn request(&mut self, key: Option<&crate::ApiKey>) -> Result<Option<Request>> {
         self.reply = Reply::Waiting;
         self.messages = false;
-        let deadline = Instant::now() + self.limits.request_time;
         if !self.asks_again()? {
             return Ok(None);
         }
+        let deadline = Instant::now() + self.limits.request_time;
         let mut left = self.limits.head_bytes;
         let line = self.line(deadline, &mut left)?;
         let mut parts = line.split(' ');
@@ -389,6 +389,15 @@ impl Wire {
         self.add(name, data);
         self.events.push_str("0\r\n\r\n");
         self.write()
+    }
+
+    /// Ends an open event stream with a specific error message for the client.
+    pub fn abort(&mut self, message: &str) -> io::Result<()> {
+        self.close = true;
+        self.last_event(Problem::new(500, message))?;
+        // The client has been told all it can be told.
+        self.reply = Reply::Writing;
+        Ok(())
     }
 
     /// Tells the client that nothing more comes, as far as it can still be told. The reason goes back, for the log: the client is told no more than that it was interrupted.

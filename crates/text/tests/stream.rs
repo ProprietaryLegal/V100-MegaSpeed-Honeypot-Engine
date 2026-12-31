@@ -286,3 +286,169 @@ fn long_string_argument_is_streamed_before_the_closing_tag() {
     );
     assert_eq!(joined.last(), Some(&CallEnds));
 }
+
+#[test]
+fn malformed_tool_calls_never_leave_an_unclosed_call() {
+    enum Want<'a> {
+        Breaks(&'a str),
+        Whole(&'a str),
+        None,
+    }
+    let check = |name: &str, raw: &str, want: Want<'_>, tail_text: &str| {
+        let f = load(name);
+        let (pieces, _) = run(f.reader(&chat(), &[]), &[&f.plain(raw)]);
+        let mut open = false;
+        let mut args = String::new();
+        let mut ended = Vec::new();
+        let mut broken = Vec::new();
+        let mut text = String::new();
+        for piece in &pieces {
+            match piece {
+                Call { .. } => {
+                    assert!(!open, "{name}: opened a second call without closing the first: {pieces:?}");
+                    open = true;
+                    args.clear();
+                }
+                Arguments(s) => {
+                    assert!(open, "{name}: arguments outside a call: {pieces:?}");
+                    args.push_str(s);
+                }
+                CallEnds => {
+                    assert!(open, "{name}: unexpected CallEnds: {pieces:?}");
+                    assert!(
+                        matches!(json::parse(args.as_bytes()), Ok(json::Value::Object(_))),
+                        "{name}: closed call arguments are not a JSON object: {args:?} in {pieces:?}"
+                    );
+                    ended.push(std::mem::take(&mut args));
+                    open = false;
+                }
+                CallBreaks(s) => {
+                    assert!(open, "{name}: unexpected CallBreaks outside a call: {pieces:?}");
+                    broken.push(s.clone());
+                    args.clear();
+                    open = false;
+                }
+                Text(s) => {
+                    assert!(!open, "{name}: emitted text while a tool call remained open: {pieces:?}");
+                    text.push_str(s);
+                }
+                Thinking(_) => {
+                    assert!(!open, "{name}: emitted thinking while a tool call remained open: {pieces:?}");
+                }
+            }
+        }
+        assert!(!open, "{name}: reader ended at EOS with a tool call still open: {pieces:?}");
+        assert_eq!(text, tail_text, "{name}: unexpected text for {raw:?}: {pieces:?}");
+        match want {
+            Want::Breaks(expected) => {
+                assert!(ended.is_empty(), "{name}: broken call must never emit CallEnds for {raw:?}: {pieces:?}");
+                assert_eq!(broken, vec![expected], "{name}: wrong CallBreaks payload for {raw:?}: {pieces:?}");
+            }
+            Want::Whole(expected) => {
+                assert!(broken.is_empty(), "{name}: whole call must not emit CallBreaks for {raw:?}: {pieces:?}");
+                assert_eq!(ended, vec![expected], "{name}: wrong whole call arguments for {raw:?}: {pieces:?}");
+            }
+            Want::None => {
+                assert!(ended.is_empty() && broken.is_empty(), "{name}: unexpected call for {raw:?}: {pieces:?}");
+            }
+        }
+    };
+
+    check(
+        "muse",
+        r#" to=count<|message|><atem:function_calls><atem:invoke name="count"><bad></atem:function_calls>sorry<|eot|>"#,
+        Want::Breaks(r#"<atem:invoke name="count"><bad>"#),
+        "sorry",
+    );
+    check(
+        "muse",
+        r#" to=count<|message|><atem:function_calls><atem:invoke name="count"><atem:parameter name="q">a</atem:parameter><atem:parameter name="q">b</atem:parameter></atem:invoke></atem:function_calls>done<|eot|>"#,
+        Want::Breaks(r#"<atem:invoke name="count"><atem:parameter name="q">a</atem:parameter><atem:parameter name="q">"#),
+        "done",
+    );
+    check(
+        "muse",
+        r#" to=count<|message|><atem:function_calls><atem:invoke name="count"><atem:parameter name="q">open<|eot|>"#,
+        Want::Breaks(r#"<atem:invoke name="count"><atem:parameter name="q">open"#),
+        "",
+    );
+    check(
+        "muse",
+        r#" to=count<|message|><atem:function_calls><atem:invoke name="count"><atem:parameter name="n"><|eot|>"#,
+        Want::Breaks(r#"<atem:invoke name="count"><atem:parameter name="n">"#),
+        "",
+    );
+    check(
+        "muse",
+        r#" to=count<|message|><atem:function_calls><atem:invoke name="count"><atem:parameter name="q">a</atem:parameter><|eot|>"#,
+        Want::Breaks(r#"<atem:invoke name="count"><atem:parameter name="q">a</atem:parameter>"#),
+        "",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","arguments":bad<|end_message|>sorry"#,
+        Want::None,
+        "sorry",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","arguments":bad<|end_message|>sorry<|content_model_end_sampling|>"#,
+        Want::None,
+        "sorry",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","args":{bad}}<|end_message|>sorry<|content_model_end_sampling|>"#,
+        Want::Breaks(r#"{"name":"count","args":{bad}"#),
+        "sorry",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","args":{"n":bad}}<|end_message|>sorry<|content_model_end_sampling|>"#,
+        Want::Breaks(r#"{"name":"count","args":{"n":bad}"#),
+        "sorry",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","args":{"n":1,"n":2}}<|end_message|>sorry<|content_model_end_sampling|>"#,
+        Want::Breaks(r#"{"name":"count","args":{"n":1,"n":2}"#),
+        "sorry",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","args":{"n":1}junk<|end_message|>sorry<|content_model_end_sampling|>"#,
+        Want::Whole(r#"{"n":1}"#),
+        "sorry",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","args":{"n":4,"q":"hi\uD83D<|content_model_end_sampling|>"#,
+        Want::Breaks(r#"{"name":"count","args":{"n":4,"q":"hi\uD83D"#),
+        "",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","args":{"n":4<|end_message|>sorry<|content_model_end_sampling|>"#,
+        Want::Breaks(r#"{"name":"count","args":{"n":4"#),
+        "sorry",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","args":{"n":1}<|content_model_end_sampling|>"#,
+        Want::Whole(r#"{"n":1}"#),
+        "",
+    );
+    // Within quotes the mark is text: a file about this very format.
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","args":{"q":"it ends with <|end_message|>, always"}}<|end_message|>sorry<|content_model_end_sampling|>"#,
+        Want::Whole(r#"{"q":"it ends with <|end_message|>, always"}"#),
+        "sorry",
+    );
+    check(
+        "inkling2",
+        r#"<|content_invoke_tool_json|>{"name":"count","args":{"q":"never closed<|end_message|>sorry<|content_model_end_sampling|>"#,
+        Want::Breaks(r#"{"name":"count","args":{"q":"never closed<|end_message|>sorry"#),
+        "",
+    );
+}

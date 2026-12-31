@@ -329,6 +329,7 @@ fn forced(bits: &[u64]) -> Option<Word> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Record {
     pub prompt: Arc<[Word]>,
+    pub pictures: crate::pictures::Held,
     pub answer: Vec<Word>,
     /// Rows up to here were computed; refused drafts may lie behind the last word.
     pub done: Pos,
@@ -337,7 +338,13 @@ pub struct Record {
 impl Record {
     pub fn of(chat: Running) -> Self {
         let answer = if let Doing::Writing { answer, .. } = chat.doing { answer } else { vec![] };
-        Record { prompt: chat.chat.ask.question.prompt, answer, done: chat.done }
+        let mut pictures = crate::pictures::Held::default();
+        if let Some(more) = &chat.chat.ask.question.more {
+            for p in more.pictures.iter() {
+                pictures.insert(p.as_ref().clone());
+            }
+        }
+        Record { prompt: chat.chat.ask.question.prompt, pictures, answer, done: chat.done }
     }
 
     /// How many of the first `words` are this chat's too.
@@ -369,6 +376,8 @@ pub struct Slot<Memory> {
     /// What the cards hold of the slot besides its rows; the model reads and writes it.
     pub memory: Memory,
     pub holds: Holds,
+    /// Picture numbers kept by a slot's saved prompt snapshot (e.g. `DeepSeekV41::Memory`).
+    pub(crate) copied: Option<(Pos, crate::pictures::Held)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

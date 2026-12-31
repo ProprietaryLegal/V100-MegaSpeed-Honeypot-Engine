@@ -155,10 +155,13 @@ impl Reply {
     fn piece(&mut self, wire: &mut Wire, piece: Piece) -> io::Result<bool> {
         // With ignore_eos, keep reading for text, stops and IDs, but never
         // instruct the caller to execute a second action it did not authorize.
-        if matches!(self.policy, Calls::KeepFirst) && self.calls > 0 && matches!(piece, Piece::Call { .. } | Piece::Arguments(_) | Piece::CallEnds) {
+        if matches!(self.policy, Calls::KeepFirst)
+            && self.calls > 0
+            && matches!(piece, Piece::Call { .. } | Piece::Arguments(_) | Piece::CallEnds | Piece::CallBreaks(_))
+        {
             return Ok(false);
         }
-        if matches!(self.active, Active::Tool { .. }) && !matches!(piece, Piece::Arguments(_) | Piece::CallEnds) {
+        if matches!(self.active, Active::Tool { .. }) && !matches!(piece, Piece::Arguments(_) | Piece::CallEnds | Piece::CallBreaks(_)) {
             return Err(fault("tool call was not closed"));
         }
         if let Some(scores) = &mut self.head.scores {
@@ -208,6 +211,28 @@ impl Reply {
                 self.close(wire)?;
                 return Ok(matches!(self.policy, Calls::StopAfterFirst));
             }
+            Piece::CallBreaks(raw) => {
+                let Active::Tool { name, .. } = std::mem::replace(&mut self.active, Active::Idle) else {
+                    return Err(fault("unexpected broken tool call"));
+                };
+                match &mut self.dest {
+                    Destination::Whole(blocks) => {
+                        if !raw.is_empty() {
+                            if let Some(Block::Text(text)) = blocks.last_mut() {
+                                text.push_str(&raw);
+                                self.active = Active::Text;
+                            } else {
+                                self.text(wire, raw, false)?;
+                            }
+                        }
+                    }
+                    Destination::OpenAi { .. } | Destination::Messages => {
+                        let message = format!("the model broke off its call to {name}; nothing of it may be run");
+                        wire.abort(&message)?;
+                        return Err(fault(&message));
+                    }
+                }
+            }
         }
         Ok(false)
     }
@@ -216,7 +241,7 @@ impl Reply {
         if s.is_empty() {
             return Ok(());
         }
-        if thinking && matches!(self.head.format, Format::Plain | Format::Response) {
+        if thinking && self.head.format == Format::Plain {
             return Err(fault("unexpected thinking from a text-only reader"));
         }
         let opening = !matches!((&self.active, thinking), (Active::Thinking, true) | (Active::Text, false));

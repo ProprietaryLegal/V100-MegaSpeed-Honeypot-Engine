@@ -549,7 +549,8 @@ impl Books {
             let count = (end - begin) as usize;
             words.iter_mut().zip(begin as usize..end as usize).for_each(|(to, i)| *to = word(i));
             let asked = prompt.len().saturating_sub(begin as usize).min(count);
-            let id = self.tree.grow(book.tip, &words[..count], asked);
+            let pictures = r.chat.ask.question.more.as_ref().map_or(&[][..], |m| &m.pictures);
+            let id = self.tree.grow(book.tip, &words[..count], asked, pictures).expect("unbound picture word");
             if book.tip != ROOT {
                 self.tree.get_mut(&book.tip).unwrap().tips -= 1;
             }

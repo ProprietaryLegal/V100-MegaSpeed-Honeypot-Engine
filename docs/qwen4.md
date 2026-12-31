@@ -1,6 +1,8 @@
 # Qwen4-35B-A3B on Volta
 
-**One card fits if the word-group table stays in host RAM.** This is the text target of [RadixArk b5e5f103](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/tree/b5e5f103d0413640b83981af5b9cb932fd0e6d53). No vision and no MTP. A drafter is optional. Sources for the math are the checkpoint configuration and buffers, and Transformers 5.27.1, `models/qwen4_moe/modeling_qwen4_moe.py` lines 385–754, 796–993 and 1041–1684. See [door shapes and arithmetic](qwen4-doors.def).
+To run it on four cards, see [Qwen4 on four V100s](qwen4-run.md). This page explains the model for those who work on its code.
+
+**One card fits if the word-group table stays in host RAM.** Below is the text target of [RadixArk b5e5f103](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/tree/b5e5f103d0413640b83981af5b9cb932fd0e6d53). The picture encoder and MTP are left out here. A drafter is optional. Sources for the math are the checkpoint configuration and buffers, and Transformers 5.27.1, `models/qwen4_moe/modeling_qwen4_moe.py` lines 385–754, 796–993 and 1041–1684. See [door shapes and arithmetic](qwen4-doors.def).
 
 ## One token
 
@@ -24,7 +26,7 @@ UPSTREAM BF16 becomes FP16 row-major, including both word matrices, routers, sha
 * `--drafts 0` through `--drafts 7` sets how many words a round may guess. Without it the number depends on cards and chats, as measured; a pack with a drafter guesses up to seven. Stop at the first mismatch, return the correction with its log probability and use the state after the accepted prefix on the next order. A long read retains just the last boundary. The desk takes the latest available boundary at or before the page hit. It can fork a live writer’s saved prompt into another slot, including its partial page and PLE history. A missing snapshot costs replay. There is no disk restore.
 * Temperature, top-p, top-k, seed, penalties, bias, masks and log probabilities use the shared draw path. The tokenizer has 248,077 IDs. Never sample head padding. The chat form selects Qwen’s XML tool grammar or a constrained final answer. With thinking on, final-answer constraints begin after the closing think tag.
 * Qwen chat accepts thinking settings, tool definitions, prior calls and results. Automatic calls stream as name, JSON arguments and end once the complete XML call validates. Malformed calls remain text.
-* The IncoAI DFlash 2 checkpoint has five 2,048-wide taps and 5,120 bytes of KV per token. Sized doors take the hidden width, Q and KV head counts, RMS epsilon and vocabulary sizes. The dense tap projection consumes FP16 weights. Run `./build.sh "$out" run -p qwen4 --example draft-fit -- "$DRAFTER"` to check the buffers. A pack with it uses its proposals. Pictures are not served.
+* The IncoAI DFlash 2 checkpoint has five 2,048-wide taps and 5,120 bytes of KV per token. Sized doors take the hidden width, Q and KV head counts, RMS epsilon and vocabulary sizes. The dense tap projection consumes FP16 weights. Run `./build.sh "$out" run -p qwen4 --example draft-fit -- "$DRAFTER"` to check the buffers. A pack with it uses its proposals.
 
 ## One verification round
 

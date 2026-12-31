@@ -99,7 +99,7 @@ fn check(d: &State, seen: &mut Seen) {
             }
             if id != ROOT {
                 assert_eq!(books.tree.child(node.parent, &node.words), Some(id));
-                assert_eq!(node.tips, books.active.values().filter(|b| b.tip == id).count());
+                assert_eq!(usize::from(node.tips), books.active.values().filter(|b| b.tip == id).count());
             }
         }
         let _room = books.spare(k);

@@ -13,8 +13,8 @@ const END: &str = "</atem:function_calls>";
 
 pub(super) enum Atem {
     Between,
-    InCall { tool: String, first: bool },
-    Parameter { tool: String, value: Payload },
+    InCall { tool: String, seen: Vec<String>, raw: String },
+    Parameter { tool: String, seen: Vec<String>, value: Payload, raw: String },
     Broken,
 }
 
@@ -23,12 +23,25 @@ impl Atem {
         Self::Between
     }
 
-    pub(super) fn step(&mut self, s: &mut String, calls: &mut Calls, out: &mut Vec<Piece>) -> Step {
-        if !matches!(self, Self::Parameter { .. }) {
-            s.drain(..s.len() - s.trim_start().len());
+    pub(super) fn end(&mut self, s: &mut String, out: &mut Vec<Piece>, eos: bool) {
+        if !eos {
+            return;
         }
         match self {
+            Self::InCall { raw, .. } | Self::Parameter { raw, .. } => {
+                raw.push_str(s);
+                s.clear();
+                out.push(Piece::CallBreaks(std::mem::take(raw)));
+                *self = Self::Broken;
+            }
+            Self::Between | Self::Broken => {}
+        }
+    }
+
+    pub(super) fn step(&mut self, s: &mut String, calls: &mut Calls, out: &mut Vec<Piece>) -> Step {
+        match self {
             Self::Between => {
+                s.drain(..s.len() - s.trim_start().len());
                 if s.starts_with(END) {
                     s.drain(..END.len());
                     return Step::End;
@@ -37,16 +50,21 @@ impl Atem {
                     return Step::More;
                 };
                 let name = attribute(&s[..i], INVOKE);
-                s.drain(..=i);
+                let tag: String = s.drain(..=i).collect();
                 if let Some(name) = name {
                     let tool = calls.begin(&name, out);
                     out.push(Piece::Arguments("{".into()));
-                    *self = Self::InCall { tool, first: true };
+                    *self = Self::InCall { tool, seen: Vec::new(), raw: tag };
                 } else {
                     *self = Self::Broken;
                 }
             }
-            Self::InCall { tool, first } => {
+            Self::InCall { tool, seen, raw } => {
+                let ws = s.len() - s.trim_start().len();
+                if ws > 0 {
+                    raw.push_str(&s[..ws]);
+                    s.drain(..ws);
+                }
                 if s.starts_with(END_INVOKE) {
                     s.drain(..END_INVOKE.len());
                     out.push(Piece::Arguments("}".into()));
@@ -56,10 +74,11 @@ impl Atem {
                     let Some(i) = s.find('>') else {
                         return Step::More;
                     };
-                    let key = attribute(&s[..i], PARAM);
+                    let key = attribute(&s[..i], PARAM).filter(|k| !seen.contains(k));
                     if let Some(key) = key {
+                        raw.push_str(&s[..=i]);
                         s.drain(..=i);
-                        let mut fragment = if *first {
+                        let mut fragment = if seen.is_empty() {
                             String::new()
                         } else {
                             String::from(",")
@@ -72,26 +91,37 @@ impl Atem {
                         } else {
                             Payload::ScalarOrJson { search: 0 }
                         };
+                        seen.push(key);
                         out.push(Piece::Arguments(fragment));
                         *self = Self::Parameter {
                             tool: std::mem::take(tool),
+                            seen: std::mem::take(seen),
                             value,
+                            raw: std::mem::take(raw),
                         };
                     } else {
+                        // Leave </atem:function_calls> in place so Broken can end the block.
+                        if !s.starts_with(END) {
+                            raw.push_str(&s[..=i]);
+                            s.drain(..=i);
+                        }
+                        out.push(Piece::CallBreaks(std::mem::take(raw)));
                         *self = Self::Broken;
                     }
                 }
             }
-            Self::Parameter { tool, value } => {
-                if !value.consume(s, out) {
+            Self::Parameter { tool, seen, value, raw } => {
+                if !value.consume(s, raw, out) {
                     return Step::More;
                 }
                 *self = Self::InCall {
                     tool: std::mem::take(tool),
-                    first: false,
+                    seen: std::mem::take(seen),
+                    raw: std::mem::take(raw),
                 };
             }
             Self::Broken => {
+                s.drain(..s.len() - s.trim_start().len());
                 let Some(i) = s.find(END) else {
                     return Step::More;
                 };
@@ -109,7 +139,7 @@ pub(super) enum Payload {
 }
 
 impl Payload {
-    fn consume(&mut self, s: &mut String, out: &mut Vec<Piece>) -> bool {
+    fn consume(&mut self, s: &mut String, raw: &mut String, out: &mut Vec<Piece>) -> bool {
         let from = match self {
             Self::String => 0,
             Self::ScalarOrJson { search } => *search,
@@ -129,17 +159,19 @@ impl Payload {
                     *search = n;
                     return false;
                 }
-                let raw = &s[..n];
-                match json::parse(raw.as_bytes()) {
+                let text = &s[..n];
+                match json::parse(text.as_bytes()) {
                     Ok(v) if !matches!(v, Value::Text(_)) => piece = v.to_string(),
-                    _ => json::write_text(&mut piece, raw).unwrap(),
+                    _ => json::write_text(&mut piece, text).unwrap(),
                 }
             }
         }
         if !piece.is_empty() {
             out.push(Piece::Arguments(piece));
         }
-        s.drain(..if closed { n + END_PARAM.len() } else { n });
+        let consumed = if closed { n + END_PARAM.len() } else { n };
+        raw.push_str(&s[..consumed]);
+        s.drain(..consumed);
         closed
     }
 }

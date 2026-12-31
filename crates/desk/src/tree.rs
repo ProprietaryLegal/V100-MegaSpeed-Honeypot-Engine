@@ -2,7 +2,7 @@
 //! The words of every page somebody may go on from, each page below the one before it in its text. A node has a higher number than its parent, and no number comes twice.
 //! Numbers that follow each other lie side by side in memory, so whoever walks down a long text goes from neighbour to neighbour: 8,000 pages of a conversation of 128,000
 //! words in a tenth of a millisecond.
-use crate::{PAGE, PageNo, Word, shared};
+use crate::{PAGE, PageNo, Word, pictures, shared};
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
@@ -68,11 +68,15 @@ pub(super) struct Node {
     pub(super) parent: usize,
     children: Children,
     pub(super) pages: [Option<PageNo>; 2],
+    /// Picture numbers referenced by `words`. None for text-only pages.
+    pictures: Option<Box<pictures::Held>>,
     /// Running chats extending this path, including paths with no common pool.
-    pub(super) tips: usize,
+    pub(super) tips: u16,
     /// So many of the words, from the first on, stood in a question. Those behind them are an answer.
     pub(super) asked: u8,
 }
+
+const _: () = assert!(std::mem::size_of::<Option<Node>>() <= 136);
 
 /// Most pages of a text have one page behind them.
 #[derive(Clone, Debug)]
@@ -86,6 +90,10 @@ enum Children {
 impl Node {
     pub(super) fn is_leaf(&self) -> bool {
         matches!(self.children, Children::None)
+    }
+
+    pub(super) fn pictures(&self) -> Option<&pictures::Held> {
+        self.pictures.as_deref()
     }
 
     fn question(&self) -> &[Word] {
@@ -113,7 +121,7 @@ pub(super) struct Tree {
 
 impl Tree {
     pub(super) fn new() -> Self {
-        Self { root: Node { words: Block::of(&[]), parent: ROOT, children: Children::None, pages: [None; 2], tips: 0, asked: 0 }, rows: VecDeque::new(), gone: 0, last: ROOT }
+        Self { root: Node { words: Block::of(&[]), parent: ROOT, children: Children::None, pages: [None; 2], pictures: None, tips: 0, asked: 0 }, rows: VecDeque::new(), gone: 0, last: ROOT }
     }
 
     pub(super) fn get(&self, id: &usize) -> Option<&Node> {
@@ -163,13 +171,15 @@ impl Tree {
     }
 
     /// The page with these words behind `parent`: the one that is there, or a new one. `asked`: so many of them stand in a question.
-    pub(super) fn grow(&mut self, parent: usize, words: &[Word], asked: usize) -> usize {
+    pub(super) fn grow<T: AsRef<pictures::Number>>(&mut self, parent: usize, words: &[Word], asked: usize, pictures: &[T]) -> Result<usize, &'static str> {
         let asked = asked as u8;
         if let Some(id) = self.child(parent, words) {
             let node = self.get_mut(&id).expect("found just now");
             node.asked = node.asked.max(asked);
-            return id;
+            return Ok(id);
         }
+        let held = pictures::Held::for_words(words, pictures)?;
+        let pictures = (!held.is_empty()).then(|| Box::new(held));
         self.last += 1;
         let (id, words) = (self.last, Block::of(words));
         let first = if let Children::One(other) = self[&parent].children { Some((self[&other].words, other)) } else { None };
@@ -186,9 +196,9 @@ impl Tree {
             self.rows.push_back(None);
         }
         let row = self.rows[id / ROW - self.gone].get_or_insert_with(|| Box::new(Row { nodes: [const { None }; ROW], live: 0 }));
-        row.nodes[id % ROW] = Some(Node { words, parent, children: Children::None, pages: [None; 2], tips: 0, asked });
+        row.nodes[id % ROW] = Some(Node { words, parent, children: Children::None, pages: [None; 2], pictures, tips: 0, asked });
         row.live += 1;
-        id
+        Ok(id)
     }
 
     /// A question goes on behind this page, so all words up to here stand in it.
@@ -349,7 +359,7 @@ mod tests {
                 assert_eq!(tree.cut(leaf), plain.0.remove(at).1);
                 assert!(!tree.contains_key(&leaf));
             } else {
-                let grown = tree.grow(parent, &words, 0);
+                let grown = tree.grow(parent, &words, 0, &[] as &[pictures::Number]).unwrap();
                 if exact.is_none() {
                     last += 1;
                     plain.0.push((last, parent, words));
@@ -387,7 +397,9 @@ mod tests {
                 texts.push((words, question));
             }
             for (words, question) in &texts {
-                words.chunks(PAGE as usize).enumerate().fold(ROOT, |parent, (k, page)| tree.grow(parent, page, question.saturating_sub(k * PAGE as usize).min(page.len())));
+                words.chunks(PAGE as usize).enumerate().fold(ROOT, |parent, (k, page)| {
+                    tree.grow(parent, page, question.saturating_sub(k * PAGE as usize).min(page.len()), &[] as &[pictures::Number]).unwrap()
+                });
             }
             let questions: Vec<&[Word]> = texts.iter().map(|(words, question)| &words[..*question]).collect();
             for (words, _) in &texts {

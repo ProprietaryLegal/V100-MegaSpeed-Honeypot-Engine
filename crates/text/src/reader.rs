@@ -213,3 +213,114 @@ impl Calls {
         name.into()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Choice, Thinking};
+
+    #[test]
+    fn deepseek_does_not_emit_undeclared_or_forbidden_calls_inside_dsml_block() {
+        let tok = Arc::new(Tokenizer::from_bytes(include_bytes!("../tests/data/muse.json")).unwrap());
+        let dsml = "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"ghost\">\n</｜DSML｜ invoke>\n</｜DSML｜ calls>";
+        let words = tok.encode_ordinary(dsml);
+
+        // Case 1: no tools offered at all — DSML prose must stay text, never Piece::Call.
+        let no_tools = Conversation {
+            messages: vec![],
+            tools: vec![],
+            choice: Choice::Free,
+            thinking: Thinking::Off,
+            own: Default::default(),
+        };
+        let mut reader = open(tok.clone(), Some((Dialect::DeepSeek, &no_tools)), &[], &[]);
+        let mut pieces = reader.read(&words).pieces;
+        pieces.extend(reader.end());
+        assert!(
+            pieces.iter().all(|p| !matches!(p, Piece::Call { .. })),
+            "emitted undeclared tool call with empty tools: {pieces:?}"
+        );
+
+        // Case 2: tool declared, but tool_choice is none — must never emit Piece::Call (which triggers HTTP 500 in web).
+        let forbidden = Conversation {
+            messages: vec![],
+            tools: vec![Tool { name: "ghost".into(), description: None, parameters: Default::default() }],
+            choice: Choice::Never,
+            thinking: Thinking::Off,
+            own: Default::default(),
+        };
+        let mut reader = open(tok.clone(), Some((Dialect::DeepSeek, &forbidden)), &[], &[]);
+        let mut pieces = reader.read(&words).pieces;
+        pieces.extend(reader.end());
+        assert!(
+            pieces.iter().all(|p| !matches!(p, Piece::Call { .. })),
+            "emitted forbidden tool call under Choice::Never: {pieces:?}"
+        );
+
+        // Case 3: another tool is selected via tool_choice — ghost must stay text.
+        let named = Conversation {
+            messages: vec![],
+            tools: vec![
+                Tool { name: "ghost".into(), description: None, parameters: Default::default() },
+                Tool { name: "other".into(), description: None, parameters: Default::default() },
+            ],
+            choice: Choice::This("other".into()),
+            thinking: Thinking::Off,
+            own: Default::default(),
+        };
+        let mut reader = open(tok, Some((Dialect::DeepSeek, &named)), &[], &[]);
+        let mut pieces = reader.read(&words).pieces;
+        pieces.extend(reader.end());
+        assert!(
+            pieces.iter().all(|p| !matches!(p, Piece::Call { .. })),
+            "emitted unselected tool call under Choice::This: {pieces:?}"
+        );
+    }
+
+    #[test]
+    fn nano_does_not_open_call_until_arguments_are_complete() {
+        let tok = Arc::new(Tokenizer::from_bytes(include_bytes!("../tests/data/muse.json")).unwrap());
+        let eos = tok.added_word("<|eot|>").unwrap();
+        let chat = Conversation {
+            messages: vec![],
+            tools: vec![Tool { name: "count".into(), description: None, parameters: Default::default() }],
+            choice: Choice::Free,
+            thinking: Thinking::Off,
+            own: Default::default(),
+        };
+        for (raw, expected) in [
+            ("[TOOL_CALLS]count[ARGS]{bad}<|eot|>", "[TOOL_CALLS]count[ARGS]{bad}"),
+            ("[TOOL_CALLS]count[ARGS]{\"n\":4<|eot|>", "[TOOL_CALLS]count[ARGS]{\"n\":4"),
+            ("[TOOL_CALLS]count<|eot|>", "[TOOL_CALLS]count"),
+        ] {
+            let mut reader = open(tok.clone(), Some((Dialect::Nano, &chat)), &[], &[eos]);
+            let mut pieces = reader.read(&tok.encode(raw)).pieces;
+            pieces.extend(reader.end());
+            assert!(pieces.iter().all(|p| !matches!(p, Piece::Call { .. })), "nano opened broken call for {raw}: {pieces:?}");
+            let text: String = pieces.iter().map(|p| if let Piece::Text(s) = p { s.as_str() } else { panic!("{p:?}") }).collect();
+            assert_eq!(text, expected, "nano dropped held text for {raw}: {pieces:?}");
+        }
+        let mut reader = open(tok.clone(), Some((Dialect::Nano, &chat)), &[], &[eos]);
+        let mut pieces = reader.read(&tok.encode("[TOOL_CALLS]count[ARGS]{\"n\":4}<|eot|>")).pieces;
+        pieces.extend(reader.end());
+        assert_eq!(
+            pieces,
+            vec![
+                Piece::Call { id: "call_1".into(), name: "count".into() },
+                Piece::Arguments("{\"n\":4}".into()),
+                Piece::CallEnds,
+            ]
+        );
+        // A file full of braces, read word by word. Looked through from its beginning at each of them it would take minutes.
+        let code = "fn f() { if a { \\\"}\\\" } else { b } }\\n".repeat(2000);
+        let arguments = format!("{{\"q\":\"{code}\"}}");
+        let mut reader = open(tok.clone(), Some((Dialect::Nano, &chat)), &[], &[eos]);
+        let mut pieces = vec![];
+        for word in tok.encode(&format!("[TOOL_CALLS]count[ARGS]{arguments} and then<|eot|>")) {
+            pieces.extend(reader.read(&[word]).pieces);
+        }
+        assert!(matches!(&pieces[..3], [Piece::Call { .. }, Piece::Arguments(s), Piece::CallEnds] if *s == arguments), "{:?}", &pieces[..1]);
+        let text: String = pieces[3..].iter().map(|p| if let Piece::Text(s) = p { s.as_str() } else { panic!("{p:?}") }).collect();
+        assert_eq!(text, " and then");
+    }
+}

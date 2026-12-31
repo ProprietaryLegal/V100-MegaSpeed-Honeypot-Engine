@@ -43,7 +43,7 @@ On five longer answers of each kind, the reference model agreed with 721 of 744 
 
 Not tested: a twenty-minute memory check, picture questions on four and eight cards, and how many of the 45 questions the reference model itself gets right.
 
-**Limit.** A server gives every new picture a number and has 524,288 of them. After that it refuses new pictures until it is started again.
+**Limit.** A server has 524,288 picture numbers and reuses a number once no open chat, cached page, saved start or prepared file refers to it. It refuses a new picture only when all 524,288 are in use at the same time.
 
 ## What the model sees
 

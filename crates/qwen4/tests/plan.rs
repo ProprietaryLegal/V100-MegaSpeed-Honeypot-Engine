@@ -332,7 +332,7 @@ fn the_desk_never_resumes_from_bare_pages() {
     let policy = Policy(fit.batching);
     assert!(policy.needs_slot());
     let prompt = [Word(248045), Word(8678), Word(198)];
-    let record = Record { prompt: prompt.into(), answer: vec![Word(248046)], done: Pos(3) };
+    let record = Record { prompt: prompt.into(), pictures: Default::default(), answer: vec![Word(248046)], done: Pos(3) };
     let next = [prompt.as_slice(), &[Word(198)]].concat();
     let mut state = policy.unused();
     policy.begin(&mut state, Start::Empty, None);

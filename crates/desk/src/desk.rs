@@ -158,7 +158,7 @@ impl<M: Model> Desk<M> {
     pub fn new(model: M, settings: impl Into<BatchSettings>) -> Self {
         let BatchSettings { settings, ahead } = settings.into();
         assert!(settings.slots > 0, "a desk without slots");
-        let slot = Slot { memory: model.unused(), holds: Holds::Free };
+        let slot = Slot { memory: model.unused(), holds: Holds::Free, copied: None };
         let books = model.batching().map(|plan| {
             assert!(model.lag().is_empty(), "batches require a single stage");
             assert!(plan.common > 0 || plan.window != Window::None || model.needs_slot(), "no pages or slot state");
@@ -660,6 +660,15 @@ impl<M: Model> Desk<M> {
             r.doing = Doing::FirstWord;
         }
         self.model.ordered(&mut self.slots[r.slot.0 as usize].memory, r.done, &r.chat.ask.question.prompt);
+        if r.done == r.end() && (self.books.is_none() || self.model.needs_slot()) {
+            let mut held = pictures::Held::default();
+            if let Some(more) = &r.chat.ask.question.more {
+                for p in more.pictures.iter() {
+                    held.insert(p.as_ref().clone());
+                }
+            }
+            self.slots[r.slot.0 as usize].copied = (!held.is_empty()).then_some((r.done, held));
+        }
         self.given.chunks += 1;
         let pages = self.books.as_mut().map_or_else(Tables::default, |b| b.issue(chat, r.done));
         let scores = last.and_then(|_| r.chat.history.as_ref().map(|h| h.scores(&r.chat.ask.question)));
@@ -689,6 +698,11 @@ impl<M: Model> Desk<M> {
         let place = &mut self.slots[slot.0 as usize];
         assert!(place.is_free(), "{slot:?} is taken");
         place.holds = Holds::Chat(chat.no);
+        match start {
+            Start::Empty | Start::Store { .. } => place.copied = None,
+            Start::Slot { at, from_copy: false } => place.copied = place.copied.take().filter(|(end, _)| at >= *end),
+            Start::Slot { from_copy: true, .. } | Start::Pages { .. } | Start::Fork { .. } => {}
+        }
         self.model.begin(&mut place.memory, start, offer.map(|offer| offer.memory));
         let no = chat.no;
         self.running.push(Running { chat, slot, start, done: start.at(), last: PieceNo(0), doing: Doing::Reading });
@@ -744,6 +758,11 @@ impl<M: Model> Desk<M> {
         }
         self.crowd.retain(|chat| *chat != r.chat.no);
         let (chat, slot) = (r.chat.no, r.slot);
+        if self.books.is_some() && !self.model.needs_slot() {
+            self.given.releases += 1;
+            self.slots[slot.0 as usize].holds = Holds::Free;
+            return;
+        }
         let record = Record::of(r);
         if self.reading(chat) {
             self.leaving.push(Leaving { chat, slot, record });

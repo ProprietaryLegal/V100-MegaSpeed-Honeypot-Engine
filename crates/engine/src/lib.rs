@@ -197,7 +197,7 @@ pub fn open_stored<M: Model<Proposal = Drafts> + Clone>(
     let rehearsal = Rehearsal::new(model.clone(), settings);
     let mut desk = Desk::new(model, settings).with_store(plan);
     if let Some(disk) = &archive {
-        desk = desk.restore(disk.starts())?;
+        desk = desk.restore(&disk.take_starts())?;
     }
     Ok(begin(facts, rehearsal, desk, settings, Cards::Stored(cards, archive), watch))
 }
@@ -504,7 +504,7 @@ mod transfer_end {
             let (tx, rx): (Vec<_>, Vec<_>) = (0..2).map(|_| channel()).unzip();
             let (engine, tell, mut work) = open_stored(facts, plan, settings, tx, watch.clone(), host, None).unwrap();
             work.desk =
-                work.desk.restore(&[SavedStart { words: words.clone(), common: vec![HostPage(0), HostPage(1)], window: vec![] }]).unwrap();
+                work.desk.restore(&[SavedStart { words: words.clone(), pictures: Default::default(), common: vec![HostPage(0), HostPage(1)], window: vec![] }]).unwrap();
             let thread = std::thread::spawn(move || work.run());
             let wait = Duration::from_secs(2);
             for (i, card) in rx.iter().enumerate() {

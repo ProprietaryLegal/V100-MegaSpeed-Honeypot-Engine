@@ -184,9 +184,15 @@ impl Stream {
                 self.raw.push_str(s);
                 return;
             }
-            Phase::Call(ref c) if c.count > 0 => self.phase = Phase::Broken,
+            Phase::Call(ref c) if c.count > 0 => {
+                self.block_open = false;
+                self.phase = Phase::Broken;
+            }
             Phase::Broken => (),
-            _ => self.phase = Phase::Text,
+            _ => {
+                self.block_open = false;
+                self.phase = Phase::Text;
+            }
         }
         self.flush(out);
         for ch in s.chars() {
@@ -279,13 +285,13 @@ impl Stream {
         let quoted = self.fence || self.ticks != 0;
         match tag {
             // Only lookalikes and bare invocations need the quoting check.
-            Tag::Block if s == "<｜DSML｜ calls>" || !quoted => {
+            Tag::Block if !calls.tools.is_empty() && (s == "<｜DSML｜ calls>" || !quoted) => {
                 self.block_open = true;
                 self.raw.push_str(s);
                 self.phase = Phase::Block;
             }
             Tag::Invoke(name, short) => {
-                if !self.block_open && (quoted || !calls.tools.iter().any(|t| t.name == name)) {
+                if (!self.block_open && quoted) || !calls.tools.iter().any(|t| t.name == name) {
                     self.plain(s, out);
                     return;
                 }
