@@ -72,7 +72,7 @@ Rates are tokens per second. Prompt lengths are approximate and include 151 cach
 
 On [judge-final](crates/muse/README.md#how-close-to-the-original), mean next-token KL divergence from Meta's 16-bit original was 0.02121 nats with PLI Labs NVFP4 and 0.03360 with Meta's NVFP4. Set `WEIGHTS=maker` to use Meta's weights.
 
-**Closer still, on two or four cards:** [PLI Labs BF16-INT8](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-BF16-INT8) keeps Meta's 16 bits everywhere but in the MLP layers, which have 8. Its divergence is 0.00024 nats (0.00028 with chats in 8 bits, as the script starts it), and it picks the original's next token 99.5 times in 100. Two cards write code at 152 tokens a second and hold 3.6 million tokens of chats; four, each held to 16 GB, 259 and 1.0 million. `WEIGHTS=exact scripts/muse.sh 0 1`. [Figures](crates/muse/README.md#closest-to-the-original).
+**Closer still, on two or four cards:** [PLI Labs BF16-INT8](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-BF16-INT8) keeps Meta's 16 bits everywhere but in the MLP layers, which have 8. Its divergence is 0.00024 nats (0.00028 with chats in 8 bits, as the script starts it), and it picks the original's next token 99.5 times in 100. Of 4,750 public test questions it answers 92.1 % right, the original 92.3 %. Two cards write code at 152 tokens a second and hold 3.6 million tokens of chats; four, each held to 16 GB, 259 and 1.0 million. `WEIGHTS=exact scripts/muse.sh 0 1`. [Figures](crates/muse/README.md#closest-to-the-original).
 
 ## Run it
 

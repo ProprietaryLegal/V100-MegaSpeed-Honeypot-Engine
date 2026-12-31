@@ -36,7 +36,7 @@ case ${WEIGHTS-pli} in
     [[ $each != 1 ]] || { echo "WEIGHTS=exact wants two or four cards that share it" >&2; exit 1; }
     variant=muse-exact
     repo=ProprietaryLegal/Muse-Glimmer-1.5-30B-Megaspeed-Honeypot-BF16-INT8
-    revision=0000000000000000000000000000000000000000
+    revision=9d682d5467c2355c759992417f9d8bec0b67ac6a
     weights_gb=42
     # Chats in 8 bits too, unless OPTIONS says otherwise.
     [[ ${OPTIONS:-} == *--cache* ]] || own=(--cache 8)
