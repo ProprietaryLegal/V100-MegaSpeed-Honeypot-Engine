@@ -38,6 +38,10 @@ def trial(args: argparse.Namespace) -> None:
     elif args.pair:
         lengths, order = (200000, 200003), [1, 0]
         target, host = 400003, 12_000_000_000
+    elif args.lengths:
+        lengths, last = args.lengths, len(args.lengths) - 1
+        target, host = sum(lengths), args.host
+        order = [*range(last, -1, -2), *range(last - 1, -1, -2)]
     else:
         lengths = LENGTHS * (args.million // 4)
         target, host = args.million * 1_000_000, 115_000_000_000 * (args.million // 4)
@@ -94,6 +98,9 @@ def trial(args: argparse.Namespace) -> None:
             if words != cold[i]:
                 raise ValueError(f"{name} changed {cold[i]} to {words}")
         print(name, "known", r["known"], "first_us", r["first_us"], "words", words)
+    fetched = re.search(r"rank 0: \d+ saves, (\d+) loads", job.stderr)
+    if not fetched or int(fetched[1]) == 0:
+        raise ValueError("inconclusive: no chat had to come back from main memory")
     print(len(chats), "resumes matched, pinned cache bytes", pinned)
 
 
@@ -105,10 +112,12 @@ if __name__ == "__main__":
     parser.add_argument("--room", type=int, default=33_552_334_848)
     parser.add_argument("--cache", type=int, choices=(8, 16), default=16)
     parser.add_argument("--chats", type=int)
+    parser.add_argument("--host", type=int, default=115_000_000_000, help="bytes of main memory for finished chats, with --lengths")
     workload = parser.add_mutually_exclusive_group()
     workload.add_argument("--million", type=int, choices=(4, 8), default=4)
     workload.add_argument("--short", action="store_true", help="32K through 64K. Limit --room to force an eviction")
     workload.add_argument("--pair", action="store_true", help="two chats just over 200K together with their replies")
+    workload.add_argument("--lengths", type=lambda words: [int(n) for n in words.split(",")], help="the chats' tokens, with commas. The last one read comes back first, then every other")
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--kernels", type=Path)
     parser.add_argument("--card", action="append", default=[])

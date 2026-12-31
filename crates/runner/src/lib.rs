@@ -667,7 +667,11 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             self.send(desk, letter.parts(), letter.copies(), &shape, pass)?
         };
         self.line.push_back(InLine::new(errand, State::OnCard(tick), desk, begun));
-        self.beat.here(Instant::now());
+        // A part of a prompt has thousands of launches, and the driver takes 1,024 ahead (MEASURED, driver 580.126.20). Then each waits for this thread's own card,
+        // and no other card waits for the thread. What the system takes from it meanwhile goes unseen.
+        if !pass {
+            self.beat.here(Instant::now());
+        }
         self.rounds.learn(self.card, &self.queue, self.kernels, &self.ground, &self.part, &shape)?;
         // Every card records the same, and that may take the driver a tenth of a second.
         self.beat.again();
