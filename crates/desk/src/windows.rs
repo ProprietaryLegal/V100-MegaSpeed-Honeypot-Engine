@@ -117,6 +117,7 @@ impl Books {
             assert!(shelf.idle.remove(no), "a page in use is given up");
             assert_eq!(shelf.cells[no.0 as usize].node.take(), Some(id));
             shelf.free.push(no);
+            self.given_away(WINDOW, no);
             assert_eq!(self.tree.get_mut(&id).unwrap().pages[WINDOW].take(), Some(no));
             self.prune(id);
         }

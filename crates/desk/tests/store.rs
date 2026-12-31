@@ -93,6 +93,10 @@ fn a_second_host_hit_does_not_start_cold_in_a_spare_slot() {
 }
 
 fn with_slots(common: u32, windows: u32, setup: u64, slots: u8) -> Desk<Batching> {
+    with_host([8, 4], common, windows, setup, slots)
+}
+
+fn with_host(host: [u32; 2], common: u32, windows: u32, setup: u64, slots: u8) -> Desk<Batching> {
     let plan = Batching {
         company: vec![],
         common,
@@ -105,8 +109,8 @@ fn with_slots(common: u32, windows: u32, setup: u64, slots: u8) -> Desk<Batching
     };
     Desk::new(plan, Settings { slots, longest: Pos(64), company_us: 0 }).with_store(StorePlan {
         cards: 2,
-        common: HostPool { pages: 8, copy: Time(10) },
-        window: HostPool { pages: 4, copy: Time(30) },
+        common: HostPool { pages: host[0], copy: Time(10) },
+        window: HostPool { pages: host[1], copy: Time(30) },
         setup: Time(setup),
     })
 }
@@ -529,6 +533,52 @@ fn edit_a_restored_tail_without_overwriting_the_original() {
     finish(&mut d, &branch);
     arrive(&mut d, 1, 63);
     read(&mut d, 62);
+}
+
+/// Everything a chat of so many words and so long an answer asks of the cards, to its end. True if something came from the host.
+fn whole(d: &mut Desk<Batching>, prompt: Vec<Word>, most: u32) -> (bool, Pos) {
+    let question = Question { more: None, prompt: prompt.into(), most: Rows(most), draw: Draw::Greedy, ends: Default::default() };
+    d.arrive(Ask { question, alone: false, every_row: false }, Time(0)).unwrap();
+    let (mut fetched, mut from, mut drawn) = (false, None, 0);
+    while let Some(command) = d.next_command(Time(0)) {
+        match command {
+            Command::LoadPages(t) => {
+                fetched = true;
+                finish(d, &t);
+            }
+            Command::SavePages(t) => finish(d, &t),
+            Command::Pass(order) => {
+                let last = match &order {
+                    Order::Read { chunks, .. } => {
+                        let [Chunk::Read(p)] = chunks.as_slice() else { panic!("one chat, one chunk") };
+                        from.get_or_insert(p.from);
+                        p.last.is_some()
+                    }
+                    Order::Write { .. } => true,
+                    other => panic!("{other:?}"),
+                };
+                drawn += u32::from(last);
+                d.done(order.piece(), last.then(|| Said { logs: None, words: vec![Word(1000 + drawn)], drafts: Drafts::default() }).into_iter().collect());
+            }
+        }
+    }
+    assert!(d.is_idle() && drawn == most);
+    (fetched, from.expect("something is always read"))
+}
+
+/// The next turn mostly leaves out what was thought before the answer, and who asks again leaves out all of it: such a text goes on where the question ended.
+#[test]
+fn a_chat_comes_back_from_the_host_where_its_question_ended() {
+    // The answer ends within the question's window, and far behind it: then only whole pages of the question are left.
+    for (asked, answered, back) in [(47, 17, 47), (31, 33, 16)] {
+        // One page more than a chat needs: the source of the page in which the question ends and the next one goes another way.
+        let mut d = with_host([8, 6], 5, 4, 10, 1);
+        let question = || (1..=asked).map(Word);
+        assert_eq!(whole(&mut d, question().collect(), answered), (false, Pos(0)));
+        assert_eq!(whole(&mut d, (100..163).map(Word).collect(), 1), (false, Pos(0)), "it takes the pages of the first");
+        let next = question().chain((0..5).map(|i| Word(500 + i))).collect();
+        assert_eq!(whole(&mut d, next, 1), (true, Pos(back)), "a question of {asked} words");
+    }
 }
 
 #[test]

@@ -324,6 +324,30 @@ fn every_transfer_event() {
     assert!(seen.ends > 0 && seen.loads > 0 && seen.parallel > 0 && seen.opposite > 0 && seen.writers > 0);
 }
 
+/// A question is saved while its answer is still being written, and who asks it again gets it back, whatever becomes of the answer.
+#[test]
+fn every_transfer_event_of_a_question_and_its_answer() {
+    let mut seen = Seen::default();
+    let mut desk = stored(plan(4, 4, 1), 1, Settings::DEFAULT_AHEAD, [7, 6]);
+    arrive(&mut desk, (1, 31, 18, false));
+    // The two rounds with which the answer completes a page are still to come.
+    let mut saves = 0;
+    while desk.running.first().is_none_or(|r| r.done < Pos(46)) {
+        while let Some(command) = desk.next_command(Time(0)) {
+            if let Command::SavePages(order) = command {
+                saves += 1;
+                (0..2).for_each(|card| desk.copied(order.piece, CardNo(card)));
+            }
+        }
+        let said = answers(&desk);
+        desk.done(desk.flight[0].piece, said);
+    }
+    assert_eq!(saves, 1, "the question alone");
+    walk(desk, &[(100, 47, 1, false), (1, 31, 1, false)], &mut seen);
+    eprintln!("{seen:?}");
+    assert!(seen.ends > 0 && seen.loads > 0 && seen.beside[1] > 0);
+}
+
 /// A text lies on the host and nowhere else, and others are here when it comes back.
 #[test]
 fn every_transfer_event_beside_others() {
@@ -332,6 +356,8 @@ fn every_transfer_event_beside_others() {
         (8, 9, Settings::DEFAULT_AHEAD, &[(100, 33, 1, false), (300, 5, 1, false), (1, 33, 1, false)][..]),
         // Somebody writes several rounds meanwhile, and there is room for both.
         (8, 9, Settings::DEFAULT_AHEAD, &[(300, 5, 4, false), (1, 33, 1, false)][..]),
+        // The question of somebody who writes is saved meanwhile.
+        (8, 9, Settings::DEFAULT_AHEAD, &[(300, 17, 3, false), (1, 33, 1, false)][..]),
         // The copy takes the page into which the writer grows.
         (3, 9, Rows(0), &[(300, 15, 4, false), (1, 33, 1, false)][..]),
         // Somebody reads the very text from its beginning.

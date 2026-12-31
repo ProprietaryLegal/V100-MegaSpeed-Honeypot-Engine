@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A saved set is a complete start. Its common prefix and overlapping
-//! windows share host blocks. The word tree stays with Books.
+//! windows share host blocks. The word tree stays with Books. A chat has two
+//! if its model has windows: where its question ended and where its answer did.
 use super::*;
 
 #[cfg(test)]
@@ -297,6 +298,18 @@ impl Books {
         (!fetch.missing.is_empty() && cost < read(at) - read(hit.at)).then_some(fetch)
     }
 
+    /// This fetch found no room. What it would keep and the host does not have must not go unnoticed.
+    fn waits_for_room(&mut self, fetch: &Fetch) {
+        let only_here = |&(k, no): &(usize, PageNo)| self.shelves[k].cell(no).node.is_some_and(|id| !self.saved(k, id));
+        let mut pages: Vec<_> = fetch.keep.iter().copied().filter(only_here).collect();
+        pages.sort_unstable();
+        self.leans_on = Some(pages);
+    }
+
+    pub(super) fn given_away(&mut self, k: usize, no: PageNo) {
+        self.leans_on.take_if(|pages| pages.binary_search(&(k, no)).is_ok());
+    }
+
     fn load(&mut self, piece: PieceNo, Fetch { keep, missing, .. }: Fetch) -> Command {
         // Reserve and protect both pools before a single allocation can
         // evict a surviving member. No pass can use incomplete destinations.
@@ -420,7 +433,8 @@ impl<M: Model> Desk<M> {
         let w = self.waiting.first().filter(|w| !w.chat.ask.every_row)?;
         let (chat, words) = (w.chat.no, &w.chat.ask.question.prompt);
         let b = self.books.as_ref().unwrap();
-        if self.vain.fetch.is_some_and(|(first, _)| first == chat) || b.nothing_on_host() {
+        let same = |(first, no_room)| first == chat && !(no_room && b.leans_on.is_none());
+        if self.vain.fetch.is_some_and(same) || b.nothing_on_host() {
             return None;
         }
         if b.loading() || self.flight.iter().any(|f| f.deserted) {
@@ -441,6 +455,9 @@ impl<M: Model> Desk<M> {
             }
             fetch => {
                 self.vain.fetch = Some((chat, fetch.is_some()));
+                if let Some(fetch) = fetch {
+                    self.books.as_mut().unwrap().waits_for_room(&fetch);
+                }
                 None
             }
         }

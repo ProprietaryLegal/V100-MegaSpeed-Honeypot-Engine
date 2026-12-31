@@ -234,6 +234,9 @@ pub(crate) struct Books {
     pass_pages: usize,
     pub(crate) turns: Turns,
     active: BTreeMap<ChatNo, Book>,
+    /// Pages on the cards and nowhere else from which the text that found no room for its fetch would go on. None once one of them is given away: then it would go on from
+    /// less, and less may fit.
+    leans_on: Option<Vec<(usize, PageNo)>>,
 }
 
 impl Books {
@@ -249,6 +252,7 @@ impl Books {
             pass_pages: (plan.max_read().0 / PAGE) as usize,
             turns: Turns::FIRST,
             active: BTreeMap::new(),
+            leans_on: None,
         }
     }
 
@@ -268,6 +272,7 @@ impl Books {
         }
         let (no, old) = self.shelves[k].take();
         if let Some(id) = old {
+            self.given_away(k, no);
             assert_eq!(self.tree.get_mut(&id).unwrap().pages[k].take(), Some(no));
             self.prune(id);
         }
@@ -585,6 +590,11 @@ impl Books {
                     line.first += 1;
                 }
             }
+        }
+        // The next turn of this chat mostly leaves out what the answer thought first, and then it shares the question and not a word more. A window saved at the end of the
+        // answer does not reach back so far.
+        if !ending && self.back != 0 && r.done == Pos::of(prompt.len()) && book.tip != ROOT {
+            self.queue_save(book.tip);
         }
         self.active.insert(r.chat.no, book);
     }
