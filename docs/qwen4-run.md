@@ -1,6 +1,6 @@
 # Qwen4 on four V100s with NVLink
 
-Use four Tesla V100s with 16 or 32 GB each. Every pair must have an NVLink. Check with `nvidia-smi topo -m`. If any pair has no link, use [the four-card package](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-4-Qwen4-35B-A3B-NVFP4-4x16GB).
+Use four Tesla V100s with 16 or 32 GB each. Every pair must have an NVLink. Check with `nvidia-smi topo -m`. If any pair has no link, use [our package of December 27, 2026](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-4-Qwen4-35B-A3B-NVFP4-4x16GB/blob/main/docs/details.md#without-nvlink-or-with-more-room).
 
 Follow [Run it](../README.md#run-it) for Linux, the driver, CUDA and Rust. Leave 115 GB of disk free. From the top of the checkout, give the four card numbers from `nvidia-smi`.
 
@@ -28,7 +28,7 @@ For pictures, start with `PICTURES=1 scripts/qwen4.sh 0 1 2 3`. The first time, 
 
 ## Repeat the text measurements
 
-Use the [four-card package’s benchmark](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-4-Qwen4-35B-A3B-NVFP4-4x16GB/tree/5ea64ddfd8a9ed2f5de13d17aaf4b2c2c2329c9f/tools) with Python 3.10 or later. Start the text server above. On 32 GB cards, we set `OPTIONS='--room 16602103808'` to leave space for the driver within the 16,144 MiB limit. In the shell that started the server we typed `sudo prlimit --pid $$ --rtprio=1:1` first, as the [README](../README.md#run-it) advises for a busy machine. In a separate terminal, from the four-card package’s folder, run
+Use the [four-card package’s benchmark](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-4-Qwen4-35B-A3B-NVFP4-4x16GB/tree/5ea64ddfd8a9ed2f5de13d17aaf4b2c2c2329c9f/tools) with Python 3.10 or later. Start the text server above. On 32 GB cards, we set `OPTIONS='--room 16602103808'` to leave space for the driver within the 16,144 MiB limit. In the shell that started the server we typed `sudo prlimit --pid $$ --rtprio=1:1` first, as [we advise](details.md#run-it) for a busy machine. In a separate terminal, from the four-card package’s folder, run
 
 ```bash
 python3 tools/bench.py run --url http://127.0.0.1:8000 --out qwen4-results \
