@@ -301,9 +301,10 @@ impl Books {
         let book = &self.active[&writer.chat.no];
         let crate::chat::Doing::Writing { answer, .. } = &writer.doing else { unreachable!() };
         let prompt = writer.chat.ask.question.prompt.len();
-        let at = Pos::of((prompt + shared(answer, &words[prompt..])).min(words.len() - 1)).min(book.through);
-        let path = (0..count(at.0)).map(|i| [book.lines[COMMON].at(i), None]).collect();
-        Hit { at, common: at, path, ..Hit::default() }
+        let matched = Pos::of(prompt + shared(answer, &words[prompt..])).min(book.through);
+        let at = matched.min(Pos::of(words.len() - 1));
+        let path = (0..count(matched.0)).map(|i| [book.lines[COMMON].at(i), None]).collect();
+        Hit { at, common: matched, path, ..Hit::default() }
     }
 
     /// `host`: also what lies in the computer's memory.

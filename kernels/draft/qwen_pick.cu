@@ -67,63 +67,78 @@ struct Room {
   Hall hall;
   int shortlisted[Most][2 * Keep];
 };
-static_assert(sizeof(Room) <= 96 << 10);
+struct RoomOne {
+  Hall hall;
+  int shortlisted[Most][2 * Keep];
+  uint2 local[Cards][Most][2];
+};
+static_assert(sizeof(Room) <= 96 << 10 && sizeof(RoomOne) <= 96 << 10);
 
-__device__ __forceinline__ void fault(const Door& d) { atomicCAS(write<unsigned>(d.state), 0u, Invalid); }
-__device__ __forceinline__ const half* mask(const Door& d, int row) {
+template <class D>
+__device__ __forceinline__ void fault(const D& d) { atomicCAS(write<unsigned>(d.state), 0u, Invalid); }
+template <class D>
+__device__ __forceinline__ const half* mask(const D& d, int row) {
   return read<half>(d.input) + (row + 1 + row / d.steps) * Hidden;
 }
 
-struct Chat {
+template <class D>
+struct ChatT {
   const char* sheet;
   int* reply;
   int anchor;
-  __device__ __forceinline__ Chat(const Door& d, int chat)
+  __device__ __forceinline__ ChatT(const D& d, int chat)
       : sheet(read<char>(d.sheets) + size_t(d.which[chat]) * d.stride),
         reply(reinterpret_cast<int*>(write<char>(d.answers) + size_t(d.which[chat]) * d.answered)),
         anchor(d.guessed[chat] ? *reinterpret_cast<const int*>(sheet + d.anchor) : *reply) {}
 };
 
-struct Mail {
-  Page* to[Cards];
-  __device__ __forceinline__ Mail(const Door& d, int page)
-      : to{write<Page>(d.post0) + page, write<Page>(d.post1) + page, write<Page>(d.post2) + page, write<Page>(d.post3) + page} {}
+template <int C>
+struct MailT {
+  Page* to[C];
 };
 
-struct Projection {
-  const Door& door;
-  const Mail& mail;
+template <int C, class D>
+struct ProjectionT {
+  const D& door;
+  const MailT<C>& mail;
   int start, rows;
   const void* matrix;
-  static constexpr int width = Hidden, columns = 64;
+  static constexpr int width = Hidden, columns = Width / C;
   __device__ __forceinline__ uint4 left(int row, int k) const {
     return *reinterpret_cast<const uint4*>(mask(door, start + row) + k);
   }
   __device__ __forceinline__ void store(int row, int col, float x, float y) const {
     const unsigned v = shown(as_bits(__floats2half2_rn(x, y)));
+    int base = col;
+    if constexpr (C > 1) base += 64 * door.rank;
 #pragma unroll
-    for (int i = 0; i < Cards; ++i)
-      tell(reinterpret_cast<unsigned*>(mail.to[i]->projected[start + row]) + (64 * door.rank + col) / 2, v);
+    for (int i = 0; i < C; ++i)
+      tell(reinterpret_cast<unsigned*>(mail.to[i]->projected[start + row]) + base / 2, v);
   }
 };
 
-__device__ __forceinline__ void begin(const Door& d, const Mail& mail, Hall& room, int rows) {
+template <int C, class D>
+__device__ __forceinline__ void begin(const D& d, const MailT<C>& mail, Hall& room, int rows) {
   const int warp = self() / 32, lane = self() % 32, block = blockIdx.x;
-  if (block == 2 && warp < d.chats) {
-    const Chat chat(d, warp);
+  constexpr int ProjBlocks = Width / C / 32;  // 2 on four cards (64 cols), 8 on one card (256 cols)
+  if (block == ProjBlocks && warp < d.chats) {
+    const ChatT chat(d, warp);
     const bool valid = unsigned(chat.anchor) < Live;
     if (!valid) fault(d);
     const int id = valid ? chat.anchor : 0;
-    if (id / Local == d.rank) {
-      const uint4 v = shown(read<uint4>(d.before)[(id % Local) * 32 + lane]);
+    bool owns = true;
+    int local_id = id;
+    if constexpr (C > 1) owns = id / Local == d.rank, local_id = id % Local;
+    if (owns) {
+      const uint4 v = shown(read<uint4>(d.before)[local_id * 32 + lane]);
 #pragma unroll
-      for (int i = 0; i < Cards; ++i) tell(mail.to[i]->root[warp] + lane, v);
+      for (int i = 0; i < C; ++i) tell(mail.to[i]->root[warp] + lane, v);
     }
   }
-  if (block < 2) {
+  if (block < ProjBlocks) {
 #pragma unroll 1
     for (int r = 0; r < rows; r += 8) {
-      const Projection a{d, mail, r, min(8, rows - r), d.projection};
+      const ProjectionT<C, D> a{d, mail, r, min(8, rows - r), d.projection};
       project::multiply<false>(a, 4 * block + warp / 4, warp % 4, lane, room.strip[warp / 4]);
       __syncthreads();
     }
@@ -148,11 +163,11 @@ __device__ __forceinline__ void save(float* dst, int stride, const Tile& sum) {
 
 // Two strips share each load of the masks. The 97th strip has eight
 // warps, one for each 32 places of its four quarters.
-template <int Eights>
-__device__ __forceinline__ void scan(Scan& room, const Door& d, int rows) {
+template <int Eights, class D>
+__device__ __forceinline__ void scan(Scan& room, const D& d, int rows, int quarter) {
   const int t = self(), warp = t >> 5, lane = t & 31;
   const Seat seat(lane);
-  const auto* base = read<unsigned>(d.signs) + blockIdx.x * Own * 32 + seat.group * 8 + seat.line;
+  const auto* base = read<unsigned>(d.signs) + (size_t(quarter) * Local + blockIdx.x * Own) * 32 + seat.group * 8 + seat.line;
 #pragma unroll 1
   for (int i = t; i < Eights * 8 * 128; i += Threads) {
     const int r = (i / 1024) * 8 + seat.line, place = seat.group * 32 + (i / 32) % 32;
@@ -212,9 +227,11 @@ __device__ __forceinline__ void scan(Scan& room, const Door& d, int rows) {
   __syncthreads();
 }
 
-__device__ __forceinline__ void shortlist(Room& room, const Door& d, int rows) {
+template <class R, class D>
+__device__ __forceinline__ void shortlist(R& room, const D& d, int rows, int quarter, int word_quarter) {
   const int warp = self() / 32, lane = self() % 32, block = blockIdx.x;
   constexpr int Take = (Own / 2 + 31) / 32;
+  const float* const means = read<float>(d.means) + size_t(quarter) * Local;
 #pragma unroll 1
   for (int group = warp; group < 2 * rows; group += Warps) {
     const int row = group / 2, first = 2 * lane + group % 2;
@@ -223,8 +240,8 @@ __device__ __forceinline__ void shortlist(Room& room, const Door& d, int rows) {
     for (int i = 0; i < Take; ++i) {
       const int j = first + i * 64;
       float score = head::Least;
-      if (j < Own && d.rank * Local + block + Blocks * j < Live) {
-        score = room.hall.scan.scores[row][j] * read<float>(d.means)[block * Own + j];
+      if (j < Own && word_quarter * Local + block + Blocks * j < Live) {
+        score = room.hall.scan.scores[row][j] * means[block * Own + j];
         if (!isfinite(score)) fault(d), score = 0;
       }
       value[i] = score;
@@ -263,19 +280,22 @@ __device__ __forceinline__ float dot(unsigned codes, uint4 x, float sum) {
   return sum;
 }
 
-__device__ __forceinline__ void offer(Room& room, const Door& d, const Mail& mail, int rows) {
+template <int C, class R, class D>
+__device__ __forceinline__ void offer(R& room, const D& d, const MailT<C>& mail, int rows, int quarter, int word_quarter, uint2 (*local_out)[2]) {
   auto& list = room.hall.list;
   const int t = self(), lane = t % 32, warp = t / 32, block = blockIdx.x;
 #pragma unroll 1
   for (int i = t; i < rows * 256; i += Threads)
     list.x[i / 256][i % 256] = reinterpret_cast<const uint4*>(mask(d, i / 256))[i % 256];
   __syncthreads();
+  const uint4* const base_codes = read<uint4>(d.codes) + size_t(quarter) * Local * 64;
+  const float* const base_scales = read<float>(d.scales) + size_t(quarter) * Local;
 #pragma unroll 1
   for (int at = warp; at < rows * 2 * Keep; at += Warps) {
     const int row = at / (2 * Keep), j = at % (2 * Keep), place = block * Own + room.shortlisted[row][j];
-    const uint4* codes = read<uint4>(d.codes) + place * 64 + lane;
+    const uint4* codes = base_codes + place * 64 + lane;
     const uint4 a = __ldcs(codes), b = __ldcs(codes + 32);
-    const float scale = read<float>(d.scales)[place];
+    const float scale = base_scales[place];
     const unsigned bits[] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
     float sums[4]{};
 #pragma unroll
@@ -293,15 +313,15 @@ __device__ __forceinline__ void offer(Room& room, const Door& d, const Mail& mai
   if (warp >= rows) return;
   const bool live = lane < 2 * Keep;
   Offer own{head::Least, Live};
-  if (live) own = {list.fine[warp][lane], unsigned(d.rank * Local + block + Blocks * room.shortlisted[warp][lane])};
+  if (live) own = {list.fine[warp][lane], unsigned(word_quarter * Local + block + Blocks * room.shortlisted[warp][lane])};
 #pragma unroll 1
   for (int j = 0; j < 2; ++j) {
     const Offer best = head::best_of_warp(own);
     if (!lane) {
       const uint2 letter = make_uint2(shown(best.score), best.id + 1);
-      list.local[warp][j] = letter;
+      local_out[warp][j] = letter;
 #pragma unroll
-      for (int i = 0; i < Cards; ++i) tell(mail.to[i]->offer[warp][d.rank][block] + j, letter);
+      for (int i = 0; i < C; ++i) tell(mail.to[i]->offer[warp][word_quarter][block] + j, letter);
     }
     if (best.id == own.id) own.score = head::Least;
   }
@@ -330,9 +350,9 @@ __device__ __forceinline__ bool ahead(uint2 v, uint2 own) {
 
 // One warp ranks both offers for one mask. A received score cannot
 // stand for a different word, even if all 640 scores tie.
-__device__ __forceinline__ void rank(const Door& d, const Mail& mail, const Page& mine, const Short& list) {
-  const int row = self() / 32, lane = self() % 32;
-  const uint2 a = list.local[row][0], b = list.local[row][1];
+template <int C, class D>
+__device__ __forceinline__ void rank_pair(const D& d, const MailT<C>& mail, const Page& mine, uint2 a, uint2 b, int row, int base_word) {
+  const int lane = self() % 32;
   int first = 0, second = 0;
 #pragma unroll 1
   for (int i = 0; i < Cards * Blocks; i += 32) {
@@ -353,19 +373,19 @@ __device__ __forceinline__ void rank(const Door& d, const Mail& mail, const Page
     const int place = j ? second : first;
     if (place >= Final) continue;
     const unsigned id = j ? b.y : a.y;
-    const int local = int(id) - 1 - d.rank * Local;
+    const int local = int(id) - 1 - base_word;
     const uint4 prior = shown(read<uint4>(d.before)[local * 32 + lane]);
     const uint4 next = shown(read<uint4>(d.after)[local * 32 + lane]);
 #pragma unroll
-    for (int i = 0; i < Cards; ++i) {
+    for (int i = 0; i < C; ++i) {
       tell(mail.to[i]->before[row][place] + lane, prior);
       tell(mail.to[i]->after[row][place] + lane, next);
     }
-    const float score = full(mask(d, row), read<half>(d.matrix) + local * Hidden);
+    const float score = full(mask(d, row), read<half>(d.matrix) + size_t(local) * Hidden);
     if (!lane) {
       if (!isfinite(score)) fault(d);
 #pragma unroll
-      for (int i = 0; i < Cards; ++i) tell(mail.to[i]->last[row] + place, make_uint2(shown(score), id));
+      for (int i = 0; i < C; ++i) tell(mail.to[i]->last[row] + place, make_uint2(shown(score), id));
     }
   }
 }
@@ -373,10 +393,11 @@ __device__ __forceinline__ void rank(const Door& d, const Mail& mail, const Page
 // One warp for each possible predecessor. Keep the projection product
 // in float, as in links_propose. Rounding that product to a half can
 // change the next word even when the sixteen scores are identical.
-__device__ __forceinline__ void edges(const Door& d, const Page& mine, Edges& e, Work& work) {
+template <class D>
+__device__ __forceinline__ void edges(const D& d, const Page& mine, Edges& e, Work& work) {
   const int row = blockIdx.x, chat = row / d.steps, depth = row % d.steps;
   const int t = self(), warp = t / 32, lane = t % 32;
-  const Chat c(d, chat);
+  const ChatT c(d, chat);
   draw::Dice dice = draw::read(read<char>(d.letters) + size_t(d.which[chat]) * d.pitch + d.dice, 0);
   const int extra = d.guessed[chat] ? *reinterpret_cast<const int*>(c.sheet + d.extra) : 0;
   const uint4* prior = depth ? mine.before[row - 1][warp] : mine.root[chat];
@@ -465,9 +486,10 @@ __device__ __forceinline__ void edges(const Door& d, const Page& mine, Edges& e,
   }
 }
 
-__device__ __forceinline__ void walk(const Door& d, Work& work, int chat) {
+template <class D>
+__device__ __forceinline__ void walk(const D& d, Work& work, int chat) {
   const int lane = self() % 32;
-  const Chat c(d, chat);
+  const ChatT c(d, chat);
   int* const answer = c.reply + 8;
   int previous = 0;
   float chance = 1;
@@ -506,16 +528,16 @@ __global__ __launch_bounds__(Threads, 1) void pick(Door d) {
   Work& work = *write<Work>(d.work);
   const int block = blockIdx.x, rows = d.chats * d.steps;
   const int page = int(qwen::look(&work.page));
-  const Mail mail(d, page);
+  const MailT<Cards> mail{{write<Page>(d.post0) + page, write<Page>(d.post1) + page, write<Page>(d.post2) + page, write<Page>(d.post3) + page}};
   Page* mine = write<Page>(d.rank < 2 ? (d.rank ? d.post1 : d.post0) : (d.rank == 2 ? d.post2 : d.post3)) + page;
   const int i = block * Threads + self();
   if (i < int(sizeof(Page) / 16)) reinterpret_cast<uint4*>(mine - page + (page + 2) % Pages)[i] = {};
-  begin(d, mail, room.hall, rows);
-  scan<Eights>(room.hall.scan, d, rows);
-  shortlist(room, d, rows);
-  offer(room, d, mail, rows);
+  begin<Cards>(d, mail, room.hall, rows);
+  scan<Eights>(room.hall.scan, d, rows, 0);
+  shortlist(room, d, rows, 0, d.rank);
+  offer<Cards>(room, d, mail, rows, 0, d.rank, room.hall.list.local);
   __syncthreads();
-  if (self() / 32 < rows) rank(d, mail, *mine, room.hall.list);
+  if (const int row = self() / 32; row < rows) rank_pair<Cards>(d, mail, *mine, room.hall.list.local[row][0], room.hall.list.local[row][1], row, d.rank * Local);
   __syncthreads();
   if (block < rows) edges(d, *mine, room.hall.edges, work);
   if (block < d.chats && self() < 32) walk(d, work, block);
@@ -523,7 +545,37 @@ __global__ __launch_bounds__(Threads, 1) void pick(Door d) {
   if (!self() && count_up(&work.through) == Blocks - 1) work.through = 0, work.page = (page + 1) % Pages;
 }
 
-const Kernels programs(int(sizeof(Room)), pick<1>, pick<2>);
+template <int Eights>
+__global__ __launch_bounds__(Threads, 1) void pick_one(draft_qwen_pick_one_t d) {
+  extern __shared__ __align__(16) char hall[];
+  auto& room = *reinterpret_cast<RoomOne*>(hall);
+  Work& work = *write<Work>(d.work);
+  const int block = blockIdx.x, rows = d.chats * d.steps;
+  const int page = int(qwen::look(&work.page));
+  Page* mine = write<Page>(d.post) + page;
+  const MailT<1> mail{{mine}};
+  const int i = block * Threads + self();
+  if (i < int(sizeof(Page) / 16)) reinterpret_cast<uint4*>(mine - page + (page + 2) % Pages)[i] = {};
+  begin<1>(d, mail, room.hall, rows);
+#pragma unroll 1
+  for (int q = 0; q < Cards; ++q) {
+    scan<Eights>(room.hall.scan, d, rows, q);
+    shortlist(room, d, rows, q, q);
+    offer<1>(room, d, mail, rows, q, q, room.local[q]);
+    __syncthreads();
+  }
+  if (const int row = self() / 32; row < rows) {
+#pragma unroll 1
+    for (int q = 0; q < Cards; ++q) rank_pair<1>(d, mail, *mine, room.local[q][row][0], room.local[q][row][1], row, 0);
+  }
+  __syncthreads();
+  if (block < rows) edges(d, *mine, room.hall.edges, work);
+  if (block < d.chats && self() < 32) walk(d, work, block);
+  __syncthreads();
+  if (!self() && count_up(&work.through) == Blocks - 1) work.through = 0, work.page = (page + 1) % Pages;
+}
+
+const Kernels programs(int(sizeof(Room)), pick<1>, pick<2>), programs_one(int(sizeof(RoomOne)), pick_one<1>, pick_one<2>);
 }  // namespace pick
 }  // namespace honeypot::drafting
 
@@ -550,4 +602,27 @@ int32_t draft_qwen_pick(const draft_qwen_pick_t* d, void* queue) {
     for (int j = 0; j < i; ++j)
       if (posts[i] == posts[j]) return refuse(Name, "two cards share a post");
   return launch_together(Name, d->chats * d->steps <= 8 ? pick<1> : pick<2>, Blocks, Threads, *d, queue);
+}
+
+int32_t draft_qwen_pick_one(const draft_qwen_pick_one_t* d, void* queue) {
+  using namespace honeypot;
+  using namespace honeypot::drafting::pick;
+  constexpr char Name[] = "draft_qwen_pick_one";
+  if (d->steps < 1 || d->steps > 7 || d->chats < 1 || d->chats > Most / d->steps ||
+      d->slots < d->chats || d->slots > 64) return refuse(Name, "expected up to sixteen masks on one card");
+  if ((d->stride | d->anchor | d->extra | d->pitch | d->dice | d->answered) % 4 || d->stride < 4 || d->pitch < 32 ||
+      d->anchor < 0 || d->anchor > d->stride - 4 || d->extra < 0 || d->extra > d->stride - 4 ||
+      d->dice < 0 || d->dice > d->pitch - 32 || d->answered < 144)
+    return refuse(Name, "a field lies outside its slot or off a word boundary");
+  if (!(d->sharp > 0 && d->sharp <= 100 && d->luck >= 0 && d->luck <= 100 && d->tail >= 0 && d->tail <= 100 &&
+        fabsf(d->miss) <= 100 && fabsf(d->warm) <= 100 && fabsf(d->deeper) <= 100))
+    return refuse(Name, "invalid odds");
+  for (int i = 0; i < d->chats; ++i) {
+    if (unsigned(d->which[i]) >= unsigned(d->slots) || unsigned(d->guessed[i]) > 1) return refuse(Name, "invalid writer");
+    for (int j = 0; j < i; ++j)
+      if (d->which[i] == d->which[j]) return refuse(Name, "a writer appears twice");
+  }
+  if (bad_ptrs(d->state, d->post, d->work, d->input, d->matrix, d->signs, d->means, d->codes, d->scales, d->projection, d->before, d->after, d->sheets, d->letters, d->answers))
+    return refuse(Name, "null or misaligned pointer");
+  return launch_together(Name, d->chats * d->steps <= 8 ? pick_one<1> : pick_one<2>, Blocks, Threads, *d, queue);
 }

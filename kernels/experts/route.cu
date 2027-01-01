@@ -215,14 +215,21 @@ honeypot::Kernels routes() {
                  dense::few<Gate, 16>, dense::many<Gate, 16>);
 }
 const auto two = routes<2>(), four = routes<4>();
-honeypot::Kernels brought(gains, choose<false>, choose<true>, read_route, dispatch);
+honeypot::Kernels brought(gains, choose<false>, choose<true>, read_route_b<8>, read_route_b<16>, read_route_b<32>, dispatch);
 }
 
 int32_t experts_route(const experts_route_t* d, void* queue) {
-  // Four rows per block would leave most processors idle on a short pass.
-  const bool prompt = d->rows >= 256;
-  const int blocks = prompt ? (d->rows + Batch - 1) / Batch : d->rows;
-  if (int e = honeypot::launch("experts_route", prompt ? read_route : choose<false>, blocks, 1024, *d, queue)) return e;
+  int e = 0;
+  if (d->rows > 1024) {
+    e = honeypot::launch("experts_route", read_route_b<32>, (d->rows + 31) / 32, RouteThreads, *d, queue);
+  } else if (d->rows > 512) {
+    e = honeypot::launch("experts_route", read_route_b<16>, (d->rows + 15) / 16, RouteThreads, *d, queue);
+  } else if (d->rows >= 128) {
+    e = honeypot::launch("experts_route", read_route_b<8>, (d->rows + 7) / 8, RouteThreads, *d, queue);
+  } else {
+    e = honeypot::launch("experts_route", choose<false>, d->rows, 1024, *d, queue);
+  }
+  if (e) return e;
   return honeypot::launch("experts_route", dispatch, 1, 256, *d, queue);
 }
 

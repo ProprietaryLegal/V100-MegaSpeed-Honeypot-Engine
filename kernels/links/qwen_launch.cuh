@@ -23,11 +23,13 @@ struct Groups {
 
 // Says what is wrong with a door's chats, or nothing.
 inline const char* take(Groups& g, int all, int slots, const int32_t* which, const int32_t* counts) {
+  if (all < 1 || all > Most) return "rows out of range";
+  if (slots < 1 || slots > 64) return "slots out of range";
   int rows = 0;
   for (g = {}; g.count < Chats && counts[g.count]; ++g.count) {
     const int slot = which[g.count], many = counts[g.count];
-    if (many > Rows) return "more than eight rows of a chat";
-    if (slot >= slots || rows + many > all) return "a chat that is not there";
+    if (many < 1 || many > Rows) return "more than eight rows of a chat";
+    if (slot < 0 || slot >= slots || rows + many > all) return "a chat that is not there";
     for (int i = 0; i < g.count; ++i)
       if (which[i] == slot) return "a chat stands here twice";
     g.slots |= uint64_t(slot) << 8 * g.count;
@@ -60,10 +62,10 @@ __device__ __forceinline__ void nearer(const half* part) {
   const int t = in_side();
   asm volatile("prefetch.global.L2 [%0];" :: "l"(as<char>(part + size_t(t >> 5) * Hidden) + ((t >> 2 & 7) * 8 + 4 + (t & 3)) * 64));
 }
-template <int Eights, class Given, class From, class Then, class Begin, class Early, class Late, class Between>
+template <int Eights, class Loader = weights::Half, class Given, class From, class Then, class Begin, class Early, class Late, class Between>
 __device__ __forceinline__ void project(const Given& given, int rows, Product<Eights>& hall, int part, const From& from, const Then& then, const Begin& begin, const Early& early, const Late& late,
-                                        const Between& between) {
-  constexpr int Steps = Hidden / 8 / 32, Window = 4, Lines = Rows * Eights, Threads = 256 * Sides;
+                                        const Between& between, float scale = 1.f) {
+  constexpr int Units = Hidden / 8 / 32 / 4, Lines = Rows * Eights, Threads = 256 * Sides;
   const int t = in_side(), lane = t & 31, warp = t >> 5;
   const Seat seat(lane);
   const auto bring = [&] {
@@ -76,16 +78,15 @@ __device__ __forceinline__ void project(const Given& given, int rows, Product<Ei
   if (!Given::Waits) bring();
   auto& own = hall.sums[side()];
   const auto by_warp = [](int w) { return Turned(w * 4 + w / 4); };  // who adds up takes from all eight warps' pieces at once
-  const auto weights = [&](int part) { return as<uint4>(from(part) + size_t(seat.line) * Hidden + warp * (Hidden / 8)) + seat.group; };
+  const auto weights = [&](int part) { return Loader::project_ptr(from(part), warp, lane, seat); };
   const uint4* w = weights(part);
-  uint4 held[Window];
-#pragma unroll
-  for (int i = 0; i < Window; ++i) held[i] = __ldcs(w + 4 * i);
+  typename Loader::ProjectHeld held;
+  Loader::load_unit(held, w);
   begin();
   // Rows that somebody still works on are asked for when the first weights are on their way. Until they come the card's memory has little to do: so the rest of this part's weights comes nearer.
   // More than that is no gain: with the next part's as well a layer and its experts took 4 us longer (MEASURED, a V100, 2026-12-30).
   if (Given::Waits) {
-    if (part != Idle) nearer(from(part));
+    if (part != Idle) Loader::prefetch_project(from(part), t);
     given.sign(part), bring();
   }
   __syncthreads();
@@ -100,16 +101,14 @@ __device__ __forceinline__ void project(const Given& given, int rows, Product<Ei
 #pragma unroll
       for (int e = 0; e < Eights; ++e) sum[e].clear();
 #pragma unroll 1
-      for (int first = 0; first < Steps; first += Window) {
-        const bool inside = first + Window < Steps;
-        const uint4* const then = inside ? w + 4 * (first + Window) : next;
+      for (int u = 0; u < Units; ++u) {
+        const bool inside = u + 1 < Units;
+        const uint4* const then_w = inside ? Loader::next_unit(w, u + 1) : next;
+        Loader::step_unit(held, then_w, inside || more, [&](int j, uint4 ww) {
+          const uint4* const x = hall.x[warp * 32 + seat.group + 4 * (u * 4 + j)] + turned(seat.line, seat.group);
 #pragma unroll
-        for (int i = 0; i < Window; ++i) {
-          const uint4* const x = hall.x[warp * 32 + seat.group + 4 * (first + i)] + turned(seat.line, seat.group);
-#pragma unroll
-          for (int e = 0; e < Eights; ++e) eight(sum[e], x[e * Rows], held[i]);
-          if (inside || more) held[i] = __ldcs(then + 4 * i);
-        }
+          for (int e = 0; e < Eights; ++e) eight(sum[e], x[e * Rows], ww);
+        });
       }
       w = next;
       // The warp's four groups of lanes, then the eight warps.
@@ -125,6 +124,7 @@ __device__ __forceinline__ void project(const Given& given, int rows, Product<Ei
         v[e] = by_warp(lane % 8).of(own[lane % 8][e], warp, lane / 8);
 #pragma unroll
         for (int far = 1; far < 8; far *= 2) v[e].x += __shfl_xor_sync(~0u, v[e].x, far), v[e].y += __shfl_xor_sync(~0u, v[e].y, far);
+        if constexpr (Loader::Scaled) v[e].x *= scale, v[e].y *= scale;
       }
       late(part, v);
     }
@@ -133,32 +133,33 @@ __device__ __forceinline__ void project(const Given& given, int rows, Product<Ei
   }
 }
 
-// 32 columns of the half layer's last matrix a side, as `part` counts them. The block's sides share the rows that it takes, this card's 1,024
-// places of each, which its blocks have put into `output`.
+// 32 columns of the half layer's last matrix a side, as `part` counts them. The block's sides share the rows that it takes, 1,024 places
+// at a time, which its blocks have put into `output`.
 template <int Eights>
 struct Last {
   uint4 seen[Rows * Eights][mixer::Seen / 8];  // as turned_place() has them
   mixer::Outcome<Eights> ours[Sides];
 };
-template <int Eights, class Next, class Ask>
-__device__ __forceinline__ void last(const Next& next, const half* matrix, const half (*output)[mixer::Seen], Last<Eights>& hall, int part, const Ask& ask) {
+template <int Eights, class Loader = weights::Half, int Width, class Next, class Ask>
+__device__ __forceinline__ void last(const Next& next, typename Loader::Source matrix, const half (*output)[Width], Last<Eights>& hall, int part, const Ask& ask) {
+  constexpr int Chunk = mixer::Seen, Each = Chunk / 8 / 32;
   const int lane = self() & 31, row = self() >> 5;
-  mixer::out<Eights>(next, hall.ours[side()], part, matrix, [&] {
-    first_sign(output[part % next.rows] + part % (mixer::Seen / 16) * 16);
+  mixer::out<Eights, Loader>(next, hall.ours[side()], part, matrix, [&](int chunk) {
+    const int base = chunk * Chunk;
+    first_sign(output[part % next.rows] + base + part % (Chunk / 16) * 16);
     if (row < next.rows) {
-      constexpr int Each = mixer::Seen / 8 / 32;
       uint4 got[Each];
       await([&] {
         bool all = true;
 #pragma unroll
-        for (int i = 0; i < Each; ++i) got[i] = look4(output[row] + (lane + 32 * i) * 8), all = all && there(got[i]);
+        for (int i = 0; i < Each; ++i) got[i] = look4(output[row] + base + (lane + 32 * i) * 8), all = all && there(got[i]);
         return all;
       }, next.state);
 #pragma unroll
       for (int i = 0; i < Each; ++i) hall.seen[row][turned_place(lane + 32 * i, row)] = got[i];
     }
     __syncthreads();
-    return [&](int row, int half, int group) { return Fourths(hall.seen[row] + half * (mixer::Seen / 16), row, group); };
+    return [&](int row, int half, int group) { return Fourths(hall.seen[row] + half * (Chunk / 16), row, group); };
   }, ask);
 }
 

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// Four heads per row, eight rows per block. After selection the four
-// normalized queries are the only part of each sums row still in use.
+// Four heads per row (four cards, bands of eight) or all sixteen (one card, bands of four).
+// After selection the normalized queries are the only part of each sums row still in use.
+// Rows in one band share the union of their top-512 groups, so a neighbour in the same
+// band can change the tile boundaries of online softmax and move a row's last bits
+// (choices, earlier bands and short prompts <= 2048 tokens are exact).
 #pragma once
 
 // Defined in qwen_screen.cuh after the peer layout.
@@ -11,36 +14,46 @@ __device__ __forceinline__ void mma(float* v, unsigned a, unsigned b, unsigned c
 
 namespace band {
 constexpr int Rows = 8, Warps = Rows / 2;
+template <int Cards>
+constexpr int BandRows = Cards == 1 ? 4 : Rows;
 constexpr int Collectors = Rows * 64;
 constexpr int Entries = 640, Partial = 2400, Words = 1024 + 8;
+constexpr int OneList = 4112, OneWords = 4096 + 32;
 
 struct Reading {
   A layer;
-  Inner to;  // where the 1,024 numbers of a row go
+  Inner to;  // where the 1,024 numbers of a row go on four cards
 };
 
 // Two words per group. Four bits per row say which positions it sees.
 // Even a band ending after just one row has room for all its groups.
+template <int Cards>
 struct List {
   unsigned* base;
   __device__ List(A a, int start)
-      : base(static_cast<unsigned*>(a.sums) + start * stride + 1024) {}
+      : base(Cards == 1
+                 ? static_cast<unsigned*>(a.sums) + size_t(a.rows) * stride + size_t(start / BandRows<1>) * OneList
+                 : static_cast<unsigned*>(a.sums) + start * stride + 1024) {}
   __device__ unsigned& size() const { return base[0]; }
   __device__ unsigned* entry(int i) const {
+    if constexpr (Cards == 1) return base + 1 + i * 2;
     return base + (i / Entries) * stride + 1 + (i % Entries) * 2;
   }
 };
 static_assert(Entries >= 512 + 1 && 1024 + 1 + 2 * Entries <= Partial);
+static_assert(OneList >= 1 + 2 * BandRows<1> * 513);
 
+template <int Cards>
 __global__ void collect(A a) {
   constexpr int Span = 8192, Run = Span / Collectors;
+  constexpr int PerRow = Collectors / BandRows<Cards>;
   __shared__ unsigned seen[Span], total;
-  const int t = threadIdx.x, start = blockIdx.x * Rows;
-  const int row = t / 64, r = start + row;
+  const int t = threadIdx.x, start = blockIdx.x * BandRows<Cards>;
+  const int row = t / PerRow, r = start + row;
   const int first = *ints(a.first);
   const int end = r < a.rows && ints(a.places)[r] != -2 ? first + r + 1 : 0;
-  const int last = (first + min(start + Rows, a.rows) + 3) / 4;
-  const List list(a, start);
+  const int last = (first + min(start + BandRows<Cards>, a.rows) + 3) / 4;
+  const List<Cards> list(a, start);
   // Consecutive runs of sixteen start in different banks.
   const auto slot = [](int i) { return i ^ ((i / Run) & (Run - 1)); };
   int count = 0;
@@ -49,7 +62,7 @@ __global__ void collect(A a) {
     for (int j = 0; j < Run; ++j) seen[t + j * Collectors] = 0;
     __syncthreads();
     const int groups = end / 4;
-    for (int i = t % 64; i < min(groups, 512) + int(end % 4 != 0); i += 64) {
+    for (int i = t % PerRow; i < min(groups, 512) + int(end % 4 != 0); i += PerRow) {
       const bool tail = i == min(groups, 512);
       const int g = tail ? groups : groups <= 512 ? i : ints(a.chosen)[512 * r + i];
       const unsigned bits = tail ? (1u << (end % 4)) - 1 : 15;
@@ -79,7 +92,11 @@ __global__ void collect(A a) {
 // keys and values, with two steps under way, so that the others never wait for the card's memory. A step is four groups, sixteen positions; the next one is laid beside
 // it while it is multiplied. MEASURED on recorded layers of 4,096 rows behind 53,248 and 86,016, V100 at 185 W: 2,552 and 3,662 us where every warp brought its own,
 // 2,221 and 3,315 so; 1,024 rows with two blocks a band 647 and 583.
-constexpr int Groups = 4, Porters = 2, Each = Groups / Porters, Ahead = 2, Threads = (Warps + Porters) * 32;
+constexpr int Groups = 4, Porters = 2, Each = Groups / Porters, Ahead = 2;
+template <int Cards>
+constexpr int ReadWarps = Warps;
+template <int Cards>
+constexpr int ReadThreads = (ReadWarps<Cards> + Porters) * 32;
 
 struct Step {
   uint4 key[4 * Groups][32], value[4 * Groups][32];
@@ -96,7 +113,9 @@ struct Fetch {
   uint4 k[Each][4], v[Each][4];
   unsigned mask[Each];
 
-  __device__ __forceinline__ void get(const A& a, List list, int first, int count) {
+  template <int Cards>
+  __device__ __forceinline__ void get(const A& a, List<Cards> list, int first, int count, int kv) {
+    constexpr int KvStride = Cards == 1 ? 64 : 32;
 #pragma unroll
     for (int e = 0; e < Each; ++e) {
       const int g = first + e;
@@ -106,7 +125,7 @@ struct Fetch {
 #pragma unroll
       for (int p = 0; p < 4; ++p) {
         const int slot = start + ((mask[e] & (0x11111111u << p)) ? p : 0);
-        const int offset = slot * 32 + lane();
+        const int offset = slot * KvStride + kv * 32 + lane();
         k[e][p] = static_cast<const uint4*>(a.keys)[offset];
         v[e][p] = static_cast<const uint4*>(a.values)[offset];
       }
@@ -137,11 +156,11 @@ struct Steps {
   __device__ __forceinline__ int first(int step) const { return (step * Parts + part) * Groups; }
 };
 
-template<int Parts>
-__device__ __forceinline__ void carry(const A& a, List list, Window& s, int own, Steps<Parts> steps) {
+template <int Cards, int Parts>
+__device__ __forceinline__ void carry(const A& a, List<Cards> list, Window& s, int own, int kv, Steps<Parts> steps) {
   const int size = steps.size();
   Fetch next[Ahead];
-  const auto get = [&](int j, int step) { if (step < size) next[j].get(a, list, steps.first(step) + own * Each, steps.count); };
+  const auto get = [&](int j, int step) { if (step < size) next[j].get<Cards>(a, list, steps.first(step) + own * Each, steps.count, kv); };
 #pragma unroll
   for (int j = 0; j < Ahead; ++j) get(j, j);
   if (size) next[0].put(s.step[0], own);
@@ -180,12 +199,12 @@ __device__ __forceinline__ float e_to(float x) {
 // The query as halves: what that leaves out is no more than what the keys, halves too, have left out before.
 struct Query {
   uint4 q[8];
-  __device__ __forceinline__ void load(const A& a, int r, Seat seat, bool live) {
+  __device__ __forceinline__ void load(const A& a, int r, int head_base, Seat seat, bool live) {
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
       q[i] = uint4{};
       if (!live) continue;
-      const float4* p = reinterpret_cast<const float4*>(f(a.sums) + r * stride + (seat.line & 3) * 256 + seat.group * 8 + i * 32);
+      const float4* p = reinterpret_cast<const float4*>(f(a.sums) + r * stride + (head_base + (seat.line & 3)) * 256 + seat.group * 8 + i * 32);
       const float4 u = p[0], v = p[1];
       const auto two = [](float x, float y) { return as_bits(__floats2half2_rn(x, y)); };
       q[i] = make_uint4(two(u.x, u.y), two(u.z, u.w), two(v.x, v.y), two(v.z, v.w));
@@ -193,7 +212,7 @@ struct Query {
   }
 
   // Each lane ends with two positions of two heads.
-  __device__ __forceinline__ void scores(const Step& s, Seat seat, float (&score)[4]) const {
+  __device__ __forceinline__ void scores(const Step& s, int own, Seat seat, float (&score)[4]) const {
     float dots[2][8]{};
     const int col = seat.group ^ ((lane() & 3) * 2);
     const uint4* const at[2] = {s.key[seat.line] + col, s.key[seat.line] + (col ^ 4)};
@@ -205,7 +224,7 @@ struct Query {
       screen::mma(dots[0], q[i].z, q[i].w, k0.z, k0.w);
       screen::mma(dots[1], q[i].z, q[i].w, k1.z, k1.w);
     }
-    const unsigned mask = s.mask[seat.group] >> (threadIdx.x / 16 * 4 + (lane() & 2));
+    const unsigned mask = s.mask[seat.group] >> (own * 4 + (lane() & 2));
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
       const float dot = fold<4>(fold<8>(dots[0][i], dots[1][i]), fold<8>(dots[0][i + 4], dots[1][i + 4]));
@@ -217,7 +236,12 @@ struct Query {
 // Two independent, unnormalized softmax results fit after the list.
 // A shorter grid gets twice as many blocks without rereading a key.
 static_assert(Partial + 2 * Words <= stride);
+template <int Cards>
 __device__ __forceinline__ float* partial(const A& a, int r, int part) {
+  if constexpr (Cards == 1) {
+    const size_t lists_end = size_t(a.rows) * stride + size_t((a.rows + BandRows<1> - 1) / BandRows<1>) * OneList;
+    return f(a.sums) + lists_end + (size_t(r) * 2 + part) * OneWords;
+  }
   return f(a.sums) + r * stride + Partial + part * Words;
 }
 
@@ -270,13 +294,15 @@ struct Result {
   }
 
   // A whole row leaves in lines of the memory, which may be another card's: so it is laid together where the last window was.
-  template<int Parts>
-  __device__ __forceinline__ void store(const Reading& d, Window& s, Seat seat) {
+  template <int Cards, int Parts>
+  __device__ __forceinline__ void store(const Reading& d, Window& s, Seat seat, int kv, int hg, int part) {
     constexpr int Lanes = Warps * 32;
     static_assert(offsetof(Step, mask) == size_t(Rows) * 1024 * sizeof(half) && Lanes * sizeof(uint4) == 1024 * sizeof(half));
     const A& a = d.layer;
-    half* const room = reinterpret_cast<half*>(&s.step[0]);
-    const int own = threadIdx.x / 16, first = s.first, r = first + own;
+    half* const room = reinterpret_cast<half*>(&s.step[hg]);
+    const int local_t = Cards == 1 ? (threadIdx.x & 63) : (threadIdx.x & 127);
+    const int own = local_t / 16, first = s.first, r = first + own;
+    const int head_base = Cards == 1 ? kv * 8 + hg * 4 : 0;
     const bool live = r < a.rows && ints(a.places)[r] != -2;
     float inv[2];
 #pragma unroll
@@ -287,7 +313,8 @@ struct Result {
       if constexpr (Parts == 1) {
         inv[h] = live ? 1.f / mass : 0.f;
       } else if (r < a.rows && !(lane() & 14)) {
-        float* stats = partial(a, r, blockIdx.y) + 1024 + 2 * ((lane() & 1) + 2 * h);
+        const int j = head_base + (lane() & 1) + 2 * h;
+        float* stats = partial<Cards>(a, r, part) + (Cards == 1 ? 4096 : 1024) + 2 * j;
         stats[0] = high[h];
         stats[1] = mass;
       }
@@ -295,12 +322,12 @@ struct Result {
     const auto save = [&](int head, int col, float x, float y) {
       const int j = (lane() & 1) + head * 2;
       if constexpr (Parts == 2) {
-        float* p = partial(a, r, blockIdx.y) + j * 256 + col;
+        float* p = partial<Cards>(a, r, part) + (head_base + j) * 256 + col;
         *reinterpret_cast<float2*>(p) = make_float2(x, y);
       } else {
         half2 result = __float2half2_rn(0.f);
         if (live) {
-          const half* gate = h(a.projected) + r * Layout<4>::columns + j * 512 + 256 + col;
+          const half* gate = h(a.projected) + r * Layout<Cards>::columns + (head_base + j) * 512 + 256 + col;
           result = __halves2half2(gated_value(x, inv[head], float(gate[0])),
                                   gated_value(y, inv[head], float(gate[1])));
         }
@@ -320,55 +347,79 @@ struct Result {
     if constexpr (Parts == 1) {
       __syncthreads();
 #pragma unroll
-      for (int i = 0; i < Rows; ++i)
-        if (first + i < a.rows) reinterpret_cast<uint4*>(d.to.row(first + i))[threadIdx.x] = reinterpret_cast<const uint4*>(room)[i * Lanes + threadIdx.x];
+      for (int i = 0; i < BandRows<Cards>; ++i) {
+        if (first + i < a.rows) {
+          if constexpr (Cards == 1) {
+            uint4* dst = reinterpret_cast<uint4*>(h(a.output) + size_t(first + i) * 4096 + head_base * 256);
+            const uint4* src = reinterpret_cast<const uint4*>(room) + i * Lanes;
+            dst[local_t] = src[local_t];
+            dst[local_t + 64] = src[local_t + 64];
+          } else {
+            reinterpret_cast<uint4*>(d.to.row(first + i))[local_t] =
+                reinterpret_cast<const uint4*>(room)[i * Lanes + local_t];
+          }
+        }
+      }
     }
   }
 };
 
-template<int Parts>
-__global__ __launch_bounds__(Threads, 2) void read(Reading d) {
+template <int Cards, int Parts>
+__global__ __launch_bounds__(ReadThreads<Cards>, 2) void read(Reading d) {
   static_assert(Parts == 1 || Parts == 2);
+  static_assert(Cards == 1 || Cards == 4);
   __shared__ Window s;
   const A& a = d.layer;
   // Before selection starts the earliest rows have the shortest lists.
   // Start the longer bands first on full grids.
   const int band = Parts == 1 && *ints(a.first) < 2048 ? gridDim.x - 1 - blockIdx.x : blockIdx.x;
-  const int start = band * Rows, r = start + threadIdx.x / 16, porter = threadIdx.x / 32 - Warps;
+  const int kv = Cards == 1 ? int(blockIdx.y) : 0;
+  const int part = Parts == 1 ? 0 : (Cards == 1 ? int(blockIdx.z) : int(blockIdx.y));
+  const int start = band * BandRows<Cards>, w = threadIdx.x / 32, porter = w - ReadWarps<Cards>;
   if (!threadIdx.x) s.first = start;
-  const List list(a, start);
-  const Steps<Parts> steps{Parts == 1 ? 0 : int(blockIdx.y), int(list.size())};
+  const List<Cards> list(a, start);
+  const Steps<Parts> steps{part, int(list.size())};
   if (porter >= 0) {
-    carry(a, list, s, porter, steps);
+    carry<Cards, Parts>(a, list, s, porter, kv, steps);
     if (Parts == 1) __syncthreads();
     __syncthreads();
     return;
   }
+  const int hg = Cards == 1 ? w / 2 : 0;
+  const int wrow = Cards == 1 ? (w & 1) : w;
+  const int own = wrow * 2 + (lane() >> 4), r = start + own;
+  const int head_base = Cards == 1 ? kv * 8 + hg * 4 : 0;
   const Seat seat(lane());
   Query query;
-  query.load(a, r, seat, r < a.rows && ints(a.places)[r] != -2);
+  query.load(a, r, head_base, seat, r < a.rows && ints(a.places)[r] != -2);
   Result result;
   __syncthreads();
   int now = 0;
 #pragma unroll 1
   for (int left = steps.size(); left > 0; --left) {
-    float score[4];
-    query.scores(s.step[now], seat, score);
-    result.update(s.step[now], seat, score);
+    const unsigned warp_mask = (s.step[now].mask[0] | s.step[now].mask[1] | s.step[now].mask[2] | s.step[now].mask[3]) &
+                               (0xffu << (8 * wrow));
+    if (warp_mask) {
+      float score[4];
+      query.scores(s.step[now], own, seat, score);
+      result.update(s.step[now], seat, score);
+    }
     __syncthreads();
     now ^= 1;
   }
   __syncthreads();
-  result.store<Parts>(d, s, seat);
+  result.store<Cards, Parts>(d, s, seat, kv, hg, part);
 }
 
+template <int Cards>
 __global__ void combine(A a) {
-  const int r = blockIdx.x, j = threadIdx.x / 64, col = threadIdx.x % 64 * 4;
+  const int r = blockIdx.x, part = Cards == 1 ? int(blockIdx.y) : 0;
+  const int j = part * 4 + threadIdx.x / 64, col = threadIdx.x % 64 * 4;
   const int off = j * 256 + col;
   const bool live = ints(a.places)[r] != -2;
-  const float* x = partial(a, r, 0);
-  const float* y = partial(a, r, 1);
-  const int stat = 1024 + j * 2;
+  const float* x = partial<Cards>(a, r, 0);
+  const float* y = partial<Cards>(a, r, 1);
+  const int stat = (Cards == 1 ? 4096 : 1024) + j * 2;
   const float high = fmaxf(x[stat], y[stat]);
   const float u = __expf(x[stat] - high), v = __expf(y[stat] - high);
   const float inv = live ? 1.f / (x[stat + 1] * u + y[stat + 1] * v) : 0.f;
@@ -376,10 +427,10 @@ __global__ void combine(A a) {
   for (int i = 0; i < 4; ++i) {
     half z = __float2half_rn(0.f);
     if (live) {
-      const half gate = h(a.projected)[r * Layout<4>::columns + j * 512 + 256 + col + i];
+      const half gate = h(a.projected)[r * Layout<Cards>::columns + j * 512 + 256 + col + i];
       z = gated_value(x[off + i] * u + y[off + i] * v, inv, float(gate));
     }
-    h(a.output)[r * 1024 + off + i] = z;
+    h(a.output)[r * (4096 / Cards) + off + i] = z;
   }
 }
 }  // namespace band

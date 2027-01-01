@@ -280,7 +280,7 @@ impl Model for DeepSeekV41 {
     fn begin(&self, memory: &mut Memory, start: Start, saved: Option<Memory>) {
         match start {
             Start::Empty => *memory = self.unused(),
-            Start::Fork { .. } => panic!("a sliding window cannot fork a prompt"),
+            Start::Fork { .. } | Start::Waypoint { .. } => panic!("a sliding window cannot fork a prompt"),
             Start::Pages { .. } => panic!("pages alone cannot restore a window"),
             Start::Store { .. } => *memory = Memory::saved(saved.expect("a start from the store without its note").ring),
             Start::Slot { from_copy: true, .. } => {

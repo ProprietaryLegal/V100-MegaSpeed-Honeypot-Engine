@@ -23,18 +23,18 @@ union Room {
   mixer::Hall<Eights> mixing;
 };
 
-template <int Eights>
-__global__ void __launch_bounds__(Threads, 2) mix(const __grid_constant__ state_qwen_mixer_t d) {
+template <int Eights, int C>
+__device__ __forceinline__ void mix_body(const mixer::RoundT<C>& a, const void* matrix, const void* seen) {
   extern __shared__ __align__(256) char everything[];
   auto& hall = *reinterpret_cast<Room<Eights>*>(everything);
-  const auto post = [](void* p) { return static_cast<qwen::Post*>(p); };
   const auto halves = [](const void* p) { return static_cast<const half*>(p); };
-  const mixer::Round a{d.rank, d.rows, d.incoming, d.state, post(d.post0), post(d.post1), post(d.post2), post(d.post3),
-                       static_cast<float*>(d.wide), halves(d.norm), halves(d.down), halves(d.up), halves(d.block), static_cast<half*>(d.hidden),
-                       static_cast<float*>(d.gains), static_cast<mixer::Work*>(d.work)};
   const int block = blockIdx.x, blocks = gridDim.x, last = block - (blocks - mixer::Outs);
-  if (d.matrix && last >= 0) {
-    mixer::out<Eights>(a, hall.ours, last, halves(d.matrix), [&] { return [&](int row, int half, int group) { return AsTheyLie{static_cast<const uint4*>(d.seen) + (row * 2 + half) * (mixer::Seen / 16) + group}; }; }, [] {});
+  if (matrix && last >= 0) {
+    mixer::out<Eights>(a, hall.ours, last, halves(matrix), [&](int chunk) {
+      return [&, chunk](int row, int half, int group) {
+        return AsTheyLie{static_cast<const uint4*>(seen) + ((row * (4 / C) + chunk) * 2 + half) * (mixer::Seen / 16) + group};
+      };
+    }, [] {});
     __syncthreads();
   }
 #pragma unroll 1
@@ -44,7 +44,28 @@ __global__ void __launch_bounds__(Threads, 2) mix(const __grid_constant__ state_
   }
   if (!threadIdx.x && count_up(a.work->spare) == unsigned(blocks) - 1) a.work->spare[0] = 0, mixer::turn_page(a);
 }
-Kernels few(int(sizeof(Room<1>)), mix<1>), many(int(sizeof(Room<2>)), mix<2>);
+
+template <int Eights>
+__global__ void __launch_bounds__(Threads, 2) mix(const __grid_constant__ state_qwen_mixer_t d) {
+  const auto post = [](void* p) { return static_cast<qwen::Post*>(p); };
+  const auto halves = [](const void* p) { return static_cast<const half*>(p); };
+  const mixer::Round a{d.rank, d.rows, d.incoming, d.state, post(d.post0), post(d.post1), post(d.post2), post(d.post3),
+                       static_cast<float*>(d.wide), halves(d.norm), halves(d.down), halves(d.up), halves(d.block), static_cast<half*>(d.hidden),
+                       static_cast<float*>(d.gains), static_cast<mixer::Work*>(d.work)};
+  mix_body<Eights, qwen::Cards>(a, d.matrix, d.seen);
+}
+
+template <int Eights>
+__global__ void __launch_bounds__(Threads, 2) mix_one(const __grid_constant__ state_qwen_mixer_one_t d) {
+  const auto post = [](void* p) { return static_cast<qwen::PostT<1>*>(p); };
+  const auto halves = [](const void* p) { return static_cast<const half*>(p); };
+  const mixer::RoundT<1> a{0, d.rows, d.incoming, d.state, post(d.post), nullptr, nullptr, nullptr,
+                           static_cast<float*>(d.wide), halves(d.norm), halves(d.down), halves(d.up), halves(d.block), static_cast<half*>(d.hidden),
+                           static_cast<float*>(d.gains), static_cast<mixer::WorkT<1>*>(d.work)};
+  mix_body<Eights, 1>(a, d.matrix, d.seen);
+}
+Kernels few(int(sizeof(Room<1>)), mix<1>), many(int(sizeof(Room<2>)), mix<2>),
+    few_one(int(sizeof(Room<1>)), mix_one<1>), many_one(int(sizeof(Room<2>)), mix_one<2>);
 }  // namespace
 
 int32_t state_qwen_mixer(const state_qwen_mixer_t* d, void* queue) {
@@ -55,4 +76,12 @@ int32_t state_qwen_mixer(const state_qwen_mixer_t* d, void* queue) {
   if (!d->matrix != !d->seen || (d->matrix && !d->incoming)) return refuse("state_qwen_mixer", "a matrix needs what it is multiplied with, and brings sums");
   const int blocks = min(mixer::Downs + mixer::Quarters * d->rows + mixer::Ups, Crew);
   return launch_together("state_qwen_mixer", d->rows > qwen::Rows ? mix<2> : mix<1>, blocks, Threads, *d, queue);
+}
+
+int32_t state_qwen_mixer_one(const state_qwen_mixer_one_t* d, void* queue) {
+  if (d->rows < 1 || d->rows > qwen::Most || (d->incoming != 0 && d->incoming != 1)) return refuse("state_qwen_mixer_one", "rows or incoming out of range");
+  if (!d->matrix != !d->seen || (d->matrix && !d->incoming)) return refuse("state_qwen_mixer_one", "a matrix needs what it is multiplied with, and brings sums");
+  if (bad_ptrs(d->state, d->post, d->wide, d->norm, d->down, d->up, d->hidden, d->gains, d->work) || bad_opts(d->seen, d->matrix, d->block))
+    return refuse("state_qwen_mixer_one", "null or misaligned pointer");
+  return launch_together("state_qwen_mixer_one", d->rows > qwen::Rows ? mix_one<2> : mix_one<1>, Crew, Threads, *d, queue);
 }

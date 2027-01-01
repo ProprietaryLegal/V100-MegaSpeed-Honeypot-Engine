@@ -116,6 +116,180 @@ class Scripts(unittest.TestCase):
             self.assertEqual((code != 0, calls), (True, []))
             self.assertIn("WEIGHTS", said)
 
+    def _setup_qwen4_mocks(self, *, memory: int = 32768, used: int = 4, fail_topo: bool = False, fail_card: str = "") -> None:
+        for sums, files in {"qwen4": ["config.json", "weights"], "qwen4-pli": ["config.json", "weights"], "qwen4-drafter": ["drafter"]}.items():
+            self.write(f"config/{sums}.sha256", "".join(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in files))
+        topo = (
+            'echo "unexpected topo call" >&2; exit 99'
+            if fail_topo
+            else 'note topo; printf "\\tGPU0\\tGPU1\\tGPU2\\tGPU3\\nGPU0\\tX\\tNV2\\tNV2\\tNV2\\nGPU1\\tNV2\\tX\\tNV2\\tNV2\\nGPU2\\tNV2\\tNV2\\tX\\tNV2\\nGPU3\\tNV2\\tNV2\\tNV2\\tX\\n"'
+        )
+        fail_block = f'if [[ $2 == "{fail_card}" ]]; then echo "GPU $2 was not found" >&2; exit 1; fi' if fail_card else ""
+        self.write(
+            "bin/nvidia-smi",
+            NOTE
+            + f'if [[ $1 == topo ]]; then {topo}; exit 0; fi\n'
+            + f'{fail_block}\n'
+            + f'echo "$2, 00000000:1$2:00.0, Tesla V100-SXM2-{memory // 1000}GB, {memory}, {used}"\n',
+        ).chmod(0o755)
+        self.write(
+            "bin/pack",
+            NOTE
+            + 'if [[ $1 == pictures ]]; then note pictures; echo x > "$3/pictures.hpk"; exit 0; fi\n'
+            + 'note pack; echo "$*" >> pack_args; echo "$2" >> packed; mkdir "$3"\n'
+            + 'for ((i=0; i<$4; i++)); do echo x > "$3/rank$i.hpk"; done\n'
+            + 'for f in ple.fp8 tokenizer.json chat_template.jinja generation_config.json tokenizer_config.json; do echo x > "$3/$f"; done\n',
+        ).chmod(0o755)
+        self.write("bin/honeypot", NOTE + 'note "$1"; echo "$*" >> honeypot_args\n').chmod(0o755)
+
+    def test_qwen4_one_card(self) -> None:
+        """One 32 GB V100: calls in order, own pack folder, no NVLink query, server options, second start does nothing."""
+        self._setup_qwen4_mocks(memory=32768, used=4, fail_topo=True)
+        out = self.top.resolve() / "out"
+        self.assertEqual(
+            self.start("qwen4.sh", "0")[:2],
+            (0, ["curl config.json", "curl weights", "curl drafter", "build", "kernels", "pack", "serve"]),
+        )
+        pack_args = (self.top / "pack_args").read_text().splitlines()
+        self.assertEqual(len(pack_args), 1)
+        self.assertIn(f"build {out}/weights/qwen4 ", pack_args[0])
+        self.assertRegex(pack_args[0], rf" 1 [0-9]+ {out}/weights/qwen4-drafter$")
+        served = (self.top / "honeypot_args").read_text().splitlines()
+        self.assertEqual(
+            served[-1],
+            f"serve {out}/packs/qwen4-one --card 00000000:10:00.0 --name qwen4-35b-a3b --port 8000 --chats 4 --longest 262144 --pass 3840",
+        )
+        # Second start downloads and packs nothing.
+        self.assertEqual(self.start("qwen4.sh", "0")[:2], (0, ["serve"]))
+        # Turning off the drafter via OPTIONS passes through.
+        self.assertEqual(self.start("qwen4.sh", "0", OPTIONS="--drafts 0")[:2], (0, ["serve"]))
+        self.assertTrue((self.top / "honeypot_args").read_text().splitlines()[-1].endswith(" --drafts 0"))
+        # --prepare 1 from a fresh HONEYPOT_HOME builds, downloads, packs for 1 card and checks without calling nvidia-smi.
+        self.write("bin/nvidia-smi", NOTE + 'echo "nvidia-smi must not run on --prepare 1" >&2; exit 99\n').chmod(0o755)
+        fresh = self.top / "fresh"
+        self.assertEqual(
+            self.start("qwen4.sh", "--prepare", "1", HONEYPOT_HOME=str(fresh))[:2],
+            (0, ["curl config.json", "curl weights", "curl drafter", "build", "kernels", "pack", "check"]),
+        )
+        self.assertEqual(
+            (self.top / "honeypot_args").read_text().splitlines()[-1],
+            f"check {fresh.resolve()}/packs/qwen4-one --chats 4 --longest 262144 --pass 3840",
+        )
+        # Second --prepare 1 does only check.
+        self.assertEqual(self.start("qwen4.sh", "--prepare", "1", HONEYPOT_HOME=str(fresh))[:2], (0, ["check"]))
+
+    def test_qwen4_four_cards_unchanged(self) -> None:
+        """Four 16 GB V100s with NVLink keep the exact pack folder, calls, check room and serve options."""
+        self._setup_qwen4_mocks(memory=16160, used=4, fail_topo=False)
+        out = self.top.resolve() / "out"
+        self.assertEqual(
+            self.start("qwen4.sh", "0", "1", "2", "3")[:2],
+            (0, ["topo", "curl config.json", "curl weights", "curl drafter", "build", "kernels", "pack", "serve"]),
+        )
+        self.assertEqual(
+            (self.top / "honeypot_args").read_text().splitlines()[-1],
+            f"serve {out}/packs/qwen4 --card 00000000:10:00.0 --card 00000000:11:00.0 --card 00000000:12:00.0 --card 00000000:13:00.0 --name qwen4-35b-a3b --port 8000 --chats 4 --longest 262144 --pass 3840",
+        )
+        # Default (no arguments) still means 0 1 2 3 and downloads/packs nothing on second start.
+        self.assertEqual(self.start("qwen4.sh")[:2], (0, ["topo", "serve"]))
+        # --prepare alone keeps meaning four cards with 16 GB check room.
+        self.assertEqual(self.start("qwen4.sh", "--prepare")[:2], (0, ["check"]))
+        self.assertEqual(
+            (self.top / "honeypot_args").read_text().splitlines()[-1],
+            f"check {out}/packs/qwen4 --chats 4 --longest 262144 --pass 3840 --room 16602103808",
+        )
+        # PICTURES=1 still works on four cards with pass 2048 and its linked pack folder.
+        self.assertEqual(self.start("qwen4.sh", "0", "1", "2", "3", PICTURES="1")[:2], (0, ["topo", "pictures", "serve"]))
+        self.assertEqual(
+            (self.top / "honeypot_args").read_text().splitlines()[-1],
+            f"serve {out}/packs/qwen4-pictures --card 00000000:10:00.0 --card 00000000:11:00.0 --card 00000000:12:00.0 --card 00000000:13:00.0 --name qwen4-35b-a3b --port 8000 --chats 4 --longest 262144 --pass 2048",
+        )
+
+    def test_qwen4_refusals(self) -> None:
+        """Two/three cards, 16 GB alone, card in use, unknown card, PICTURES=1 on one card, low disk: refused before downloading."""
+        self._setup_qwen4_mocks(memory=32768, used=4, fail_topo=True)
+        for args in (("0", "1"), ("0", "1", "2"), ("--prepare", "2"), ("--prepare", "3")):
+            with self.subTest(args=args):
+                code, calls, said = self.start("qwen4.sh", *args)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(calls, [])
+                self.assertTrue("one" in said.lower() and "four" in said.lower(), said)
+        # PICTURES=1 on one card is refused before cards or download.
+        for args in (("0",), ("--prepare", "1")):
+            with self.subTest(pictures_one=args):
+                code, calls, said = self.start("qwen4.sh", *args, PICTURES="1")
+                self.assertNotEqual(code, 0)
+                self.assertEqual(calls, [])
+                self.assertIn("four", said.lower())
+        # 16 GB card alone is refused.
+        self._setup_qwen4_mocks(memory=16160, used=4, fail_topo=True)
+        code, calls, said = self.start("qwen4.sh", "0")
+        self.assertEqual((code != 0, calls), (True, []))
+        self.assertIn("32 GB", said)
+        # Card in use is refused.
+        self._setup_qwen4_mocks(memory=32768, used=2048, fail_topo=True)
+        code, calls, said = self.start("qwen4.sh", "0")
+        self.assertEqual((code != 0, calls), (True, []))
+        self.assertIn("in use", said)
+        self.assertIn("2048", said)
+        # Unknown card is refused cleanly with its sentence.
+        self._setup_qwen4_mocks(memory=32768, used=4, fail_topo=True, fail_card="9")
+        code, calls, said = self.start("qwen4.sh", "9")
+        self.assertEqual((code != 0, calls), (True, []))
+        self.assertIn("Card 9", said)
+        # Too little disk space for one card (needs 49 + 46 + 1 = 96 GB).
+        self._setup_qwen4_mocks(memory=32768, used=4, fail_topo=True)
+        self.write("bin/df", '#!/bin/sh\necho Head\ncase $1 in --output=target) echo / ;; *) echo 95 ;; esac\n').chmod(0o755)
+        code, calls, said = self.start("qwen4.sh", "0")
+        self.assertEqual((code != 0, calls), (True, []))
+        self.assertIn("/ has 95 GB left and this wants 96 more", said)
+
+    def test_qwen4_interrupted_pack_leaves_no_half_folder(self) -> None:
+        """A pack that fails mid-way leaves neither qwen4-one nor any temporary half folder."""
+        self._setup_qwen4_mocks(memory=32768, used=4, fail_topo=True)
+        self.write(
+            "bin/pack",
+            NOTE
+            + 'note pack; mkdir -p "$3"\n'
+            + 'if [[ -e pack.fail ]]; then touch "$3/rank0.partial"; exit 1; fi\n'
+            + 'for ((i=0; i<$4; i++)); do echo x > "$3/rank$i.hpk"; done\n'
+            + 'for f in ple.fp8 tokenizer.json chat_template.jinja generation_config.json tokenizer_config.json; do echo x > "$3/$f"; done\n',
+        ).chmod(0o755)
+        self.write("pack.fail", "")
+        code, calls, _ = self.start("qwen4.sh", "0")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(calls, ["curl config.json", "curl weights", "curl drafter", "build", "kernels", "pack"])
+        packs = self.top / "out/packs"
+        self.assertEqual(list(packs.iterdir()) if packs.exists() else [], [])
+        # Retrying once packing works downloads and builds nothing again.
+        (self.top / "pack.fail").unlink()
+        self.assertEqual(self.start("qwen4.sh", "0")[:2], (0, ["pack", "serve"]))
+        self.assertEqual([p.name for p in packs.iterdir()], ["qwen4-one"])
+
+    def test_qwen4_both_weights_and_cards_side_by_side(self) -> None:
+        """radixark and pli on one card and four share weights/drafter and keep distinct pack folders."""
+        self._setup_qwen4_mocks(memory=32768, used=4, fail_topo=False)
+        out = self.top.resolve() / "out"
+        self.assertEqual(
+            self.start("qwen4.sh", "0")[:2],
+            (0, ["curl config.json", "curl weights", "curl drafter", "build", "kernels", "pack", "serve"]),
+        )
+        # PLI weights on one card reuse the drafter and build, fetch only pli weights, and pack qwen4-pli-one.
+        self.assertEqual(
+            self.start("qwen4.sh", "0", WEIGHTS="pli")[:2],
+            (0, ["curl config.json", "curl weights", "pack", "serve"]),
+        )
+        # Four cards with radixark reuse the downloaded weights and drafter and pack qwen4 beside qwen4-one.
+        self.assertEqual(self.start("qwen4.sh", "0", "1", "2", "3")[:2], (0, ["topo", "pack", "serve"]))
+        packs = sorted(p.name for p in (self.top / "out/packs").iterdir())
+        self.assertEqual(packs, ["qwen4", "qwen4-one", "qwen4-pli-one"])
+        # Second starts download and pack nothing.
+        self.assertEqual(self.start("qwen4.sh", "0")[:2], (0, ["serve"]))
+        self.assertEqual(self.start("qwen4.sh", "0", WEIGHTS="pli")[:2], (0, ["serve"]))
+        served = (self.top / "honeypot_args").read_text().splitlines()
+        self.assertIn(f"serve {out}/packs/qwen4-one ", served[-2])
+        self.assertIn(f"serve {out}/packs/qwen4-pli-one ", served[-1])
+
     def test_the_exact_weights(self) -> None:
         """They do not fit one card, do fit four with 16 GB, and keep chats in 8 bits unless told otherwise."""
         self.write("bin/honeypot", NOTE + 'note "$1 $*"\n').chmod(0o755)

@@ -25,25 +25,41 @@ constexpr int Rows = 8, Most = 16;  // the rows of a tile of the tensor cores; t
 // From one card. A block has some places of all rows at a time. So these stand together, the rows one behind the other, and it tells them with one store: what
 // crosses the links in pieces of 64 bytes and less, a row each, takes several times as long.
 constexpr int Told = 32;  // places of the sums that a side of a block has
-struct Letter {
+template <int C = Cards>
+struct LetterT {
   half sums[Hidden / Told][Most][Told];     // what a half layer adds to the streams: this card's share
-  half hidden[Hidden / Cards / 8][Most][8];  // what the mixer gives: its quarter
-  half inner[Most][256 / Cards];             // the mixer's narrow side: its quarter
-  float gains[Most];                         // for the next sums: one stream
-  unsigned spare[48];
+  half hidden[Hidden / C / 8][Most][8];     // what the mixer gives: this card's share
+  half inner[Most][256 / C];                // the mixer's narrow side: this card's share
+  float gains[4 / C][Most];                 // for the next sums: this card's stream(s)
+  unsigned spare[C == 4 ? 48 : 64];
 };
+using Letter = LetterT<Cards>;
 static_assert(sizeof(Letter) == 84224 && sizeof(Letter) % 256 == 0);
+static_assert(sizeof(LetterT<1>) == 139776 && sizeof(LetterT<1>) % 256 == 0);
 
-struct Page {
-  Letter from[Cards];
+template <int C = Cards>
+struct PageT {
+  LetterT<C> from[C];
 };
+using Page = PageT<Cards>;
 
-struct Post {
+template <int C = Cards>
+struct PostT {
   unsigned page;  // which one is this turn's; all cards count the same
   unsigned spare[63];
-  Page pages[3];
+  PageT<C> pages[3];
 };
-static_assert(sizeof(Post) == 1010944);
+using Post = PostT<Cards>;
+static_assert(sizeof(Post) == 1010944 && sizeof(PostT<1>) == 419584);
+
+template <int C>
+__device__ __forceinline__ float* gain_of(PageT<C>& page, int stream, int row) {
+  return &page.from[C == 4 ? stream : 0].gains[C == 4 ? 0 : stream][row];
+}
+template <int C>
+__device__ __forceinline__ const float* gain_of(const PageT<C>& page, int stream, int row) {
+  return &page.from[C == 4 ? stream : 0].gains[C == 4 ? 0 : stream][row];
+}
 
 __device__ __forceinline__ unsigned shown(unsigned pair) { return pair ? pair : 0x80008000u; }
 __device__ __forceinline__ uint4 shown(uint4 v) { return make_uint4(shown(v.x), shown(v.y), shown(v.z), shown(v.w)); }

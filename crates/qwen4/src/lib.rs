@@ -20,12 +20,15 @@ mod share;
 mod sift;
 mod slot;
 mod tower;
+mod twelve;
 mod weights;
 pub use {
     family::Qwen4,
-    round::{Batch, End, Shape},
+    round::{Batch, Drafter, End, Shape},
     share::Share,
 };
 
 #[cfg(test)]
 mod idle_probe_tests;
+#[cfg(test)]
+mod check_tests;

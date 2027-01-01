@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "../common/lines.cuh"
 #include "../round/qwen_lexical.cuh"
 #include "../links/qwen_mail.cuh"
 
@@ -53,7 +54,7 @@ honeypot::Kernels brought(unpack, receive<2>, receive<4>, project<1>, project<8>
 static int32_t apply(const state_lexical_t* d, void* queue) {
   const bool prompt = d->rows >= 16;
   auto read = prompt ? read_lexical : d->rows == 1 ? project<1> : project<8>;
-  const dim3 grid = prompt ? dim3(16, 320, (d->rows + 127) / 128) : dim3(1280, (d->rows + 7) / 8);
+  const dim3 grid = prompt ? dim3((d->rows + 127) / 128, 10240 / 128) : dim3(1280, (d->rows + 7) / 8);
   if (int e = honeypot::launch("state_lexical", read, grid, 256, *d, queue)) return e;
   if (int e = honeypot::launch("state_lexical", gate, dim3(4, d->rows), 256, *d, queue)) return e;
   return honeypot::launch("state_lexical", convolve, dim3(32, d->rows), 256, *d, queue);
@@ -61,7 +62,8 @@ static int32_t apply(const state_lexical_t* d, void* queue) {
 
 int32_t state_lexical(const state_lexical_t* d, void* queue) {
   if (d->keep != (d->rows > 8 ? 1 : d->rows)) return honeypot::refuse("state_lexical", "wrong number of snapshots");
-  if (int e = honeypot::launch("state_lexical", unpack, dim3(8, d->rows), 256, *d, queue)) return e;
+  if (d->rows < 16)
+    if (int e = honeypot::launch("state_lexical", unpack, dim3(8, d->rows), 256, *d, queue)) return e;
   return apply(d, queue);
 }
 

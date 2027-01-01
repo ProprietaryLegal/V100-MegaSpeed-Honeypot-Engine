@@ -224,8 +224,9 @@ honeypot::Kernels brought(prepare<true>, verify<true>, prepare<false>, verify<fa
 }
 
 int32_t state_delta(const state_delta_t* d, void* queue) {
-  if (d->keep != (d->rows > 8 ? 1 : d->rows)) return honeypot::refuse("state_delta", "wrong number of snapshots");
-  if (d->rows <= 8 && uintptr_t(d->scratch) % 16 == 0) return short_delta(d, queue);
+  // One state behind up to eight rows is what a chat has room for when its written rounds keep a tape. The short form leaves every row's.
+  if (d->keep != 1 && (d->rows > 8 || d->keep != d->rows)) return honeypot::refuse("state_delta", "wrong number of snapshots");
+  if (d->keep == d->rows && uintptr_t(d->scratch) % 16 == 0) return short_delta(d, queue);
   const bool prompt = d->rows > 8;
   if (int e = honeypot::launch("state_delta", prompt ? prepare<false, true> : prepare<false>, dim3(8, d->rows), 256, *d, queue)) return e;
   if (int e = honeypot::launch("state_delta", prompt ? read_delta<1> : verify<false>, 128, 128, *d, queue)) return e;

@@ -18,6 +18,7 @@ One program, `honeypot`. A model is a file for each card; the program looks into
 | [DeepSeek V4.1 Flash](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-12-DeepSeek-V4.1-Flash-1214-NVFP4-12x32GB-PP3xTP4) | 12 | 16,474 | 467 | 1,340 in 8 | 0.33 s |
 | [DeepSeek V4.1 Flash](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4) with memory | 8 | 8,854 | 360 | 600 in 2 | 0.41 s |
 | [Qwen4 35B](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-4-Qwen4-35B-A3B-NVFP4-4x16GB) | 4 | 19,389 | 663 | 1,409 in 4 | 0.09 s |
+| | 1 | 6,536 | 288 | 579 in 4 | 0.19 s |
 | [Muse Glimmer 1.5 30B](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-1-to-V-4-Muse-Glimmer-1.5-30B-NVFP4-1-to-4x32GB) | 4 | 4,612 | 399 | 982 in 4 | 0.26 s |
 | | 1 | 1,273 | 123 | 320 in 4 | 0.93 s |
 
@@ -25,13 +26,13 @@ Tokens a second, 185 to 200 W a card, December 30, 2026 to January 1, 2027. A lo
 
 ## Run it
 
-You need Linux on x86-64, V100s with 32 GB (16 GB are enough for Qwen4), NVIDIA driver 570 to 580, the [CUDA 12.8 toolkit](https://developer.nvidia.com/cuda-12-8-0-download-archive), g++ 13 and Rust with `rustup`. [Memory and disk for each model](docs/details.md#run-it).
+You need Linux on x86-64, V100s with 32 GB (16 GB are enough for Qwen4 on four cards), NVIDIA driver 570 to 580, the [CUDA 12.8 toolkit](https://developer.nvidia.com/cuda-12-8-0-download-archive), g++ 13 and Rust with `rustup`. [Memory and disk for each model](docs/details.md#run-it).
 
 ```bash
 git clone https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine.git honeypot
 cd honeypot
 scripts/muse.sh 0                # Muse on one card; or 0 1, or 0 1 2 3, linked by NVLink
-scripts/qwen4.sh 0 1 2 3         # or Qwen4 on four cards linked by NVLink
+scripts/qwen4.sh 0               # or Qwen4 on one card; or 0 1 2 3, linked by NVLink
 scripts/deepseek.sh 0 1 2 3 4 5 6 7 8 9 10 11   # or DeepSeek on twelve, eight or four, four per NVLink board
 ```
 

@@ -192,11 +192,25 @@ door sized_tap "Put one target residual in its columns of the fc input"
   input       in half [rows][hidden]
   taps        out half [rows][5][hidden]   # writes only [row][tap], all five calls precede fc
 
+door sized_tap_ten "Put one target residual in its columns of the ten-tap fc input"
+  hidden      i32 2048..=6656
+  rows        i32 1..=4096
+  tap         i32 0..=9
+  input       in half [rows][hidden]
+  taps        out half [rows][10][hidden]  # writes only [row][tap], all ten calls precede fc
+
 door half_features "Project five adjacent target taps with a dense fc matrix"
   hidden      i32 2048..=6656
   rows        i32 1..=4096
   taps        in half [rows][5][hidden]
   weight      in half [hidden][5*hidden]
+  output      out half [rows][hidden]
+
+door half_features_ten "Project ten adjacent target taps with a dense fc matrix"
+  hidden      i32 2048..=2048
+  rows        i32 1..=4096
+  taps        in half [rows][10][hidden]
+  weight      in half [hidden][10*hidden]
   output      out half [rows][hidden]
 
 door sized_filter "One side of a two-tap causal convolution per chat, groups of sixteen"
@@ -967,6 +981,17 @@ door dense_keep "Store accepted K and V by absolute position modulo 2056"
   keys inout half [2056][256]
   values inout half [2056][256]
 
+door dense_keep_four "Store accepted K and V (four KV heads) by absolute position modulo 2056"
+  rows i32 1..=2048
+  first in i32 [1]
+  path maybe in i32 [rows]
+  angles in f32 [rows][128]
+  weight in half [128]
+  k in half [rows][512]
+  v in half [rows][512]
+  keys inout half [2056][512]
+  values inout half [2056][512]
+
 door causal "Causal IncoAI attention including the current noise key, GQA 16 to 2"
   rows i32 2..=8
   first in i32 [1]
@@ -1001,6 +1026,64 @@ door qwen_past "What Qwen4's drafter keeps of up to sixteen rows, in one launch 
   layers in u8 [147012096] @16         # as for qwen_block
   sheets inout u8 [slots][stride] @16
 
+door qwen_past_one "What Qwen4's drafter keeps of up to sixteen rows, in one launch on one card: for each of its five layers both heads of keys and values"
+  rows i32 1..=16
+  slots i32 1..=64                     # chats that the card has room for
+  which i32 x16 0..=63                 # the slot of each row's chat
+  nth i32 x16 0..=15                   # which of its chat's rows it is
+  stride i32 16..=1073741824           # bytes from a slot's sheet to the next one's
+  first i32 0..=1073741820             # where in a sheet stands the place of the chat's first row, i32
+  angles i32 0..=1073741820            # the cosines and sines of its rows, f32 [rows][2][64]
+  ring i32 0..=1073741820              # keys and values, as qwen_block_one reads them
+  state inout u8 [256]
+  post inout u8 [196608] @16
+  work inout u8 [41216] @16
+  taps in half [rows][5][2048] @16
+  matrix in half [2048][10240] @16     # whole fc
+  norm in half [2048] @16
+  layers in u8 [493042176] @16         # five whole one-card layers and final norm
+  sheets inout u8 [slots][stride] @16
+
+door qwen_past_ten "What a ten-tap, four-KV-head Qwen4 drafter keeps of up to sixteen rows on each of four cards"
+  rank i32 0..=3
+  rows i32 1..=16
+  slots i32 1..=64
+  which i32 x16 0..=63
+  nth i32 x16 0..=15
+  stride i32 16..=1073741824
+  first i32 0..=1073741820
+  angles i32 0..=1073741820
+  ring i32 0..=1073741820
+  state inout u8 [256]
+  post0 inout u8 [196608] @16
+  post1 inout u8 [196608] @16
+  post2 inout u8 [196608] @16
+  post3 inout u8 [196608] @16
+  work inout u8 [20736] @16
+  taps in half [rows][10][2048] @16
+  matrix in half [512][20480] @16
+  norm in half [2048] @16
+  layers in u8 [157497856] @16
+  sheets inout u8 [slots][stride] @16
+
+door qwen_past_ten_one "What a ten-tap, four-KV-head Qwen4 drafter keeps of up to sixteen rows on one card"
+  rows i32 1..=16
+  slots i32 1..=64
+  which i32 x16 0..=63
+  nth i32 x16 0..=15
+  stride i32 16..=1073741824
+  first i32 0..=1073741820
+  angles i32 0..=1073741820
+  ring i32 0..=1073741820
+  state inout u8 [256]
+  post inout u8 [196608] @16
+  work inout u8 [82176] @16
+  taps in half [rows][10][2048] @16
+  matrix in half [2048][20480] @16
+  norm in half [2048] @16
+  layers in u8 [503527936] @16
+  sheets inout u8 [slots][stride] @16
+
 door qwen_block "All five layers of Qwen4's drafter in one launch on each of four cards, for up to sixteen rows: of every chat its last word and a mask for each guess. What the cards tell each other, and what the blocks of a card do, is in it"
   rank i32 0..=3
   rows i32 2..=16                      # chats times block
@@ -1023,6 +1106,74 @@ door qwen_block "All five layers of Qwen4's drafter in one launch on each of fou
   work inout u8 [6103808] @16
   embed in half [248320][2048] @16
   layers in u8 [147012096] @16         # as the pack has them, but the output and the down matrix have all rows and this card's columns (crates/qwen4/src/draft_block.rs)
+  sheets in u8 [slots][stride] @16
+  answers in u8 [slots][answered] @4
+  output out half [rows][2048] @16
+
+door qwen_block_one "All five layers of Qwen4's drafter in one launch on one card, for up to sixteen rows: of every chat its last word and a mask for each guess"
+  rows i32 2..=16                      # chats times block
+  block i32 2..=8                      # rows of a chat
+  slots i32 1..=64                     # chats that the card has room for
+  which i32 x8 0..=63                  # each chat's slot
+  guessed i32 x8 0..=1                 # whether its last round had guesses
+  answered i32 16..=1048576            # bytes from a slot's answer to the next one's, a multiple of 4
+  stride i32 16..=1073741824           # bytes from a slot's sheet to the next one's; this and the next five are multiples of 4
+  root i32 0..=1073741820              # where in a sheet stands how many words lay before the last round's guesses, i32
+  extra i32 0..=1073741820             # how many of those were right, i32
+  anchor i32 0..=1073741820            # and the word behind them, i32
+  turns i32 0..=1073741820             # cosines and sines of the fifteen places from `root` on, f32 [15][2][64]
+  ring i32 0..=1073741820              # keys and values of the last 2,048 words, half [5][2][2056][2][128]
+  state inout u8 [256]
+  work inout u8 [15132928] @16
+  embed in half [248320][2048] @16
+  layers in u8 [493042176] @16         # five whole one-card layers with L4_16 overlays in gate/up and final norm
+  sheets in u8 [slots][stride] @16
+  answers in u8 [slots][answered] @4
+  output out half [rows][2048] @16
+
+door qwen_block_four "All five layers of a four-KV-head Qwen4 drafter in one launch on each of four cards"
+  rank i32 0..=3
+  rows i32 2..=16
+  block i32 2..=8
+  slots i32 1..=64
+  which i32 x8 0..=63
+  guessed i32 x8 0..=1
+  answered i32 16..=1048576
+  stride i32 16..=1073741824
+  root i32 0..=1073741820
+  extra i32 0..=1073741820
+  anchor i32 0..=1073741820
+  turns i32 0..=1073741820
+  ring i32 0..=1073741820
+  state inout u8 [256]
+  post0 inout u8 [2621440] @16
+  post1 inout u8 [2621440] @16
+  post2 inout u8 [2621440] @16
+  post3 inout u8 [2621440] @16
+  work inout u8 [6103808] @16
+  embed in half [248320][2048] @16
+  layers in u8 [157497856] @16
+  sheets in u8 [slots][stride] @16
+  answers in u8 [slots][answered] @4
+  output out half [rows][2048] @16
+
+door qwen_block_four_one "All five layers of a four-KV-head Qwen4 drafter in one launch on one card"
+  rows i32 2..=16
+  block i32 2..=8
+  slots i32 1..=64
+  which i32 x8 0..=63
+  guessed i32 x8 0..=1
+  answered i32 16..=1048576
+  stride i32 16..=1073741824
+  root i32 0..=1073741820
+  extra i32 0..=1073741820
+  anchor i32 0..=1073741820
+  turns i32 0..=1073741820
+  ring i32 0..=1073741820
+  state inout u8 [256]
+  work inout u8 [15296768] @16
+  embed in half [248320][2048] @16
+  layers in u8 [503527936] @16
   sheets in u8 [slots][stride] @16
   answers in u8 [slots][answered] @4
   output out half [rows][2048] @16
@@ -1424,6 +1575,40 @@ door qwen_pick "Qwen4 drafts a chain for each writer from up to sixteen masks on
   projection in half [64][2048] @16
   before in half [62080][256] @16
   after in half [62080][256] @16
+  sheets in u8 [slots][stride] @4
+  letters in u8 [slots][pitch] @4
+  answers inout u8 [slots][answered] @4
+
+door qwen_pick_one "Qwen4 drafts a chain for each writer from up to sixteen masks on one card"
+  chats i32 1..=16
+  steps i32 1..=7
+  slots i32 1..=64
+  which i32 x16 0..=63
+  guessed i32 x16 0..=1
+  stride i32 4..=1073741824
+  anchor i32 0..=1073741820
+  extra i32 0..=1073741820
+  pitch i32 32..=1073741824
+  dice i32 0..=1073741792
+  answered i32 144..=1048576
+  sharp f32
+  luck f32
+  tail f32
+  miss f32
+  warm f32
+  deeper f32
+  state inout u8 [256]
+  post inout u8 [1087488] @16
+  work inout u8 [4352] @16
+  input in half [chats][steps+1][2048] @16
+  matrix in half [248320][2048] @16
+  signs in u8 [248320][128] @16
+  means in f32 [248320] @16
+  codes in u8 [248320][1024] @16
+  scales in f32 [248320] @16
+  projection in half [256][2048] @16
+  before in half [248320][256] @16
+  after in half [248320][256] @16
   sheets in u8 [slots][stride] @4
   letters in u8 [slots][pitch] @4
   answers inout u8 [slots][answered] @4

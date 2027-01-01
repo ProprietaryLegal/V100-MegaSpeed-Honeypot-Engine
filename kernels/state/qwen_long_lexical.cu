@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "../common/lines.cuh"
 #include "../round/qwen_lexical.cuh"
 #include "../links/qwen_mail.cuh"
 
@@ -40,9 +41,10 @@ Kernels lexical(read_lexical, receive<2>, receive<4>, normalize, write_stripe);
 
 int project(state_lexical_t part, int first, int rows, void* queue, const char* name) {
   part.rows = rows;
+  part.features = static_cast<const uint8_t*>(part.features) + first * 2048;
   part.wide = static_cast<float*>(part.wide) + first * 8192;
   part.scratch = static_cast<float*>(part.scratch) + first * stride;
-  if (int e = launch(name, read_lexical, dim3(16, 320, (rows + 127) / 128), 256, part, queue)) return e;
+  if (int e = launch(name, read_lexical, dim3((rows + 127) / 128, 10240 / 128), 256, part, queue)) return e;
   return launch(name, normalize, dim3(4, rows), 256, part, queue);
 }
 

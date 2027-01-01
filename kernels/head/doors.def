@@ -95,3 +95,25 @@ door qwen_sift "The next word of up to sixteen rows over four cards in one launc
   scales in f32 [62080][2] @16       # in the same order: of a word's codes, and the length of what they get wrong
   matrix in half [62080][2048] @16   # in the words' own order
   best out i32 [rows]                # -1 if a score of the row is no number
+
+door qwen_sift_one "The next word of up to sixteen rows on one card in one launch: the greatest FP32 score, that of greedy_half to the last bit. Six-bit codes say which words cannot win, the others are multiplied in full"
+  rows i32 1..=16
+  columns i32 80..=248320            # live words; what lies behind them never wins
+  state inout u8 [256]
+  post inout u8 [61696] @16
+  input in half [rows][2048] @16
+  codes in u8 [248320][1536] @16     # [block 0..80][quarter 0..4][own 0..776]: word = block + (own * 4 + quarter) * 80; strips of eight
+  scales in f32 [248320][2] @16      # in the same order: of a word's codes, and the length of what they get wrong
+  matrix in half [248320][2048] @16  # in the words' own order
+  best out i32 [rows]                # -1 if a score of the row is no number
+
+door qwen_sift_wide_one "The next word of up to 64 rows on one card, reading six-bit codes once: exact FP32 score of greedy_half to the last bit"
+  rows i32 1..=64
+  columns i32 80..=248320            # live words; what lies behind them never wins
+  state inout u8 [256]
+  work work u8 [8077312] @16         # PageWide (128 KB) + looks[80][64][776] (7.58 MiB, only used for rows > 32)
+  input in half [rows][2048] @16
+  codes in u8 [248320][1536] @16     # [block 0..80][quarter 0..4][own 0..776]: word = block + (own * 4 + quarter) * 80; strips of eight
+  scales in f32 [248320][2] @16      # in the same order: of a word's codes, and the length of what they get wrong
+  matrix in half [248320][2048] @16  # in the words' own order
+  best out i32 [rows]                # -1 if a score of the row is no number

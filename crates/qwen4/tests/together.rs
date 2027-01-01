@@ -199,9 +199,12 @@ fn join_leave_and_reuse_while_an_answer_is_in_flight() {
         let steps = part.steps(&shape);
         part.plan().audit(&steps).unwrap();
         let mut answer = vec![0xff; part.answer_bytes(&shape) as usize];
+        let len = answer.len();
+        answer[len - 16..].fill(0);
+        let reply = (part.plan().answer.bytes as usize - 16) / 2;
         for (chat, g) in order.answers().iter().zip(&shape.0) {
             let i = *offset.entry(*chat).or_default();
-            let slot = g.slot * part.plan().answer.bytes as usize / 2;
+            let slot = g.slot * reply;
             answer[slot..slot + 4].copy_from_slice(&expected[i].0.to_le_bytes());
             if let Order::Write { rounds, .. } = &order {
                 let r = rounds.iter().find(|r| r.chat == *chat).unwrap();
@@ -242,10 +245,9 @@ fn all_sixty_four_sampled_rows_and_per_slot_scores_fit_one_card() {
     let family = Qwen4::read(&[pack.head()]).unwrap();
     let fit =
         family.fit(32 << 30, &Wishes { chats: Some(8), pass: Some(Rows(8)), longest: Some(Pos(8192)), ..Default::default() }).unwrap();
-    // MEASURED 2026-12-28 on one 200 W V100. Compare the two copy
-    // settings over full HTTP replies, then audit the maximum possible order.
-    assert_eq!(fit.batching.drafts, [0, 0, 7, 7, 7, 7, 7, 7].map(Rows));
-    assert_eq!(fit.batching.write.last().unwrap().cost.0, 81_000);
+    // Updated 2027-01-01 joined one-card 12-bit round bounds and copy-friendly limits.
+    assert_eq!(fit.batching.drafts, [7; 8].map(Rows));
+    assert_eq!(fit.batching.write.last().unwrap().cost.0, 72_000);
     let part = &fit.parts[0];
     let mut batch = writers(&[(7, 8), (1, 8), (2, 8), (6, 8), (4, 8), (0, 8), (5, 8), (3, 8)]);
     for g in &mut batch.0 {
@@ -279,11 +281,12 @@ fn all_sixty_four_sampled_rows_and_per_slot_scores_fit_one_card() {
     assert_eq!(choices, (4, 4));
     assert_eq!((changes.len(), masks.len(), replies.len()), (8, 8, 8));
     let answer = part.plan().answer;
+    let reply = (answer.bytes - 16) / 8;
     for (i, g) in batch.0.iter().enumerate() {
         let bytes = 8 * 248320 * 2;
         let scores = heads[0].part(i as u64 * bytes, bytes);
         assert_eq!((changes[i], masks[i], replies[i].1), (scores, scores, scores));
-        assert_eq!(replies[i].0.at, answer.at + g.slot as u64 * (answer.bytes / 8));
+        assert_eq!(replies[i].0.at, answer.at + g.slot as u64 * reply);
     }
 }
 
@@ -292,28 +295,22 @@ fn desk_charges_one_pass_for_all_writers() {
     let root = PathBuf::from(std::env::var_os("QWEN4_TEST_PACK").unwrap());
     let packs: Vec<_> = (0..4).map(|i| Pack::open(root.parent().unwrap().join(format!("tp4/rank{i}.hpk"))).unwrap()).collect();
     let family = Qwen4::read(&packs.iter().map(Pack::head).collect::<Vec<_>>()).unwrap();
-    // MEASURED 2026-12-28 on four 200 W V100s, 21 laps, behind 1000.
-    // The three shorter groups had more states than full eight-row writers.
-    let measured = [(8, 23_915), (9, 19_914), (28, 34_765), (32, 31_779), (64, 54_300)];
+    // MEASURED 2026-12-30 on four 185 W V100s, joined rounds behind 1,000 words.
+    let measured = [(8, 4_644), (16, 7_879), (32, 13_282)];
     for cap in [None, Some(Rows(0)), Some(Rows(2)), Some(Rows(7))] {
         let wishes = Wishes { chats: Some(8), drafts: cap, pass: Some(Rows(64)), longest: Some(Pos(8192)), ..Default::default() };
         let b = family.fit(16144 << 20, &wishes).unwrap().batching;
         let full = b.write.last().unwrap();
         assert_eq!(full.rows, Rows(64));
-        assert!(full.cost.0 <= 55_000, "charged {} us for one parallel pass", full.cost.0);
+        assert!(full.cost.0 <= 24_000, "charged {} us for one parallel pass", full.cost.0);
         for (rows, micros) in measured {
             let bound = b.write.iter().find(|pass| pass.rows >= Rows(rows)).unwrap();
             assert!(bound.cost.0 >= micros, "{rows} rows took {micros} us");
         }
         assert_eq!(b.max_wait.0 - full.cost.0, 170_000);
         assert_eq!(b.drafts.len(), 8);
-        if let Some(limit) = cap {
-            assert_eq!(b.drafts, vec![limit; 8]);
-        } else {
-            // MEASURED one full 400-word HTTP answer per writer on four linked V100s.
-            // Highest summed rates with caps 0/1/3/7. Three tied seven at six writers.
-            assert_eq!(b.drafts, [7, 7, 7, 3, 3, 3, 7, 7].map(Rows));
-        }
+        let expected = cap.unwrap_or(Rows(7));
+        assert_eq!(b.drafts, vec![expected; 8]);
     }
 }
 

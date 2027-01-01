@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// PLI Labs. A prompt's gated DeltaNet on four cards, 32 rows at a time, on the tensor cores.
+// PLI Labs. A prompt's gated DeltaNet on one or four cards, 32 rows at a time, on the tensor cores.
 //
 // A value head with the state S (key x value) takes a row (q, k, v; decay g, gate b) like this:
 //   S <- g S,  d = b (v - S'k),  S <- S + k d',  y = S'q / sqrt(128).
@@ -19,10 +19,29 @@
 namespace tensor {
 using honeypot::Seat;
 using honeypot::Tile;
-using Job = Delta<4>;
-constexpr int kRows = 32, kHeads = 8, kSources = 4;  // two value heads share one head of keys and queries
-constexpr int kProjected = 12352 / 4;
-constexpr float kTop = 16384.f;                      // a quarter of what a half can hold
+constexpr int kRows = 32;
+constexpr float kTop = 16384.f;  // a quarter of what a half can hold
+
+template <int Cards>
+struct Dims {
+  static_assert(Cards == 1 || Cards == 4);
+  using Job = Delta<Cards>;
+  static constexpr int kHeads = 32 / Cards;     // value heads on this card
+  static constexpr int kSources = 16 / Cards;   // two value heads share one head of keys and queries
+  static constexpr int kProjected = 12352 / Cards;
+  static constexpr int kQkv = 8192 / Cards;
+  static constexpr int kOut = 4096 / Cards;
+  static constexpr int kK = 2048 / Cards;
+  static constexpr int kV = 4096 / Cards;
+  static constexpr int kZ = 8192 / Cards;
+  static constexpr int kB = 12288 / Cards;
+};
+
+template <int Cards>
+__device__ __forceinline__ int conv_source(const Delta<Cards>& a, int column) {
+  if constexpr (Cards == 1) return column;
+  else return honeypot::qwen::delta_column<Cards>(a.rank, column);
+}
 
 // Of one head and 32 rows.
 struct Marks {
@@ -32,17 +51,21 @@ struct Marks {
   float end;          // P_32
   float unused[7];
 };
+static_assert(sizeof(Marks) == 320);
+static_assert((16 * 64 * 128 * 2 + 32 * 64 * 32 * 2 + 32 * 32 * 128 * 4 + 32 * sizeof(Marks)) == 231936 * 4);
 
+template <int Cards>
 struct Plan {
+  using D = Dims<Cards>;
   int blocks;
   half *sides, *mixes;
   float* values;
   Marks* marks;
-  __device__ __forceinline__ explicit Plan(const Job& a) : blocks((a.rows + kRows - 1) / kRows) {
-    sides = h(a.scratch);                                                  // [source][block]: keys and queries, 64 x 128
-    mixes = sides + blocks * kSources * 64 * 128;                          // [head][block]: T and M, 64 x 32
-    values = reinterpret_cast<float*>(mixes + blocks * kHeads * 64 * 32);  // [head][block][8][row][16]: v, later y
-    marks = reinterpret_cast<Marks*>(values + blocks * kHeads * kRows * 128);
+  __device__ __forceinline__ explicit Plan(const Delta<Cards>& a) : blocks((a.rows + kRows - 1) / kRows) {
+    sides = h(a.scratch);                                                     // [source][block]: keys and queries, 64 x 128
+    mixes = sides + blocks * D::kSources * 64 * 128;                          // [head][block]: T and M, 64 x 32
+    values = reinterpret_cast<float*>(mixes + blocks * D::kHeads * 64 * 32);  // [head][block][8][row][16]: v, later y
+    marks = reinterpret_cast<Marks*>(values + blocks * D::kHeads * kRows * 128);
   }
   __device__ __forceinline__ uint4* side(int source, int block) const {
     return reinterpret_cast<uint4*>(sides) + (source * blocks + block) * 1024;
@@ -67,15 +90,17 @@ __device__ __forceinline__ int place(int row, int column) {
 
 // One column of the projection behind its convolution, 32 rows. A row past the end of the text is nought.
 // Everything is asked for before the first number is used, so that a thread waits for the memory once and not 32 times.
-__device__ __forceinline__ void shape(const Job& a, int column, int first, float (&x)[kRows]) {
-  const half* w = h(a.conv) + honeypot::qwen::delta_column<4>(a.rank, column) * 4;
+template <int Cards>
+__device__ __forceinline__ void shape(const Delta<Cards>& a, int column, int first, float (&x)[kRows]) {
+  using D = Dims<Cards>;
+  const half* w = h(a.conv) + conv_source<Cards>(a, column) * 4;
   half taps[4], v[kRows + 3];
 #pragma unroll
   for (int j = 0; j < 4; ++j) taps[j] = w[j];
 #pragma unroll
   for (int r = 0; r < kRows + 3; ++r) {
     const int row = first + r - 3;
-    v[r] = r < 3 ? raw<4>(a, row, column) : row < a.rows ? h(a.projected)[row * kProjected + column] : half{};
+    v[r] = r < 3 ? raw<Cards>(a, row, column) : row < a.rows ? h(a.projected)[row * D::kProjected + column] : half{};
   }
 #pragma unroll
   for (int r = 0; r < kRows; ++r) {
@@ -85,7 +110,7 @@ __device__ __forceinline__ void shape(const Job& a, int column, int first, float
   }
   if (first + kRows >= a.rows) {
 #pragma unroll
-    for (int j = 0; j < 3; ++j) h(a.history)[j * 2048 + column] = raw<4>(a, a.rows - 3 + j, column);
+    for (int j = 0; j < 3; ++j) h(a.history)[j * D::kQkv + column] = raw<Cards>(a, a.rows - 3 + j, column);
   }
 }
 
@@ -110,12 +135,14 @@ struct Relations {
   float norm[8][kRows];
 };
 
-__device__ __forceinline__ void relate(const Job& a, Relations& m, int source, int block) {
-  const Plan p(a);
+template <int Cards>
+__device__ __forceinline__ void relate(const Delta<Cards>& a, Relations& m, int source, int block) {
+  using D = Dims<Cards>;
+  const Plan<Cards> p(a);
   const int t = threadIdx.x, w = t / 32, l = t % 32, first = block * kRows;
   const bool query = w >= 4;
   float x[kRows], sum[kRows];
-  shape(a, (query ? 0 : 512) + source * 128 + t % 128, first, x);
+  shape<Cards>(a, (query ? 0 : D::kK) + source * 128 + t % 128, first, x);
 #pragma unroll
   for (int r = 0; r < kRows; ++r) sum[r] = x[r] * x[r];
   fold<16>(sum, l);
@@ -127,8 +154,8 @@ __device__ __forceinline__ void relate(const Job& a, Relations& m, int source, i
     const int which = w - 1, head = 2 * source + which, row = first + l;
     float decay = 0.f, gate = 0.f;
     if (row < a.rows) {
-      const half* b = h(a.projected) + row * kProjected + 3072 + head;
-      const float dt = float(b[8]) + float(h(a.bias)[head]);
+      const half* b = h(a.projected) + row * D::kProjected + D::kB + head;
+      const float dt = float(b[D::kHeads]) + float(h(a.bias)[head]);
       decay = -expf(float(h(a.decay)[head])) * (fmaxf(dt, 0.f) + log1pf(expf(-fabsf(dt))));
       // At e^-30 nothing of the state is left. A row that says more takes the last places from the sums of the rows behind it.
       if (decay < -30.f) decay = -30.f;
@@ -228,11 +255,13 @@ __device__ __forceinline__ void relate(const Job& a, Relations& m, int source, i
 }
 
 // The values of two heads.
-__device__ __forceinline__ void spread(const Job& a, int pair, int block) {
-  const Plan p(a);
+template <int Cards>
+__device__ __forceinline__ void spread(const Delta<Cards>& a, int pair, int block) {
+  using D = Dims<Cards>;
+  const Plan<Cards> p(a);
   const int t = threadIdx.x, head = 2 * pair + t / 128, column = t % 128, l = t % 32;
   float x[kRows], most = 0.f;
-  shape(a, 1024 + head * 128 + column, block * kRows, x);
+  shape<Cards>(a, D::kV + head * 128 + column, block * kRows, x);
   float* to = p.value(head, block, column / 16) + column % 16;
 #pragma unroll
   for (int r = 0; r < kRows; ++r) {
@@ -244,10 +273,11 @@ __device__ __forceinline__ void spread(const Job& a, int pair, int block) {
   if (l % 16 == 0) p.marks[head * p.blocks + block].largest[column / 16] = most;
 }
 
-__global__ void prepare(Job a) {
+template <int Cards>
+__global__ void prepare(Delta<Cards> a) {
   __shared__ __align__(16) char room[sizeof(Relations)];
-  if (blockIdx.x < kSources) relate(a, *reinterpret_cast<Relations*>(room), blockIdx.x, blockIdx.y);
-  else spread(a, blockIdx.x - kSources, blockIdx.y);
+  if (blockIdx.x < Dims<Cards>::kSources) relate<Cards>(a, *reinterpret_cast<Relations*>(room), blockIdx.x, blockIdx.y);
+  else spread<Cards>(a, blockIdx.x - Dims<Cards>::kSources, blockIdx.y);
 }
 
 struct Board {
@@ -281,11 +311,13 @@ __device__ __forceinline__ void gather(Tile (&x)[2][2]) {
 
 // One head and 16 of its values: 128 threads. A product's sum is ready some 36 clocks after it began and the next one may
 // begin after eight, so a warp always has four sums under way.
-__global__ __launch_bounds__(128, 1) void sweep(Job a) {
+template <int Cards>
+__global__ __launch_bounds__(128, 1) void sweep(Delta<Cards> a) {
+  using D = Dims<Cards>;
   __shared__ __align__(16) char room[sizeof(Board)];
   __shared__ float highest[4];
   Board& m = *reinterpret_cast<Board*>(room);
-  const Plan p(a);
+  const Plan<Cards> p(a);
   const int head = blockIdx.x / 8, part = blockIdx.x % 8;
   const int w = threadIdx.x / 32, l = threadIdx.x % 32;
   // A later value must never change how an earlier row rounds. The
@@ -293,8 +325,8 @@ __global__ __launch_bounds__(128, 1) void sweep(Job a) {
   // so |v| <= 65504 times the sum of the four absolute taps. Bound all
   // sixteen columns once, using only weights. With the incoming state's
   // length added below, kTop / span still fits v - P S'k in a half.
-  const int channel = 1024 + head * 128 + part * 16 + l % 16;
-  const half* taps = h(a.conv) + honeypot::qwen::delta_column<4>(a.rank, channel) * 4;
+  const int channel = D::kV + head * 128 + part * 16 + l % 16;
+  const half* taps = h(a.conv) + conv_source<Cards>(a, channel) * 4;
   const float gain_bound = fabsf(float(taps[0])) + fabsf(float(taps[1])) + fabsf(float(taps[2])) + fabsf(float(taps[3]));
   const float value_span = kTop * honeypot::warp_max(gain_bound);
   const Seat seat(l);
@@ -487,17 +519,21 @@ __global__ __launch_bounds__(128, 1) void sweep(Job a) {
   }
 }
 
+template <int Cards>
 struct Settled {
-  Job job;
+  Delta<Cards> job;
   honeypot::Inner to;
 };
 
 // A warp for a row of a head.
-__global__ void settle(Settled s) {
+template <int Cards>
+__global__ void settle(Settled<Cards> s) {
+  using D = Dims<Cards>;
   __shared__ uint2 room[256];  // the row leaves in whole lines of the memory, which may be another card's
-  const Job& a = s.job;
-  const Plan p(a);
-  const int head = threadIdx.x / 32, l = lane(), row = blockIdx.x;
+  const Delta<Cards>& a = s.job;
+  const Plan<Cards> p(a);
+  const int part = Cards == 1 ? int(blockIdx.y) : 0;
+  const int local = threadIdx.x / 32, head = part * 8 + local, l = lane(), row = blockIdx.x;
   const float* y = p.value(head, row / kRows, l / 16) + row % kRows * 16 + l % 16;
   float x[4], sum = 0.f;
 #pragma unroll
@@ -506,18 +542,24 @@ __global__ void settle(Settled s) {
     sum += x[j] * x[j];
   }
   const float size = rsqrtf(honeypot::warp_sum(sum) / 128 + 1e-6f);
-  const half* z = h(a.projected) + row * kProjected + 2048 + head * 128 + l;
+  const half* z = h(a.projected) + row * D::kProjected + D::kZ + head * 128 + l;
 #pragma unroll
   for (int j = 0; j < 4; ++j)
-    reinterpret_cast<half*>(room)[head * 128 + 32 * j + l] = __float2half_rn(x[j] * size * float(h(a.norm)[32 * j + l]) * sigmoid(float(z[32 * j])));
+    reinterpret_cast<half*>(room)[local * 128 + 32 * j + l] = __float2half_rn(x[j] * size * float(h(a.norm)[32 * j + l]) * sigmoid(float(z[32 * j])));
   __syncthreads();
-  reinterpret_cast<uint2*>(s.to.row(row))[threadIdx.x] = room[threadIdx.x];
+  if constexpr (Cards == 1) {
+    reinterpret_cast<uint2*>(h(a.output) + size_t(row) * D::kOut + part * 1024)[threadIdx.x] = room[threadIdx.x];
+  } else {
+    reinterpret_cast<uint2*>(s.to.row(row))[threadIdx.x] = room[threadIdx.x];
+  }
 }
 
-inline int run(const Job& d, const honeypot::Inner& to, void* queue, const char* name) {
+template <int Cards>
+inline int run(const Delta<Cards>& d, const honeypot::Inner& to, void* queue, const char* name) {
+  using D = Dims<Cards>;
   const int blocks = (d.rows + kRows - 1) / kRows;
-  if (int e = launch(name, prepare, dim3(8, blocks), 256, d, queue)) return e;
-  if (int e = launch(name, sweep, 8 * kHeads, 128, d, queue)) return e;
-  return launch(name, settle, d.rows, 256, Settled{d, to}, queue);
+  if (int e = launch(name, prepare<Cards>, dim3(2 * D::kSources, blocks), 256, d, queue)) return e;
+  if (int e = launch(name, sweep<Cards>, 8 * D::kHeads, 128, d, queue)) return e;
+  return launch(name, settle<Cards>, dim3(d.rows, D::kHeads / 8), 256, Settled<Cards>{d, to}, queue);
 }
 }  // namespace tensor

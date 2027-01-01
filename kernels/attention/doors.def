@@ -1760,10 +1760,10 @@ door qwen_heads "All of a layer of heads that comes before its experts, for up t
   post1 inout u8 [1010944]
   post2 inout u8 [1010944]
   post3 inout u8 [1010944]
-  far0 inout u8 [1245696] @16          # what the cards tell each other of the groups that a row far in its chat reads
-  far1 inout u8 [1245696] @16
-  far2 inout u8 [1245696] @16
-  far3 inout u8 [1245696] @16
+  far0 inout u8 [4915712] @16          # what the cards tell each other of the groups that a row far in its chat reads
+  far1 inout u8 [4915712] @16
+  far2 inout u8 [4915712] @16
+  far3 inout u8 [4915712] @16
   hidden inout half [rows][2048]       # taken by the projection, then given by the mixer
   matrix in half [9856][2048]
   qnorm in half [256]
@@ -1785,7 +1785,151 @@ door qwen_heads "All of a layer of heads that comes before its experts, for up t
   mixed maybe out half [rows][2048]    # if named, the mixer gives its rows here
   gains inout f32 [rows][4]
   mix_work inout f32 [147664] @16
-  work inout u32 [1704320] @16
+  work inout u32 [2228416] @16
+
+door qwen_heads_one "All of a layer of heads that comes before its experts, for up to sixteen rows of up to eight chats on one card, with the mixer behind it"
+  rows i32 1..=16                      # one chat's stand together
+  slots i32 1..=64                     # chats that the card has room for
+  which i32 x8 0..=63                  # each chat's slot
+  counts i32 x8 0..=8                  # each chat's rows; 0 behind the last one
+  room i32 16..=524288                # words that the cache has room for, a multiple of 16
+  stride i32 16..=67108864             # bytes from a slot's letters to those of the next one; this and the next four are multiples of 16
+  first i32 0..=67108848               # where in a slot's letters its first row's place in the chat stands, i32
+  places i32 0..=67108848              # each row's place in the cache, i32; -1 if what is there stays, -2 in a round that only warms up
+  angles i32 0..=67108848              # each row's 32 cosines and 32 sines, then those of its group's first word, f32
+  table i32 0..=67108848               # page of the chat -> page of the cache, i32
+  state inout u8 [256]
+  post inout u8 [419584]
+  far inout u8 [4375040] @16           # ballot and double-buffered page choice for rows far in their chat
+  hidden inout half [rows][2048]       # taken by the projection, then given by the mixer
+  matrix in half [9856][2048]
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  letters in u8 [slots][stride] @16
+  past in half [slots][3][128]         # raw index keys of the words behind a chat's last whole group
+  history inout half [slots][8][3][128] # the same behind each row of this round
+  keys inout half [room][2][256]
+  values inout half [room][2][256]
+  index inout half [room/4][128]
+  last in half [2048][4096]
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048]
+  mix_down in half [256][8192]
+  mix_up in half [8192][256]
+  mix_block maybe in half [4][8192]
+  mixed maybe out half [rows][2048]    # if named, the mixer gives its rows here
+  gains inout f32 [rows][4]
+  mix_work inout f32 [590032] @16
+  work inout u32 [6709440] @16
+
+door qwen_heads_twelve_one "All of a layer of heads that comes before its experts, with twelve-bit projection, output and mixer weights, for up to sixteen rows of up to eight chats on one card"
+  rows i32 1..=16
+  slots i32 1..=64
+  which i32 x8 0..=63
+  counts i32 x8 0..=8
+  room i32 16..=524288
+  stride i32 16..=67108864
+  first i32 0..=67108848
+  places i32 0..=67108848
+  angles i32 0..=67108848
+  table i32 0..=67108848
+  scale f32 x4                         # 2^(by - 3) for matrix, last, mix_down, mix_up
+  state inout u8 [256]
+  post inout u8 [419584]
+  far inout u8 [4375040] @16
+  hidden inout half [rows][2048]
+  matrix in u8 [30277632] @16          # 9856 x 2048 in twelve-bit units
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  letters in u8 [slots][stride] @16
+  past in half [slots][3][128]
+  history inout half [slots][8][3][128]
+  keys inout half [room][2][256]
+  values inout half [room][2][256]
+  index inout half [room/4][128]
+  last in u8 [12582912] @16            # 2048 x 4096 in twelve-bit units
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048]
+  mix_down in u8 [3145728] @16         # 256 x 8192 in twelve-bit units
+  mix_up in u8 [3145728] @16           # 8192 x 256 in twelve-bit units
+  mix_block maybe in half [4][8192]
+  mixed maybe out half [rows][2048]
+  gains inout f32 [rows][4]
+  mix_work inout f32 [590032] @16
+  work inout u32 [6709440] @16
+
+door qwen_heads_wide_one "Wide one-card indexed attention and mixer for 1 to 64 rows (1..=8 chats), reading matrix, last and mixer once"
+  rows i32 1..=64
+  slots i32 1..=64
+  which i32 x8 0..=63
+  counts i32 x8 0..=8
+  room i32 16..=524288
+  stride i32 16..=67108864
+  first i32 0..=67108848
+  places i32 0..=67108848
+  angles i32 0..=67108848
+  table i32 0..=67108848
+  hidden inout half [rows][2048] @16
+  matrix in half [9856][2048] @16
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  letters in u8 [slots][stride] @16
+  past in half [slots][3][128]
+  history inout half [slots][8][3][128]
+  keys inout half [room][2][256]
+  values inout half [room][2][256]
+  index inout half [room/4][128]
+  last in half [2048][4096] @16
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048] @16
+  mix_down in half [256][8192] @16
+  mix_up in half [8192][256] @16
+  mix_block maybe in half [4][8192] @16
+  mixed maybe out half [rows][2048] @16
+  gains inout f32 [rows][4]
+  work work u8 [38896384] @256
+  mix_work work u8 [5015552] @256
+
+door qwen_heads_wide_twelve_one "Wide one-card indexed attention and mixer for 1 to 64 rows (1..=8 chats) with twelve-bit projection, output and mixer weights"
+  rows i32 1..=64
+  slots i32 1..=64
+  which i32 x8 0..=63
+  counts i32 x8 0..=8
+  room i32 16..=524288
+  stride i32 16..=67108864
+  first i32 0..=67108848
+  places i32 0..=67108848
+  angles i32 0..=67108848
+  table i32 0..=67108848
+  scale f32 x4                         # 2^(by - 3) for matrix, last, mix_down, mix_up
+  hidden inout half [rows][2048] @16
+  matrix in u8 [30277632] @16          # 9856 x 2048 in twelve-bit units
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  letters in u8 [slots][stride] @16
+  past in half [slots][3][128]
+  history inout half [slots][8][3][128]
+  keys inout half [room][2][256]
+  values inout half [room][2][256]
+  index inout half [room/4][128]
+  last in u8 [12582912] @16            # 2048 x 4096 in twelve-bit units
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048] @16
+  mix_down in u8 [3145728] @16         # 256 x 8192 in twelve-bit units
+  mix_up in u8 [3145728] @16           # 8192 x 256 in twelve-bit units
+  mix_block maybe in half [4][8192] @16
+  mixed maybe out half [rows][2048] @16
+  gains inout f32 [rows][4]
+  work work u8 [38896384] @256
+  mix_work work u8 [5015552] @256
 
 
 door latent_prompt_split "Split joined Q8 output, stamp positions and turns before normalization"
@@ -2046,6 +2190,30 @@ door qwen_long_inner "The same on four cards, but what the heads make of a row g
   inner1 inout half [stripe][4096] @16
   inner2 inout half [stripe][4096] @16
   inner3 inout half [stripe][4096] @16
+
+door qwen_long_index_one "Score query rows on one card, share KV across eight rows and eight query heads per KV head"
+  rows i32 9..=4096
+  keep i32 1..=1
+  pages i32 1..=65536
+  slots i32 16..=1048576
+  first in i32 [1]
+  places in i32 [rows]
+  table in i32 [pages]
+  projected in half [rows][9856]
+  qnorm in half [256]
+  knorm in half [256]
+  iqnorm in half [128]
+  iknorm in half [128]
+  angles in f32 [rows][2][64]
+  past in half [3][128]
+  history out half [keep][3][128]
+  keys inout half [slots][2][256]
+  values inout half [slots][2][256]
+  index inout half [slots/4][128]
+  scores work f32 [rows][slots/4] @16
+  chosen work i32 [rows][512] @16
+  sums work f32 [rows * 12864 + up(rows, 8) / 8 * 8224] @16
+  output maybe out half [rows][16][256] @16
 
 # V-12 decode. A slot sees the same 16-word header as the projection.
 # The table persists. Fill the split workspace with byte 0x7f once, and

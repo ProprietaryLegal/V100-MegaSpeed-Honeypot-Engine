@@ -85,10 +85,6 @@ pub enum Receipt {
 /// Long enough for everything a start does; a round takes less than a tenth of a second, the longest pass some seconds.
 const START: Duration = Duration::from_secs(60);
 
-/// So long the timing goes on with a whole round, and with each of its steps.
-const ROUND_TIMED: Duration = Duration::from_millis(300);
-const STEP_TIMED: Duration = Duration::from_millis(20);
-
 /// While a chat runs the next order comes within this time, and a thread that sleeps would find it later than one that looks.
 const AWAKE: Duration = Duration::from_millis(5);
 /// Behind an answer the next order is there within this time, if there is one. MEASURED for DeepSeek on four V100s, 2026-12-30: 9 us of the desk, and a letter waits up to
@@ -932,30 +928,9 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         Ok(desk)
     }
 
-    /// How long the card takes for this order, over so many laps: the round as it is served, and each of its steps alone, in their sequence.
-    pub fn time(&mut self, order: &Order) -> Done<(Duration, Vec<(&'static str, Duration)>)> {
-        if self.rails.is_some() {
-            return Err(Fault::refused("a staged order must be timed across all boards together"));
-        }
-        // SAFETY: nothing is in line, so the card does not look at this memory.
-        let room = unsafe { self.desks[0].letter.on_host() }.expect("a letter lies on the host");
-        let mut letter = Letter::new(room);
-        let shape = self.part.letter(order, &mut letter);
-        // It has its recording before it is timed, if it is one that gets one.
-        self.rounds.ready(self.kernels, &self.ground, &self.part, &shape, &mut letter)?;
-        self.post(0, letter.parts(), letter.copies())?;
-        self.rounds.keep(self.card, &self.queue, self.kernels, &self.ground, &shape)?;
-        let round = self.laps(ROUND_TIMED, || self.send(0, letter.parts(), letter.copies(), &shape, false).map(|_| ()))?;
-        let steps = self.part.steps(&shape);
-        let alone = steps.iter().map(|step| {
-            let time = self.laps(STEP_TIMED, || self.put(&self.queue, step))?;
-            Ok((name(step), time))
-        }).collect::<Done<Vec<_>>>()?;
-        Ok((round, alone))
-    }
-
-    /// The same for a card of a group, each step where it stands in the round: what it takes there holds what it waits for the other cards. All cards are given
-    /// the same orders and laps, since one that did a step more would wait for its neighbours for ever; so nothing here goes by the clock. The middle of all laps.
+    /// How long the card takes for this order: the round as it is served, and each of its steps where it stands in the round, with what it waits there for other
+    /// cards. All cards of a group are given the same orders and laps, since one that did a step more would wait for its neighbours for ever; so nothing here
+    /// goes by the clock. The middle of all laps.
     pub fn trace(&mut self, order: &Order, laps: u32) -> Done<(Duration, Vec<(&'static str, Duration)>)> {
         if self.rails.is_some() {
             return Err(Fault::refused("a staged order must be timed across all boards together"));
@@ -999,20 +974,6 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             (name(step), times[times.len() / 2])
         });
         Ok((round, each.collect()))
-    }
-
-    /// The time of one, from as many behind each other as fill `span`. The driver takes a few microseconds to put a step in line; in a long line the card is never
-    /// without work.
-    fn laps(&self, span: Duration, mut put: impl FnMut() -> Done) -> Done<Duration> {
-        let mut lap = |laps: u32| {
-            let start = Instant::now();
-            (0..laps).try_for_each(|_| put())?;
-            self.queue.finish(START)?;
-            Ok(start.elapsed() / laps)
-        };
-        lap(1)?; // whatever was kept from an earlier round is gone behind this one
-        let one = lap(1)?;
-        lap((span.as_nanos() / one.as_nanos().max(1)).clamp(2, 100) as u32)
     }
 
     /// Does what it is told until nobody can tell it anything any more. `tell` hears of every order that is done, in sequence.

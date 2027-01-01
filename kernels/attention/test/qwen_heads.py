@@ -39,10 +39,10 @@ PAGE = np.dtype([("lines", FLOAT, (MOST, COLUMNS)), ("output", HALF, (MOST, VALU
 CHATS, SLOTS = 8, 9
 WORK = np.dtype([("page", np.uint32), ("next", np.uint32), ("through", np.uint32), ("choice", np.uint32), ("counted", np.uint32), ("spare", np.uint32, 59), ("pages", PAGE, 2),
                  ("sums", FLOAT, (MOST, HEADS, SHARES, WIDE)), ("about", FLOAT, (MOST, HEADS, SHARES, 2)), ("counts", np.uint32, (MOST, BINS)), ("close", np.uint32, MOST), ("more", np.uint32, 48),
-                 ("scores", FLOAT, (PAGES // CARDS + CHATS, ROWS, FOURS))])
+                 ("scores", FLOAT, (MOST * (PAGES // CARDS + 1), FOURS))])
 BALLOT = np.dtype([("counts", np.uint16, (LEVELS, CARDS, MOST, BINS)), ("close", np.uint64, (MOST, CARDS, CLOSE)), ("least", np.uint64, MOST), ("spare", np.uint32, 32)])
-CHOICE = np.dtype([("ballots", BALLOT, 2), ("pages", np.uint8, (PAGES, ROWS))])
-assert WORK.itemsize == 6817280 and CHOICE.itemsize == 1245696
+CHOICE = np.dtype([("ballots", BALLOT, 2), ("pages", np.uint8, (CHATS * PAGES, ROWS))])
+assert WORK.itemsize == 8913664 and CHOICE.itemsize == 4915712
 PLACES = [3, 0, 8, 5, 1, 7, 2, 6]  # the chats' slots; the ninth is nobody's
 # Where in the text a chat begins, and the first word of its round. From word 2,051 on a row chooses what it reads.
 NEAR = [(0, 121), (5, 0), (17, 9), (31, 506), (77, 1000), (90, 1533), (101, 2040), (128, 2043)]
@@ -386,14 +386,14 @@ class Layer(Rank):
             number = np.arange(here // CARDS + 1)
             group = (number * CARDS + (self.rank ^ (number >> 3 & 3)))[:, None] * FOURS + np.arange(FOURS)
             for row in rows:
-                whole, had = (chat.first + row + 1) // GROUP, got[base : base + len(number), row - first]
+                whole, had = (chat.first + row + 1) // GROUP, got[base + number * n + row - first]
                 assert (had[group >= whole] == -1).all() and (had[group < whole] >= 0).all(), "a score of a group that is not whole, or none of one that is"
                 mine = np.full(whole, np.nan, FLOAT)
                 mine[group[group < whole]] = had[group < whole]
                 if trial:
                     self.found[c, row] = mine
                 assert same(mine, self.found[c, row]), f"rank {self.rank}, {parts}: chat {c}'s scores have other bits than in a round of its own"
-            base += len(number)
+            base += len(number) * n
 
     def told_of(self, parts: list[Part], said: np.ndarray, far: bool) -> None:
         """All cards have this one's part of the choice, and nothing else of it is left but what the next launch clears."""

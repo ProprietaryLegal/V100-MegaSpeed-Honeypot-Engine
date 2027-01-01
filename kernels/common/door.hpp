@@ -18,6 +18,24 @@ inline int32_t refuse(const char* door, const char* reason) {
   return 1;
 }
 
+inline bool bad_ptr(const void* p, size_t align = 16) {
+  return !p || (reinterpret_cast<uintptr_t>(p) & (align - 1)) != 0;
+}
+
+inline bool bad_opt(const void* p, size_t align = 16) {
+  return p && (reinterpret_cast<uintptr_t>(p) & (align - 1)) != 0;
+}
+
+template <size_t Align = 16, class... P>
+inline bool bad_ptrs(const P*... ps) {
+  return (bad_ptr(ps, Align) || ...);
+}
+
+template <size_t Align = 16, class... P>
+inline bool bad_opts(const P*... ps) {
+  return (bad_opt(ps, Align) || ...);
+}
+
 inline int32_t answer(const char* door, cudaError_t said) {
   return said == cudaSuccess ? 0 : refuse(door, cudaGetErrorString(said));
 }
@@ -39,12 +57,13 @@ class Kernels {
 
   // The bytes of shared memory a launch of this kernel asks for; -1 if nobody listed it.
   static int shared_of(const void* kernel) {
-    for (int i = 0; i < count; ++i)
+    for (int i = 0; i < count && i < kRoom; ++i)
       if (list[i].kernel == kernel) return list[i].shared;
     return -1;
   }
 
   static int32_t bring(const char* kind) {
+    if (count > kRoom) return refuse(kind, "more kernels than the library's list has room for");
     for (int i = 0; i < count; ++i) {
       cudaFunction_t there;
       cudaError_t said = cudaGetFuncBySymbol(&there, list[i].kernel);
@@ -60,8 +79,13 @@ class Kernels {
     const void* kernel;
     int shared;
   };
-  static void add(const void* kernel, int shared) { list[count++] = {kernel, shared}; }
-  inline static Entry list[256] = {};
+  // 259 kernels once stood in a list for 256: the three wrote over what lay behind it, and the program fell at its end.
+  static constexpr int kRoom = 1024;
+  static void add(const void* kernel, int shared) {
+    if (count < kRoom) list[count] = {kernel, shared};
+    ++count;
+  }
+  inline static Entry list[kRoom] = {};
   inline static int count = 0;
 };
 

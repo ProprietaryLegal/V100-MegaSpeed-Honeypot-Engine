@@ -110,6 +110,8 @@ pub struct Desk<M: Model> {
     pub(crate) company: Option<Time>,
     /// Whose turn to read it was last: a chat's that was here already, or that of those who wait.
     pub(crate) reader_was_last: bool,
+    /// Remaining write-time credit (us) granted to writers between passes of a long prompt.
+    pub(crate) writer_credit: u64,
     pub(crate) tower: Option<crate::picture_cut::Tower>,
     pub(crate) gallery: crate::gallery::Gallery,
     pub(crate) chunks_in_a_row: u8,
@@ -122,6 +124,7 @@ pub struct Desk<M: Model> {
     pub(crate) vain: Vain,
     pub(crate) given: Given,
     pub(crate) cache_clock: crate::prefix::CacheClock,
+    pub(crate) waypoints: crate::waypoints::Waypoints,
     phrases: Phrases,
 }
 
@@ -166,6 +169,7 @@ impl<M: Model> Desk<M> {
             plan.validate(settings.slots);
             Books::new(plan, ahead)
         });
+        let waypoints = crate::waypoints::Waypoints::new(model.waypoints());
         Desk {
             books,
             lanes: Lanes::new(model.lag().len() + 1),
@@ -180,6 +184,7 @@ impl<M: Model> Desk<M> {
             had: vec![],
             company: None,
             reader_was_last: false,
+            writer_credit: 0,
             tower: None,
             gallery: Default::default(),
             chunks_in_a_row: 0,
@@ -189,6 +194,7 @@ impl<M: Model> Desk<M> {
             vain: Vain::default(),
             given: Given::default(),
             cache_clock: Default::default(),
+            waypoints,
             phrases: Phrases::default(),
         }
     }
@@ -348,6 +354,15 @@ impl<M: Model> Desk<M> {
             for r in self.running.iter().filter(|r| r.last == piece) {
                 books.accept(r, false);
             }
+            if flight.kind != Kind::Round {
+                for w in &mut self.waiting {
+                    w.to_read = ToRead::default();
+                }
+            }
+        }
+        if self.waypoints.is_enabled() {
+            let running = &self.running;
+            self.waypoints.commit(piece, |chat| running.iter().any(|r| r.chat.no == chat && r.last == piece));
         }
         got
     }
@@ -761,38 +776,100 @@ impl<M: Model> Desk<M> {
             self.lanes.note_short_passed(whole);
         }
         let single = self.running.len() == 1;
-        let r = self.running.iter_mut().find(|r| r.chat.no == chat).expect("a chunk for a chat that is not here");
-        let start = r.is_new().then_some(r.start);
+        let r_idx = self.running.iter().position(|r| r.chat.no == chat).expect("a chunk for a chat that is not here");
+        let start = self.running[r_idx].is_new().then_some(self.running[r_idx].start);
         // The first chunk establishes the partner's starting history.
         // Later chunks may only continue that same reservation.
         let alone = single && (start.is_some() && self.lanes.is_empty() || self.lanes.reserved(&self.model) == Some(chat));
         let limit = self.books.as_ref().map_or(limit, |b| limit.min(b.pass(chat)));
-        let reading = r.reading();
-        let grouped = if limit.0 == u32::MAX && r.chat.ask.question.more.as_ref().is_none_or(|m| m.pictures.is_empty()) {
+        let reading = self.running[r_idx].reading();
+        let grouped = if limit.0 == u32::MAX && self.running[r_idx].chat.ask.question.more.as_ref().is_none_or(|m| m.pictures.is_empty()) {
             if alone { self.model.lone_group(&reading) } else { self.model.group(&reading) }
         } else { None };
         let mut cut = match grouped {
             Some(group) => group,
             None => self.model.next_chunk(&reading),
         };
-        assert!(cut.rows.0 > 0 && cut.rows <= r.left(), "bad prompt cut");
+        assert!(cut.rows.0 > 0 && cut.rows <= self.running[r_idx].left(), "bad prompt cut");
         let mut limit = limit.min(cut.rows);
         // In a batched picture model the first keys can be shared by a
         // small thumbnail and a long page. Compute the common text at its
         // own width so its rounding is independent of which came first.
-        if r.done == Pos::ZERO && self.model.batching().is_some() && self.model.tower().is_some()
-            && r.chat.ask.question.more.as_ref().is_some_and(|m| !m.pictures.is_empty())
-            && let Some(n @ 1..) = r.chat.ask.question.prompt[..limit.0 as usize].iter().position(|&w| talk::pictures::is_cell(w))
+        if self.running[r_idx].done == Pos::ZERO && self.model.batching().is_some() && self.model.tower().is_some()
+            && self.running[r_idx].chat.ask.question.more.as_ref().is_some_and(|m| !m.pictures.is_empty())
+            && let Some(n @ 1..) = self.running[r_idx].chat.ask.question.prompt[..limit.0 as usize].iter().position(|&w| talk::pictures::is_cell(w))
         {
             limit = Rows(n as u32);
         }
         // A tower with a gallery has the pictures ready, wherever a chunk ends.
-        let limit = if self.model.tower().is_some() { limit } else { crate::picture_cut::limit(&r.chat.ask.question, r.done, limit) };
+        let limit = if self.model.tower().is_some() { limit } else { crate::picture_cut::limit(&self.running[r_idx].chat.ask.question, self.running[r_idx].done, limit) };
         if cut.rows > limit {
             cut.rows = limit;
             cut.save = None;
         }
-        let from = r.done;
+        let from = self.running[r_idx].done;
+        let end = self.running[r_idx].end();
+        if self.waypoints.is_enabled() && let Some(plan) = self.model.batching() {
+            let has_drafter = plan.drafts.iter().any(|r| r.0 > 0);
+            let ring_from = self.running[r_idx].ring_from;
+            let ring_complete = |at: Pos| !has_drafter || ring_from.0 <= at.0.saturating_sub(crate::waypoints::DRAFTER_WINDOW);
+            let cur_cap = if self.running.iter().any(Running::writes) {
+                plan.beside_writer(self.settings.slots, self.prompts().max(1)).0.max(1)
+            } else {
+                plan.max_read().0
+            };
+            let choice = self.waypoints.plan_cut(plan, self.settings.slots, cur_cap, &self.waiting, &self.running[r_idx], cut.rows);
+            let mut save_at = None;
+            match choice {
+                crate::waypoints::CutChoice::Cut(div) if ring_complete(div) => {
+                    cut.rows = Rows(div.0 - from.0);
+                    save_at = Some(div);
+                }
+                crate::waypoints::CutChoice::Prepare => {
+                    let to = from.plus(cut.rows);
+                    if to < end && to.0.is_multiple_of(PAGE) && ring_complete(to) {
+                        save_at = Some(to);
+                    }
+                }
+                crate::waypoints::CutChoice::Cut(_) | crate::waypoints::CutChoice::None => {
+                    let to = from.plus(cut.rows);
+                    let window = plan.max_read().0.max(PAGE);
+                    if to < end && end.0 - to.0 <= window {
+                        let aligned = to.0 / PAGE * PAGE;
+                        if aligned > from.0 && end.0 - aligned <= window && ring_complete(Pos(aligned)) {
+                            cut.rows = Rows(aligned - from.0);
+                            save_at = Some(Pos(aligned));
+                        }
+                    }
+                }
+            }
+            if let Some(at) = save_at {
+                let running = &self.running;
+                let bank = self.waypoints.pick_bank(chat, |b| {
+                    running.iter().any(|r| {
+                        (r.last == PieceNo(0) || r.last == piece)
+                            && matches!(r.start, Start::Waypoint { bank, .. } if bank == b)
+                    })
+                });
+                if let Some(bank) = bank {
+                    let r = &self.running[r_idx];
+                    let pictures = r.chat.ask.question.more.as_ref().map_or(&[][..], |m| &m.pictures);
+                    let held = pictures::Held::for_words(&r.chat.ask.question.prompt[..at.0 as usize], pictures)
+                        .expect("unbound picture word");
+                    self.waypoints.record(bank, r.chat.ask.question.prompt.clone(), held, at, r.slot, chat, piece);
+                    cut.save = Some(Save::Waypoint(bank));
+                }
+            }
+            if has_drafter {
+                let to = from.plus(cut.rows);
+                let tail_pad = if cut.rows.0 < crate::waypoints::DRAFTER_WINDOW { cut.rows.0 } else { 0 };
+                let drafter_ran = cut.save.is_some() || end.0 - to.0 < crate::waypoints::DRAFTER_WINDOW + tail_pad;
+                if !drafter_ran {
+                    self.running[r_idx].ring_from = to;
+                }
+            }
+        }
+        let r = &mut self.running[r_idx];
         r.done = from.plus(cut.rows);
         r.last = piece;
         let last = (r.done == r.end()).then_some(r.chat.ask.question.draw);
@@ -848,7 +925,7 @@ impl<M: Model> Desk<M> {
         assert!(place.is_free(), "{slot:?} is taken");
         place.holds = Holds::Chat(chat.no);
         match start {
-            Start::Empty | Start::Store { .. } => place.copied = None,
+            Start::Empty | Start::Store { .. } | Start::Waypoint { .. } => place.copied = None,
             Start::Slot { at, from_copy: false } => place.copied = place.copied.take().filter(|(end, _)| at >= *end),
             Start::Slot { from_copy: true, .. } | Start::Pages { .. } | Start::Fork { .. } => {}
         }
@@ -858,7 +935,7 @@ impl<M: Model> Desk<M> {
             lazy_prefix.0.into_inner().unwrap_or_default()
         };
         place.cache.record = Default::default();
-        if matches!(start, Start::Empty | Start::Store { .. }) {
+        if matches!(start, Start::Empty | Start::Store { .. } | Start::Waypoint { .. }) {
             place.cache.copy = Default::default();
         }
         place.cache.version = self.cache_clock.next();
@@ -878,6 +955,11 @@ impl<M: Model> Desk<M> {
             last_marg: [0; 5],
             last_solo: 0,
             last_max: 0,
+            ring_from: if self.waypoints.is_enabled() {
+                Pos(start.at().0.saturating_sub(crate::waypoints::DRAFTER_WINDOW))
+            } else {
+                Pos::ZERO
+            },
         });
         no
     }

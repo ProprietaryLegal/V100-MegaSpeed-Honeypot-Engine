@@ -42,9 +42,9 @@ pub(super) fn bind(m: &mut Memory, folder: &Path) -> Result<(), String> {
     let file = folder.join(format!("rank{}.hpk", m.rank.index()));
     let pack = Pack::open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let head = pack.head().weight("lm_head.weight").map_err(|e| e.to_string())?;
-    if pack.head().rank != m.rank || head.bytes != GROUPS * WORDS * WIDTH * 2
-        || m.plan.weights.at + head.offset as u64 != m.head.at || m.head.bytes != head.bytes as u64
-    {
+    let expected = GROUPS * WORDS * WIDTH * 2 * (4 / m.rank.count());
+    let expected_at = m.plan.weights.at + m.away.place(&(head.offset as u64..(head.offset + head.bytes) as u64)).start;
+    if pack.head().rank != m.rank || head.bytes != expected || expected_at != m.head.at || m.head.bytes != head.bytes as u64 {
         return Err(format!("{}: wrong rank or head plane for draft screen", file.display()));
     }
     let mut weights = vec![0; head.bytes];

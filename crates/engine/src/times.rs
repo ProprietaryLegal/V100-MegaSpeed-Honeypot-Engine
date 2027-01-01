@@ -50,6 +50,25 @@ const BLOCK: Rounds = [
     (2, &[4], &[3]), (3, &[3, 6], &[]), (4, &[], &[]), (6, &[6], &[5, 6]), (8, &[2, 3, 4, 5, 6, 7, 8], &[1, 2, 3, 5, 6, 7]), (12, &[], &[]), (16, &[], &[]),
 ];
 
+/// How many launches of at most `chunk` rows a drafter needs for `chats` writers of `1 + guesses` rows each (never splitting a chat).
+fn chunk_launches(chats: u32, guesses: u32, chunk: u32) -> u32 {
+    if guesses == 0 { 0 } else { chats.div_ceil((chunk / (1 + guesses)).max(1)) }
+}
+
+/// The largest guess count in `1..=most` that takes each achievable launch count for `chats` writers.
+fn chunk_probes(chats: u32, most: u32, chunk: u32) -> Vec<u32> {
+    let mut best = BTreeMap::new();
+    for g in 1..=most {
+        best.insert(chunk_launches(chats, g, chunk), g);
+    }
+    best.into_values().collect()
+}
+
+/// Target widths timed for a chunked drafter (hitting 8, 16, 24, 32, 48, 64 rows across chat counts).
+const CHUNKED_WIDTHS: [(u8, &[u32]); 5] = [
+    (2, &[4, 8]), (3, &[3, 5, 6, 8]), (4, &[2, 4, 8]), (6, &[2, 4, 6]), (8, &[2, 3, 4, 6, 8]),
+];
+
 impl Trials {
     pub fn new(widest: Rows, limits: &[Rows], drafter: Option<Drafter>) -> Self {
         let slots = limits.len() as u8;
@@ -64,6 +83,31 @@ impl Trials {
                 shapes.push(shape);
             }
         };
+        if let Some(Drafter::Chunked { chunk, most: cap, .. }) = drafter {
+            for width in 1..=8 {
+                add(1, width, limits[0].min(Rows(cap)));
+            }
+            add(1, 1, Rows(0));
+            for (chats, widths) in CHUNKED_WIDTHS {
+                if chats > slots { break }
+                let most = limits[usize::from(chats) - 1].0.min(cap);
+                add(chats, 1, Rows(0));
+                for g in chunk_probes(u32::from(chats), most, chunk) {
+                    add(chats, 1, Rows(g));
+                }
+                for &width in widths {
+                    add(chats, width, Rows(0));
+                }
+            }
+            if slots > 1 {
+                let most = limits[usize::from(slots) - 1].0.min(cap);
+                add(slots, 1, Rows(0));
+                for g in chunk_probes(u32::from(slots), most, chunk) {
+                    add(slots, 1, Rows(g));
+                }
+            }
+            return Self { shapes, widest, limits, drafter };
+        }
         // A drafter that runs once more for each guess: all its guesses against none say what a run costs, for every number of chats.
         let levels = matches!(drafter, Some(Drafter::Levels(_)));
         // Solo bodies are already recorded with their full proposals. Price their block
@@ -103,18 +147,43 @@ impl Trials {
             return Err("missing or zero time in the list of rounds".into());
         }
         let observed = || self.shapes.iter().copied().zip(times.iter().copied());
-        // What the guesses cost: a block of so many words and guesses, or one level more for so many chats.
+        // What the guesses cost: a block of so many words and guesses, chunked launches by (launches, chats), or one level more for so many chats.
         let levels = matches!(self.drafter, Some(Drafter::Levels(_)));
+        let chunked = match self.drafter {
+            Some(Drafter::Chunked { chunk, .. }) => Some(chunk),
+            _ => None,
+        };
         let mut parts = BTreeMap::new();
-        for (trial, time) in observed().filter(|(s, _)| s.width == Rows(1) && s.guesses.0 > 0) {
-            if trial.chats == 1 && self.limits.len() > 1 && !levels { continue }
-            let (_, base) = observed().find(|(s, _)| *s == Shape { guesses: Rows(0), ..trial }).expect("paired trial");
-            let (at, runs) = if levels { (u32::from(trial.chats), u64::from(trial.guesses.0)) } else { (trial.blocks().0, 1) };
-            parts.insert(at, Time(time.0.saturating_sub(base.0) / runs));
+        let mut by_launch: BTreeMap<u32, BTreeMap<u32, Time>> = BTreeMap::new();
+        if let Some(chunk) = chunked {
+            for (trial, time) in observed().filter(|(s, _)| s.width == Rows(1) && s.guesses.0 > 0) {
+                let (_, base) = observed().find(|(s, _)| *s == Shape { guesses: Rows(0), ..trial }).expect("paired trial");
+                let cost = Time(time.0.saturating_sub(base.0));
+                let launches = chunk_launches(u32::from(trial.chats), trial.guesses.0, chunk);
+                let entry = by_launch.entry(launches).or_default().entry(u32::from(trial.chats)).or_insert(Time(0));
+                *entry = (*entry).max(cost);
+            }
+            for column in by_launch.values_mut() {
+                level(column.values_mut());
+            }
+        } else {
+            for (trial, time) in observed().filter(|(s, _)| s.width == Rows(1) && s.guesses.0 > 0) {
+                if trial.chats == 1 && self.limits.len() > 1 && !levels { continue }
+                let (_, base) = observed().find(|(s, _)| *s == Shape { guesses: Rows(0), ..trial }).expect("paired trial");
+                let (at, runs) = if levels { (u32::from(trial.chats), u64::from(trial.guesses.0)) } else { (trial.blocks().0, 1) };
+                parts.insert(at, Time(time.0.saturating_sub(base.0) / runs));
+            }
+            level(parts.values_mut());
         }
-        level(parts.values_mut());
         let draft = |chats: usize, guesses: Rows| match guesses.0 {
             0 => Time(0),
+            n if chunked.is_some() => {
+                let chunk = chunked.unwrap();
+                let need = chunk_launches(chats as u32, n, chunk);
+                let mut curve: BTreeMap<u32, Time> = by_launch.iter().map(|(&l, col)| (l, between(col, chats as u32, false))).collect();
+                level(curve.values_mut());
+                between(&curve, need, false)
+            }
             n if levels => Time(u64::from(n) * between(&parts, chats as u32, false).0),
             n => between(&parts, (1 + n) * chats as u32, true),
         };
@@ -457,5 +526,107 @@ mod tests {
         sender.send((1, vec![Time(10)])).unwrap();
         let why = collect(&reports, &names, Instant::now() + Duration::from_secs(1)).unwrap_err();
         assert!(why.contains("incomplete") && why.contains("second"), "{why}");
+    }
+
+    /// Chunked 16-row drafter (Qwen4 IncoAI DFlash-2): probes each launch-count boundary per chat count
+    /// and keys drafter cost by `(launches, chats)` so `8c x 2r` never overwrites `2c x 8r`.
+    #[test]
+    fn chunked_drafter_probes_launch_boundaries_and_avoids_block_collisions() {
+        // Representative calibrated offers matching the four text kinds in documents/plans/qwen-caps.md.
+        static MIXED: [([u8; 7], [u8; 7]); 8] = [
+            ([58, 34, 20, 11, 7, 4, 2], [58, 34, 20, 11, 7, 4, 2]),
+            ([55, 30, 17, 9, 5, 3, 2], [55, 30, 17, 9, 5, 3, 2]),
+            ([61, 37, 23, 14, 8, 5, 3], [61, 37, 23, 14, 8, 5, 3]),
+            ([59, 35, 21, 12, 7, 4, 2], [59, 35, 21, 12, 7, 4, 2]),
+            ([64, 41, 26, 17, 11, 7, 4], [64, 41, 26, 17, 11, 7, 4]),
+            ([60, 36, 22, 13, 8, 5, 3], [60, 36, 22, 13, 8, 5, 3]),
+            ([87, 76, 66, 57, 50, 43, 37], [87, 76, 66, 57, 50, 43, 37]),
+            ([82, 67, 55, 45, 37, 30, 25], [82, 67, 55, 45, 37, 30, 25]),
+        ];
+        // Four-card and one-card V100 cost models from documents/plans/qwen-caps.md (us),
+        // calibrated to the 7 MEASURED 4-card anchors and MEASURED qwen-one parts on 1 card.
+        let target_4c = |chats: u32, rows: u32| -> u64 {
+            let one = |r: u32| if r <= 8 { 2_120 + 160 * u64::from(r) } else { 3_120 + 130 * u64::from(r) };
+            let comp = |r: u32| if r <= 16 { one(r) } else { (one(r / 2) + one(r - r / 2)) * 83 / 100 };
+            let body = if rows <= 32 { comp(rows) } else { comp(rows / 2) + comp(rows - rows / 2) };
+            body + 100 * u64::from(chats - 1)
+        };
+        let draft_4c = |chats: u32, g: u32| -> u64 {
+            if g == 0 {
+                return 0;
+            }
+            let b_launches = chats.div_ceil((16 / (1 + g)).max(1));
+            let p_launches = chats.div_ceil((16 / g).max(1));
+            u64::from(b_launches) * 760 + u64::from(p_launches) * 320 + 10 * u64::from(chats * g)
+        };
+        let target_1c = |chats: u32, rows: u32| -> u64 {
+            let one = |r: u32| if r <= 8 { 7_800 + 450 * u64::from(r) } else { 10_200 + 500 * u64::from(r) };
+            let comp = |r: u32| if r <= 16 { one(r) } else { (one(r / 2) + one(r - r / 2)) * 92 / 100 };
+            let body = if rows <= 32 { comp(rows) } else { comp(rows / 2) + comp(rows - rows / 2) };
+            body + 420 * u64::from(chats - 1)
+        };
+        let draft_1c = |chats: u32, g: u32| -> u64 {
+            if g == 0 {
+                return 0;
+            }
+            let b_launches = chats.div_ceil((16 / (1 + g)).max(1));
+            let p_launches = chats.div_ceil((16 / g).max(1));
+            u64::from(b_launches) * 920 + u64::from(p_launches) * 360 + 10 * u64::from(chats * g)
+        };
+        let drafter = Drafter::Chunked { chunk: 16, most: 7, offers: &MIXED };
+        // Verify launch-boundary probes for 8 slots.
+        let limits = vec![Rows(7); 8];
+        let trials = Trials::new(Rows(64), &limits, Some(drafter));
+        for (chats, g) in [(2, 7), (3, 4), (3, 7), (4, 3), (4, 7), (6, 1), (6, 4), (6, 7), (8, 1), (8, 3), (8, 4), (8, 7)] {
+            assert!(trials.shapes.contains(&Shape { chats, width: Rows(1), guesses: Rows(g) }), "missing {chats}c g={g}");
+        }
+        // Four cards, 8 slots: solo keeps all 7, C=3 picks 4 (1 launch, not 2), C=4 picks 3, C>=6 shuts drafter off.
+        let laps_4c: Vec<_> = trials.shapes.iter().map(|s| Time(target_4c(s.chats.into(), s.rows().0) + draft_4c(s.chats.into(), s.guesses.0))).collect();
+        let prices_4c = trials.prices(&laps_4c).unwrap();
+        assert_eq!(prices_4c.guesses[0], Rows(7), "solo chat must keep all 7 guesses on 4c");
+        assert!(prices_4c.guesses[2] <= Rows(4) && prices_4c.guesses[2] >= Rows(3), "4c C=3 should stay in 1 launch, got {:?}", prices_4c.guesses);
+        assert!(prices_4c.guesses[3] <= Rows(3) && prices_4c.guesses[3] >= Rows(2), "4c C=4 should stay in 1 launch, got {:?}", prices_4c.guesses);
+        assert_eq!(prices_4c.guesses[7], Rows(0), "4c C=8 should skip neural drafter, got {:?}", prices_4c.guesses);
+        // One card, 8 slots: solo keeps all 7, C=5..8 shrink from 7 to fit fewer launches.
+        let laps_1c: Vec<_> = trials.shapes.iter().map(|s| Time(target_1c(s.chats.into(), s.rows().0) + draft_1c(s.chats.into(), s.guesses.0))).collect();
+        let prices_1c = trials.prices(&laps_1c).unwrap();
+        assert_eq!(prices_1c.guesses[0], Rows(7), "solo chat must keep all 7 guesses on 1c");
+        assert!(prices_1c.guesses[7] >= Rows(1) && prices_1c.guesses[7] <= Rows(4), "1c C=8 should shrink guesses, got {:?}", prices_1c.guesses);
+        // Monotonicity required by Batching::with_times.
+        for prices in [&prices_4c, &prices_1c] {
+            assert!(prices.times.iter().all(|line| line.len() == 64 && line.is_sorted()));
+            assert!(prices.times.windows(2).all(|pair| pair[0].iter().zip(&pair[1]).all(|(a, b)| a <= b)));
+        }
+        // Five-row drafter (Prexon: most = 4 guesses, block = 5 rows; chunk 16 holds 3 chats of 5 rows).
+        let prexon = Drafter::Chunked { chunk: 16, most: 4, offers: &MIXED };
+        let p_trials = Trials::new(Rows(64), &limits, Some(prexon));
+        assert!(p_trials.shapes.iter().all(|s| s.guesses.0 <= 4), "Prexon probes must not exceed 4 guesses: {:?}", p_trials.shapes);
+        // C=3 fits 3x5=15 rows in 1 launch (so only g=4 is probed, not g=7); C=4 splits at g=3 (1 launch) vs g=4 (2 launches).
+        for (chats, g) in [(1, 4), (2, 4), (3, 4), (4, 3), (4, 4), (6, 1), (6, 4), (8, 1), (8, 3), (8, 4)] {
+            assert!(p_trials.shapes.contains(&Shape { chats, width: Rows(1), guesses: Rows(g) }), "Prexon missing {chats}c g={g}");
+        }
+        let p_laps_4c: Vec<_> = p_trials.shapes.iter().map(|s| Time(target_4c(s.chats.into(), s.rows().0) + draft_4c(s.chats.into(), s.guesses.0))).collect();
+        let p_prices_4c = p_trials.prices(&p_laps_4c).unwrap();
+        assert!(p_prices_4c.guesses.iter().all(|g| g.0 <= 4), "Prexon guesses must be <= 4: {:?}", p_prices_4c.guesses);
+        assert_eq!(p_prices_4c.guesses[0], Rows(4), "Prexon solo must keep all 4 guesses");
+        assert_eq!(p_prices_4c.guesses[2], Rows(4), "Prexon C=3 fits 3x5=15 in 1 launch, got {:?}", p_prices_4c.guesses);
+        assert!(p_prices_4c.guesses[3] <= Rows(3), "Prexon C=4 should shrink to 1 launch (<=3), got {:?}", p_prices_4c.guesses);
+        assert_eq!(p_prices_4c.guesses[7], Rows(0), "Prexon C=8 on 4c should skip drafter, got {:?}", p_prices_4c.guesses);
+        let p_laps_1c: Vec<_> = p_trials.shapes.iter().map(|s| Time(target_1c(s.chats.into(), s.rows().0) + draft_1c(s.chats.into(), s.guesses.0))).collect();
+        let p_prices_1c = p_trials.prices(&p_laps_1c).unwrap();
+        assert!(p_prices_1c.guesses.iter().all(|g| g.0 <= 4), "Prexon 1c guesses must be <= 4: {:?}", p_prices_1c.guesses);
+        assert_eq!(p_prices_1c.guesses[0], Rows(4), "Prexon 1c solo must keep all 4 guesses");
+        assert_eq!(p_prices_1c.guesses[2], Rows(4), "Prexon 1c C=3 fits 1 launch");
+        // Solo-only and 4-slot deployments also work cleanly.
+        for slots in [1u8, 4u8] {
+            let lim = vec![Rows(7); usize::from(slots)];
+            let t = Trials::new(Rows(8 * u32::from(slots)), &lim, Some(drafter));
+            let laps: Vec<_> = t.shapes.iter().map(|s| Time(target_4c(s.chats.into(), s.rows().0) + draft_4c(s.chats.into(), s.guesses.0))).collect();
+            let p = t.prices(&laps).unwrap();
+            assert_eq!(p.guesses[0], Rows(7));
+            if slots == 4 {
+                assert!(p.guesses[3] <= Rows(3));
+            }
+        }
     }
 }

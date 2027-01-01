@@ -25,40 +25,49 @@ __device__ __forceinline__ Order order_of(float score, int group) { return Order
 __device__ __forceinline__ Order order_of(uint2 v) { return Order(v.y) << 32 | v.x; }
 
 // A range of these with the 512th in it; so many are above it, and so many of each card's are in it.
-struct Range {
+template <int C = Cards>
+struct RangeT {
   Order from, to;
-  int above, many[Cards];
+  int above, many[C];
 };
+using Range = RangeT<Cards>;
 // The ranges of the first count: sixteen to each power of two, from 2^-6 to 2^10, and the first and last have all below and above.
 constexpr int Coarse = 23 - 4 + GroupBits, Lowest = (127 - 6) * 16;
 __device__ __forceinline__ int coarse(Order v) { return min(Bins - 1, max(0, int(v >> Coarse) - Lowest)); }
 // The next count takes the same number of ranges out of one.
-__device__ __forceinline__ int finer(const Range& r) { return max(0, 56 - __clzll(r.to - r.from - 1)); }
-__device__ __forceinline__ Range part_of(const Range& r, int level, int bin) {
+template <int C>
+__device__ __forceinline__ int finer(const RangeT<C>& r) { return max(0, 56 - __clzll(r.to - r.from - 1)); }
+template <int C>
+__device__ __forceinline__ RangeT<C> part_of(const RangeT<C>& r, int level, int bin) {
   if (!level) return {bin ? Order(Lowest + bin) << Coarse : 0, bin < Bins - 1 ? Order(Lowest + bin + 1) << Coarse : 1ull << 52};
   const Order from = r.from + (Order(bin) << finer(r)), to = from + (1ull << finer(r));
   return {from, to < r.to ? to : r.to};
 }
 
-// The chats that have rows which choose. `scores`: this card's pages of those before; `pages`: all of theirs.
-template <class Do>
-__device__ __forceinline__ void each_far(const Round& a, const int (&first)[Chats], const Do& what) {
+// The chats that have rows which choose. `scores`: where theirs begin, behind this card's pages of those before, each as often as the chat has rows; `pages`: all pages of those before.
+template <int C, class Do>
+__device__ __forceinline__ void each_far(const RoundT<C>& a, const int (&first)[Chats], const Do& what) {
   int scores = 0, pages = 0;
 #pragma unroll 1
   for (int chat = 0; chat < a.chats.count; ++chat) {
     const Lines c(a.chats, chat, first[chat]);
     if (c.near() == c.rows) continue;
     what(c, scores, pages);
-    scores += c.pages() / Cards + 1, pages += c.pages();
+    scores += (c.pages() / C + 1) * c.rows, pages += c.pages();
   }
 }
-__device__ __forceinline__ bool chooses(const Round& a, const int (&first)[Chats], int row) {
+template <int C>
+__device__ __forceinline__ bool chooses(const RoundT<C>& a, const int (&first)[Chats], int row) {
   if (row >= a.rows) return false;
   const int chat = a.chats.chat(row);
   return first[chat] + row - a.chats.first(chat) >= (Chosen + 1) * Group - 1;
 }
-// One page of every four is this card's, not always the same, so that a share of the reading has pages from all cards.
-__device__ __forceinline__ int page_of(int rank, int number) { return number * Cards + (rank ^ (number >> 3 & 3)); }
+// One page of every four is this card's, not always the same, so that a share of the reading has pages from all cards (all pages on one card).
+template <int C = Cards>
+__device__ __forceinline__ int page_of(int rank, int number) {
+  if constexpr (C == 1) return number;
+  else return number * Cards + (rank ^ (number >> 3 & 3));
+}
 __device__ __forceinline__ int this_block() {
   int block;
   asm volatile("mov.u32 %0, %%ctaid.x;" : "=r"(block));
@@ -68,22 +77,22 @@ __device__ __forceinline__ int this_block() {
 __device__ __forceinline__ int begin_of(int scores) { return (this_block() + Blocks - scores % Blocks) % Blocks; }
 
 // All scores of this block's pages, each to one thread.
-template <class Do>
-__device__ __forceinline__ void each_score(const Round& a, const int (&first)[Chats], const Do& what) {
+template <int C, class Do>
+__device__ __forceinline__ void each_score(const RoundT<C>& a, const int (&first)[Chats], const Do& what) {
   each_far(a, first, [&](const Lines& c, int scores, int) {
-    const int t = self(), row = t % 32 / Fours, which = t % Fours, begin = begin_of(scores), last = c.pages() / Cards;
+    const int t = self(), row = t % 32 / Fours, which = t % Fours, begin = begin_of(scores), last = c.pages() / C;
     if (row < c.near() || row >= c.rows) return;
 #pragma unroll 1
     for (int number = begin + t / 32 * Blocks; number <= last; number += 2 * Rows * Blocks) {
-      const float score = a.work->scores[scores + number][row][which];
-      if (score >= 0.f) what(c.row + row, order_of(score, page_of(a.rank, number) * Fours + which));
+      const float score = a.work->scores[scores + number * c.rows + row][which];
+      if (score >= 0.f) what(c.row + row, order_of(score, page_of<C>(a.rank, number) * Fours + which));
     }
   });
 }
 
 // What a block has counted for some rows, from the launch's row `to` on, goes to the card's counts.
-template <int N>
-__device__ __forceinline__ void add_up(const Round& a, unsigned (&counts)[N][Bins], int to) {
+template <int N, int C>
+__device__ __forceinline__ void add_up(const RoundT<C>& a, unsigned (&counts)[N][Bins], int to) {
 #pragma unroll
   for (int i = self(); i < N * Bins; i += 256 * Sides) {
     const unsigned n = counts[i / Bins][i % Bins];
@@ -91,8 +100,8 @@ __device__ __forceinline__ void add_up(const Round& a, unsigned (&counts)[N][Bin
   }
 }
 // When all blocks have done so the last one tells all cards, for these rows.
-template <class Of>
-__device__ __forceinline__ void tell_counts(const Round& a, const Now& now, unsigned& last, int level, const Of& of) {
+template <int C, class Of>
+__device__ __forceinline__ void tell_counts(const RoundT<C>& a, const NowT<C>& now, unsigned& last, int level, const Of& of) {
   const int t = self(), lane = t & 31, row = t >> 5;
   __syncthreads();
   if (!t) last = count_up(&a.work->counted) == Blocks - 1;
@@ -113,7 +122,7 @@ __device__ __forceinline__ void tell_counts(const Round& a, const Now& now, unsi
   __syncthreads();
   if (mine)
 #pragma unroll
-    for (int k = 0; k < Cards; ++k) tell(&a.choice(k).ballots[now.choice].counts[level][a.rank][row][lane], told);
+    for (int k = 0; k < C; ++k) tell(&a.choice(k).ballots[now.choice].counts[level][C == 1 ? 0 : a.rank][row][lane], told);
 }
 
 struct Scoring {
@@ -121,39 +130,46 @@ struct Scoring {
   uint2 fresh[2][Narrow / 4];  // the keys of groups that end in this round: the cache does not have them yet
   unsigned counts[Rows][Bins], last;
 };
-__device__ __forceinline__ void score(const Round& a, Scoring& in, const Now& now, const int (&first)[Chats]) {
+template <int C>
+__device__ __forceinline__ void score(const RoundT<C>& a, Scoring& in, const NowT<C>& now, const int (&first)[Chats]) {
+  using D = Dims<C>;
   const int t = self(), lane = t & 31, warp = t >> 5;
   const Seat seat(lane);
   constexpr int Threads = 256 * Sides;
   // What the launch before has left of its choice.
 #pragma unroll
-  for (int i = this_block() * Threads + t; i < int(sizeof(Ballot) / 16); i += Blocks * Threads) reinterpret_cast<uint4*>(&a.choice(a.rank).ballots[1 - now.choice])[i] = {};
+  for (int i = this_block() * Threads + t; i < int(sizeof(BallotT<C>) / 16); i += Blocks * Threads) reinterpret_cast<uint4*>(&a.choice(a.rank).ballots[1 - now.choice])[i] = {};
+  if constexpr (C == 1) {
+#pragma unroll
+    for (int i = this_block() * Threads + t; i < int(sizeof(a.choice(0).pages[0]) / 16); i += Blocks * Threads)
+      reinterpret_cast<uint4*>(a.choice(0).pages[1 - now.choice])[i] = {};
+  }
   static_assert(sizeof(in.counts) == Threads * 16);
   reinterpret_cast<uint4*>(in.counts)[t] = {};
   each_far(a, first, [&](const Lines& c, int scores, int) {
-    const int near = c.near(), whole = c.end() / Group, began = c.first / Group, begin = begin_of(scores), last = c.pages() / Cards;
+    const int near = c.near(), whole = c.end() / Group, began = c.first / Group, begin = begin_of(scores), last = c.pages() / C;
     // A tile of the tensor cores takes the four queries of two rows, so that a thread has a row's four results.
 #pragma unroll 1
     for (int i = warp; i < Rows * Asks; i += 2 * Rows) {
       const int row = i / Asks, which = i % Asks;
       if (row < near || row >= c.rows) continue;
       float4 x[1];
-      hear(a, now.own.lines[c.row + row] + Ask + which * Narrow, x);
-      settle(x, a.iqnorm, a.letter<float>(c.chat, a.angles) + row * 128);
+      hear(a, now.own.lines[c.row + row] + D::Ask + which * Narrow, x);
+      settle(x, a.iqnorm, a.template letter<float>(c.chat, a.angles) + row * 128);
       reinterpret_cast<uint2*>(&in.asks[lane / 2][row / 2 * 8 + row % 2 * 2 + which % 2 + which / 2 * 4])[lane % 2] = halves(x[0]);
     }
     if (warp < 2) {
-      const int group = began + warp, row = group * Group + Group - 1 - c.first, number = group / Fours / Cards;
-      if (row < c.rows && page_of(a.rank, number) == group / Fours && (number - begin) % Blocks == 0)
+      const int group = began + warp, row = group * Group + Group - 1 - c.first, number = group / Fours / C;
+      if (row < c.rows && page_of<C>(a.rank, number) == group / Fours && (number - begin) % Blocks == 0)
         in.fresh[warp][lane] = index_key(a, c, row, [&](int back) { return raw_key(a, now, c, row, back); });
     }
     __syncthreads();
     // Two pages a warp, eight groups; a group of lanes has every fourth eight of a key's numbers.
 #pragma unroll 1
     for (int i = 2 * warp; begin + i * Blocks <= last; i += 4 * Rows) {
-      const int page = page_of(a.rank, begin + (i + seat.line / Fours) * Blocks), group = min(page * Fours + seat.line % Fours, whole - 1), ended = group * Group + Group - 1 - c.first;
-      const bool fresh = ended >= 0 && a.letter<int>(c.chat, a.places)[ended] != -1;
-      const uint4* const from = fresh ? as<uint4>(in.fresh[group - began]) : as<uint4>(a.index + (size_t(a.letter<int>(c.chat, a.table)[group / Fours]) * Fours + group % Fours) * Narrow);
+      const int page = page_of<C>(a.rank, begin + (i + seat.line / Fours) * Blocks), group = min(page * Fours + seat.line % Fours, whole - 1), ended = group * Group + Group - 1 - c.first;
+      const bool fresh = ended >= 0 && a.template letter<int>(c.chat, a.places)[ended] != -1;
+      const uint4* const from = fresh ? as<uint4>(in.fresh[group - began]) : as<uint4>(a.index + (size_t(a.template letter<int>(c.chat, a.table)[group / Fours]) * Fours + group % Fours) * Narrow);
       uint4 key[Narrow / 32];
 #pragma unroll
       for (int k = 0; k < Narrow / 32; ++k) key[k] = from[seat.group + 4 * k];
@@ -170,11 +186,11 @@ __device__ __forceinline__ void score(const Round& a, Scoring& in, const Now& no
         if (lane & 12) continue;
         const int row = 2 * e + (lane & 2) / 2;
         const auto found = [&](int line, float p, float q, float r, float s) {
-          const int number = begin + (i + line / Fours) * Blocks, group = page_of(a.rank, number) * Fours + line % Fours;
+          const int number = begin + (i + line / Fours) * Blocks, group = page_of<C>(a.rank, number) * Fours + line % Fours;
           if (number > last || row < near || row >= c.rows) return;
           const auto counts = [](float v) { return fmaxf(v, 0.f); };
           const float score = group < c.whole(row) ? 0.f + counts(p) + counts(q) + (counts(r) + counts(s)) : -1.f;  // never -0, which would be the highest of all
-          a.work->scores[scores + number][row][line % Fours] = score;
+          a.work->scores[scores + number * c.rows + row][line % Fours] = score;
           if (score >= 0.f) atomicAdd(&in.counts[row][coarse(order_of(score, group))], 1u);
         };
         found(seat.row, sum.v0, sum.v1, sum.v4, sum.v5), found(seat.row + 2, sum.v2, sum.v3, sum.v6, sum.v7);
@@ -187,32 +203,40 @@ __device__ __forceinline__ void score(const Round& a, Scoring& in, const Now& no
   tell_counts(a, now, in.last, 0, [&](int row) { return chooses(a, first, row); });
 }
 
-struct Narrowing {
-  Range ranges[Most];
+template <int C = Cards>
+struct NarrowingT {
+  RangeT<C> ranges[Most];
   union {
     unsigned counts[Most][Bins];
-    uint2 close[Cards * Close];
+    uint2 close[C * Close];
   };
   unsigned wide, last;  // rows with too many in their range, a bit each
 };
-// `free`: the number of this block among those that bring no weights now, or -1.
-__device__ __forceinline__ void narrow(const Round& a, Narrowing& in, const Now& now, const int (&first)[Chats], int free) {
+using Narrowing = NarrowingT<Cards>;
+// `free`: the number of this block among those that bring no weights now, or -1 (on one card, blockIdx.x, since blocks 0..15 settle rows 0..15).
+template <int C>
+__device__ __forceinline__ void narrow(const RoundT<C>& a, NarrowingT<C>& in, const NowT<C>& now, const int (&first)[Chats], int free) {
   const int t = self(), lane = t & 31, row = t >> 5;
   constexpr int Threads = 256 * Sides;
-  Ballot& own = a.choice(a.rank).ballots[now.choice];
+  BallotT<C>& own = a.choice(a.rank).ballots[now.choice];
   bool open = chooses(a, first, row);
 #pragma unroll 1
   for (int level = 0;; ++level) {
     if (!t) in.wide = 0;
     if (open) {
-      uint4 got[Cards]{};
+      uint4 got[C]{};
       await([&] { return seen_all(got, [&](int k) { return &own.counts[level][k][row][lane]; }); }, a.state);
       const auto count = [&](int card, int i) {
         const unsigned two = i < 2 ? got[card].x : i < 4 ? got[card].y : i < 6 ? got[card].z : got[card].w;
         return int(i % 2 ? two >> 16 : two) & 0x7fff;
       };
-      const auto all = [&](int i) { return count(0, i) + count(1, i) + count(2, i) + count(3, i); };
-      const Range was = in.ranges[row];
+      const auto all = [&](int i) {
+        int s = 0;
+#pragma unroll
+        for (int k = 0; k < C; ++k) s += count(k, i);
+        return s;
+      };
+      const RangeT<C> was = in.ranges[row];
       int sum = 0;
 #pragma unroll
       for (int i = 0; i < 8; ++i) sum += all(i);
@@ -233,17 +257,20 @@ __device__ __forceinline__ void narrow(const Round& a, Narrowing& in, const Now&
         above += here;
       }
       if (bin >= 0) {
-        Range r = part_of(was, level, lane * 8 + bin);
+        RangeT<C> r = part_of(was, level, lane * 8 + bin);
         r.above = beyond;
 #pragma unroll
-        for (int k = 0; k < Cards; ++k) r.many[k] = count(k, bin);
+        for (int k = 0; k < C; ++k) r.many[k] = count(k, bin);
         in.ranges[row] = r;
       }
     }
     __syncthreads();
     if (open) {
-      const Range& r = in.ranges[row];
-      open = max(max(r.many[0], r.many[1]), max(r.many[2], r.many[3])) > Close;
+      const RangeT<C>& r = in.ranges[row];
+      int most = 0;
+#pragma unroll
+      for (int k = 0; k < C; ++k) most = max(most, r.many[k]);
+      open = most > Close;
       if (open && !lane) atomicOr(&in.wide, 1u << row);
     }
     __syncthreads();
@@ -253,7 +280,7 @@ __device__ __forceinline__ void narrow(const Round& a, Narrowing& in, const Now&
     for (int i = t; i < Most * Bins / 4; i += Threads) reinterpret_cast<uint4*>(in.counts)[i] = {};
     __syncthreads();
     each_score(a, first, [&](int row, Order v) {
-      const Range& r = in.ranges[row];
+      const RangeT<C>& r = in.ranges[row];
       if (wide >> row & 1 && v >= r.from && v < r.to) atomicAdd(&in.counts[row][unsigned((v - r.from) >> finer(r)) % Bins], 1u);
     });
     __syncthreads();
@@ -262,23 +289,25 @@ __device__ __forceinline__ void narrow(const Round& a, Narrowing& in, const Now&
     __syncthreads();
   }
   each_score(a, first, [&](int row, Order v) {
-    const Range& r = in.ranges[row];
+    const RangeT<C>& r = in.ranges[row];
     if (v < r.from || v >= r.to) return;
     const unsigned at = atomicAdd(&a.work->close[row], 1u);
     if (at >= Close) return;
 #pragma unroll
-    for (int k = 0; k < Cards; ++k) tell(&a.choice(k).ballots[now.choice].close[row][a.rank][at], make_uint2(unsigned(v), unsigned(v >> 32)));
+    for (int k = 0; k < C; ++k) tell(&a.choice(k).ballots[now.choice].close[row][C == 1 ? 0 : a.rank][at], make_uint2(unsigned(v), unsigned(v >> 32)));
   });
   if (free < 0 || !chooses(a, first, free)) return;
   // A row's groups in its range, from all cards. The one with as many of them above it as are still wanted is the last that the row reads.
-  const Range r = in.ranges[free];
+  const RangeT<C> r = in.ranges[free];
   const auto of_card = [&](int k) { return min(r.many[k], Close); };
-  const int all = of_card(0) + of_card(1) + of_card(2) + of_card(3);
+  int all = 0;
+#pragma unroll
+  for (int k = 0; k < C; ++k) all += of_card(k);
 #pragma unroll 1
-  for (int i = t; i < Cards * Close; i += Threads) {
+  for (int i = t; i < C * Close; i += Threads) {
     int card = 0, at = i;
 #pragma unroll
-    for (int k = 0; k < Cards - 1; ++k)
+    for (int k = 0; k < C - 1; ++k)
       if (card == k && at >= of_card(k)) at -= of_card(k), ++card;
     uint2 v{};
     await([&] { return i >= all || (v = look2(&own.close[free][card][at])).x != 0; }, a.state);
@@ -299,7 +328,8 @@ __device__ __forceinline__ void narrow(const Round& a, Narrowing& in, const Now&
 struct Telling {
   uint2 least[Most];
 };
-__device__ __forceinline__ void tell_pages(const Round& a, Telling& in, const Now& now, const int (&first)[Chats]) {
+template <int C>
+__device__ __forceinline__ void tell_pages(const RoundT<C>& a, Telling& in, const NowT<C>& now, const int (&first)[Chats]) {
   const int t = self(), lane = t & 31, warp = t >> 5;
   if (chooses(a, first, warp)) {
     uint2 v{};
@@ -308,15 +338,15 @@ __device__ __forceinline__ void tell_pages(const Round& a, Telling& in, const No
   }
   __syncthreads();
   each_far(a, first, [&](const Lines& c, int scores, int pages) {
-    const int near = c.near(), last = c.pages() / Cards;
+    const int near = c.near(), last = c.pages() / C;
 #pragma unroll 1
     for (int number = begin_of(scores) + t * Blocks; number <= last; number += 256 * Sides * Blocks) {
-      const int page = page_of(a.rank, number);
+      const int page = page_of<C>(a.rank, number);
       if (page >= c.pages()) continue;
       unsigned long long told = 0x8080808080808080ull;  // a byte a row
 #pragma unroll 1
       for (int row = near; row < c.rows; ++row) {
-        const float4 s = as<float4>(a.work->scores[scores + number][row])[0];
+        const float4 s = as<float4>(a.work->scores[scores + number * c.rows + row])[0];
         const Order least = order_of(in.least[c.row + row]);
         const auto reads = [&](int which, float score) { return unsigned(score >= 0.f && order_of(score, page * Fours + which) >= least) << which; };
         unsigned four = reads(0, s.x) | reads(1, s.y) | reads(2, s.z) | reads(3, s.w);
@@ -325,7 +355,7 @@ __device__ __forceinline__ void tell_pages(const Round& a, Telling& in, const No
         told |= Order(four) << row * 8;
       }
 #pragma unroll
-      for (int k = 0; k < Cards; ++k) tell(&a.choice(k).pages[pages + page], make_uint2(unsigned(told), unsigned(told >> 32)));
+      for (int k = 0; k < C; ++k) tell(&a.choice(k).pages[C == 1 ? now.choice : 0][pages + page], make_uint2(unsigned(told), unsigned(told >> 32)));
     }
   });
 }

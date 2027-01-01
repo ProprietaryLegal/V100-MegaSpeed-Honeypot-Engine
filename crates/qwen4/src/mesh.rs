@@ -3,11 +3,15 @@
 use crate::memory::{Layer, Memory, Operator, Work};
 use crate::panels;
 use crate::panels::Product;
-use crate::round::{Batch, Shape};
+use crate::round::{Batch, Drafter, Shape};
 use crate::weights::{Experts, Mix, Projection, Read};
-use doors::attention::QwenHeads;
-use doors::experts::QwenMoe;
-use doors::state::{QwenDelta, QwenFeatures, QwenLexed, QwenMixer, QwenSettle};
+use doors::attention::{QwenHeads, QwenHeadsOne, QwenHeadsTwelveOne, QwenHeadsWideOne, QwenHeadsWideTwelveOne};
+use doors::experts::{QwenMoe, QwenMoeOne, QwenMoeTwelveOne, QwenPostOne, QwenWideOne, QwenWideTwelveOne};
+use doors::head::QwenSiftWideOne;
+use doors::state::{
+    QwenDelta, QwenDeltaOne, QwenDeltaTwelveOne, QwenDeltaWideTwelveOne, QwenFeatures, QwenFeaturesOne, QwenLexed, QwenLexedOne, QwenMixer, QwenMixerOne,
+    QwenMixerTwelveOne, QwenSettle, QwenSettleOne,
+};
 use doors::{On, attention, experts, links, state};
 use model::{Lay, Spot, Step};
 use pack::{Head, Rank};
@@ -200,15 +204,23 @@ impl Mesh {
         Spot { on, ..spot }
     }
 
-    /// Whether such a round goes by letters.
-    pub fn quick(&self, reading: bool) -> bool {
-        self.quick.is_some() && !reading
+    /// Whether rounds of up to eight rows per chat go by letters.
+    pub fn quick(&self) -> bool {
+        self.quick.is_some()
     }
 
     /// Before a pass that reads: the rows of the chat's last written round that stayed go into its states.
     pub fn settle(&self, m: &Memory, slot: usize) -> Option<Step> {
+        self.settle_into(m, slot, m.states())
+    }
+
+    /// For a saved short prompt: settle the outgoing tape directly into `saved`, leaving `before` at `from`.
+    pub fn settle_saved(&self, m: &Memory, slot: usize) -> Option<Step> {
+        self.settle_into(m, slot, m.saved_states())
+    }
+
+    fn settle_into(&self, m: &Memory, slot: usize, [before, tail, tapes]: [Spot; 3]) -> Option<Step> {
         self.quick.as_ref()?;
-        let [before, tail, tapes] = m.states();
         let slots = m.sheets.len() as i32;
         let layers = (before.bytes / QwenDelta::before_bytes(slots)?) as i32;
         let stride = (tapes.bytes / layers as u64) as i32 / slots;
@@ -321,7 +333,7 @@ impl Mesh {
 
     /// All layers of a written round. What is between two layers of heads goes company by company, so that one walk (kernels/round/qwen_layers.cu) has the
     /// same half layers of both: neither takes much longer beside the other than alone. The sums of the first layer's experts go to the n-gram update, which is a launch of its own.
-    pub fn written(&self, steps: &mut Vec<Step>, m: &Memory, batch: &Batch, scale: f32) {
+    pub fn written(&self, steps: &mut Vec<Step>, m: &Memory, batch: &Batch, scale: f32, asking: bool) {
         for companies in side_by_side(batch) {
             steps.extend(companies.iter().map(|company| self.features(m, company, scale)));
             steps.extend(companies.iter().map(|company| self.streams(m, company)));
@@ -333,7 +345,9 @@ impl Mesh {
                     steps.extend(companies.iter().map(|company| self.lexed(m, company, &layer.read)));
                 }
                 for (way, company) in ways.iter_mut().zip(&companies) {
-                    if let Some(draft) = &m.draft {
+                    if let Some(draft) = &m.draft
+                        && company.chats.iter().any(|chat| chat.drafter != Drafter::Rests)
+                    {
                         draft.tap(way, i, company.first, company.rows() as i32, m.work.hidden);
                     }
                     if !of_heads {
@@ -344,9 +358,19 @@ impl Mesh {
                     steps.extend(ways.iter_mut().flat_map(std::mem::take));
                     steps.extend(companies.iter().map(|company| self.indexed(m, layer, company)));
                 }
+                let last = i + 1 == m.layers.len();
                 let next = (i > 0).then(|| m.layers.get(i + 1).map_or(&m.last, |next| &next.read));
                 for (way, company) in ways.iter_mut().zip(&companies) {
+                    let final_tap = last
+                        && m.draft.as_ref().is_some_and(crate::draft::Draft::wants_final_tap)
+                        && company.chats.iter().any(|chat| chat.drafter != Drafter::Rests);
+                    if last && !asking && !final_tap {
+                        continue;
+                    }
                     way.push(self.chosen(company, &m.work, &layer.experts, next));
+                    if final_tap {
+                        m.draft.as_ref().expect("final tap").tap(way, m.layers.len(), company.first, company.rows() as i32, m.work.hidden);
+                    }
                 }
             }
             steps.extend(ways.into_iter().flatten());
@@ -805,6 +829,770 @@ impl Mesh {
     }
 }
 
+/// For written rounds on one card with a pack of halves: the same joined launches and walks as on four cards (`QwenLayersOne`), with whole experts and no peer mail.
+pub struct One {
+    state: Spot,
+    own: [Places; 2],
+    heads: Spot,
+    far: Spot,
+}
+
+/// Minimum row count of a one-card written round to run all rows together through `experts_qwen_wide_*`.
+/// MEASURED on Tesla V100-SXM2-32GB (8 cold layers, alternating laps): beats `experts_qwen_moe_*` 12/12 laps from 9 rows on.
+const WIDE_MIN_ROWS: usize = 9;
+
+/// Minimum row count of a one-card twelve-bit written round to run all rows together through `state_qwen_delta_wide_twelve_one`.
+/// MEASURED on Tesla V100-SXM2-32GB (8 cold layers, 12 alternating laps, bit-exact with `state_qwen_delta_twelve_one`):
+/// 16 rows loses (+22.5..+25.2 us, 0/12), 17..=64 rows win 12/12 (-75.5..-80.3 us at 17r, -221..-244 us at 64r).
+const WIDE_DELTA_MIN_ROWS: usize = 17;
+
+/// Minimum row count of a one-card written round to run all rows together through `attention_qwen_heads_wide_*`.
+/// MEASURED on Tesla V100-SXM2-32GB (10 cold layers, alternating laps): beats `attention_qwen_heads_twelve_one`
+/// at 24..=64 rows (12/12 at 24/48/64 near and 24/32/48/64 far, 11/12 at 32 near); <=16 rows stay on one narrow launch.
+const WIDE_HEADS_MIN_ROWS: usize = 17;
+/// So many pages times rows it has scores for (kernels/links/qwen_heads_wide.cuh, `PageRows`): chats with one beginning share its pages, so each of them can have as
+/// many as the whole cache.
+const WIDE_HEADS_PAGE_ROWS: u64 = 1 << 20;
+
+impl Places {
+    fn new_one(lay: &mut Lay) -> Self {
+        let [post, parts, counts, scores, middle, layer, lexed, keys] = [
+            QwenMoeOne::post_bytes(),
+            QwenMoeOne::mix_work_bytes(),
+            QwenMoeOne::work_bytes(),
+            QwenMoeOne::scores_bytes(),
+            QwenMoeOne::middle_bytes(),
+            QwenDeltaOne::work_bytes(),
+            QwenLexedOne::mail_bytes(),
+            QwenLexedOne::keys_bytes(TOGETHER.0 as i32),
+        ]
+        .map(|bytes| lay.fit(bytes));
+        Self { post, parts, counts, scores, middle, layer, lexed, keys }
+    }
+
+    fn bytes_one() -> u64 {
+        [
+            QwenMoeOne::post_bytes(),
+            QwenMoeOne::mix_work_bytes(),
+            QwenMoeOne::work_bytes(),
+            QwenMoeOne::scores_bytes(),
+            QwenMoeOne::middle_bytes(),
+            QwenDeltaOne::work_bytes(),
+            QwenLexedOne::mail_bytes(),
+            QwenLexedOne::keys_bytes(TOGETHER.0 as i32),
+        ]
+        .map(|bytes| bytes.expect("one-card workspace"))
+        .iter()
+        .sum()
+    }
+}
+
+impl One {
+    /// Whether written rounds on one card go by letters: one card, with a pack that has the matrices as halves.
+    pub fn by_letters(head: &Head) -> bool {
+        head.rank.count() == 1 && matches!(panels::profile(head), Ok(None))
+    }
+
+    pub fn bytes() -> u64 {
+        QwenDeltaOne::state_bytes().unwrap()
+            + 2 * Places::bytes_one()
+            + QwenHeadsOne::work_bytes().unwrap()
+            + QwenHeadsOne::far_bytes().unwrap()
+    }
+
+    /// What the programs for many rows work in, one after the other: a part of `Work::scratch`, where nobody keeps anything. The narrow programs keep something in theirs
+    /// from one launch to the next, so the wide ones may not work there.
+    pub fn wide_bytes() -> u64 {
+        [
+            QwenDeltaWideTwelveOne::work_bytes(),
+            QwenHeadsWideOne::work_bytes(),
+            QwenHeadsWideTwelveOne::work_bytes(),
+            QwenSiftWideOne::work_bytes(),
+        ]
+        .map(Option::unwrap)
+        .into_iter()
+        .max()
+        .unwrap()
+    }
+
+    pub fn new(lay: &mut Lay, head: &Head, kept: &mut Vec<Spot>, answer: &mut Spot) -> Option<Self> {
+        if !Self::by_letters(head) {
+            return None;
+        }
+        let state = lay.fit(QwenDeltaOne::state_bytes());
+        // The sticky fault status sits at the tail of Plan::answer so every round returns it in the same DMA transfer.
+        answer.bytes = state.at - answer.at + 16;
+        let own = std::array::from_fn(|_| Places::new_one(lay));
+        let [heads, far] = [QwenHeadsOne::work_bytes(), QwenHeadsOne::far_bytes()].map(|bytes| lay.fit(bytes));
+        kept.push(state);
+        kept.extend(own.iter().flat_map(|p| [p.post, p.parts, p.counts, p.scores, p.middle, p.layer, p.lexed]));
+        kept.extend([heads, far]);
+        Some(Self { state, own, heads, far })
+    }
+
+    /// Where a launch of this card says that it has waited in vain or hit a fault.
+    pub fn state(&self) -> Spot {
+        self.state
+    }
+
+    /// Before a pass that reads: the rows of the chat's last written round that stayed go into its states.
+    pub fn settle(&self, m: &Memory, slot: usize) -> Option<Step> {
+        self.settle_into(m, slot, m.states())
+    }
+
+    /// For a saved short prompt: settle the outgoing tape directly into `saved`, leaving `before` at `from`.
+    pub fn settle_saved(&self, m: &Memory, slot: usize) -> Option<Step> {
+        self.settle_into(m, slot, m.saved_states())
+    }
+
+    fn settle_into(&self, m: &Memory, slot: usize, [before, tail, tapes]: [Spot; 3]) -> Option<Step> {
+        let slots = m.sheets.len() as i32;
+        let layers = (before.bytes / QwenDeltaOne::before_bytes(slots)?) as i32;
+        let stride = (tapes.bytes / layers as u64) as i32 / slots;
+        Some(QwenSettleOne { layers, slots, slot: slot as i32, stride, pending: m.of_slots(m.sheets[0].pending), tapes, before, tail }.into())
+    }
+
+    fn delta(&self, m: &Memory, layer_index: usize, layer: &Layer, company: &Company) -> Step {
+        let own = &self.own[company.places];
+        let (&Operator::Delta { conv, decay, bias, norm, tail, matrices }, Projection::Rows(matrix), Projection::Rows(last), &Read::Rows(mix_block)) =
+            (&layer.mixer, layer.projection, layer.out, &layer.feed.read)
+        else {
+            unreachable!("letters are for matrices of halves")
+        };
+        let w = &m.work;
+        if let Some(tw) = &m.twelve {
+            let l = &tw.layers[layer_index];
+            return QwenDeltaTwelveOne {
+                rows: company.rows() as i32,
+                slots: m.sheets.len() as i32,
+                which: company.each(|chat| chat.slot),
+                counts: company.each(|chat| chat.rows()),
+                stride: matrices.after.bytes as i32,
+                scale: [l.projection.scale, l.out.scale, l.feed.down.scale, l.feed.up.scale],
+                state: self.state,
+                post: own.post,
+                hidden: company.of(w.hidden, 4096),
+                matrix: l.projection.spot,
+                conv,
+                decay,
+                bias,
+                norm,
+                pending: m.of_slots(m.sheets[0].pending),
+                before: m.of_slots(matrices.before),
+                tail: m.of_slots(tail.before),
+                tapes: m.of_slots(matrices.after),
+                last: l.out.spot,
+                wide: company.of(w.wide, 4 * 2048 * 4),
+                mix_norm: layer.feed.norm,
+                mix_down: l.feed.down.spot,
+                mix_up: l.feed.up.spot,
+                mix_block,
+                mixed: None,
+                gains: company.of(w.gains, 4 * 4),
+                mix_work: own.parts,
+                work: own.layer,
+            }
+            .into();
+        }
+        QwenDeltaOne {
+            rows: company.rows() as i32,
+            slots: m.sheets.len() as i32,
+            which: company.each(|chat| chat.slot),
+            counts: company.each(|chat| chat.rows()),
+            stride: matrices.after.bytes as i32,
+            state: self.state,
+            post: own.post,
+            hidden: company.of(w.hidden, 4096),
+            matrix,
+            conv,
+            decay,
+            bias,
+            norm,
+            pending: m.of_slots(m.sheets[0].pending),
+            before: m.of_slots(matrices.before),
+            tail: m.of_slots(tail.before),
+            tapes: m.of_slots(matrices.after),
+            last,
+            wide: company.of(w.wide, 4 * 2048 * 4),
+            mix_norm: layer.feed.norm,
+            mix_down: layer.feed.down,
+            mix_up: layer.feed.up,
+            mix_block,
+            mixed: None,
+            gains: company.of(w.gains, 4 * 4),
+            mix_work: own.parts,
+            work: own.layer,
+        }
+        .into()
+    }
+
+    fn delta_wide(&self, m: &Memory, layer_index: usize, layer: &Layer, batch: &Batch) -> Step {
+        let (&Operator::Delta { conv, decay, bias, norm, tail, matrices }, &Read::Rows(mix_block)) = (&layer.mixer, &layer.feed.read) else {
+            unreachable!("letters are for matrices of halves")
+        };
+        let tw = m.twelve.as_ref().expect("wide delta requires twelve-bit weights");
+        let l = &tw.layers[layer_index];
+        let w = &m.work;
+        let rows = batch.rows();
+        let n = rows as u64;
+        let each = |of: fn(&Shape) -> usize| std::array::from_fn(|i| batch.0.get(i).map_or(0, |chat| of(chat) as i32));
+        QwenDeltaWideTwelveOne {
+            rows: rows as i32,
+            slots: m.sheets.len() as i32,
+            which: each(|chat| chat.slot),
+            counts: each(|chat| chat.rows()),
+            stride: matrices.after.bytes as i32,
+            scale: [l.projection.scale, l.out.scale, l.feed.down.scale, l.feed.up.scale],
+            hidden: w.hidden.part(0, n * 4096),
+            matrix: l.projection.spot,
+            conv,
+            decay,
+            bias,
+            norm,
+            pending: m.of_slots(m.sheets[0].pending),
+            before: m.of_slots(matrices.before),
+            tail: m.of_slots(tail.before),
+            tapes: m.of_slots(matrices.after),
+            last: l.out.spot,
+            wide: w.wide.part(0, n * 4 * 2048 * 4),
+            mix_norm: layer.feed.norm,
+            mix_down: l.feed.down.spot,
+            mix_up: l.feed.up.spot,
+            mix_block,
+            mixed: None,
+            gains: w.gains.part(0, n * 4 * 4),
+            work: w.scratch.part(0, QwenDeltaWideTwelveOne::work_bytes().expect("wide delta work")),
+        }
+        .into()
+    }
+
+    fn indexed(&self, m: &Memory, layer_index: usize, layer: &Layer, company: &Company) -> Step {
+        let own = &self.own[company.places];
+        let (&Operator::Indexed { qnorm, knorm, iqnorm, iknorm, tail, pages }, Projection::Rows(matrix), Projection::Rows(last), &Read::Rows(mix_block)) =
+            (&layer.mixer, layer.projection, layer.out, &layer.feed.read)
+        else {
+            unreachable!("letters are for matrices of halves")
+        };
+        let (w, sheet) = (&m.work, &m.sheets[0]);
+        let within = |spot: Spot| (spot.at - m.letters.at) as i32;
+        if let Some(tw) = &m.twelve {
+            let l = &tw.layers[layer_index];
+            return QwenHeadsTwelveOne {
+                rows: company.rows() as i32,
+                slots: m.sheets.len() as i32,
+                which: company.each(|chat| chat.slot),
+                counts: company.each(|chat| chat.rows()),
+                room: m.slots,
+                stride: (m.letters.bytes / m.sheets.len() as u64) as i32,
+                first: within(sheet.first),
+                places: within(sheet.places),
+                angles: within(sheet.angles),
+                table: within(sheet.table),
+                scale: [l.projection.scale, l.out.scale, l.feed.down.scale, l.feed.up.scale],
+                state: self.state,
+                post: own.post,
+                far: self.far,
+                hidden: company.of(w.hidden, 4096),
+                matrix: l.projection.spot,
+                qnorm,
+                knorm,
+                iqnorm,
+                iknorm,
+                letters: m.letters,
+                past: m.of_slots(tail.before),
+                history: m.of_slots(tail.after),
+                keys: pages.keys,
+                values: pages.values,
+                index: pages.index,
+                last: l.out.spot,
+                wide: company.of(w.wide, 4 * 2048 * 4),
+                mix_norm: layer.feed.norm,
+                mix_down: l.feed.down.spot,
+                mix_up: l.feed.up.spot,
+                mix_block,
+                mixed: None,
+                gains: company.of(w.gains, 4 * 4),
+                mix_work: own.parts,
+                work: self.heads,
+            }
+            .into();
+        }
+        QwenHeadsOne {
+            rows: company.rows() as i32,
+            slots: m.sheets.len() as i32,
+            which: company.each(|chat| chat.slot),
+            counts: company.each(|chat| chat.rows()),
+            room: m.slots,
+            stride: (m.letters.bytes / m.sheets.len() as u64) as i32,
+            first: within(sheet.first),
+            places: within(sheet.places),
+            angles: within(sheet.angles),
+            table: within(sheet.table),
+            state: self.state,
+            post: own.post,
+            far: self.far,
+            hidden: company.of(w.hidden, 4096),
+            matrix,
+            qnorm,
+            knorm,
+            iqnorm,
+            iknorm,
+            letters: m.letters,
+            past: m.of_slots(tail.before),
+            history: m.of_slots(tail.after),
+            keys: pages.keys,
+            values: pages.values,
+            index: pages.index,
+            last,
+            wide: company.of(w.wide, 4 * 2048 * 4),
+            mix_norm: layer.feed.norm,
+            mix_down: layer.feed.down,
+            mix_up: layer.feed.up,
+            mix_block,
+            mixed: None,
+            gains: company.of(w.gains, 4 * 4),
+            mix_work: own.parts,
+            work: self.heads,
+        }
+        .into()
+    }
+
+    pub fn written(&self, steps: &mut Vec<Step>, m: &Memory, batch: &Batch, scale: f32, asking: bool) {
+        if batch.rows() >= WIDE_MIN_ROWS {
+            self.written_wide(steps, m, batch, scale, asking);
+            return;
+        }
+        for companies in side_by_side(batch) {
+            steps.extend(companies.iter().map(|company| self.features(m, company, scale)));
+            steps.extend(companies.iter().map(|company| self.streams(m, company)));
+            let mut ways: Vec<Vec<Step>> = companies.iter().map(|_| vec![]).collect();
+            for (i, layer) in m.layers.iter().enumerate() {
+                let of_heads = matches!(layer.mixer, Operator::Indexed { .. });
+                if i == 1 {
+                    steps.extend(ways.iter_mut().flat_map(std::mem::take));
+                    steps.extend(companies.iter().map(|company| self.lexed(m, company, &layer.read)));
+                }
+                for (way, company) in ways.iter_mut().zip(&companies) {
+                    if let Some(draft) = &m.draft
+                        && company.chats.iter().any(|chat| chat.drafter != Drafter::Rests)
+                    {
+                        draft.tap(way, i, company.first, company.rows() as i32, m.work.hidden);
+                    }
+                    if !of_heads {
+                        way.push(self.delta(m, i, layer, company));
+                    }
+                }
+                if of_heads {
+                    steps.extend(ways.iter_mut().flat_map(std::mem::take));
+                    steps.extend(companies.iter().map(|company| self.indexed(m, i, layer, company)));
+                }
+                let last = i + 1 == m.layers.len();
+                let next = (i > 0).then(|| m.layers.get(i + 1).map_or(&m.last, |next| &next.read));
+                for (way, company) in ways.iter_mut().zip(&companies) {
+                    let final_tap = last
+                        && m.draft.as_ref().is_some_and(crate::draft::Draft::wants_final_tap)
+                        && company.chats.iter().any(|chat| chat.drafter != Drafter::Rests);
+                    if last && !asking && !final_tap {
+                        continue;
+                    }
+                    way.push(self.chosen(m, i, company, &m.work, &layer.experts, next));
+                    if final_tap {
+                        m.draft.as_ref().expect("final tap").tap(way, m.layers.len(), company.first, company.rows() as i32, m.work.hidden);
+                    }
+                }
+            }
+            steps.extend(ways.into_iter().flatten());
+        }
+    }
+
+    /// Wide one-card written round (9..=64 rows): twelve-bit state layers run once over all rows at >= 17 rows
+    /// via `state_qwen_delta_wide_twelve_one`, heads run once over all rows at >= 17 rows (up to 8 chats) via
+    /// `attention_qwen_heads_wide_*`, and each layer's experts and next mixer run once over all rows via `experts_qwen_wide_*`.
+    fn written_wide(&self, steps: &mut Vec<Step>, m: &Memory, batch: &Batch, scale: f32, asking: bool) {
+        let rows = batch.rows();
+        let groups: Vec<Company<'_>> = companies(batch).into_iter().map(|c| Company { places: 0, ..c }).collect();
+        let can_wide_delta = m.twelve.is_some() && (WIDE_DELTA_MIN_ROWS..=64).contains(&rows) && batch.0.len() <= TOGETHER.1;
+        for (i, layer) in m.layers.iter().enumerate() {
+            let of_heads = matches!(layer.mixer, Operator::Indexed { .. });
+            let scored = u64::from(m.slots as u32 / 16) * rows as u64 <= WIDE_HEADS_PAGE_ROWS;
+            let wide_heads = of_heads && rows >= WIDE_HEADS_MIN_ROWS && batch.0.len() <= 8 && scored;
+            let wide_delta = !of_heads && can_wide_delta;
+            for company in &groups {
+                if i == 0 {
+                    steps.push(self.streams(m, company));
+                } else if i == 1 {
+                    steps.push(self.features(m, company, scale));
+                    steps.push(self.post_sums(company, &m.work));
+                    steps.push(self.lexed(m, company, &layer.read));
+                }
+                if let Some(draft) = &m.draft
+                    && company.chats.iter().any(|chat| chat.drafter != Drafter::Rests)
+                {
+                    draft.tap(steps, i, company.first, company.rows() as i32, m.work.hidden);
+                }
+                if !(wide_heads || wide_delta) {
+                    steps.push(if of_heads { self.indexed(m, i, layer, company) } else { self.delta(m, i, layer, company) });
+                }
+            }
+            if wide_heads {
+                steps.push(self.wide_indexed(m, i, layer, batch));
+            } else if wide_delta {
+                steps.push(self.delta_wide(m, i, layer, batch));
+            }
+            let final_tap = (i + 1 == m.layers.len()).then_some(m.draft.as_ref()).flatten().filter(|draft| draft.wants_final_tap());
+            let tapped: Vec<_> = groups.iter().filter(|company| final_tap.is_some() && company.chats.iter().any(|chat| chat.drafter != Drafter::Rests)).collect();
+            if !asking && i + 1 == m.layers.len() && tapped.is_empty() {
+                continue;
+            }
+            let next = (i > 0).then(|| m.layers.get(i + 1).map_or(&m.last, |next| &next.read));
+            steps.push(self.wide_chosen(m, i, rows, &m.work, &layer.experts, next));
+            for company in tapped {
+                final_tap.expect("only with a tap behind the last layer").tap(steps, m.layers.len(), company.first, company.rows() as i32, m.work.hidden);
+            }
+        }
+    }
+
+    fn wide_indexed(&self, m: &Memory, layer_index: usize, layer: &Layer, batch: &Batch) -> Step {
+        let (&Operator::Indexed { qnorm, knorm, iqnorm, iknorm, tail, pages }, Projection::Rows(matrix), Projection::Rows(last), &Read::Rows(mix_block)) =
+            (&layer.mixer, layer.projection, layer.out, &layer.feed.read)
+        else {
+            unreachable!("letters are for matrices of halves")
+        };
+        let (w, sheet) = (&m.work, &m.sheets[0]);
+        let within = |spot: Spot| (spot.at - m.letters.at) as i32;
+        let n = batch.rows() as u64;
+        let which = std::array::from_fn(|i| batch.0.get(i).map_or(0, |chat| chat.slot as i32));
+        let counts = std::array::from_fn(|i| batch.0.get(i).map_or(0, |chat| chat.rows() as i32));
+        let stride = (m.letters.bytes / m.sheets.len() as u64) as i32;
+        if let Some(tw) = &m.twelve {
+            let l = &tw.layers[layer_index];
+            return QwenHeadsWideTwelveOne {
+                rows: n as i32,
+                slots: m.sheets.len() as i32,
+                which,
+                counts,
+                room: m.slots,
+                stride,
+                first: within(sheet.first),
+                places: within(sheet.places),
+                angles: within(sheet.angles),
+                table: within(sheet.table),
+                scale: [l.projection.scale, l.out.scale, l.feed.down.scale, l.feed.up.scale],
+                hidden: w.hidden.part(0, n * 4096),
+                matrix: l.projection.spot,
+                qnorm,
+                knorm,
+                iqnorm,
+                iknorm,
+                letters: m.letters,
+                past: m.of_slots(tail.before),
+                history: m.of_slots(tail.after),
+                keys: pages.keys,
+                values: pages.values,
+                index: pages.index,
+                last: l.out.spot,
+                wide: w.wide.part(0, n * 4 * 2048 * 4),
+                mix_norm: layer.feed.norm,
+                mix_down: l.feed.down.spot,
+                mix_up: l.feed.up.spot,
+                mix_block,
+                mixed: None,
+                gains: w.gains.part(0, n * 4 * 4),
+                // w.logits (>= 7.95 MB, 256-byte aligned) is only used after layer 39 in the head.
+                mix_work: w.logits.part(0, QwenHeadsWideTwelveOne::mix_work_bytes().expect("wide heads mixer scratch")),
+                work: w.scratch.part(0, QwenHeadsWideTwelveOne::work_bytes().expect("wide heads scratch")),
+            }
+            .into();
+        }
+        QwenHeadsWideOne {
+            rows: n as i32,
+            slots: m.sheets.len() as i32,
+            which,
+            counts,
+            room: m.slots,
+            stride,
+            first: within(sheet.first),
+            places: within(sheet.places),
+            angles: within(sheet.angles),
+            table: within(sheet.table),
+            hidden: w.hidden.part(0, n * 4096),
+            matrix,
+            qnorm,
+            knorm,
+            iqnorm,
+            iknorm,
+            letters: m.letters,
+            past: m.of_slots(tail.before),
+            history: m.of_slots(tail.after),
+            keys: pages.keys,
+            values: pages.values,
+            index: pages.index,
+            last,
+            wide: w.wide.part(0, n * 4 * 2048 * 4),
+            mix_norm: layer.feed.norm,
+            mix_down: layer.feed.down,
+            mix_up: layer.feed.up,
+            mix_block,
+            mixed: None,
+            gains: w.gains.part(0, n * 4 * 4),
+            mix_work: w.logits.part(0, QwenHeadsWideOne::mix_work_bytes().expect("wide heads mixer scratch")),
+            work: w.scratch.part(0, QwenHeadsWideOne::work_bytes().expect("wide heads scratch")),
+        }
+        .into()
+    }
+
+    fn post_sums(&self, company: &Company, w: &Work) -> Step {
+        QwenPostOne {
+            rows: company.rows() as i32,
+            sums: company.of(w.result, 4096),
+            post: self.own[company.places].post,
+        }
+        .into()
+    }
+
+    fn wide_chosen(&self, m: &Memory, layer_index: usize, rows: usize, w: &Work, e: &Experts, next: Option<&Mix>) -> Step {
+        let mix_block = next.and_then(|next| if let Read::Rows(block) = next.read { block } else { unreachable!("letters are for plain mixers") });
+        let n = rows as u64;
+        if let Some(tw) = &m.twelve {
+            let sh = tw.layers[layer_index].shared;
+            let next_tw = next.map(|_| {
+                tw.layers
+                    .get(layer_index + 1)
+                    .map_or(tw.last, |next_l| next_l.read.expect("layer >= 2 read mixer coded"))
+            });
+            return QwenWideTwelveOne {
+                rows: rows as i32,
+                scale: [
+                    sh.gate.scale,
+                    sh.up.scale,
+                    sh.down.scale,
+                    next_tw.map_or(1.0, |n| n.down.scale),
+                    next_tw.map_or(1.0, |n| n.up.scale),
+                ],
+                hidden: w.hidden.part(0, n * 4096),
+                router: e.router,
+                gate: sh.gate.spot,
+                up: sh.up.spot,
+                bypass: e.bypass,
+                down: sh.down.spot,
+                w13: e.w13.codes,
+                s13: e.w13.scales,
+                g13: e.w13.globals,
+                w2: e.w2.codes,
+                s2: e.w2.scales,
+                g2: e.w2.globals,
+                // w.logits (>= 7.95 MB, 256-byte aligned) is only used after layer 39 in the head.
+                work: w.logits.part(0, QwenWideTwelveOne::work_bytes().expect("wide expert scratch")),
+                wide: w.wide.part(0, n * 4 * 2048 * 4),
+                gains: w.gains.part(0, n * 4 * 4),
+                mixed: next.is_none().then(|| w.result.part(0, n * 4096)),
+                mix_norm: next.map(|next| next.norm),
+                mix_down: next_tw.map(|n| n.down.spot),
+                mix_up: next_tw.map(|n| n.up.spot),
+                mix_block,
+            }
+            .into();
+        }
+        QwenWideOne {
+            rows: rows as i32,
+            hidden: w.hidden.part(0, n * 4096),
+            router: e.router,
+            gate: e.gate,
+            up: e.up,
+            bypass: e.bypass,
+            down: e.down,
+            w13: e.w13.codes,
+            s13: e.w13.scales,
+            g13: e.w13.globals,
+            w2: e.w2.codes,
+            s2: e.w2.scales,
+            g2: e.w2.globals,
+            // w.logits (>= 7.95 MB, 256-byte aligned) is only used after layer 39 in the head.
+            work: w.logits.part(0, QwenWideOne::work_bytes().expect("wide expert scratch")),
+            wide: w.wide.part(0, n * 4 * 2048 * 4),
+            gains: w.gains.part(0, n * 4 * 4),
+            mixed: next.is_none().then(|| w.result.part(0, n * 4096)),
+            mix_norm: next.map(|next| next.norm),
+            mix_down: next.map(|next| next.down),
+            mix_up: next.map(|next| next.up),
+            mix_block,
+        }
+        .into()
+    }
+
+    fn features(&self, m: &Memory, company: &Company, scale: f32) -> Step {
+        let own = &self.own[company.places];
+        QwenFeaturesOne {
+            rows: company.rows() as i32,
+            slots: m.sheets.len() as i32,
+            which: company.each(|chat| chat.slot),
+            counts: company.each(|chat| chat.rows()),
+            stride: (m.letters.bytes / m.sheets.len() as u64) as i32,
+            first: (m.sheets[0].features.at - m.letters.at) as i32,
+            scale,
+            letters: m.letters,
+            key: m.lexical.key,
+            value: m.lexical.value,
+            keys: own.keys,
+            mail: own.lexed,
+        }
+        .into()
+    }
+
+    fn streams(&self, m: &Memory, company: &Company) -> Step {
+        let own = &self.own[company.places];
+        let (w, mix) = (&m.work, &m.layers[0].read);
+        let Read::Rows(block) = mix.read else { unreachable!("letters are for plain mixers") };
+        if let Some(tw) = &m.twelve {
+            let rm = tw.layers[0].read.expect("layer 0 read mixer coded");
+            return QwenMixerTwelveOne {
+                rows: company.rows() as i32,
+                incoming: 0,
+                scale: [rm.down.scale, rm.up.scale, 1.0],
+                seen: None,
+                matrix: None,
+                state: self.state,
+                post: own.post,
+                wide: company.of(w.wide, 4 * 2048 * 4),
+                norm: mix.norm,
+                down: rm.down.spot,
+                up: rm.up.spot,
+                block,
+                hidden: company.of(w.hidden, 4096),
+                gains: company.of(w.gains, 4 * 4),
+                work: own.parts,
+            }
+            .into();
+        }
+        QwenMixerOne {
+            rows: company.rows() as i32,
+            incoming: 0,
+            seen: None,
+            matrix: None,
+            state: self.state,
+            post: own.post,
+            wide: company.of(w.wide, 4 * 2048 * 4),
+            norm: mix.norm,
+            down: mix.down,
+            up: mix.up,
+            block,
+            hidden: company.of(w.hidden, 4096),
+            gains: company.of(w.gains, 4 * 4),
+            work: own.parts,
+        }
+        .into()
+    }
+
+    fn lexed(&self, m: &Memory, company: &Company, next: &Mix) -> Step {
+        let own = &self.own[company.places];
+        let (w, lex) = (&m.work, &m.lexical);
+        let Read::Rows(mix_block) = next.read else { unreachable!("letters are for plain mixers") };
+        QwenLexedOne {
+            rows: company.rows() as i32,
+            slots: m.sheets.len() as i32,
+            which: company.each(|chat| chat.slot),
+            counts: company.each(|chat| chat.rows()),
+            state: self.state,
+            post: own.post,
+            mail: own.lexed,
+            hidden: company.of(w.hidden, 4096),
+            keys: own.keys,
+            nk: lex.nk,
+            nq: lex.nq,
+            nc: lex.nc,
+            conv: lex.conv,
+            past: m.of_slots(m.lexical_tail.before),
+            history: m.of_slots(m.lexical_tail.after),
+            wide: company.of(w.wide, 4 * 2048 * 4),
+            mix_norm: next.norm,
+            mix_down: next.down,
+            mix_up: next.up,
+            mix_block,
+            gains: company.of(w.gains, 4 * 4),
+            mix_work: own.parts,
+        }
+        .into()
+    }
+
+    fn chosen(&self, m: &Memory, layer_index: usize, company: &Company, w: &Work, e: &Experts, next: Option<&Mix>) -> Step {
+        let own = &self.own[company.places];
+        let mix_block = next.and_then(|next| if let Read::Rows(block) = next.read { block } else { unreachable!("letters are for plain mixers") });
+        if let Some(tw) = &m.twelve {
+            let sh = tw.layers[layer_index].shared;
+            let next_tw = next.map(|_| {
+                tw.layers
+                    .get(layer_index + 1)
+                    .map_or(tw.last, |next_l| next_l.read.expect("layer >= 2 read mixer coded"))
+            });
+            return QwenMoeTwelveOne {
+                rows: company.rows() as i32,
+                scale: [
+                    sh.gate.scale,
+                    sh.up.scale,
+                    sh.down.scale,
+                    next_tw.map_or(1.0, |n| n.down.scale),
+                    next_tw.map_or(1.0, |n| n.up.scale),
+                ],
+                state: self.state,
+                post: own.post,
+                hidden: company.of(w.hidden, 4096),
+                router: e.router,
+                gate: sh.gate.spot,
+                up: sh.up.spot,
+                bypass: e.bypass,
+                down: sh.down.spot,
+                w13: e.w13.codes,
+                s13: e.w13.scales,
+                g13: e.w13.globals,
+                w2: e.w2.codes,
+                s2: e.w2.scales,
+                g2: e.w2.globals,
+                scores: own.scores,
+                middle: own.middle,
+                work: own.counts,
+                wide: company.of(w.wide, 4 * 2048 * 4),
+                gains: company.of(w.gains, 4 * 4),
+                mixed: None,
+                mix_norm: next.map(|next| next.norm),
+                mix_down: next_tw.map(|n| n.down.spot),
+                mix_up: next_tw.map(|n| n.up.spot),
+                mix_block,
+                mix_work: own.parts,
+            }
+            .into();
+        }
+        QwenMoeOne {
+            rows: company.rows() as i32,
+            state: self.state,
+            post: own.post,
+            hidden: company.of(w.hidden, 4096),
+            router: e.router,
+            gate: e.gate,
+            up: e.up,
+            bypass: e.bypass,
+            down: e.down,
+            w13: e.w13.codes,
+            s13: e.w13.scales,
+            g13: e.w13.globals,
+            w2: e.w2.codes,
+            s2: e.w2.scales,
+            g2: e.w2.globals,
+            scores: own.scores,
+            middle: own.middle,
+            work: own.counts,
+            wide: company.of(w.wide, 4 * 2048 * 4),
+            gains: company.of(w.gains, 4 * 4),
+            mixed: None,
+            mix_norm: next.map(|next| next.norm),
+            mix_down: next.map(|next| next.down),
+            mix_up: next.map(|next| next.up),
+            mix_block,
+            mix_work: own.parts,
+        }
+        .into()
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn chats_share_a_launch_while_their_rows_fit() {
@@ -840,6 +1628,61 @@ fn companies_share_a_walk_as_evenly_as_can_be() {
     assert_eq!(of(&[8, 8, 8, 8, 8, 4]), [two(16, 16), vec![(32, 12, 0)]]);
 }
 
+#[cfg(test)]
+#[test]
+fn written_wide_uses_wide_twelve_delta_from_crossover() {
+    use crate::End;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/tp1/rank0.hpk");
+    if !path.exists() {
+        return;
+    }
+    let pack = pack::Pack::open(&path).expect("open tp1 rank0.hpk");
+    let head = pack.head();
+    let sizes = crate::Sizes::read(&head.sizes).expect("read sizes");
+    let mem = Memory::new(head, &sizes, 1024, 4096, sizes.layers.len(), 8, 0, None, true).expect("twelve-bit one-card memory");
+    let one = mem.one.as_ref().expect("one-card plan");
+    for (counts, want_wide, want_narrow) in [
+        (&[8usize, 8][..], 0usize, 30usize),
+        (&[8, 8, 1][..], 30, 0),
+        (&[8, 8, 8][..], 30, 0),
+        (&[8, 8, 8, 8][..], 30, 0),
+        (&[8; 8][..], 30, 0),
+    ] {
+        let batch = Batch(
+            counts
+                .iter()
+                .enumerate()
+                .map(|(i, &n)| {
+                    let mut shape = Shape::new(n, End::Verify);
+                    shape.slot = i;
+                    shape
+                })
+                .collect(),
+        );
+        let mut steps = Vec::new();
+        one.written_wide(&mut steps, &mem, &batch, 0.005126953125, true);
+        mem.plan.audit(&steps).unwrap_or_else(|e| panic!("plan audit failed for {counts:?}: {e}"));
+        let wide_launches: Vec<_> = steps
+            .iter()
+            .filter_map(|s| if let Step::Run(model::Launch::StateQwenDeltaWideTwelveOne(d)) = s { Some(d) } else { None })
+            .collect();
+        let narrow_launches = steps.iter().filter(|s| matches!(s, Step::Run(model::Launch::StateQwenDeltaTwelveOne(_)))).count();
+        assert_eq!(wide_launches.len(), want_wide, "wide delta count for {counts:?}");
+        assert_eq!(narrow_launches, want_narrow, "narrow delta count for {counts:?}");
+        let rows: usize = counts.iter().sum();
+        for launch in wide_launches {
+            launch.check().expect("wide delta door check");
+            assert_eq!(launch.rows, rows as i32);
+            assert_eq!(launch.slots, 8);
+            assert_eq!(launch.work.at, mem.work.scratch.at);
+            for i in 0..8 {
+                assert_eq!(launch.which[i], if i < counts.len() { i as i32 } else { 0 });
+                assert_eq!(launch.counts[i], counts.get(i).copied().unwrap_or(0) as i32);
+            }
+        }
+    }
+}
+
 // The registered pack keeps full weights. State, projected activations and
 // cache rows must be local even for unequal groups in nonconsecutive slots.
 #[cfg(all(test, feature = "registered"))]
@@ -859,7 +1702,7 @@ fn local_heads() {
     // TP4 pack leaves 6,724,588,288 bytes for 178,048-byte pages.
     let head = packs[0].head();
     let sizes = crate::Sizes::read(&head.sizes).unwrap();
-    let full = Memory::new(head, &sizes, 37_768, 256, 40, 1, 0).unwrap();
+    let full = Memory::new(head, &sizes, 37_768, 256, 40, 1, 0, None, false).unwrap();
     assert!(full.plan.here + (384 << 20) <= 16144 << 20);
     let fit =
         family.fit(16144 << 20, &Wishes { chats: Some(8), pass: Some(Rows(256)), longest: Some(Pos(8192)), ..Wishes::default() }).unwrap();

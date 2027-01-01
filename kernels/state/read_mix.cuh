@@ -33,4 +33,50 @@ struct Blend : Up {
   }
 };
 
-const honeypot::Kernels prompt_blend(dense::many<Blend, 4>);
+__device__ __forceinline__ float fast_sigmoid(float x) {
+  return __fdividef(1.f, 1.f + __expf(-x));
+}
+
+// Column-major tiles::multiply (2 blocks/SM) reading FP16 normalized streams from scratch.
+// Columns are permuted as (channel * 4 + stream) so each thread owns all 4 streams of
+// two adjacent channels in Eight e[0..7], needing no warp shuffle.
+struct BlendTile : Up {
+  static constexpr int width = rank, columns = 8192;
+  __device__ __forceinline__ const half* row(int r) const { return h(honeypot::mix::row(*this, r) + 8192); }
+  __device__ __forceinline__ const half* column(int c) const {
+    return h(up) + size_t((c & 3) * channels + (c >> 2)) * width;
+  }
+  __device__ __forceinline__ void store(int r, int c, const honeypot::lines::Eight& e) const {
+    const int ch = c >> 2;
+    const half* xs = h(honeypot::mix::row(*this, r));
+    half2 vh[streams];
+#pragma unroll
+    for (int s = 0; s < streams; ++s) vh[s] = *reinterpret_cast<const half2*>(xs + s * channels + ch);
+    float s0 = 0.f, s1 = 0.f;
+#pragma unroll
+    for (int s = 0; s < streams; ++s) {
+      const float2 v = __half22float2(vh[s]);
+      s0 = fmaf(v.x, fast_sigmoid(e[s]), s0);
+      s1 = fmaf(v.y, fast_sigmoid(e[4 + s]), s1);
+    }
+    *reinterpret_cast<half2*>(h(hidden) + r * channels + ch) = __halves2half2(average(s0), average(s1));
+  }
+};
+
+__global__ __launch_bounds__(128, 2) void blend_tiles(BlendTile a) {
+  honeypot::tiles::multiply(a, 128 * blockIdx.x, 128 * blockIdx.y);
+}
+
+__global__ __launch_bounds__(32, 8) void blend_warp32(BlendTile a) {
+  honeypot::tiles::multiply_warp<32>(a, 32 * blockIdx.x, 64 * blockIdx.y);
+}
+
+__global__ __launch_bounds__(32, 9) void blend_warp16(BlendTile a) {
+  honeypot::tiles::multiply_warp<16>(a, 16 * blockIdx.x, 64 * blockIdx.y);
+}
+
+__global__ __launch_bounds__(64, 6) void blend_64x64(BlendTile a) {
+  honeypot::tiles::multiply_64x64(a, 64 * blockIdx.x, 64 * blockIdx.y);
+}
+
+const honeypot::Kernels prompt_blend(dense::many<Blend, 4>, blend_tiles, blend_warp32, blend_warp16, blend_64x64);

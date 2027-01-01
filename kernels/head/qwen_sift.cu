@@ -26,7 +26,7 @@ using qwen::Most;
 using qwen::Rows;
 using Six = head::Codes<6>;
 
-constexpr int Blocks = 80, Columns = 62080, Own = Columns / Blocks, Strips = Own / 8, Steps = Hidden / 128, Warps = 16;
+constexpr int Blocks = 80, Quarters = 4, Columns = 62080, Own = Columns / Blocks, Strips = Own / 8, Steps = Hidden / 128, Warps = 16;
 // A warp has six strips of eight words, step by step; of the block's last strip it has one step.
 constexpr int Whole = Strips / Warps, Turns = Whole * Steps + 1;
 static_assert(Columns % Blocks == 0 && Own % 8 == 0 && Strips == Whole * Warps + 1 && Steps == Warps);
@@ -42,6 +42,18 @@ struct Post {
   Page pages[2];
 };
 static_assert(sizeof(Post) == 123136);
+
+// On one card: four quarters of 776 words per block share the same 96 KB room in turn, each with its own bar row.
+struct PageOne {
+  float bars[Quarters][Most][Blocks];
+  float scores[Most][Blocks];
+  unsigned words[Most][Blocks];
+};
+struct PostOne {
+  unsigned turn, through, spare[62];
+  PageOne pages[2];
+};
+static_assert(sizeof(PostOne) == 61696);
 
 template <int Eights>
 struct Room {
@@ -65,7 +77,27 @@ struct Room {
 static_assert(sizeof(Room<1>) <= 96 << 10 && sizeof(Room<2>) <= 96 << 10);
 
 template <int Eights>
-__device__ __forceinline__ void bring(Room<Eights>& room, const half* input, int rows) {
+struct RoomOne {
+  static constexpr int Lines = Rows * Eights;
+  struct After {
+    float parts[Warps][Lines * 8 + 4];
+    int firsts[Lines], before[Warps];
+  };
+  union {
+    uint4 rows[Eights][Steps][4][32];
+    After after;
+  };
+  union {
+    half looks[Lines][Own];
+    unsigned short list[Lines * Own];
+  };
+  Offer best[Warps][Lines];
+  float misses[Own], squares[Warps][Lines], lengths[Lines], bars[Lines];
+};
+static_assert(sizeof(RoomOne<1>) <= 96 << 10 && sizeof(RoomOne<2>) <= 96 << 10);
+
+template <int Eights, class RoomT>
+__device__ __forceinline__ void bring(RoomT& room, const half* input, int rows) {
   constexpr int Loads = 4;
   const int t = qwen::self();
   const Seat seat(t & 31);
@@ -93,8 +125,8 @@ __device__ __forceinline__ void bring(Room<Eights>& room, const half* input, int
 }
 
 // What the codes say of all words of the block with all rows. A step's codes are asked for three steps ahead.
-template <int Eights>
-__device__ __forceinline__ void scan(Room<Eights>& room, const uint8_t* codes, const float2* scales) {
+template <int Eights, class RoomT>
+__device__ __forceinline__ void scan(RoomT& room, const uint8_t* codes, const float2* scales) {
   constexpr int Lines = Rows * Eights;
   const int t = qwen::self(), lane = t & 31, warp = t >> 5;
   const Seat seat(lane);
@@ -144,7 +176,6 @@ __device__ __forceinline__ void scan(Room<Eights>& room, const uint8_t* codes, c
       at[16] = sum[e].v2, at[17] = sum[e].v3, at[20] = sum[e].v6, at[21] = sum[e].v7;
     }
   }
-  if (t < Warps * Lines) after.best[t / Lines][t % Lines] = {Least, 0};
   __syncthreads();
   if (t < Lines * 8) {
     float all = 0.f;
@@ -175,9 +206,11 @@ __global__ __launch_bounds__(512, 1) void sift(head_qwen_sift_t d) {
   const half *const input = static_cast<const half*>(d.input), *const matrix = static_cast<const half*>(d.matrix);
   const int first = d.rank * Columns;
   const auto word_of = [&](int own) { return block + own * Blocks; };  // of the card's
-  bring(room, input, d.rows);
+  bring<Eights>(room, input, d.rows);
   __syncthreads();
-  scan(room, static_cast<const uint8_t*>(d.codes) + size_t(block) * Strips * Steps * Six::Bytes, static_cast<const float2*>(d.scales) + block * Own);
+  scan<Eights>(room, static_cast<const uint8_t*>(d.codes) + size_t(block) * Strips * Steps * Six::Bytes, static_cast<const float2*>(d.scales) + block * Own);
+  if (t < Warps * Lines) after.best[t / Lines][t % Lines] = {Least, 0};
+  __syncthreads();
   const auto in_full = [&](int row, int own) { return head::in_full<1, false, Hidden>(input + size_t(row) * Hidden, matrix, first, {word_of(own)}); };
   if (row < d.rows && row < Lines) {
     Offer best{Least, unsigned(lane)};
@@ -270,7 +303,127 @@ __global__ __launch_bounds__(512, 1) void sift(head_qwen_sift_t d) {
   if (!t && count_up(&own.through) == Blocks - 1) own.through = 0, own.turn = turn + 1;
 }
 
-Kernels few(int(sizeof(Room<1>)), sift<1>), many(int(sizeof(Room<2>)), sift<2>);
+template <int Eights>
+__global__ __launch_bounds__(512, 1) void sift_one(head_qwen_sift_one_t d) {
+  extern __shared__ __align__(16) char hall[];
+  auto& room = *reinterpret_cast<RoomOne<Eights>*>(hall);
+  auto& after = room.after;
+  constexpr int Lines = Rows * Eights, Threads = 32 * Warps, Quads = Blocks / 4;
+  const int t = threadIdx.x, lane = t & 31, warp = t >> 5, block = blockIdx.x, row = warp;
+  PostOne& own = *static_cast<PostOne*>(d.post);
+  const unsigned turn = own.turn;
+  PageOne& page = own.pages[turn & 1];
+#pragma unroll 1
+  for (size_t i = block * Threads + t; i < sizeof(PageOne) / 16; i += Blocks * Threads) reinterpret_cast<uint4*>(&own.pages[~turn & 1])[i] = {};
+  if (t < Warps * Lines) room.best[t / Lines][t % Lines] = {Least, 0};
+  if (t < Lines) room.bars[t] = Least;
+  const half *const input = static_cast<const half*>(d.input), *const matrix = static_cast<const half*>(d.matrix);
+  const uint8_t* const codes = static_cast<const uint8_t*>(d.codes);
+  const float2* const scales = static_cast<const float2*>(d.scales);
+  const auto word_of = [&](int q, int i) { return block + (i * Quarters + q) * Blocks; };
+  const auto in_full = [&](int row, int q, int i) { return head::in_full<1, false, Hidden>(input + size_t(row) * Hidden, matrix, 0, {word_of(q, i)}); };
+#pragma unroll 1
+  for (int q = 0; q < Quarters; ++q) {
+    bring<Eights>(room, input, d.rows);
+    __syncthreads();
+    scan<Eights>(room, codes + ((size_t(block) * Quarters + q) * Strips) * Steps * Six::Bytes, scales + (size_t(block) * Quarters + q) * Own);
+    if (row < d.rows && row < Lines) {
+      if (!q) {
+        float square = 0.f;
+#pragma unroll
+        for (int i = 0; i < Warps; ++i) square += room.squares[i][row];
+        if (!lane) room.lengths[row] = sqrtf(square);
+      }
+      Offer best{Least, unsigned(Own)};
+#pragma unroll 1
+      for (int i = lane; i < Own; i += 32)
+        if (const float look = room.looks[row][i]; word_of(q, i) < d.columns && (look > best.score || best.id == unsigned(Own))) best = {look, unsigned(i)};
+      const Offer picked = head::best_of_warp(best);
+      const int one = picked.id < unsigned(Own) ? int(picked.id) : -1;
+      const Offer mine = one >= 0 ? in_full(row, q, one) : Offer{Least, 0};
+      if (!lane) {
+        if (one >= 0) room.best[warp][row] = better(room.best[warp][row], mine);
+        after.firsts[row] = one;
+        qwen::tell(&page.bars[q][row][block], qwen::shown(mine.score));
+      }
+    }
+    __syncthreads();
+    qwen::first_sign(&page.bars[q][block % d.rows][(block * 7 + t) % Blocks]);
+    if (row < d.rows && row < Lines) {
+      uint4 got{};
+      qwen::await([&] {
+        if (lane < Quads && !qwen::there(got)) got = qwen::look4(page.bars[q][row] + lane * 4);
+        return lane >= Quads || qwen::there(got);
+      }, d.state);
+      float bar = room.bars[row];
+      if (lane < Quads)
+        for (const unsigned v : {got.x, got.y, got.z, got.w}) bar = fmaxf(bar, __uint_as_float(v));
+      bar = warp_max(bar);
+      if (!lane) room.bars[row] = bar;
+    }
+    __syncthreads();
+    unsigned todo = 0;
+#pragma unroll 1
+    for (int i = 0; i * Threads + t < d.rows * Own; ++i) {
+      const int at = i * Threads + t, r = at / Own, word = at % Own;
+      const float look = room.looks[r][word], most = look + (room.lengths[r] * room.misses[word] + fabsf(look) * 0x1p-11f + 0x1p-24f);
+      if (!(most < room.bars[r]) && word != after.firsts[r] && word_of(q, word) < d.columns) todo |= 1u << i;
+    }
+    int upto = __popc(todo);
+#pragma unroll
+    for (int far = 1; far < 32; far *= 2) {
+      const int more = __shfl_up_sync(~0u, upto, far);
+      if (lane >= far) upto += more;
+    }
+    if (lane == 31) after.before[warp] = upto;
+    __syncthreads();
+    int at = upto - __popc(todo), many = 0;
+#pragma unroll
+    for (int i = 0; i < Warps; ++i) {
+      const int n = after.before[i];
+      many += n, at += i < warp ? n : 0;
+    }
+#pragma unroll 1
+    for (; todo; todo &= todo - 1) room.list[at++] = static_cast<unsigned short>((__ffs(todo) - 1) * Threads + t);
+    __syncthreads();
+#pragma unroll 1
+    for (int i = warp; i < many; i += Warps) {
+      const int r = room.list[i] / Own, word = room.list[i] % Own;
+      const Offer one = in_full(r, q, word);
+      if (!lane) room.best[warp][r] = better(room.best[warp][r], one);
+    }
+    __syncthreads();
+  }
+  if (t < d.rows) {
+    Offer best = room.best[0][t];
+#pragma unroll
+    for (int i = 1; i < Warps; ++i) best = better(best, room.best[i][t]);
+    qwen::tell(&page.scores[t][block], qwen::shown(best.score));
+    qwen::tell(&page.words[t][block], best.id == Nobody ? Nobody : best.id + 1);
+  }
+  __syncthreads();
+  constexpr int Apart = Blocks / Most;
+  if (const int r = block / Apart; !warp && block % Apart == 0 && r < d.rows) {
+    uint4 sc{}, wd{};
+    qwen::await([&] {
+      if (lane < Quads && !qwen::there(sc)) sc = qwen::look4(page.scores[r] + lane * 4);
+      if (lane < Quads && !qwen::there(wd)) wd = qwen::look4(page.words[r] + lane * 4);
+      return lane >= Quads || (qwen::there(sc) && qwen::there(wd));
+    }, d.state);
+    Offer best{Least, 0};
+    const auto take = [&](unsigned score, unsigned word) {
+      if (word) best = better(best, {__uint_as_float(score), word == Nobody ? Nobody : word - 1});
+    };
+    if (lane < Quads) take(sc.x, wd.x), take(sc.y, wd.y), take(sc.z, wd.z), take(sc.w, wd.w);
+    best = head::best_of_warp(best);
+    if (!lane) static_cast<int*>(d.best)[r] = best.id == Nobody ? -1 : int(best.id);
+  }
+  __syncthreads();
+  if (!t && count_up(&own.through) == Blocks - 1) own.through = 0, own.turn = turn + 1;
+}
+
+Kernels few(int(sizeof(Room<1>)), sift<1>), many(int(sizeof(Room<2>)), sift<2>),
+    few_one(int(sizeof(RoomOne<1>)), sift_one<1>), many_one(int(sizeof(RoomOne<2>)), sift_one<2>);
 }  // namespace
 
 int32_t head_qwen_sift(const head_qwen_sift_t* d, void* queue) {
@@ -279,4 +432,12 @@ int32_t head_qwen_sift(const head_qwen_sift_t* d, void* queue) {
     for (int j = 0; j < i; ++j)
       if (posts[i] == posts[j]) return refuse("head_qwen_sift", "two cards share a post");
   return launch_together("head_qwen_sift", d->rows > Rows ? sift<2> : sift<1>, Blocks, 32 * Warps, *d, queue);
+}
+
+int32_t head_qwen_sift_one(const head_qwen_sift_one_t* d, void* queue) {
+  if (d->rows < 1 || d->rows > Most || d->columns < Blocks || d->columns > 248320)
+    return refuse("head_qwen_sift_one", "rows or columns out of range");
+  if (bad_ptr(d->best, 4) || bad_ptrs(d->state, d->post, d->input, d->codes, d->scales, d->matrix))
+    return refuse("head_qwen_sift_one", "null or misaligned pointer");
+  return launch_together("head_qwen_sift_one", d->rows > Rows ? sift_one<2> : sift_one<1>, Blocks, 32 * Warps, *d, queue);
 }

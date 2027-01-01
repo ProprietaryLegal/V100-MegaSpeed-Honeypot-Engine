@@ -41,6 +41,7 @@ honeypot time PACK --card BUS [...]   how long a round takes, and each kind of s
   --stream-weights time only, one write on a small card, steps timed without weight transfers
   --behind N       time only: words that stand in the chat already (1000)
   --rounds CxR,..  time only: these rounds instead of the usual ones, each so many chats of so many rows (12x1,2x8)
+  --text FILE      time only: a real text as the numbers of its words (as /tokenize gives them, with spaces between) instead of made-up words
   --drawn          time only: words drawn at temperature 1 instead of the best ones
   --host-room BYTES  pin this much at most across all cards for completed chats (off by default, serve and words)
                    Muse uses 212992 bytes per 16 words plus up to 129 window pages of 638976 bytes each
@@ -76,6 +77,7 @@ pub struct Options {
     pub tower: muse::Tower,
     pub cache: Option<muse::Cache>,
     pub behind: u32,
+    pub text: Option<PathBuf>,
     pub rounds: Vec<(u32, u32)>,
     pub drawn: bool,
     pub together: bool,
@@ -141,6 +143,7 @@ impl Options {
             tower: muse::Tower::Auto,
             cache: None,
             behind: 1000,
+            text: None,
             rounds: vec![],
             drawn: false,
             together: false,
@@ -228,6 +231,7 @@ impl Options {
                 "--drafts" => options.wishes.drafts = Some(Rows(number(&name, &value)?)),
                 "--pass" => options.wishes.pass = Some(Rows(number(&name, &value)?)),
                 "--behind" => options.behind = number(&name, &value)?,
+                "--text" if command == Command::Time => options.text = Some(value.into()),
                 "--rounds" if command == Command::Time => options.rounds = value.split(',').map(|round| {
                     let (chats, rows) = round.split_once('x').ok_or_else(|| format!("{name} {round}: chats x rows is wanted, as in 12x1"))?;
                     Ok((number(&name, chats)?, number(&name, rows)?))

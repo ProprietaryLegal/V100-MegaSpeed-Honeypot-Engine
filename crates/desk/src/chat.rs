@@ -107,6 +107,8 @@ pub struct Running {
     pub(crate) last_marg: [u16; 5],
     pub(crate) last_solo: u8,
     pub(crate) last_max: u8,
+    /// Earliest contiguous position currently valid in this slot's drafter ring (only tracked when waypoints are enabled).
+    pub(crate) ring_from: Pos,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

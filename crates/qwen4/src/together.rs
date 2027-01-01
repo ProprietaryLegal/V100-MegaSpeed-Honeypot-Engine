@@ -68,16 +68,17 @@ pub(super) fn lexical(steps: &mut Vec<Step>, m: &Memory, batch: &Batch, scale: f
     }
 }
 
-pub(super) fn state(steps: &mut Vec<Step>, m: &Memory, batch: &Batch, mixer: &Operator, columns: i32) {
+pub(super) fn state(steps: &mut Vec<Step>, m: &Memory, batch: &Batch, mixer: &Operator, columns: i32, feed: bool, reading: bool) {
     let w = &m.work;
     for group in groups(batch) {
         let shape = group.shape;
         let s = &m.sheets[shape.slot];
         let (rows, keep) = group.counts();
+        let states = if m.taped || rows > 8 { 1 } else { rows };
         let projected = group.slice(w.projected, columns as u64 * 2);
         let output = group.slice(w.seen, 4096 * 2);
         steps.push(match *mixer {
-            Operator::Delta { conv, decay, bias, norm, tail, matrices, .. } => state::Delta {
+            Operator::Delta { conv, decay, bias, norm, tail, matrices, .. } if reading && rows >= 64 => state::QwenBlockDeltaOne {
                 rows,
                 keep,
                 projected,
@@ -90,7 +91,48 @@ pub(super) fn state(steps: &mut Vec<Step>, m: &Memory, batch: &Batch, mixer: &Op
                 history: tail.at(shape.slot).after,
                 matrices: matrices.at(shape.slot).after,
                 output,
+                scratch: w.scratch.part(0, state::QwenBlockDeltaOne::scratch_bytes(rows).expect("rows of a pass")),
+            }
+            .into(),
+            Operator::Delta { conv, decay, bias, norm, tail, matrices, .. } => state::Delta {
+                rows,
+                keep: states,
+                projected,
+                conv,
+                decay,
+                bias,
+                norm,
+                past: tail.at(shape.slot).before,
+                before: matrices.at(shape.slot).before,
+                history: tail.at(shape.slot).after,
+                matrices: matrices.at(shape.slot).after,
+                output,
                 scratch: w.scratch,
+            }
+            .into(),
+            Operator::Indexed { qnorm, knorm, iqnorm, iknorm, tail, pages } if reading && rows > 8 => attention::QwenLongIndexOne {
+                rows,
+                keep,
+                pages: m.slots / 16,
+                slots: m.slots,
+                first: s.first,
+                places: s.places,
+                table: s.table,
+                projected,
+                qnorm,
+                knorm,
+                iqnorm,
+                iknorm,
+                angles: s.angles,
+                past: tail.at(shape.slot).before,
+                history: tail.at(shape.slot).after,
+                keys: pages.keys,
+                values: pages.values,
+                index: pages.index,
+                scores: w.scores.part(0, attention::QwenLongIndexOne::scores_bytes(rows, m.slots).expect("rows of a pass")),
+                chosen: w.chosen.part(0, attention::QwenLongIndexOne::chosen_bytes(rows).expect("rows of a pass")),
+                sums: w.sums.part(0, attention::QwenLongIndexOne::sums_bytes(rows).expect("rows of a pass")),
+                output: feed.then_some(output),
             }
             .into(),
             Operator::Indexed { qnorm, knorm, iqnorm, iknorm, tail, pages } => attention::Indexed {
@@ -142,6 +184,19 @@ fn inputs(steps: &mut Vec<Step>, m: &Memory, groups: &[Group]) -> (Spot, i32) {
     (w.result, rows as i32)
 }
 
+/// Save the final head-input row (4 KB) of each saved prompt before the drafter reuses `w.hidden`.
+pub(super) fn save_head(steps: &mut Vec<Step>, m: &Memory, batch: &Batch) {
+    for group in groups(batch) {
+        if matches!(group.shape.end, End::Prompt { last: true, save: true }) {
+            let last = group.first + group.shape.rows() as u64 - 1;
+            steps.push(Step::Copy {
+                to: m.saved_hidden(group.shape.slot),
+                from: m.work.hidden.part(last * 4096, 4096),
+            });
+        }
+    }
+}
+
 pub(super) fn head(steps: &mut Vec<Step>, m: &Memory, batch: &Batch) {
     let w = &m.work;
     let parts = m.rank.count() as i32;
@@ -157,6 +212,8 @@ pub(super) fn head(steps: &mut Vec<Step>, m: &Memory, batch: &Batch) {
         let winners = if greedy.len() == 1 { m.reply(greedy[0].shape.slot) } else { w.seen };
         if let (Some(sift), Some(mesh)) = (m.sift, &m.mesh) {
             steps.extend(sift.steps(m, mesh, columns, input, count, winners));
+        } else if let (Some(sift), Some(one)) = (m.sift, &m.one) {
+            steps.extend(sift.steps_one(m, one, columns, input, count, winners));
         }
         for at in (0..count).step_by(8).filter(|_| m.sift.is_none()) {
             let rows = (count - at).min(8);
@@ -247,18 +304,28 @@ pub(super) fn head(steps: &mut Vec<Step>, m: &Memory, batch: &Batch) {
     }
 }
 
-pub(super) fn finish(steps: &mut Vec<Step>, m: &Memory, batch: &Batch) {
+pub(super) fn finish(steps: &mut Vec<Step>, m: &Memory, batch: &Batch, quick: bool) {
     if let Some(draft) = &m.draft {
         draft.finish(steps, m, batch);
     }
     for &shape in &batch.0 {
         if matches!(shape.end, End::Prompt { save: true, .. }) {
-            steps.extend(m.tracks.iter().map(|track| track.at(shape.slot).save(shape.rows())));
+            steps.extend(m.tracks.iter().filter(|track| !quick || !track.is_taped()).map(|track| track.at(shape.slot).save(shape.rows())));
+        } else if let End::Waypoint { bank } = shape.end {
+            let bank = usize::from(bank);
+            steps.extend(
+                m.tracks
+                    .iter()
+                    .filter(|track| !quick || !track.is_taped())
+                    .map(|track| track.at(shape.slot).save_waypoint(bank, shape.rows())),
+            );
+        } else if matches!(shape.end, End::Replay { save: true }) {
+            steps.extend(m.tracks.iter().map(|track| track.at(shape.slot).copy_before_to_saved()));
         }
     }
     // Larger prompts are joined by the caller. Keep a small chat on the
     // original FP32 exchange when its neighbours make a short batch wider.
-    if let (Some(mesh), rows @ 64..1024, End::Prompt { .. }, super::Read::Rows(_)) =
+    if let (Some(mesh), rows @ 64..1024, End::Prompt { .. } | End::Waypoint { .. }, super::Read::Rows(_)) =
         (&m.mesh, batch.rows(), batch.0[0].end, &m.last.read)
         && m.rank.count() == 4
         && (rows >= 512 || (mesh.shares.is_some() && batch.0.iter().all(|s| s.rows() >= 64)))

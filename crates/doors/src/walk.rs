@@ -91,6 +91,8 @@ enum Program {
     Nano { rows: i32 },
     NanoDraft { rows: i32 },
     QwenLayers { second: i32, rows: i32 },
+    QwenLayersOne { second: i32, rows: i32 },
+    QwenLayersTwelveOne { second: i32, rows: i32 },
 }
 
 impl Joined {
@@ -103,6 +105,8 @@ impl Joined {
             Program::Nano { rows } => Launch::RoundNano(round::Nano { steps, rows, list, counts }),
             Program::NanoDraft { rows } => Launch::RoundNanoDraft(round::NanoDraft { steps, rows, list, counts }),
             Program::QwenLayers { second, rows } => Launch::RoundQwenLayers(round::QwenLayers { steps, second, rows, list, counts }),
+            Program::QwenLayersOne { second, rows } => Launch::RoundQwenLayersOne(round::QwenLayersOne { steps, second, rows, list, counts }),
+            Program::QwenLayersTwelveOne { second, rows } => Launch::RoundQwenLayersTwelveOne(round::QwenLayersTwelveOne { steps, second, rows, list, counts }),
         }
     }
 }
@@ -182,6 +186,10 @@ enum Known {
     States(state::RawQwenDelta),
     Chosen(experts::RawQwenMoe),
     SizedTap(draft::RawSizedTap),
+    StatesOne(state::RawQwenDeltaOne),
+    ChosenOne(experts::RawQwenMoeOne),
+    StatesTwelveOne(state::RawQwenDeltaTwelveOne),
+    ChosenTwelveOne(experts::RawQwenMoeTwelveOne),
 }
 
 impl Known {
@@ -266,6 +274,10 @@ impl Known {
             Launch::StateQwenDelta(door) => door.raw(ground).map(Known::States),
             Launch::ExpertsQwenMoe(door) => door.raw(ground).map(Known::Chosen),
             Launch::DraftSizedTap(door) => door.raw(ground).map(Known::SizedTap),
+            Launch::StateQwenDeltaOne(door) => door.raw(ground).map(Known::StatesOne),
+            Launch::ExpertsQwenMoeOne(door) => door.raw(ground).map(Known::ChosenOne),
+            Launch::StateQwenDeltaTwelveOne(door) => door.raw(ground).map(Known::StatesTwelveOne),
+            Launch::ExpertsQwenMoeTwelveOne(door) => door.raw(ground).map(Known::ChosenTwelveOne),
             _ => return None,
         })
     }
@@ -346,6 +358,10 @@ impl Known {
             Known::States(raw) => (LAYERS + 1, std::ptr::from_ref(raw).cast()),
             Known::Chosen(raw) => (LAYERS + 2, std::ptr::from_ref(raw).cast()),
             Known::SizedTap(raw) => (LAYERS + 3, std::ptr::from_ref(raw).cast()),
+            Known::StatesOne(raw) => (LAYERS + 4, std::ptr::from_ref(raw).cast()),
+            Known::ChosenOne(raw) => (LAYERS + 5, std::ptr::from_ref(raw).cast()),
+            Known::StatesTwelveOne(raw) => (LAYERS + 6, std::ptr::from_ref(raw).cast()),
+            Known::ChosenTwelveOne(raw) => (LAYERS + 7, std::ptr::from_ref(raw).cast()),
         };
         One { kind, door }
     }
@@ -461,7 +477,10 @@ impl Kernels {
             (QWEN, cards @ (2 | 4)) => Program::QwenCards { cards },
             (QWEN, _) => return Err(card::Fault::refused("round_qwen_list returned an invalid card count")),
             (NANO, _) => Program::Nano { rows: taken.rows },
-            (LAYERS, _) => Program::QwenLayers { second: taken.heads, rows: taken.rows },
+            (LAYERS, 1) if taken.several == 1 => Program::QwenLayersTwelveOne { second: taken.heads, rows: taken.rows },
+            (LAYERS, 1) => Program::QwenLayersOne { second: taken.heads, rows: taken.rows },
+            (LAYERS, 4) => Program::QwenLayers { second: taken.heads, rows: taken.rows },
+            (LAYERS, _) => return Err(card::Fault::refused("round_qwen_layers_list returned an invalid card count")),
             _ => unreachable!(),
         };
         Ok(Some(Joined { launches: taken.launches as usize, steps: taken.steps, program, list }))

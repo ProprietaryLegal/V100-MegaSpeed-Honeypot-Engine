@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from state_doors(): the engine refuses one that was built for other doors. */
-#define STATE_DOORS 0x66200ec6012fc95full
+#define STATE_DOORS 0xea1f4a22b0fcb532ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -81,7 +81,7 @@ int32_t state_lexical(const state_lexical_t* d, void* queue);
 /* Gated DeltaNet, one FP32 matrix per value head, in causal order */
 typedef struct state_delta_t {
   int32_t rows; /* 1..=4096 */
-  int32_t keep; /* 1..=8. rows at up to 8, one final boundary for longer reads */
+  int32_t keep; /* 1..=8. rows at up to 8, or 1: the last one's only. One final boundary for longer reads */
   const void* projected; /* read: half [rows][12352], at a multiple of 16. Q 2048, K 2048, V 4096, z 4096, b 32, a 32 */
   const void* conv; /* read: half [8192][4], at a multiple of 16. -3,-2,-1,0 on raw QKV then SiLU */
   const void* decay; /* read: half [32], at a multiple of 16. A_log */
@@ -805,6 +805,226 @@ DOORS_CHECK(sizeof(state_qwen_settle_t) == 48, "layout");
 DOORS_CHECK(offsetof(state_qwen_settle_t, tail) == 40, "layout");
 int32_t state_qwen_settle(const state_qwen_settle_t* d, void* queue);
 
+/* The four streams of up to sixteen rows on one card; before it, if named, a half layer's last matrix */
+typedef struct state_qwen_mixer_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t incoming; /* 0..=1 */
+  const void* seen; /* read: half [rows][4096], at a multiple of 16; may be missing */
+  const void* matrix; /* read: half [2048][4096], at a multiple of 16; may be missing */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [419584], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* down; /* read: half [256][8192], at a multiple of 16 */
+  const void* up; /* read: half [8192][256], at a multiple of 16 */
+  const void* block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* work; /* read and written: f32 [590032], at a multiple of 16 */
+} state_qwen_mixer_one_t;
+DOORS_CHECK(sizeof(state_qwen_mixer_one_t) == 104, "layout");
+DOORS_CHECK(offsetof(state_qwen_mixer_one_t, work) == 96, "layout");
+int32_t state_qwen_mixer_one(const state_qwen_mixer_one_t* d, void* queue);
+
+/* The four streams of up to sixteen rows on one card with twelve-bit weights; before it, if named, a half layer's last matrix */
+typedef struct state_qwen_mixer_twelve_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t incoming; /* 0..=1 */
+  float scale[3]; /* 2^(by - 3) for down, up, and optional matrix */
+  const void* seen; /* read: half [rows][4096], at a multiple of 16; may be missing */
+  const void* matrix; /* read: u8 [12582912], at a multiple of 16; may be missing. 2048 x 4096 in twelve-bit units */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [419584], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* down; /* read: u8 [3145728], at a multiple of 16. 256 x 8192 in twelve-bit units */
+  const void* up; /* read: u8 [3145728], at a multiple of 16. 8192 x 256 in twelve-bit units */
+  const void* block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* work; /* read and written: f32 [590032], at a multiple of 16 */
+} state_qwen_mixer_twelve_one_t;
+DOORS_CHECK(sizeof(state_qwen_mixer_twelve_one_t) == 120, "layout");
+DOORS_CHECK(offsetof(state_qwen_mixer_twelve_one_t, work) == 112, "layout");
+int32_t state_qwen_mixer_twelve_one(const state_qwen_mixer_twelve_one_t* d, void* queue);
+
+/* All of a state layer that comes before its experts, for up to sixteen rows of up to eight chats on one card, with the mixer behind it */
+typedef struct state_qwen_delta_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t counts[8]; /* 0..=8 */
+  int32_t stride; /* 755712..=67108864. bytes from a chat's tapes to those of the next slot, a multiple of 16 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [419584], at a multiple of 16 */
+  void* hidden; /* read and written: half [rows][2048], at a multiple of 16 */
+  const void* matrix; /* read: half [12352][2048], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [32], at a multiple of 16 */
+  const void* bias; /* read: half [32], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* pending; /* read: i32 [slots][4], at a multiple of 4 */
+  void* before; /* read and written: f32 [slots][32][128][128], at a multiple of 16 */
+  const void* tail; /* read: half [slots][3][8192], at a multiple of 16 */
+  void* tapes; /* read and written: u8 [slots][stride], at a multiple of 16 */
+  const void* last; /* read: half [2048][4096], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: half [256][8192], at a multiple of 16 */
+  const void* mix_up; /* read: half [8192][256], at a multiple of 16 */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* mix_work; /* read and written: f32 [590032], at a multiple of 16 */
+  void* work; /* read and written: u32 [493632], at a multiple of 16 */
+} state_qwen_delta_one_t;
+DOORS_CHECK(sizeof(state_qwen_delta_one_t) == 256, "layout");
+DOORS_CHECK(offsetof(state_qwen_delta_one_t, work) == 248, "layout");
+int32_t state_qwen_delta_one(const state_qwen_delta_one_t* d, void* queue);
+
+/* All of a state layer that comes before its experts, with twelve-bit projection, output, and mixer weights, for up to sixteen rows of up to eight chats on one card, with the mixer behind it */
+typedef struct state_qwen_delta_twelve_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t counts[8]; /* 0..=8 */
+  int32_t stride; /* 755712..=67108864. bytes from a chat's tapes to those of the next slot, a multiple of 16 */
+  float scale[4]; /* 2^(by - 3) for matrix, last, mix_down, and mix_up */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [419584], at a multiple of 16 */
+  void* hidden; /* read and written: half [rows][2048], at a multiple of 16 */
+  const void* matrix; /* read: u8 [37945344], at a multiple of 16. 12352 x 2048 in twelve-bit units */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [32], at a multiple of 16 */
+  const void* bias; /* read: half [32], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* pending; /* read: i32 [slots][4], at a multiple of 4 */
+  void* before; /* read and written: f32 [slots][32][128][128], at a multiple of 16 */
+  const void* tail; /* read: half [slots][3][8192], at a multiple of 16 */
+  void* tapes; /* read and written: u8 [slots][stride], at a multiple of 16 */
+  const void* last; /* read: u8 [12582912], at a multiple of 16. 2048 x 4096 in twelve-bit units */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: u8 [3145728], at a multiple of 16. 256 x 8192 in twelve-bit units */
+  const void* mix_up; /* read: u8 [3145728], at a multiple of 16. 8192 x 256 in twelve-bit units */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* mix_work; /* read and written: f32 [590032], at a multiple of 16 */
+  void* work; /* read and written: u32 [493632], at a multiple of 16 */
+} state_qwen_delta_twelve_one_t;
+DOORS_CHECK(sizeof(state_qwen_delta_twelve_one_t) == 272, "layout");
+DOORS_CHECK(offsetof(state_qwen_delta_twelve_one_t, work) == 264, "layout");
+int32_t state_qwen_delta_twelve_one(const state_qwen_delta_twelve_one_t* d, void* queue);
+
+/* All of a state layer that comes before its experts, with twelve-bit projection, output, and mixer weights, for 9 to 64 rows of up to eight chats on one card, with the mixer behind it */
+typedef struct state_qwen_delta_wide_twelve_one_t {
+  int32_t rows; /* 9..=64 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t counts[8]; /* 0..=8 */
+  int32_t stride; /* 755712..=67108864. bytes from a chat's tapes to those of the next slot, a multiple of 16 */
+  float scale[4]; /* 2^(by - 3) for matrix, last, mix_down, and mix_up */
+  void* hidden; /* read and written: half [rows][2048], at a multiple of 16 */
+  const void* matrix; /* read: u8 [37945344], at a multiple of 16. 12352 x 2048 in twelve-bit units */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [32], at a multiple of 16 */
+  const void* bias; /* read: half [32], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* pending; /* read: i32 [slots][4], at a multiple of 4 */
+  void* before; /* read and written: f32 [slots][32][128][128], at a multiple of 16 */
+  const void* tail; /* read: half [slots][3][8192], at a multiple of 16 */
+  void* tapes; /* read and written: u8 [slots][stride], at a multiple of 16 */
+  const void* last; /* read: u8 [12582912], at a multiple of 16. 2048 x 4096 in twelve-bit units */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: u8 [3145728], at a multiple of 16. 256 x 8192 in twelve-bit units */
+  const void* mix_up; /* read: u8 [3145728], at a multiple of 16. 8192 x 256 in twelve-bit units */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* work; /* work space: u8 [4734976], at a multiple of 256 */
+} state_qwen_delta_wide_twelve_one_t;
+DOORS_CHECK(sizeof(state_qwen_delta_wide_twelve_one_t) == 248, "layout");
+DOORS_CHECK(offsetof(state_qwen_delta_wide_twelve_one_t, work) == 240, "layout");
+int32_t state_qwen_delta_wide_twelve_one(const state_qwen_delta_wide_twelve_one_t* d, void* queue);
+
+/* Expand a Qwen4 twelve-bit matrix (standard, shared_up, or shared_down) to exact row-major FP16 */
+typedef struct state_qwen_open_twelve_t {
+  int32_t rows; /* 256..=12352. multiple of 8 */
+  int32_t cols; /* 256..=8192. multiple of 128 */
+  int32_t layout; /* 0..=2. 0=standard, 1=shared_up (512x2048), 2=shared_down (2048x512) */
+  float scale; /* 2^(by - 3) */
+  const void* codes; /* read: u8 [((rows * cols) * 3) / 2], at a multiple of 16 */
+  void* output; /* written: half [rows][cols], at a multiple of 16 */
+} state_qwen_open_twelve_t;
+DOORS_CHECK(sizeof(state_qwen_open_twelve_t) == 32, "layout");
+DOORS_CHECK(offsetof(state_qwen_open_twelve_t, output) == 24, "layout");
+int32_t state_qwen_open_twelve(const state_qwen_open_twelve_t* d, void* queue);
+
+/* Bring the rows of a chat's last written round that stayed into the states of all its state layers on one card */
+typedef struct state_qwen_settle_one_t {
+  int32_t layers; /* 1..=48 */
+  int32_t slots; /* 1..=64 */
+  int32_t slot; /* 0..=63 */
+  int32_t stride; /* 755712..=67108864 */
+  const void* pending; /* read: i32 [slots][4], at a multiple of 4 */
+  const void* tapes; /* read: u8 [layers][slots][stride], at a multiple of 16 */
+  void* before; /* read and written: f32 [layers][slots][32][128][128], at a multiple of 16 */
+  void* tail; /* read and written: half [layers][slots][3][8192], at a multiple of 16 */
+} state_qwen_settle_one_t;
+DOORS_CHECK(sizeof(state_qwen_settle_one_t) == 48, "layout");
+DOORS_CHECK(offsetof(state_qwen_settle_one_t, tail) == 40, "layout");
+int32_t state_qwen_settle_one(const state_qwen_settle_one_t* d, void* queue);
+
+/* What the n-grams of up to sixteen rows stand for on one card: all four streams' keys and the values */
+typedef struct state_qwen_features_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t counts[8]; /* 0..=8 */
+  int32_t stride; /* 16..=67108864 */
+  int32_t first; /* 0..=67108848 */
+  float scale;
+  const void* letters; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* key; /* read: half [8192][2048], at a multiple of 16 */
+  const void* value; /* read: half [2048][2048], at a multiple of 16 */
+  void* keys; /* written: f32 [rows][4][2048], at a multiple of 16 */
+  void* mail; /* read and written: u8 [131328], at a multiple of 16 */
+} state_qwen_features_one_t;
+DOORS_CHECK(sizeof(state_qwen_features_one_t) == 128, "layout");
+DOORS_CHECK(offsetof(state_qwen_features_one_t, mail) == 120, "layout");
+int32_t state_qwen_features_one(const state_qwen_features_one_t* d, void* queue);
+
+/* The n-gram update of up to sixteen rows on one card, behind the first layer's experts, and the mixer behind it */
+typedef struct state_qwen_lexed_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t counts[8]; /* 0..=8 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [419584], at a multiple of 16 */
+  void* mail; /* read and written: u8 [131328], at a multiple of 16 */
+  void* hidden; /* written: half [rows][2048], at a multiple of 16 */
+  const void* keys; /* read: f32 [rows][4][2048], at a multiple of 16 */
+  const void* nk; /* read: half [4][2048], at a multiple of 16 */
+  const void* nq; /* read: half [4][2048], at a multiple of 16 */
+  const void* nc; /* read: half [4][2048], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* past; /* read: half [slots][9][8192], at a multiple of 16 */
+  void* history; /* read and written: half [slots][8][9][8192], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: half [256][8192], at a multiple of 16 */
+  const void* mix_up; /* read: half [8192][256], at a multiple of 16 */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* mix_work; /* read and written: f32 [590032], at a multiple of 16 */
+} state_qwen_lexed_one_t;
+DOORS_CHECK(sizeof(state_qwen_lexed_one_t) == 216, "layout");
+DOORS_CHECK(offsetof(state_qwen_lexed_one_t, mix_work) == 208, "layout");
+int32_t state_qwen_lexed_one(const state_qwen_lexed_one_t* d, void* queue);
+
 /* Take expert sums while unpacking n-gram features for this chat */
 typedef struct state_qwen_lexical_t {
   int32_t rank; /* 0..=3 */
@@ -1125,6 +1345,26 @@ typedef struct state_qwen_block_delta_t {
 DOORS_CHECK(sizeof(state_qwen_block_delta_t) == 104, "layout");
 DOORS_CHECK(offsetof(state_qwen_block_delta_t, scratch) == 96, "layout");
 int32_t state_qwen_block_delta(const state_qwen_block_delta_t* d, void* queue);
+
+/* Advance the state of a prompt on one card, 32 rows at a time, on the tensor cores */
+typedef struct state_qwen_block_delta_one_t {
+  int32_t rows; /* 9..=4096 */
+  int32_t keep; /* 1..=1 */
+  const void* projected; /* read: half [rows][12352], at a multiple of 16 */
+  const void* conv; /* read: half [8192][4], at a multiple of 16 */
+  const void* decay; /* read: half [32], at a multiple of 16 */
+  const void* bias; /* read: half [32], at a multiple of 16 */
+  const void* norm; /* read: half [128], at a multiple of 16 */
+  const void* past; /* read: half [3][8192], at a multiple of 16 */
+  const void* before; /* read: f32 [32][128][128], at a multiple of 4 */
+  void* history; /* written: half [keep][3][8192], at a multiple of 16 */
+  void* matrices; /* written: f32 [keep][32][128][128], at a multiple of 4 */
+  void* output; /* written: half [rows][4096], at a multiple of 16 */
+  void* scratch; /* work space: f32 [up(rows, 32) / 32][231936], at a multiple of 16 */
+} state_qwen_block_delta_one_t;
+DOORS_CHECK(sizeof(state_qwen_block_delta_one_t) == 96, "layout");
+DOORS_CHECK(offsetof(state_qwen_block_delta_one_t, scratch) == 88, "layout");
+int32_t state_qwen_block_delta_one(const state_qwen_block_delta_one_t* d, void* queue);
 
 /* The same, but what the heads make of a row goes to the card that keeps the row's streams, beside what the three others put there */
 typedef struct state_qwen_block_inner_t {

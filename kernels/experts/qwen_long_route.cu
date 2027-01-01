@@ -286,7 +286,7 @@ int32_t experts_qwen_long_route(const Work* d, void* queue) {
     if (int e = launch(name, lengths, 32, 256, screen, queue)) return e;
     if (int e = launch(name, choose, n, 256, Choice{screen, own}, queue)) return e;
   } else {
-    if (int e = launch(name, read_route, (n + Batch - 1) / Batch, 1024, own, queue)) return e;
+    if (int e = launch(name, read_route, (n + Batch - 1) / Batch, RouteThreads, own, queue)) return e;
   }
   if (int e = launch(name, publish, (n * 2 + 255) / 256, 256, *d, queue)) return e;
   const int err = d->cards == 2 ? dense::run<16>(name, Pair{all}, queue) : dense::run<16>(name, Board{all}, queue);

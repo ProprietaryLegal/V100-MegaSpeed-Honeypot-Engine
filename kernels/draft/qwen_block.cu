@@ -29,48 +29,65 @@ constexpr int Masked = 248077;
 
 // At bind the packed matrices take the place of the gate and up halves.
 // The original keys and values stay where the history launch reads them.
-struct Feed {
-  Codes gate[Inner / 8][Warps], up[Inner / 8][Warps];
-  Codes down[Hidden / 8 * (Inner / Part)];
+template <int C = Cards>
+struct FeedT {
+  static constexpr int In = LayerT<C>::Inner;
+  Codes gate[In / 8][Warps], up[In / 8][Warps];
+  Codes down[Hidden / 8 * (In / Part)];
 };
-struct Directions {
-  Codes side[2][Deltas / 8][Warps], queries[Own / 8][Warps];
-  Codes keys[2 * Narrow / 8][Warps], values[2 * Narrow / 8][Warps];
-  Codes output[Hidden / 8 * (Own / Part)];
+template <int C = Cards, int Kv = 2>
+struct DirectionsT {
+  static constexpr int O = LayerT<C, Kv>::Own;
+  Codes side[2][Deltas / 8][Warps], queries[O / 8][Warps];
+  Codes keys[Kv * Narrow / 8][Warps], values[Kv * Narrow / 8][Warps];
+  Codes output[Hidden / 8 * (O / Part)];
 };
+using Feed = FeedT<Cards>;
+using Directions = DirectionsT<Cards, 2>;
 static_assert(sizeof(Feed) <= sizeof(Layer::gate) && sizeof(Directions) <= sizeof(Layer::up));
-__device__ __forceinline__ const Feed& feed(const Layer& w) { return *as<Feed>(w.gate); }
-__device__ __forceinline__ const Directions& directions(const Layer& w) { return *as<Directions>(w.up); }
+static_assert(sizeof(FeedT<1>) <= sizeof(LayerT<1, 2>::gate) && sizeof(DirectionsT<1, 2>) <= sizeof(LayerT<1, 2>::up));
+static_assert(sizeof(Feed) <= sizeof(LayerT<Cards, 4>::gate) && sizeof(DirectionsT<Cards, 4>) <= sizeof(LayerT<Cards, 4>::up));
+static_assert(sizeof(FeedT<1>) <= sizeof(LayerT<1, 4>::gate) && sizeof(DirectionsT<1, 4>) <= sizeof(LayerT<1, 4>::up));
+template <int C, int Kv>
+__device__ __forceinline__ const FeedT<C>& feed(const LayerT<C, Kv>& w) { return *as<FeedT<C>>(w.gate); }
+template <int C, int Kv>
+__device__ __forceinline__ const DirectionsT<C, Kv>& directions(const LayerT<C, Kv>& w) { return *as<DirectionsT<C, Kv>>(w.up); }
 
 // What a card's blocks tell each other in a layer.
-template <int Eights>
-struct Step {
+template <int Eights, int C = Cards, int Kv = 2>
+struct StepT {
+  static constexpr int O = LayerT<C, Kv>::Own, In = LayerT<C, Kv>::Inner, Ask = O + (C == 1 ? 2 * Kv : 2) * Narrow;
   Places<Eights> deltas[2][Deltas / 8];
-  half asked[Rows * Eights][Asked];  // queries, then the head of keys, then that of values
-  Places<Eights> seen[Own / 8];      // what the heads have found
-  Places<Eights> product[Inner / 8];
+  half asked[Rows * Eights][Ask];  // queries, then keys, then values
+  Places<Eights> seen[O / 8];      // what the heads have found
+  Places<Eights> product[In / 8];
 };
 // And in a launch. Each clears what the one before it has left.
-template <int Eights>
-struct Page {
-  Step<Eights> steps[Halves / 2];
+template <int Eights, int C = Cards, int Kv = 2>
+struct PageT {
+  StepT<Eights, C, Kv> steps[Halves / 2];
   Places<Eights> streams[Halves][Hidden / 8];   // in front of every half layer: each number times the weight that its norm has for it, but not yet by the row's length
   Places<Eights> filtered[Halves][Hidden / 8];  // what the half layer's products take
   float squares[Halves + 1][Rows * Eights][Team];
 };
 // What the shares of the words before a row have found for its heads. Whoever reads it makes it 0 again.
-struct Found {
-  float sums[Most][Heads][Shares + 1][Narrow];
-  float2 about[Most][Heads][Shares + 1];  // the highest score, and the sum of the weights, each in relation to that word's
+template <int C = Cards>
+struct FoundT {
+  static constexpr int H = LayerT<C>::Heads;
+  float sums[Most][H][Shares + 1][Narrow];
+  float2 about[Most][H][Shares + 1];  // the highest score, and the sum of the weights, each in relation to that word's
 };
-struct Work {
+template <int C = Cards, int Kv = 2>
+struct WorkT {
   unsigned turn, through;
   unsigned left[2];  // bytes of each page that a launch has written
   unsigned spare[60];
-  Page<2> pages[2];
-  Found found;
+  PageT<2, C, Kv> pages[2];
+  FoundT<C> found;
 };
-static_assert(sizeof(Work) == 6103808);
+using Work = WorkT<Cards, 2>;
+static_assert(sizeof(Work) == 6103808 && sizeof(WorkT<1, 2>) == 15132928);
+static_assert(sizeof(WorkT<Cards, 4>) == 6103808 && sizeof(WorkT<1, 4>) == 15296768);
 
 // What the cards send each other: their shares of a half layer's sum. The block that reads them makes them 0 again; the same words come once a launch.
 struct Post {
@@ -78,7 +95,7 @@ struct Post {
 };
 static_assert(sizeof(Post) == 2621440);
 
-// A look back at the words of one chat, for all of its rows and the card's four heads.
+// A look back at the words of one chat, for all of its rows and four Q heads (one KV head).
 struct Reading {
   static constexpr int Queries = Rows * Heads;
   uint4 queries[Narrow / 8][Queries];                      // turned() at every other place, and these as turned_place() has them
@@ -110,24 +127,25 @@ struct Hall {
 };
 static_assert(sizeof(Hall<1>) <= 96 << 10 && sizeof(Hall<2>) <= 96 << 10);
 
-struct Chat {
+template <class D>
+struct ChatT {
   const char* sheet;
   int root, extra;
-  __device__ __forceinline__ Chat(const draft_qwen_block_t& d, int chat)
+  __device__ __forceinline__ ChatT(const D& d, int chat)
       : sheet(as<char>(d.sheets) + size_t(d.which[chat]) * d.stride), root(*as<int>(sheet + d.root)), extra(d.guessed[chat] ? *as<int>(sheet + d.extra) : 0) {}
   __device__ __forceinline__ int end() const { return root + extra; }
-  __device__ __forceinline__ int word(const draft_qwen_block_t& d, int chat) const {
+  __device__ __forceinline__ int word(const D& d, int chat) const {
     return *as<int>(d.guessed[chat] ? sheet + d.anchor : as<char>(d.answers) + size_t(d.which[chat]) * d.answered);
   }
 };
 
 // Eight columns of all rows with all their places, by the whole block. They go out as halves, each row's times `by(row)`, to `to[row * apart]`.
 template <int Eights, class By>
-__device__ __forceinline__ void strip(Hall<Eights>& room, Packed& s, int rows, half* to, int apart, const By& by) {
+__device__ __forceinline__ void strip(Hall<Eights>& room, Packed& s, int rows, half* to, int apart, const By& by, const Codes* next = nullptr) {
   const int t = self();
   Tile sum[Eights];
   clear(sum);
-  multiply(sum, room.x + (t >> 5) * (Part / 8), s, nullptr);
+  multiply(sum, room.x + (t >> 5) * (Part / 8), s, next);
   put(room, sum);
   __syncthreads();
   if (const int row = t / 4; row < rows) {
@@ -143,8 +161,8 @@ __device__ __forceinline__ float told_as(int half) { return half ? 0x1p-8f : 0x1
 __device__ __forceinline__ float2 pair_of(half2 v) { return __half22float2(v); }
 
 // A thread's two channels of a row as they are now: the block keeps them, and tells what the next half layer's first matrix takes and what they add to the row's length.
-template <int Eights>
-__device__ __forceinline__ void keep(Hall<Eights>& room, const draft_qwen_block_t& d, int row, int pair, float2 v, Page<Eights>& page, int half) {
+template <int Eights, int C, int Kv, class D>
+__device__ __forceinline__ void keep(Hall<Eights>& room, const D& d, int row, int pair, float2 v, PageT<Eights, C, Kv>& page, int half) {
   float square = 0.f;
   if (row < d.rows) {
     room.past[row][pair] = v;
@@ -162,21 +180,21 @@ __device__ __forceinline__ void keep(Hall<Eights>& room, const draft_qwen_block_
 }
 
 // What a block has to know about its own channels for the whole launch, and the stream in front of the first layer: of every chat its last word, and masks.
-template <int Eights>
-__device__ __forceinline__ void seed(Hall<Eights>& room, const draft_qwen_block_t& d, const Layer* layers, Page<Eights>& page) {
+template <int Eights, int C, int Kv, class D>
+__device__ __forceinline__ void seed(Hall<Eights>& room, const D& d, const LayerT<C, Kv>* layers, PageT<Eights, C, Kv>& page) {
   constexpr int Of = 1 + Taps, Lots = (Halves * Of + 1) * (Share / 2);
   const int t = self(), row = t / 16, pair = t % 16;
 #pragma unroll
   for (int i = t; i < Lots; i += Threads)
     if (i < Lots) {
       const int half = i / (Share / 2) / Of, what = i / (Share / 2) % Of;  // the norm, or one of the filters
-      const Layer& w = layers[half / 2];
+      const LayerT<C, Kv>& w = layers[half / 2];
       const half2 v = as<half2>((what ? w.filters[half % 2].base[what - 1] : w.norms[half % 2]) + blockIdx.x * Share)[pair];
       (what ? room.base[half][what - 1] : room.norms[half])[pair] = v;
     }
   half2 v{};
   if (row < d.rows) {
-    const int id = row % d.block ? Masked : Chat(d, row / d.block).word(d, row / d.block);
+    const int id = row % d.block ? Masked : ChatT(d, row / d.block).word(d, row / d.block);
     if (unsigned(id) <= Masked) v = as<half2>(as<half>(d.embed) + size_t(id) * Hidden + blockIdx.x * Share)[pair];
   }
   __syncthreads();
@@ -184,8 +202,8 @@ __device__ __forceinline__ void seed(Hall<Eights>& room, const draft_qwen_block_
 }
 
 // By what the rows as they are now get a mean square of 1.
-template <int Eights>
-__device__ __forceinline__ void measure(Hall<Eights>& room, const draft_qwen_block_t& d, const float (*squares)[Team]) {
+template <int Eights, class D>
+__device__ __forceinline__ void measure(Hall<Eights>& room, const D& d, const float (*squares)[Team]) {
   const int t = self(), lane = t & 31, warp = t >> 5;
   if (warp < d.rows) {
     uint2 got{};
@@ -201,8 +219,8 @@ __device__ __forceinline__ void measure(Hall<Eights>& room, const draft_qwen_blo
 }
 
 // One of a half layer's two filters for a thread's channels: a row takes itself and the one before it. To the weights of every sixteen channels the rows themselves have added something.
-template <int Eights, class Line>
-__device__ __forceinline__ float2 filtered(const Hall<Eights>& room, const draft_qwen_block_t& d, int half, int tap, int row, int pair, const Line& line) {
+template <int Eights, class D, class Line>
+__device__ __forceinline__ float2 filtered(const Hall<Eights>& room, const D& d, int half, int tap, int row, int pair, const Line& line) {
   const auto weight = [&](int tap) {
     const float2 w = pair_of(room.base[half][tap][pair]);
     const float more = __half2float(room.sides[row][tap][pair / 8]);
@@ -218,8 +236,8 @@ __device__ __forceinline__ float2 filtered(const Hall<Eights>& room, const draft
 }
 
 // The first filter, of the rows brought to their length: it gives what the products of the half layer take.
-template <int Eights>
-__device__ __forceinline__ void filter(Hall<Eights>& room, const draft_qwen_block_t& d, const Places<Eights>* deltas, Places<Eights>* to, int half, float scale) {
+template <int Eights, class D>
+__device__ __forceinline__ void filter(Hall<Eights>& room, const D& d, const Places<Eights>* deltas, Places<Eights>* to, int half, float scale) {
   const int t = self(), b = here(blockIdx.x), row = t / 16, pair = t % 16;
   if (t < Hall<Eights>::Lines * Taps) {
     const int row = t / Taps, tap = t % Taps;
@@ -248,19 +266,21 @@ __device__ __forceinline__ int word_of(int end, int share, int i) {
 }
 
 // A share of a chat's words for all of its rows: 32 of those before the block, or the block's own.
-__device__ __forceinline__ void read(Reading& in, const draft_qwen_block_t& d, const Layer& w, int layer, const half (*asked)[Asked], Found& found, int chat, int share) {
-  constexpr int Queries = Reading::Queries;
-  const int t = self(), lane = t & 31, warp = t >> 5, first = chat * d.block, queries = d.block * Heads;
+// `group`: which four-head Q group (0 on four cards, 0..3 on one card); `kv`: its KV head.
+template <int C, int Kv, int Ask, class D>
+__device__ __forceinline__ void read(Reading& in, const D& d, const LayerT<C, Kv>& w, int layer, const half (*asked)[Ask], FoundT<C>& found, int chat, int share, int group, int kv) {
+  constexpr int Queries = Reading::Queries, O = LayerT<C, Kv>::Own, KOff = O, VOff = O + (C == 1 ? Kv : 1) * Narrow;
+  const int t = self(), lane = t & 31, warp = t >> 5, first = chat * d.block, queries = d.block * Heads, h0 = group * Heads;
   const Seat seat(lane);
-  const Chat c(d, chat);
+  const ChatT c(d, chat);
   const bool own = share == Shares;
   {
     // Those of the ring have been there since the last round.
     const int word = own ? -1 : word_of(c.end(), share, t / 16);
     uint4 key{}, value{};
     if (word >= 0) {
-      const half* const at = as<half>(c.sheet + d.ring) + (size_t(layer) * 2 * Slots + word % Slots) * 2 * Narrow + d.rank / 2 * Narrow + t % 16 * 8;
-      key = __ldcg(as<uint4>(at)), value = __ldcg(as<uint4>(at + size_t(Slots) * 2 * Narrow));
+      const half* const at = as<half>(c.sheet + d.ring) + (size_t(layer) * 2 * Slots + word % Slots) * Kv * Narrow + kv * Narrow + t % 16 * 8;
+      key = __ldcg(as<uint4>(at)), value = __ldcg(as<uint4>(at + size_t(Slots) * Kv * Narrow));
     }
     const int at = turned_place(t % 16, t / 16);
     in.keys[t / 16][at] = key, in.values[t / 16][at] = value;
@@ -279,10 +299,11 @@ __device__ __forceinline__ void read(Reading& in, const draft_qwen_block_t& d, c
     const bool key = line >= Queries;
     const int row = key ? line - Queries : line / Heads;
     if (row >= d.block) continue;
-    const uint2 v = settled(wait(asked[first + row] + (key ? Own : line % Heads * Narrow)), key ? w.key_norm : w.query_norm, as<float>(c.sheet + d.turns) + (c.extra + row) * Narrow);
+    const int col = key ? KOff + (C == 1 ? kv * Narrow : 0) : (h0 + line % Heads) * Narrow;
+    const uint2 v = settled(wait(asked[first + row] + col), key ? w.key_norm : w.query_norm, as<float>(c.sheet + d.turns) + (c.extra + row) * Narrow);
     reinterpret_cast<uint2*>(key ? in.keys[row] + turned_place(lane / 2, row) : in.queries[lane / 2] + turned(line, lane / 2))[lane % 2] = v;
   }
-  if (own && warp < d.block) reinterpret_cast<uint2*>(in.values[warp] + turned_place(lane / 2, warp))[lane % 2] = wait(asked[first + warp] + Own + Narrow);
+  if (own && warp < d.block) reinterpret_cast<uint2*>(in.values[warp] + turned_place(lane / 2, warp))[lane % 2] = wait(asked[first + warp] + VOff + (C == 1 ? kv * Narrow : 0));
   __syncthreads();
   // Eight queries and eight words a warp.
   const int queries8 = warp % 4 * 8, words8 = warp / 4 * 8;
@@ -305,7 +326,8 @@ __device__ __forceinline__ void read(Reading& in, const draft_qwen_block_t& d, c
   const int word = own ? lane : word_of(c.end(), share, lane);
 #pragma unroll 1
   for (int query = warp; query < queries; query += Warps) {
-    const bool sees = own ? word <= query / Heads : word >= 0 && word > c.end() + query / Heads - Window;
+    // Kv == 2 is sliding_window=2048; Kv == 4 is full_attention over all min(end, 2048) words held in the ring.
+    const bool sees = own ? word <= query / Heads : (Kv == 4 ? word >= 0 : word >= 0 && word > c.end() + query / Heads - Window);
     const float score = sees ? in.scores[query][lane] * 0.08838834764831845f : -FLT_MAX, high = warp_max(score);  // by the root of 128
     const half weight = __float2half_rn(sees ? expf(score - high) : 0.f);
     in.weights[query][lane] = weight;
@@ -334,43 +356,53 @@ __device__ __forceinline__ void read(Reading& in, const draft_qwen_block_t& d, c
 #pragma unroll 1
   for (int i = t; i < queries * (Narrow / 4); i += Threads) {
     const int query = i / (Narrow / 4), four = i % (Narrow / 4);
-    tell(found.sums[first + query / Heads][query % Heads][share] + four * 4, shown(reinterpret_cast<const uint4*>(in.sums[query])[four]));
+    tell(found.sums[first + query / Heads][h0 + query % Heads][share] + four * 4, shown(reinterpret_cast<const uint4*>(in.sums[query])[four]));
   }
-  if (t < queries) tell(&found.about[first + t / Heads][t % Heads][share], make_uint2(shown(in.about[t].x), shown(in.about[t].y)));
+  if (t < queries) tell(&found.about[first + t / Heads][h0 + t % Heads][share], make_uint2(shown(in.about[t].x), shown(in.about[t].y)));
   __syncthreads();
 }
 
 // What all shares have found for one head of a row.
-template <int Eights>
-__device__ __forceinline__ void gather(Gathering& room, const draft_qwen_block_t& d, Found& found, Places<Eights>* seen, int row, int head) {
+template <int Eights, int C, class D>
+__device__ __forceinline__ void gather(Gathering& room, const D& d, FoundT<C>& found, Places<Eights>* seen, int row, int head, int active = Shares) {
   constexpr int Each = Shares / Warps;
   const int t = self(), lane = t & 31, warp = t >> 5;
   float(*const sums)[Narrow] = found.sums[row][head];
   float2* const about = found.about[row][head];
+  const auto has = [&](int share) { return share == Shares || share < active; };
   // A warp adds up four shares, the first one the block's own rows as well; and every warp has the scores and the weights of all.
   uint4 got[Each + 1]{};
   uint2 what[3]{};
   const auto share_of = [&](int i) { return i < Each ? warp + i * Warps : Shares; };
   await([&] {
-    bool all = seen_all(got, [&](int i) { return i < Each || !warp ? sums[share_of(i)] + 4 * lane : nullptr; });
+    bool all = seen_all(got, [&](int i) {
+      const int share = share_of(i);
+      return (i < Each || !warp) && has(share) ? sums[share] + 4 * lane : nullptr;
+    });
 #pragma unroll
     for (int i = 0; i < 3; ++i)
-      if (const int share = lane + 32 * i; share <= Shares && !there(what[i])) what[i] = look2(about + share), all = all && there(what[i]);
+      if (const int share = lane + 32 * i; share <= Shares && has(share) && !there(what[i])) what[i] = look2(about + share), all = all && there(what[i]);
     return all;
   }, d.state);
   float high = -FLT_MAX;
 #pragma unroll
   for (int i = 0; i < 3; ++i)
-    if (lane + 32 * i <= Shares) high = fmaxf(high, __uint_as_float(what[i].x));
+    if (const int share = lane + 32 * i; share <= Shares && has(share)) high = fmaxf(high, __uint_as_float(what[i].x));
   high = warp_max(high);
   float by[3], mass = 0.f;
 #pragma unroll
-  for (int i = 0; i < 3; ++i) by[i] = lane + 32 * i <= Shares ? expf(__uint_as_float(what[i].x) - high) : 0.f, mass = fmaf(by[i], __uint_as_float(what[i].y), mass);
+  for (int i = 0; i < 3; ++i) {
+    const int share = lane + 32 * i;
+    const bool ok = share <= Shares && has(share);
+    by[i] = ok ? expf(__uint_as_float(what[i].x) - high) : 0.f;
+    if (ok) mass = fmaf(by[i], __uint_as_float(what[i].y), mass);
+  }
   const float scale = 1.f / warp_sum(mass);
   float4 sum{};
 #pragma unroll
   for (int i = 0; i <= Each; ++i) {
     const int share = share_of(i);
+    if (!has(share)) continue;
     const float weight = __shfl_sync(~0u, share < 32 ? by[0] : share < 64 ? by[1] : by[2], share & 31);
     const float4 v = make_float4(__uint_as_float(got[i].x), __uint_as_float(got[i].y), __uint_as_float(got[i].z), __uint_as_float(got[i].w));
     sum = make_float4(fmaf(weight, v.x, sum.x), fmaf(weight, v.y, sum.y), fmaf(weight, v.z, sum.z), fmaf(weight, v.w, sum.w));
@@ -390,18 +422,24 @@ __device__ __forceinline__ void gather(Gathering& room, const draft_qwen_block_t
   }
 #pragma unroll
   for (int i = 0; i <= Each; ++i)
-    if (i < Each || !warp) *reinterpret_cast<uint4*>(sums[share_of(i)] + 4 * lane) = {};
+    if (const int share = share_of(i); (i < Each || !warp) && has(share)) *reinterpret_cast<uint4*>(sums[share] + 4 * lane) = {};
   if (!warp)
 #pragma unroll
     for (int i = 0; i < 3; ++i)
-      if (lane + 32 * i <= Shares) about[lane + 32 * i] = {};
+      if (const int share = lane + 32 * i; share <= Shares && has(share)) about[share] = {};
   __syncthreads();
 }
 
 // Which eight gated columns a block has: every block two eights, and those that keep no channels and sixteen others a third.
+// On one card (C == 1), 768 eights are distributed evenly across 80 blocks.
+template <int C = Cards>
 __device__ __forceinline__ int next_job(int job) {
-  constexpr int Third = 2 * Blocks - (Inner / 8 - 2 * Blocks);  // from this job on somebody has one more
-  return job < Blocks ? job + Blocks : job >= Third && job < 2 * Blocks ? job + 2 * Blocks - Third : -1;
+  if constexpr (C == 1) {
+    return job + Blocks < LayerT<1>::Inner / 8 ? job + Blocks : -1;
+  } else {
+    constexpr int Third = 2 * Blocks - (Inner / 8 - 2 * Blocks);  // from this job on somebody has one more
+    return job < Blocks ? job + Blocks : job >= Third && job < 2 * Blocks ? job + 2 * Blocks - Third : -1;
+  }
 }
 
 // 32 columns of a matrix behind this card's part of the rows: a warp has eight of them and, in a turn, every fourth 128 places.
@@ -415,14 +453,14 @@ struct Down {
 };
 
 // Eight gated columns: the gate's and the other matrix' together, so that their product can go out. Behind a block's last ones its share of the next matrix is asked for.
-template <int Eights>
-__device__ __forceinline__ void gated(Hall<Eights>& room, const draft_qwen_block_t& d, const Layer& w, Packed& gate, Packed& up, Places<Eights>* product, bool keeps) {
+template <int Eights, int C, int Kv, class D>
+__device__ __forceinline__ void gated(Hall<Eights>& room, const D& d, const LayerT<C, Kv>& w, Packed& gate, Packed& up, Places<Eights>* product, bool keeps) {
   const int t = self(), warp = t >> 5;
-  const Feed& f = feed(w);
-  const Down down{f.down, Inner};
+  const FeedT<C>& f = feed(w);
+  const Down down{f.down, LayerT<C, Kv>::Inner};
 #pragma unroll 1
   for (int job = blockIdx.x; job >= 0;) {
-    const int next = next_job(job);
+    const int next = next_job<C>(job);
     const auto of = [&](const Codes (*matrix)[Warps], int turn) { return next >= 0 ? &matrix[next][warp] : keeps ? down.at(turn) : nullptr; };
     Tile open[Eights], wide[Eights];
     clear(open);
@@ -443,8 +481,8 @@ __device__ __forceinline__ void gated(Hall<Eights>& room, const draft_qwen_block
 }
 
 // A block's 32 columns of such a matrix, for all cards.
-template <int Eights>
-__device__ __forceinline__ void send(Hall<Eights>& room, const draft_qwen_block_t& d, Packed& first, Packed& other, const Down& down, float scale, half (*const (&to)[Cards])[Hidden]) {
+template <int Eights, class D>
+__device__ __forceinline__ void send(Hall<Eights>& room, const D& d, Packed& first, Packed& other, const Down& down, float scale, half (*const (&to)[Cards])[Hidden]) {
   const int t = self();
   const bool more = down.width > 4 * Narrow;
   const auto x = [&](int turn) { return room.x + down.part(turn) * (Narrow / 8); };
@@ -464,8 +502,8 @@ __device__ __forceinline__ void send(Hall<Eights>& room, const draft_qwen_block_
 }
 
 // The four cards' shares of a sum for a block's channels, the second filter, and the stream behind them.
-template <int Eights>
-__device__ __forceinline__ void join(Hall<Eights>& room, const draft_qwen_block_t& d, half (*const mine)[Most][Hidden], float gain, Page<Eights>& page, int half) {
+template <int Eights, int Kv, class D>
+__device__ __forceinline__ void join(Hall<Eights>& room, const D& d, half (*const mine)[Most][Hidden], float gain, PageT<Eights, Cards, Kv>& page, int half) {
   const int t = self(), row = t / 16, pair = t % 16;
   const bool there_is = row < d.rows;
   first_sign(mine[(d.rank + 1) % Cards][0] + blockIdx.x * Share);
@@ -496,15 +534,48 @@ __device__ __forceinline__ void join(Hall<Eights>& room, const draft_qwen_block_
   keep(room, d, row, pair, v, page, half + 1);
 }
 
-template <int Eights>
-__global__ __launch_bounds__(Threads, 1) void block(draft_qwen_block_t d) {
+// On one card, each channel-owner block computes all chunks of o_proj (2048 = 1 chunk) or down_proj (6144 = 3 chunks) directly into room.sums and runs the second filter + residual locally with no Post.
+template <int Eights, int Kv, class D>
+__device__ __forceinline__ void finish_one(Hall<Eights>& room, const D& d, Packed& first, Packed& other, const Down& down, const Places<Eights>* src, float gain, PageT<Eights, 1, Kv>& page, int half) {
+  const int t = self(), row = t / 16, pair = t % 16;
+  const int chunks = down.width / Hidden;
+  Tile sum[Eights];
+  clear(sum);
+#pragma unroll 1
+  for (int chunk = 0; chunk < chunks; ++chunk) {
+    hear<Hidden / 8>(room, d, src + chunk * (Hidden / 8));
+    const int base = chunk * 4;
+    multiply(sum, room.x + down.part(0) * (Narrow / 8), first, down.at(base + 2));
+    multiply(sum, room.x + down.part(1) * (Narrow / 8), other, down.at(base + 3));
+    multiply(sum, room.x + down.part(2) * (Narrow / 8), first, chunk + 1 < chunks ? down.at(base + 4) : nullptr);
+    multiply(sum, room.x + down.part(3) * (Narrow / 8), other, chunk + 1 < chunks ? down.at(base + 5) : nullptr);
+    if (chunk + 1 < chunks) __syncthreads();
+  }
+  put(room, sum);
+  __syncthreads();
+  const bool there_is = row < d.rows;
+  if (there_is) room.sums[row][pair] = total<4>(room, pair / 4 * 4, 0, row, pair % 4);
+  __syncthreads();
+  float2 v{};
+  if (there_is) {
+    v = filtered(room, d, half, 2, row, pair, [&](int row) { return room.sums[row][pair]; });
+    const float2 past = room.past[row][pair];
+    v = make_float2(fmaf(v.x, gain, past.x), fmaf(v.y, gain, past.y));
+  }
+  __syncthreads();
+  keep(room, d, row, pair, v, page, half + 1);
+}
+
+template <int Eights, int Kv = 2, class D = draft_qwen_block_t>
+__global__ __launch_bounds__(Threads, 1) void block(D d) {
   extern __shared__ __align__(16) char hall[];
   auto& room = *reinterpret_cast<Hall<Eights>*>(hall);
   const bool keeps = blockIdx.x < Team;
-  const Layer* const layers = as<Layer>(d.layers);
-  Work& work = *static_cast<Work*>(d.work);
+  const LayerT<Cards, Kv>* const layers = as<LayerT<Cards, Kv>>(d.layers);
+  WorkT<Cards, Kv>& work = *static_cast<WorkT<Cards, Kv>*>(d.work);
   Post* const posts[Cards] = {static_cast<Post*>(d.post0), static_cast<Post*>(d.post1), static_cast<Post*>(d.post2), static_cast<Post*>(d.post3)};
   Post& mine = *static_cast<Post*>(d.rank < 2 ? d.rank ? d.post1 : d.post0 : d.rank == 2 ? d.post2 : d.post3);
+  const int kv = Kv == 4 ? d.rank : d.rank / 2;
   const unsigned turn = work.turn;
   {
     const int old = ~turn & 1;
@@ -512,16 +583,16 @@ __global__ __launch_bounds__(Threads, 1) void block(draft_qwen_block_t d) {
 #pragma unroll 1
     for (unsigned i = blockIdx.x * Threads + self(); i < left; i += Blocks * Threads) reinterpret_cast<uint4*>(&work.pages[old])[i] = {};
   }
-  const auto this_page = [&]() -> Page<Eights>& { return *reinterpret_cast<Page<Eights>*>(&work.pages[here(turn) & 1]); };
+  const auto this_page = [&]() -> PageT<Eights, Cards, Kv>& { return *reinterpret_cast<PageT<Eights, Cards, Kv>*>(&work.pages[here(turn) & 1]); };
   // The eight rows of a half layer's first matrix that a block multiplies with.
   Packed side;
   const auto ask = [&](int half) {
     if (keeps && half < Halves) side.ask(&directions(layers[half / 2]).side[half % 2][here(blockIdx.x)][self() >> 5]);
   };
   // Which rows of a layer's matrices give eight queries, keys or values.
-  const auto asked = [&](const Layer& w, int part) {
-    const Directions& a = directions(w);
-    const int head = d.rank / 2 * (Narrow / 8) + part - Own / 8;
+  const auto asked = [&](const LayerT<Cards, Kv>& w, int part) {
+    const DirectionsT<Cards, Kv>& a = directions(w);
+    const int head = kv * (Narrow / 8) + part - Own / 8;
     return part < Own / 8 ? a.queries[part] : part < (Own + Narrow) / 8 ? a.keys[head] : a.values[head - Narrow / 8];
   };
   ask(0);
@@ -529,18 +600,18 @@ __global__ __launch_bounds__(Threads, 1) void block(draft_qwen_block_t d) {
 #pragma unroll 1
   for (int step = 0;; ++step) {
     const int half = here(step);
-    Page<Eights>& page = this_page();
+    PageT<Eights, Cards, Kv>& page = this_page();
     if (half < Halves) {
-      const Layer& w = layers[half / 2];
+      const LayerT<Cards, Kv>& w = layers[half / 2];
       const int b = here(blockIdx.x), warp = self() >> 5;
       Packed::soon((half % 2 ? feed(w).gate[b] : asked(w, b)) + warp);
       if (!keeps) Packed::soon((half % 2 ? feed(w).up[b] : asked(w, b + Blocks - Team)) + warp);
     }
     if (keeps) measure(room, d, page.squares[half]);
     if (half == Halves) break;
-    const Layer& w = layers[half / 2];
+    const LayerT<Cards, Kv>& w = layers[half / 2];
     const int second = half % 2, t = self(), warp = t >> 5, b = here(blockIdx.x);
-    Step<Eights>& own = page.steps[half / 2];
+    StepT<Eights, Cards, Kv>& own = page.steps[half / 2];
     if (keeps) {
       hear<Hidden / 8>(room, d, page.streams[half]);
       if (second) Packed::soon(&feed(w).up[b][warp]);
@@ -561,7 +632,8 @@ __global__ __launch_bounds__(Threads, 1) void block(draft_qwen_block_t d) {
       strip(room, first, d.rows, own.asked[0] + b * 8, Asked, one);
       if (!keeps) strip(room, other, d.rows, own.asked[0] + (b + Blocks - Team) * 8, Asked, one);
 #pragma unroll 1
-      for (int job = b; job < d.rows / d.block * (Shares + 1); job += Blocks) read(room.reading, d, w, half / 2, own.asked, work.found, job / (Shares + 1), job % (Shares + 1));
+      for (int job = b; job < d.rows / d.block * (Shares + 1); job += Blocks)
+        read<Cards, Kv>(room.reading, d, w, half / 2, own.asked, work.found, job / (Shares + 1), job % (Shares + 1), 0, kv);
       if (b < d.rows * Heads) gather<Eights>(room.gathering, d, work.found, own.seen, b / Heads, b % Heads);
     }
     if (keeps) {
@@ -587,10 +659,110 @@ __global__ __launch_bounds__(Threads, 1) void block(draft_qwen_block_t d) {
     reinterpret_cast<unsigned*>(static_cast<half*>(d.output) + row * Hidden + blockIdx.x * Share)[pair] = as_bits(__floats2half2_rn(x.x * w.x * by, x.y * w.y * by));
   }
   __syncthreads();
-  if (!self() && count_up(&work.through) == Blocks - 1) work.through = 0, work.left[turn & 1] = sizeof(Page<Eights>), work.left[~turn & 1] = 0, work.turn = turn + 1;
+  if (!self() && count_up(&work.through) == Blocks - 1) work.through = 0, work.left[turn & 1] = sizeof(PageT<Eights, Cards, Kv>), work.left[~turn & 1] = 0, work.turn = turn + 1;
 }
 
-const Kernels few(int(sizeof(Hall<1>)), block<1>), many(int(sizeof(Hall<2>)), block<2>);
+template <int Eights, int Kv = 2, class D = draft_qwen_block_one_t>
+__global__ __launch_bounds__(Threads, 1) void block_one(D d) {
+  extern __shared__ __align__(16) char hall[];
+  auto& room = *reinterpret_cast<Hall<Eights>*>(hall);
+  const bool keeps = blockIdx.x < Team;
+  const LayerT<1, Kv>* const layers = as<LayerT<1, Kv>>(d.layers);
+  WorkT<1, Kv>& work = *static_cast<WorkT<1, Kv>*>(d.work);
+  const unsigned turn = work.turn;
+  {
+    const int old = ~turn & 1;
+    const unsigned left = work.left[old] / 16;
+#pragma unroll 1
+    for (unsigned i = blockIdx.x * Threads + self(); i < left; i += Blocks * Threads) reinterpret_cast<uint4*>(&work.pages[old])[i] = {};
+  }
+  const auto this_page = [&]() -> PageT<Eights, 1, Kv>& { return *reinterpret_cast<PageT<Eights, 1, Kv>*>(&work.pages[here(turn) & 1]); };
+  Packed side;
+  const auto ask = [&](int half) {
+    if (keeps && half < Halves) side.ask(&directions(layers[half / 2]).side[half % 2][here(blockIdx.x)][self() >> 5]);
+  };
+  constexpr int O1 = LayerT<1, Kv>::Own, In1 = LayerT<1, Kv>::Inner, Ask1 = StepT<Eights, 1, Kv>::Ask;
+  const auto asked = [&](const LayerT<1, Kv>& w, int part) {
+    const DirectionsT<1, Kv>& a = directions(w);
+    return part < O1 / 8 ? a.queries[part] : part < (O1 + Kv * Narrow) / 8 ? a.keys[part - O1 / 8] : a.values[part - (O1 + Kv * Narrow) / 8];
+  };
+  ask(0);
+  if (keeps) seed(room, d, layers, this_page());
+#pragma unroll 1
+  for (int step = 0;; ++step) {
+    const int half = here(step);
+    PageT<Eights, 1, Kv>& page = this_page();
+    if (half < Halves) {
+      const LayerT<1, Kv>& w = layers[half / 2];
+      const int b = here(blockIdx.x), warp = self() >> 5;
+      Packed::soon((half % 2 ? feed(w).gate[b] : asked(w, b)) + warp);
+      if (half % 2) Packed::soon(&feed(w).up[b][warp]);
+    }
+    if (keeps) measure(room, d, page.squares[half]);
+    if (half == Halves) break;
+    const LayerT<1, Kv>& w = layers[half / 2];
+    const int second = half % 2, t = self(), warp = t >> 5, b = here(blockIdx.x);
+    StepT<Eights, 1, Kv>& own = page.steps[half / 2];
+    if (keeps) {
+      hear<Hidden / 8>(room, d, page.streams[half]);
+      if (second) Packed::soon(&feed(w).up[b][warp]);
+      const float whole = 1.f / told_as(half);
+      strip(room, side, d.rows, own.deltas[second][b][0], 8, [&](int row) { return room.factors[row] * whole; });
+    }
+    Packed first, other;
+    if (keeps) filter(room, d, own.deltas[second], page.filtered[half], half, second ? 1.f / 32 : 1.f);
+    first.ask((second ? feed(w).gate[b] : asked(w, b)) + warp);
+    if (second) other.ask(&feed(w).up[b][warp]);
+    if (second) Packed::soon(&feed(w).gate[b + Blocks][warp]);
+    hear<Hidden / 8>(room, d, page.filtered[half]);
+    if (second) Packed::soon(&feed(w).up[b + Blocks][warp]);
+    if (second) {
+      gated(room, d, w, first, other, own.product, keeps);
+    } else {
+      const auto one = [](int) { return 1.f; };
+#pragma unroll 1
+      for (int p = b; p < Ask1 / 8; p += Blocks) {
+        const int next = p + Blocks;
+        strip(room, first, d.rows, own.asked[0] + p * 8, Ask1, one, next < Ask1 / 8 ? asked(w, next) + warp : nullptr);
+      }
+      const int chats = d.rows / d.block, span = chats * (Shares + 1);
+#pragma unroll 1
+      for (int job = b; job < span * 4; job += Blocks) {
+        const int group = chats == 1 ? job / (Shares + 1) : (job & 3);
+        const int rest = chats == 1 ? job % (Shares + 1) : (job >> 2);
+        const int chat = rest / (Shares + 1), share = rest % (Shares + 1);
+        if (share < Shares && share * Keys >= ChatT(d, chat).end()) continue;
+        const int kv = Kv == 4 ? group : (group >> 1);
+        read<1, Kv>(room.reading, d, w, half / 2, own.asked, work.found, chat, share, group, kv);
+      }
+#pragma unroll 1
+      for (int job = b; job < d.rows * LayerT<1, Kv>::Heads; job += Blocks) {
+        const int h = job / d.rows, r = job % d.rows;
+        const int end = ChatT(d, r / d.block).end();
+        const int active = min(Shares, (max(0, end) + Keys - 1) / Keys);
+        gather<Eights>(room.gathering, d, work.found, own.seen, r, h, active);
+      }
+    }
+    if (keeps) {
+      const Down down{second ? feed(w).down : directions(w).output, second ? In1 : O1};
+      if (!second) first.ask(down.at(0)), other.ask(down.at(1));
+      finish_one(room, d, first, other, down, second ? own.product : own.seen, second ? 256.f : 1.f, page, half);
+    }
+    ask(half + 1);
+  }
+  if (const int t = self(), row = t / 16, pair = t % 16; keeps && row < d.rows) {
+    const float2 x = room.past[row][pair], w = pair_of(room.norms[Halves][pair]);
+    const float by = room.factors[row];
+    reinterpret_cast<unsigned*>(static_cast<half*>(d.output) + row * Hidden + blockIdx.x * Share)[pair] = as_bits(__floats2half2_rn(x.x * w.x * by, x.y * w.y * by));
+  }
+  __syncthreads();
+  if (!self() && count_up(&work.through) == Blocks - 1) work.through = 0, work.left[turn & 1] = sizeof(PageT<Eights, 1, Kv>), work.left[~turn & 1] = 0, work.turn = turn + 1;
+}
+
+const Kernels few(int(sizeof(Hall<1>)), block<1>), many(int(sizeof(Hall<2>)), block<2>),
+    few_one(int(sizeof(Hall<1>)), block_one<1>), many_one(int(sizeof(Hall<2>)), block_one<2>),
+    few_four(int(sizeof(Hall<1>)), block<1, 4, draft_qwen_block_four_t>), many_four(int(sizeof(Hall<2>)), block<2, 4, draft_qwen_block_four_t>),
+    few_four_one(int(sizeof(Hall<1>)), block_one<1, 4, draft_qwen_block_four_one_t>), many_four_one(int(sizeof(Hall<2>)), block_one<2, 4, draft_qwen_block_four_one_t>);
 }  // namespace
 }  // namespace honeypot::drafting
 
@@ -598,10 +770,16 @@ int32_t draft_qwen_block(const draft_qwen_block_t* d, void* queue) {
   using namespace honeypot;
   using namespace honeypot::drafting;
   constexpr char Door[] = "draft_qwen_block";
-  if (d->rows % d->block || d->rows / d->block > 8) return refuse(Door, "expected whole blocks of up to eight chats");
-  if ((d->stride | d->turns | d->ring) % 16 || (d->root | d->extra | d->anchor | d->answered) % 4) return refuse(Door, "a place in the sheets that is not a multiple of what lies there");
+  if (d->rank < 0 || d->rank >= Cards || d->block < 2 || d->block > Rows || d->rows < 2 || d->rows > Most || d->slots < 1 || d->slots > 64 ||
+      d->rows % d->block || d->rows / d->block > 8)
+    return refuse(Door, "expected whole blocks of up to eight chats");
+  if (d->stride < 16 || d->turns < 0 || d->ring < 0 || d->root < 0 || d->extra < 0 || d->anchor < 0 || d->answered < 4 ||
+      (d->stride | d->turns | d->ring) % 16 || (d->root | d->extra | d->anchor | d->answered) % 4)
+    return refuse(Door, "a place in the sheets that is not a multiple of what lies there");
+  if (bad_ptrs(d->state, d->post0, d->post1, d->post2, d->post3, d->work, d->embed, d->layers, d->sheets, d->answers, d->output))
+    return refuse(Door, "null or misaligned pointer");
   for (int i = 0; i < d->rows / d->block; ++i) {
-    if (d->which[i] >= d->slots) return refuse(Door, "a chat that is not there");
+    if (d->which[i] < 0 || d->which[i] >= d->slots) return refuse(Door, "a chat that is not there");
     for (int j = 0; j < i; ++j)
       if (d->which[i] == d->which[j]) return refuse(Door, "a chat stands here twice");
   }
@@ -610,4 +788,66 @@ int32_t draft_qwen_block(const draft_qwen_block_t* d, void* queue) {
     for (int j = 0; j < i; ++j)
       if (posts[i] == posts[j]) return refuse(Door, "two cards share a post");
   return launch_together(Door, d->rows > Rows ? block<2> : block<1>, Blocks, Threads, *d, queue);
+}
+
+int32_t draft_qwen_block_one(const draft_qwen_block_one_t* d, void* queue) {
+  using namespace honeypot;
+  using namespace honeypot::drafting;
+  constexpr char Door[] = "draft_qwen_block_one";
+  if (d->block < 2 || d->block > Rows || d->rows < 2 || d->rows > Most || d->slots < 1 || d->slots > 64 || d->rows % d->block || d->rows / d->block > 8)
+    return refuse(Door, "expected whole blocks of up to eight chats");
+  if (d->stride < 16 || d->turns < 0 || d->ring < 0 || d->root < 0 || d->extra < 0 || d->anchor < 0 || d->answered < 4 ||
+      (d->stride | d->turns | d->ring) % 16 || (d->root | d->extra | d->anchor | d->answered) % 4)
+    return refuse(Door, "a place in the sheets that is not a multiple of what lies there");
+  if (bad_ptrs(d->state, d->work, d->embed, d->layers, d->sheets, d->answers, d->output))
+    return refuse(Door, "null or misaligned pointer");
+  for (int i = 0; i < d->rows / d->block; ++i) {
+    if (d->which[i] < 0 || d->which[i] >= d->slots) return refuse(Door, "a chat that is not there");
+    for (int j = 0; j < i; ++j)
+      if (d->which[i] == d->which[j]) return refuse(Door, "a chat stands here twice");
+  }
+  return launch_together(Door, d->rows > Rows ? block_one<2> : block_one<1>, Blocks, Threads, *d, queue);
+}
+
+int32_t draft_qwen_block_four(const draft_qwen_block_four_t* d, void* queue) {
+  using namespace honeypot;
+  using namespace honeypot::drafting;
+  constexpr char Door[] = "draft_qwen_block_four";
+  if (d->rank < 0 || d->rank >= Cards || d->block < 2 || d->block > Rows || d->rows < 2 || d->rows > Most || d->slots < 1 || d->slots > 64 ||
+      d->rows % d->block || d->rows / d->block > 8)
+    return refuse(Door, "expected whole blocks of up to eight chats");
+  if (d->stride < 16 || d->turns < 0 || d->ring < 0 || d->root < 0 || d->extra < 0 || d->anchor < 0 || d->answered < 4 ||
+      (d->stride | d->turns | d->ring) % 16 || (d->root | d->extra | d->anchor | d->answered) % 4)
+    return refuse(Door, "a place in the sheets that is not a multiple of what lies there");
+  if (bad_ptrs(d->state, d->post0, d->post1, d->post2, d->post3, d->work, d->embed, d->layers, d->sheets, d->answers, d->output))
+    return refuse(Door, "null or misaligned pointer");
+  for (int i = 0; i < d->rows / d->block; ++i) {
+    if (d->which[i] < 0 || d->which[i] >= d->slots) return refuse(Door, "a chat that is not there");
+    for (int j = 0; j < i; ++j)
+      if (d->which[i] == d->which[j]) return refuse(Door, "a chat stands here twice");
+  }
+  const void* posts[] = {d->post0, d->post1, d->post2, d->post3};
+  for (int i = 0; i < Cards; ++i)
+    for (int j = 0; j < i; ++j)
+      if (posts[i] == posts[j]) return refuse(Door, "two cards share a post");
+  return launch_together(Door, d->rows > Rows ? block<2, 4, draft_qwen_block_four_t> : block<1, 4, draft_qwen_block_four_t>, Blocks, Threads, *d, queue);
+}
+
+int32_t draft_qwen_block_four_one(const draft_qwen_block_four_one_t* d, void* queue) {
+  using namespace honeypot;
+  using namespace honeypot::drafting;
+  constexpr char Door[] = "draft_qwen_block_four_one";
+  if (d->block < 2 || d->block > Rows || d->rows < 2 || d->rows > Most || d->slots < 1 || d->slots > 64 || d->rows % d->block || d->rows / d->block > 8)
+    return refuse(Door, "expected whole blocks of up to eight chats");
+  if (d->stride < 16 || d->turns < 0 || d->ring < 0 || d->root < 0 || d->extra < 0 || d->anchor < 0 || d->answered < 4 ||
+      (d->stride | d->turns | d->ring) % 16 || (d->root | d->extra | d->anchor | d->answered) % 4)
+    return refuse(Door, "a place in the sheets that is not a multiple of what lies there");
+  if (bad_ptrs(d->state, d->work, d->embed, d->layers, d->sheets, d->answers, d->output))
+    return refuse(Door, "null or misaligned pointer");
+  for (int i = 0; i < d->rows / d->block; ++i) {
+    if (d->which[i] < 0 || d->which[i] >= d->slots) return refuse(Door, "a chat that is not there");
+    for (int j = 0; j < i; ++j)
+      if (d->which[i] == d->which[j]) return refuse(Door, "a chat stands here twice");
+  }
+  return launch_together(Door, d->rows > Rows ? block_one<2, 4, draft_qwen_block_four_one_t> : block_one<1, 4, draft_qwen_block_four_one_t>, Blocks, Threads, *d, queue);
 }

@@ -23,7 +23,7 @@ pub use block::{
 };
 pub use pages::{PagePool, PagePools, PageUnit};
 
-pub use audit::{audit, audit_of};
+pub use audit::{audit, audit_kept, audit_of};
 pub use away::Away;
 pub use desk::{Batching, Order, Said, Settings};
 pub use doors::{Launch, On, Spot, Use};
@@ -221,7 +221,7 @@ pub trait Part: Send + 'static {
 impl Plan {
     /// Goes through the steps of a round and says what is wrong with them.
     pub fn audit(&self, steps: &[Step]) -> Result<(), String> {
-        audit(steps, &self.given())
+        audit_kept(steps, &self.given())
     }
 
     /// What holds something when a round begins.

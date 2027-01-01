@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from round_doors(): the engine refuses one that was built for other doors. */
-#define ROUND_DOORS 0xa9059245a2ac8e51ull
+#define ROUND_DOORS 0x9f3b35db0998fe4bull
 
 #ifdef __cplusplus
 extern "C" {
@@ -87,6 +87,30 @@ typedef struct round_qwen_layers_t {
 DOORS_CHECK(sizeof(round_qwen_layers_t) == 32, "layout");
 DOORS_CHECK(offsetof(round_qwen_layers_t, counts) == 24, "layout");
 int32_t round_qwen_layers(const round_qwen_layers_t* d, void* queue);
+
+/* Half layers of a written round of Qwen4 that follow each other, state layers and experts by turns, for one or two companies of chats, on one card, joined by round_qwen_layers_list */
+typedef struct round_qwen_layers_one_t {
+  int32_t steps; /* 2..=256 */
+  int32_t second; /* 0..=254 */
+  int32_t rows; /* 8..=16 */
+  const void* list; /* read: u8 [steps][192], at a multiple of 16 */
+  void* counts; /* read and written: u32 [256], at a multiple of 16 */
+} round_qwen_layers_one_t;
+DOORS_CHECK(sizeof(round_qwen_layers_one_t) == 32, "layout");
+DOORS_CHECK(offsetof(round_qwen_layers_one_t, counts) == 24, "layout");
+int32_t round_qwen_layers_one(const round_qwen_layers_one_t* d, void* queue);
+
+/* Half layers of a written round of Qwen4 with twelve-bit dense weights, state layers and experts by turns, for one or two companies of chats, on one card, joined by round_qwen_layers_list */
+typedef struct round_qwen_layers_twelve_one_t {
+  int32_t steps; /* 2..=256 */
+  int32_t second; /* 0..=254 */
+  int32_t rows; /* 8..=16 */
+  const void* list; /* read: u8 [steps][192], at a multiple of 16 */
+  void* counts; /* read and written: u32 [256], at a multiple of 16 */
+} round_qwen_layers_twelve_one_t;
+DOORS_CHECK(sizeof(round_qwen_layers_twelve_one_t) == 32, "layout");
+DOORS_CHECK(offsetof(round_qwen_layers_twelve_one_t, counts) == 24, "layout");
+int32_t round_qwen_layers_twelve_one(const round_qwen_layers_twelve_one_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

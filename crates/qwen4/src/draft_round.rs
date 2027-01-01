@@ -2,10 +2,10 @@
 //! The IncoAI block. The target head,
 // embeddings and the target's idle pass buffers are shared.
 use super::{Draft, OFFSET, Planes, Sheet, pick::Pick, together::Together};
-use crate::{Batch, End, Shape, memory::Memory, mesh::Mesh, round::Drafter};
+use crate::{Batch, End, Shape, memory::Memory, mesh::{Mesh, One}, round::Drafter};
 use doors::{On, draft as d, links, multiply::HalfRows, norm::Rms};
 use model::{Lay, Spot, Step};
-use pack::{Head, Rank};
+use pack::{Head, Rank, qwen4::draft::{INCOAI, Shape as DraftShape}};
 
 const H: i32 = 2048;
 const V: i32 = 248320;
@@ -91,8 +91,10 @@ impl Peers {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn block(
     weights: Planes,
+    shape: DraftShape,
     lay: &mut Lay,
     kept: &mut Vec<Spot>,
     head: &Head,
@@ -100,7 +102,10 @@ pub(super) fn block(
     chats: u8,
     fixed: &mut Vec<(Spot, Vec<u8>)>,
 ) -> Result<Work, String> {
-    let (rank, together) = (head.rank, Mesh::by_letters(head));
+    let (rank, together) = (head.rank, Mesh::by_letters(head) || One::by_letters(head));
+    if !together && shape != INCOAI {
+        return Err("ten-tap four-KV drafter requires one or four FP16 cards".into());
+    }
     let capacity = (steps + 1) * i32::from(chats);
     let cards = rank.count() as i32;
     let peers = (cards > 1 && !together).then(|| {
@@ -113,7 +118,7 @@ pub(super) fn block(
         Peers { rank, boxes, stride, before: lay.take((capacity * 16 * 512) as u64), after: lay.take((capacity * 16 * 512) as u64) }
     });
     let layers = if together {
-        let together = Together::new(&weights, lay, fixed)?;
+        let together = Together::new(rank, shape, &weights, lay, fixed)?;
         kept.extend(together.kept(rank));
         Layers::Together(together, Pick::new(rank, lay, fixed, kept))
     } else {
@@ -210,9 +215,10 @@ fn dense(list: &mut Vec<Step>, draft: &Draft, size: (i32, i32, i32), input: Spot
     }
 }
 
-fn kv(ring: Spot, layer: usize) -> (Spot, Spot) {
-    let offset = layer as u64 * 2 * KV;
-    (ring.part(offset, KV), ring.part(offset + KV, KV))
+fn kv(ring: Spot, layer: usize, kv_width: usize) -> (Spot, Spot) {
+    let plane = super::SLOTS as u64 * kv_width as u64 * 2;
+    let offset = layer as u64 * 2 * plane;
+    (ring.part(offset, plane), ring.part(offset + plane, plane))
 }
 
 pub(super) struct Writer<'a> {
@@ -241,7 +247,7 @@ impl Work {
     fn history(&self, list: &mut Vec<Step>, m: &Memory, draft: &Draft, shapes: &[Shape], taps: Spot) {
         let w = &m.work;
         let weights = &self.weights;
-        let rows = (taps.bytes / super::TAP_BYTES) as i32;
+        let rows = (taps.bytes / draft.shape.tap_bytes()) as i32;
         if let Layers::Together(together, _) = &self.layers
             && shapes.iter().all(|shape| shape.rows() <= super::together::ROWS as usize)
         {
@@ -249,7 +255,9 @@ impl Work {
             return;
         }
         if draft.panels.is_some() {
-            dense(list, draft, (rows, H * 5, H), taps, weights["fc.weight"], w.hidden);
+            dense(list, draft, (rows, H * draft.shape.taps.len() as i32, H), taps, weights["fc.weight"], w.hidden);
+        } else if draft.shape.taps.len() == 10 {
+            list.push(d::HalfFeaturesTen { rows, hidden: H, taps, weight: weights["fc.weight"], output: w.hidden }.into());
         } else {
             list.push(d::HalfFeatures { rows, hidden: H, taps, weight: weights["fc.weight"], output: w.hidden }.into());
         }
@@ -259,7 +267,7 @@ impl Work {
         );
         // All five layers project the same normalized taps. The target's
         // unused residual streams have room for all ten planes at once.
-        let together = draft.peers && draft.panels.is_none() && rows <= 16;
+        let together = draft.shape.kv_heads == 2 && draft.peers && draft.panels.is_none() && rows <= 16;
         if together {
             let pair = |i| weights[&format!("layers.{i}.self_attn.kvq.weight")].part(0, 2 * 256 * 2048 * 2);
             list.push(
@@ -276,26 +284,29 @@ impl Work {
                 .into(),
             );
         }
+        let kv_width = draft.shape.kv_width();
+        let row_bytes = (kv_width * 2) as u64;
         for i in 0..5 {
             let attn = |name| weights[&format!("layers.{i}.self_attn.{name}.weight")];
             let (k, v) = if together {
-                (slice(w.wide, 2 * i, rows, 512), slice(w.wide, 2 * i + 1, rows, 512))
+                (slice(w.wide, 2 * i, rows, row_bytes), slice(w.wide, 2 * i + 1, rows, row_bytes))
             } else {
-                dense(list, draft, (rows, H, 256), w.result, attn("k_proj"), w.projected);
-                dense(list, draft, (rows, H, 256), w.result, attn("v_proj"), w.seen);
+                dense(list, draft, (rows, H, kv_width as i32), w.result, attn("k_proj"), w.projected);
+                dense(list, draft, (rows, H, kv_width as i32), w.result, attn("v_proj"), w.seen);
                 (w.projected, w.seen)
             };
             let mut offset = 0;
             for &shape in shapes {
                 let s = &draft.sheets[shape.slot];
-                let (keys, values) = kv(s.ring, i);
+                let (keys, values) = kv(s.ring, i, kv_width);
                 let rows = shape.rows().min(super::WINDOW as usize) as i32;
-                let bytes = rows as u64 * 512;
-                list.push(
-                    d::DenseKeep {
+                let bytes = rows as u64 * row_bytes;
+                let path = (shape.end == End::Verify && rows > 1).then_some(s.path);
+                let step: Step = if draft.shape.kv_heads == 4 {
+                    d::DenseKeepFour {
                         rows,
                         first: s.first,
-                        path: (shape.end == End::Verify && rows > 1).then_some(s.path),
+                        path,
                         angles: s.angles,
                         weight: attn("k_norm"),
                         k: k.part(offset, bytes),
@@ -303,8 +314,22 @@ impl Work {
                         keys,
                         values,
                     }
-                    .into(),
-                );
+                    .into()
+                } else {
+                    d::DenseKeep {
+                        rows,
+                        first: s.first,
+                        path,
+                        angles: s.angles,
+                        weight: attn("k_norm"),
+                        k: k.part(offset, bytes),
+                        v: v.part(offset, bytes),
+                        keys,
+                        values,
+                    }
+                    .into()
+                };
+                list.push(step);
                 offset += bytes;
             }
         }
@@ -359,10 +384,16 @@ impl Work {
                 writers.push(Writer { slot, sheet, picks, reply });
             }
         }
-        // TP verification taps are already consecutive. Each prompt can
-        // discard a different prefix, and needs its own window and snapshot.
-        if draft.peers && batch.0.iter().all(|s| s.end == End::Verify) {
-            let taps = draft.taps.part(0, batch.rows() as u64 * super::TAP_BYTES);
+        // Replayed identical prompts already restored `s.ring` from `s.saved` (through `end`), so skip `history`.
+        if batch.0.iter().all(|s| matches!(s.end, End::Replay { .. })) {
+            for shape in &batch.0 {
+                if matches!(shape.end, End::Replay { save: true }) {
+                    let s = &draft.sheets[shape.slot];
+                    list.push(Step::Copy { to: s.saved, from: s.ring });
+                }
+            }
+        } else if (draft.peers || self.together().is_some()) && batch.0.iter().all(|s| s.end == End::Verify) {
+            let taps = draft.taps.part(0, batch.rows() as u64 * draft.shape.tap_bytes());
             self.history(list, m, draft, &batch.0, taps);
         } else {
             let mut first = 0;
@@ -373,6 +404,9 @@ impl Work {
                 if matches!(shape.end, End::Prompt { save: true, .. }) {
                     let s = &draft.sheets[shape.slot];
                     list.push(Step::Copy { to: s.saved, from: s.ring });
+                } else if let End::Waypoint { bank } = shape.end {
+                    let s = &draft.sheets[shape.slot];
+                    list.push(Step::Copy { to: draft.waypoint_ring(usize::from(bank)), from: s.ring });
                 }
                 first += shape.rows() as u64;
             }
@@ -380,10 +414,15 @@ impl Work {
         if writers.is_empty() {
             return;
         }
+        let steps = batch
+            .0
+            .iter()
+            .find(|s| s.drafter == Drafter::Guesses && s.asking() > 0)
+            .map_or(draft.steps, |s| if s.guesses == 0 { draft.steps } else { i32::from(s.guesses) });
         match &self.layers {
             Layers::Together(together, pick) => {
-                list.extend(together.steps(m, draft, &writers, draft.steps + 1));
-                pick.run(list, m, draft, &writers);
+                list.extend(together.steps(m, draft, &writers, steps + 1));
+                pick.run(list, m, draft, &writers, steps);
             }
             Layers::Apart(apart) => {
                 self.apart(apart, list, m, draft, &writers);
@@ -532,7 +571,7 @@ impl Work {
                             );
                             continue;
                         }
-                        let (keys, values) = kv(writer.sheet.ring, i);
+                        let (keys, values) = kv(writer.sheet.ring, i, draft.shape.kv_width());
                         let extra = writer.extra();
                         list.push(
                             d::SizedTurn {
@@ -794,58 +833,107 @@ impl Apart {
 /// The block leaves each anchor beside its masks. Groups here can be
 /// larger than the block's groups because only masks occupy rows.
 impl Pick {
-    fn run(&self, list: &mut Vec<Step>, m: &Memory, draft: &Draft, writers: &[Writer<'_>]) {
+    fn run(&self, list: &mut Vec<Step>, m: &Memory, draft: &Draft, writers: &[Writer<'_>], steps: i32) {
         let weights = &draft.program.weights;
         let rank = m.rank.index();
         let slots = draft.sheets.len();
         let sheet = &draft.sheets[0];
         let [post0, post1, post2, post3] = self.posts;
-        let steps = draft.steps;
         let group = (16 / steps) as usize;
         let row = (steps + 1) as u64 * 4096;
         for (i, batch) in writers.chunks(group).enumerate() {
             let of = |what: fn(&Writer<'_>) -> i32| std::array::from_fn(|k| batch.get(k).map_or(0, what));
-            list.push(
-                d::QwenPick {
-                    rank: rank as i32,
-                    chats: batch.len() as i32,
-                    steps,
-                    slots: slots as i32,
-                    which: of(|w| w.slot as i32),
-                    guessed: of(|w| i32::from(w.picks > 1)),
-                    stride: (draft.all.bytes / slots as u64) as i32,
-                    anchor: (sheet.anchor.at - draft.all.at) as i32,
-                    extra: (sheet.extra.at - draft.all.at) as i32,
-                    pitch: (m.letters.bytes / slots as u64) as i32,
-                    dice: (m.sheets[0].dice.at - m.letters.at) as i32,
-                    answered: m.reply_bytes as i32,
-                    sharp: SHARP,
-                    luck: LUCK,
-                    tail: TAIL,
-                    miss: MISS,
-                    warm: WARM,
-                    deeper: DEEPER,
-                    state: m.mesh.as_ref().expect("four cards have a mesh").state(),
-                    post0,
-                    post1,
-                    post2,
-                    post3,
-                    work: self.work,
-                    input: m.work.hidden.part((i * group) as u64 * row, batch.len() as u64 * row),
-                    matrix: m.head,
-                    signs: self.signs,
-                    means: self.means,
-                    codes: self.codes,
-                    scales: self.scales,
-                    projection: weights["candidate_selector.hidden_projection.weight"].part(rank as u64 * 64 * 4096, 64 * 4096),
-                    before: weights["candidate_selector.predecessor_codebook"],
-                    after: weights["candidate_selector.successor_codebook"],
-                    sheets: draft.all,
-                    letters: m.letters,
-                    answers: m.plan.answer.part(0, m.reply_bytes * slots as u64),
-                }
-                .into(),
-            );
+            let stride = (draft.all.bytes / slots as u64) as i32;
+            let anchor = (sheet.anchor.at - draft.all.at) as i32;
+            let extra = (sheet.extra.at - draft.all.at) as i32;
+            let pitch = (m.letters.bytes / slots as u64) as i32;
+            let dice = (m.sheets[0].dice.at - m.letters.at) as i32;
+            let answered = m.reply_bytes as i32;
+            let input = m.work.hidden.part((i * group) as u64 * row, batch.len() as u64 * row);
+            let before = weights["candidate_selector.predecessor_codebook"];
+            let after = weights["candidate_selector.successor_codebook"];
+            let answers = m.plan.answer.part(0, m.reply_bytes * slots as u64);
+            if m.rank.count() == 1 {
+                list.push(
+                    d::QwenPickOne {
+                        chats: batch.len() as i32,
+                        steps,
+                        slots: slots as i32,
+                        which: of(|w| w.slot as i32),
+                        guessed: of(|w| i32::from(w.picks > 1)),
+                        stride,
+                        anchor,
+                        extra,
+                        pitch,
+                        dice,
+                        answered,
+                        sharp: SHARP,
+                        luck: LUCK,
+                        tail: TAIL,
+                        miss: MISS,
+                        warm: WARM,
+                        deeper: DEEPER,
+                        state: m.one.as_ref().expect("one card has One").state(),
+                        post: post0,
+                        work: self.work,
+                        input,
+                        matrix: m.head,
+                        signs: self.signs,
+                        means: self.means,
+                        codes: self.codes,
+                        scales: self.scales,
+                        projection: weights["candidate_selector.hidden_projection.weight"],
+                        before,
+                        after,
+                        sheets: draft.all,
+                        letters: m.letters,
+                        answers,
+                    }
+                    .into(),
+                );
+            } else {
+                list.push(
+                    d::QwenPick {
+                        rank: rank as i32,
+                        chats: batch.len() as i32,
+                        steps,
+                        slots: slots as i32,
+                        which: of(|w| w.slot as i32),
+                        guessed: of(|w| i32::from(w.picks > 1)),
+                        stride,
+                        anchor,
+                        extra,
+                        pitch,
+                        dice,
+                        answered,
+                        sharp: SHARP,
+                        luck: LUCK,
+                        tail: TAIL,
+                        miss: MISS,
+                        warm: WARM,
+                        deeper: DEEPER,
+                        state: m.mesh.as_ref().expect("four cards have a mesh").state(),
+                        post0,
+                        post1,
+                        post2,
+                        post3,
+                        work: self.work,
+                        input,
+                        matrix: m.head,
+                        signs: self.signs,
+                        means: self.means,
+                        codes: self.codes,
+                        scales: self.scales,
+                        projection: weights["candidate_selector.hidden_projection.weight"].part(rank as u64 * 64 * 4096, 64 * 4096),
+                        before,
+                        after,
+                        sheets: draft.all,
+                        letters: m.letters,
+                        answers,
+                    }
+                    .into(),
+                );
+            }
         }
     }
 }

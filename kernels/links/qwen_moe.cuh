@@ -41,6 +41,13 @@ constexpr int Crew = 80, Sides = 2, Threads = 256 * Sides, Warps = Threads / 32;
 constexpr int Scored = Experts / 8, SharedUps = Middle / (8 * Sides), Chosen = Scored + SharedUps;
 constexpr int Wide = 16, Ups = Middle / Wide, Downs = Hidden / Panel;  // Wide: columns of a gate that a task has
 static_assert(Scored == 32 && Chosen == 40 && Ups == 8 && Downs == 64);
+
+template <int C = Cards>
+struct Dims {
+  static constexpr int Middle = 512 / C, SharedUps = Middle / (8 * Sides), Chosen = Scored + SharedUps;
+  static constexpr int Ups = Middle / Wide, Places = Middle / 8, Slices = 4 / C, SlicePlaces = 16;
+  static_assert(Places == Slices * SlicePlaces);
+};
 template <int Eights>
 constexpr int Lines = Rows * Eights;
 template <int Eights>
@@ -49,10 +56,15 @@ constexpr int Jobs = Lines<Eights> * Picks;
 enum { Next = 0, Through = 64, Counts = 352 };
 constexpr unsigned Fault = 40;  // of a wait that does not end
 
-struct Round {
+template <class Loader = weights::Half>
+struct RoundT {
+  using WeightLoader = Loader;
   int rank, rows;
   void* state;
-  const half *router, *gate, *up, *bypass, *down;  // of gate and up this card's share
+  const half* router;
+  typename Loader::Source gate, up;
+  const half* bypass;
+  typename Loader::Source down;
   const uint2 *w13, *w2;
   const uint8_t *s13, *s2;
   const float *g13, *g2;
@@ -60,10 +72,12 @@ struct Round {
   half* middle;
   unsigned* work;
 };
+using Round = RoundT<weights::Half>;
 
 // What a round's rows have chosen, as every block works it out for itself.
-template <int Eights>
+template <int Eights, int C = Cards>
 struct alignas(16) Plan {
+  using D = Dims<C>;
   static constexpr int R = Lines<Eights>;
   float weight[Jobs<Eights>][R];  // what an expert counts for each row, times the scale of its last matrix; 0 for a row that did not choose it
   float gain[R];                  // what the shared one counts
@@ -72,7 +86,7 @@ struct alignas(16) Plan {
   uint8_t some[Jobs<Eights>];     // a row that has chosen it
   int jobs;                       // so many that some row has chosen
   // The first number behind their gates and ups. Read again at every task: kept, it would hold a register through all of them, of which sixteen rows leave none.
-  __device__ __forceinline__ int ups() const { return Chosen + *const_cast<const volatile int*>(&jobs) * Ups; }
+  __device__ __forceinline__ int ups() const { return D::Chosen + *const_cast<const volatile int*>(&jobs) * D::Ups; }
 };
 
 constexpr int Places = Middle / 8;  // of what gate and up let through, in eights of a row; a launch's rows lie together
@@ -99,7 +113,7 @@ __device__ __forceinline__ float add_to(float sum, const Tiles& tiles, int first
   return sum;
 }
 
-template <int Eights>
+template <int Eights, int C = Cards>
 struct Hall {
   static constexpr int R = Lines<Eights>, Sheets = 3 - Eights;  // Sheets: of tiles, in turn; with sixteen rows there is room for one only
   union {
@@ -134,21 +148,22 @@ struct Hall {
       uint8_t place[R][8];
     } score;
   };
-  Plan<Eights> plan;
+  Plan<Eights, C> plan;
   int task, ahead[2];  // ahead: the numbers that are asked for early, in turn, so that nobody reads one that is just being written
 };
 static_assert(sizeof(Hall<1>) <= 96 << 10 && sizeof(Hall<2>) <= 96 << 10);
+static_assert(sizeof(Hall<1, 1>) <= 96 << 10 && sizeof(Hall<2, 1>) <= 96 << 10);
 
 // Where a job's middle has its rows' halves from this column on.
-template <int Eights>
+template <int Eights, int C = Cards>
 __device__ __forceinline__ int middle_at(int number, int row, int column) {
-  return ((number * Places + column / 8) * Lines<Eights> + row) * 8 + column % 8;
+  return ((number * Dims<C>::Places + column / 8) * Lines<Eights> + row) * 8 + column % 8;
 }
 
 // A round's scores of eight experts: every group of lanes has 32 places. Then a row's eight in their order, the best first, on a tie the
 // lower expert: so that the choice has 32 lists that begin with their best. One that is no number leaves none at the head of its list.
-template <int Eights, class Given, class Ask>
-__device__ __forceinline__ void score(const Round& a, const Given& given, Hall<Eights>& hall, int panel, const Ask& ask) {
+template <int Eights, int C, class Loader, class Given, class Ask>
+__device__ __forceinline__ void score(const RoundT<Loader>& a, const Given& given, Hall<Eights, C>& hall, int panel, const Ask& ask) {
   constexpr int Pieces = 4 * Warps, Own = Line / Pieces;
   const int t = self(), lane = t & 31, line = line_of(lane), row = t >> 5, piece = row * 4 + (lane >> 2 & 3);
   auto& in = hall.score;
@@ -196,8 +211,8 @@ __device__ __forceinline__ void score(const Round& a, const Given& given, Hall<E
 }
 
 // The round's rows as gates and ups take them; a missing row is the last one again. `seen`: this block has had them before.
-template <int Eights, class Given>
-__device__ __forceinline__ void bring_rows(const Round& a, const Given& given, Hall<Eights>& hall, bool seen) {
+template <int Eights, int C, class Loader, class Given>
+__device__ __forceinline__ void bring_rows(const RoundT<Loader>& a, const Given& given, Hall<Eights, C>& hall, bool seen) {
   constexpr int R = Lines<Eights>, Steps = Line * R / Threads;
   const int t = self();
   if (!seen) given.sign(blockIdx.x);
@@ -215,28 +230,48 @@ __device__ __forceinline__ unsigned let_through(float2 g, float2 u) {
 }
 
 // The shared expert's gate and up for eight columns a side: each has four warps with 512 places. `bring` gets the rows, once the first weights are on their way.
-template <int Eights, class Bring, class Ask>
-__device__ __forceinline__ void shared_up(const Round& a, Hall<Eights>& hall, int column, const Bring& bring, const Ask& ask) {
+template <int Eights, int C, class Loader, class Bring, class Ask>
+__device__ __forceinline__ void shared_up(const RoundT<Loader>& a, Hall<Eights, C>& hall, int column, const Bring& bring, const Ask& ask) {
   constexpr int Half = 4, Pieces = 4 * Half, Own = Line / Pieces, Window = 8;  // Half: the warps of a matrix
   const int t = in_side(), lane = t & 31, line = line_of(lane), warp = t >> 5, piece = warp % Half * 4 + (lane >> 2 & 3);
   auto& sums = hall.first.sums[side()];
-  const uint4* w = as<uint4>(warp / Half ? a.up : a.gate) + (column * 8 + line) * Line + piece * Own;
   const uint4* x = &hall.first.x[piece * Own][line];
-  uint4 held[Window];
-#pragma unroll
-  for (int i = 0; i < Window; ++i) held[i] = __ldcs(w + i);
-  bring();
   Tile sum[Eights];
 #pragma unroll
   for (int e = 0; e < Eights; ++e) sum[e].clear();
-#pragma unroll 1
-  for (int first = 0; first < Own; first += Window)
+  if constexpr (!Loader::Scaled) {
+    const uint4* w = Loader::shared_up_ptr(warp / Half ? a.up : a.gate, column, line, piece);
+    uint4 held[Window];
 #pragma unroll
-    for (int i = 0; i < Window; ++i) {
-#pragma unroll
-      for (int e = 0; e < Eights; ++e) eight(sum[e], x[(first + i) * Lines<Eights> + e * Rows], held[i]);
-      if (first + Window < Own) held[i] = __ldcs(w + first + i + Window);
+    for (int i = 0; i < Window; ++i) held[i] = __ldcs(w + i);
+    if constexpr (C == 1 && Eights == 1) {
+      // Ask ahead for the second half of shared gate/up into L2 (2.0 MiB across 16 blocks) while bring() waits for hidden (Eights == 1 only, see answers/24.log).
+      const char* p = reinterpret_cast<const char*>(w + Window);
+      asm volatile("prefetch.global.L2 [%0];" :: "l"(p));
+      asm volatile("prefetch.global.L2 [%0];" :: "l"(p + 64));
     }
+    bring();
+#pragma unroll 1
+    for (int first = 0; first < Own; first += Window)
+#pragma unroll
+      for (int i = 0; i < Window; ++i) {
+#pragma unroll
+        for (int e = 0; e < Eights; ++e) eight(sum[e], x[(first + i) * Lines<Eights> + e * Rows], held[i]);
+        if (first + Window < Own) held[i] = __ldcs(w + first + i + Window);
+      }
+  } else {
+    const uint4* const w0 = Loader::shared_up_ptr(warp / Half ? a.up : a.gate, column, warp % Half, lane);
+    typename Loader::ProjectHeld held;
+    Loader::load_unit(held, w0);
+    bring();
+#pragma unroll 1
+    for (int u = 0; u < Own / 4; ++u) {
+      Loader::step_unit(held, w0 + (u + 1) * Loader::UnitWords, u + 1 < Own / 4, [&](int j, uint4 ww) {
+#pragma unroll
+        for (int e = 0; e < Eights; ++e) eight(sum[e], x[(u * 4 + j) * Lines<Eights> + e * Rows], ww);
+      });
+    }
+  }
 #pragma unroll
   for (int e = 0; e < Eights; ++e) {
     add_groups(sum[e]);
@@ -252,7 +287,11 @@ __device__ __forceinline__ void shared_up(const Round& a, Hall<Eights>& hall, in
       const float2 p = sums[k][warp][row][pair], q = sums[Half + k][warp][row][pair];
       g.x += p.x, g.y += p.y, u.x += q.x, u.y += q.y;
     }
-    tell(a.middle + middle_at<Eights>(Jobs<Eights>, warp * Rows + row, column * 8) + pair * 2, let_through(g, u));
+    if constexpr (Loader::Scaled) {
+      const float gs = Loader::scale_of(a.gate), us = Loader::scale_of(a.up);
+      g.x *= gs, g.y *= gs, u.x *= us, u.y *= us;
+    }
+    tell(a.middle + middle_at<Eights, C>(Jobs<Eights>, warp * Rows + row, column * 8) + pair * 2, let_through(g, u));
   }
 }
 
@@ -263,14 +302,16 @@ struct Bypass {
   static constexpr int R = Lines<Eights>, Groups = 32 / R, Each = Line / 64;  // a warp has all rows, and of each four times four eights of places
   uint4 of[Eights][Each];
   __device__ __forceinline__ static int group(int e) { return (self() >> 5) * 4 + (self() & 31) / R * (4 / Groups) + e; }
-  __device__ __forceinline__ explicit Bypass(const Round& a) {
+  template <class Loader>
+  __device__ __forceinline__ explicit Bypass(const RoundT<Loader>& a) {
 #pragma unroll
     for (int e = 0; e < Eights; ++e)
 #pragma unroll
       for (int i = 0; i < Each; ++i) of[e][i] = __ldcs(as<uint4>(a.bypass) + group(e) + i * 64);
   }
   // The sum is made in the same order with eight rows and with sixteen.
-  __device__ __forceinline__ float sum(const Hall<Eights>& hall) const {
+  template <int C>
+  __device__ __forceinline__ float sum(const Hall<Eights, C>& hall) const {
     float part[Eights];
 #pragma unroll
     for (int e = 0; e < Eights; ++e) {
@@ -302,8 +343,8 @@ __device__ __forceinline__ int above(float4 of, float mine, int first, int own) 
 //
 // This is a part of the way that everything waits for, and nobody can do it for another block faster than that does it itself: so it has only what the first weights are
 // asked for with, in few steps and without a branch; the rest is weigh()'s.
-template <int Eights>
-__device__ __forceinline__ int choose(const Round& a, Hall<Eights>& hall, const Bypass<Eights>& bypass) {
+template <int Eights, int C, class Loader>
+__device__ __forceinline__ int choose(const RoundT<Loader>& a, Hall<Eights, C>& hall, const Bypass<Eights>& bypass) {
   constexpr int R = Lines<Eights>;
   const int t = self(), lane = t & 31, row = t >> 5;
   auto& in = hall.first.choice;
@@ -401,8 +442,8 @@ __device__ __forceinline__ int choose(const Round& a, Hall<Eights>& hall, const 
 }
 
 // What the chosen ones count for each row, and the shared one. There is time for it while the first weights are on their way.
-template <int Eights>
-__device__ __forceinline__ void weigh(const Round& a, Hall<Eights>& hall) {
+template <int Eights, int C, class Loader>
+__device__ __forceinline__ void weigh(const RoundT<Loader>& a, Hall<Eights, C>& hall) {
   const int t = self(), lane = t & 31, warp = t >> 5;
   auto& in = hall.first.choice;
   auto& plan = hall.plan;
@@ -443,8 +484,8 @@ template <int Eights>
 constexpr bool Early = Eights == 1;
 
 // All that is done with the chosen experts, a task after the other, from the one on that this block has taken until none is left: the number behind them.
-//   up to ups()    gates and ups, sixteen columns of each, eight tasks an expert. A warp has one of the two matrices, and an eighth of the places
-//   from there on  the last matrices, 32 columns of all experts a task: sixteen experts behind each other, a warp each, and each as soon as its gate and up are there. In front of them
+//   up to ups()    gates and ups, sixteen columns of each, eight tasks an expert (32 on one card, where each expert has all 512 middle columns). A warp has one of the two matrices, and an eighth of the places
+//   from there on  the last matrices, 32 columns of all experts a task: sixteen experts behind each other, a warp each, and each as soon as its gate and up are there (four 128-wide slices on one card). In front of them
 //                  the shared expert's, whose places the warps share. Then the block tells all cards what this one has. What comes out of that goes on to the next mixers.
 //
 // Eight steps' weights of a warp are on their way, not more: what is asked of the memory beyond what it can do in its own answering time only makes everybody's next request wait. A step's
@@ -452,10 +493,11 @@ constexpr bool Early = Eights == 1;
 // behind so many weights a small answer takes 3 us to come (MEASURED, a V100, 2026-12-30), and all warps would wait for it.
 //
 // A row's experts are added in the order of their numbers: so its sum stays in one block, from the first expert to the last.
-template <int Eights, class Next, class Take>
-__device__ __forceinline__ int routed(const Round& a, const Next& next, Hall<Eights>& hall, int task, const Take& take) {
-  constexpr int R = Lines<Eights>, Window = 8, Matrix = Middle * (Hidden / 16), Brought = Places * Rows / 32;  // Matrix: the pairs of numbers that a gate has
-  static_assert(Hidden / 16 / Warps == Window && Middle / 16 == Window);
+template <int Eights, int C, class Loader, class Next, class Take>
+__device__ __forceinline__ int routed(const RoundT<Loader>& a, const Next& next, Hall<Eights, C>& hall, int task, const Take& take) {
+  using D = Dims<C>;
+  constexpr int R = Lines<Eights>, Window = 8, Matrix = D::Middle * (Hidden / 16), Brought = D::SlicePlaces * Rows / 32;  // Matrix: the pairs of numbers that a gate has
+  static_assert(Hidden / 16 / Warps == Window && D::SlicePlaces / 2 == Window);
   const auto& plan = hall.plan;
   const int t = self(), lane = t & 31, warp = t >> 5, line = line_of(lane), row = warp;
   const Seat seat(lane);
@@ -470,38 +512,44 @@ __device__ __forceinline__ int routed(const Round& a, const Next& next, Hall<Eig
   // A panel of a gate has 32 columns, a step of it sixteen places of these: 256 bytes, of which the first half has the first four of every eight columns (docs/formats.md). That is what the
   // even tasks take. Two groups of lanes take them from one step, the other two from one of other places.
   const int places = warp % 8 * 2 + (lane >> 3 & 1), source = line + (lane >> 2 & 1) * 8;
-  // Where a thread's weights are, eight steps behind each other: of gates and ups those of a task, of last matrices those of a turn.
-  const auto weights = [&](int task, int turn, int ups) -> Where {
+  // Where a thread's weights are, eight steps behind each other: of gates and ups those of a task, of last matrices those of a slice of a turn.
+  const auto weights = [&](int task, int turn, int slice, int ups) -> Where {
     if (task < ups) {
-      const int number = task - Chosen, part = number % Ups;
-      const int from = (2 * int(plan.expert[number / Ups]) + warp / 8) * Matrix + (part / 2 * (Hidden / 16) + places * Window) * 32 + part % 2 * 16 + source;
+      const int number = task - D::Chosen, part = number % D::Ups;
+      const int from = (2 * int(plan.expert[number / D::Ups]) + warp / 8) * Matrix + (part / 2 * (Hidden / 16) + places * Window) * 32 + part % 2 * 16 + source;
       return {a.w13 + from, a.s13 + from};
     }
-    const int from = (int(plan.expert[turn * Warps + warp]) * Downs + task - ups) * Window * 32 + lane;
+    const int from = ((int(plan.expert[turn * Warps + warp]) * Downs + task - ups) * D::Slices + slice) * Window * 32 + lane;
     return {a.w2 + from, a.s2 + from};
   };
   const auto load = [&](const Where& from, int i) { held[i] = {__ldcs(from.codes + i * 32), __ldcs(from.scales + i * 32)}; };
   // Whether this warp has something to do in a turn of last matrices.
-  const auto has = [&](int turn, int ups) { return (turn * Warps + warp) * Ups < ups - Chosen; };
+  const auto has = [&](int turn, int ups) { return (turn * Warps + warp) * D::Ups < ups - D::Chosen; };
 
   // What a turn of the last matrices takes: a warp's rows of what its expert's gate and up let through. They are asked for before the weights are.
   //
   // Only rows that have chosen the expert are wanted, two of sixteen: to bring all of them to 64 blocks is more than all these weights are. With sixteen rows a thread whose row is none
   // of these asks for nothing. That is a branch, at whose end a warp waits for all that is on its way: with eight rows this costs more than the rows, and there such a thread asks for what
   // its neighbour does ask for, which costs nothing more either (MEASURED, a V100, 2026-12-30: us a layer, 16 rows 145.2 -> 141.1 and 142.6, 8 rows 88.7 -> 92.8 and 88.3).
-  uint4 rows[Eights][Brought]{};
-  const auto look_for = [&](int turn, bool weighed = true) {
-    const int number = min(turn * Warps + warp, Jobs<Eights> - 1), own = lane % R;
-    const bool wanted = !weighed || plan.weight[number][own] != 0.f;
-    const uint4* const from = as<uint4>(a.middle) + number * Places * R + lane - own + (Eights == 2 || wanted ? own : plan.some[number]);
-    bool all = true;
-    if (Eights == 1 || wanted)
+  // On one card with sixteen rows (C == 1, Eights == 2), holding rows[2][4] across the 4-slice loop would exceed the 128-register limit on sm_70, so each slice streams one uint4 at a time into shared memory and defers the shared expert behind the routed loop.
+  constexpr bool PrefetchRows = C == 4 || Eights == 1;
+  uint4 rows[PrefetchRows ? Eights : 1][PrefetchRows ? Brought : 1]{};
+  const auto look_for = [&](int turn, int slice, bool weighed = true) {
+    if constexpr (!PrefetchRows) {
+      return true;
+    } else {
+      const int number = min(turn * Warps + warp, Jobs<Eights> - 1), own = lane % R;
+      const bool wanted = !weighed || plan.weight[number][own] != 0.f;
+      const uint4* const from = as<uint4>(a.middle) + (number * D::Places + slice * D::SlicePlaces) * R + lane - own + (Eights == 2 || wanted ? own : plan.some[number]);
+      bool all = true;
+      if (Eights == 1 || wanted)
 #pragma unroll
-      for (int e = 0; e < Eights; ++e)
+        for (int e = 0; e < Eights; ++e)
 #pragma unroll
-        for (int i = 0; i < Brought; ++i)
-          if (!there(rows[e][i])) rows[e][i] = look4(from + (e * Brought + i) * 32), all = all && there(rows[e][i]);
-    return all;
+          for (int i = 0; i < Brought; ++i)
+            if (!there(rows[e][i])) rows[e][i] = look4(from + (e * Brought + i) * 32), all = all && there(rows[e][i]);
+      return all;
+    }
   };
 
   int then = Early<Eights> ? hall.ahead[1] : None;
@@ -510,9 +558,11 @@ __device__ __forceinline__ int routed(const Round& a, const Next& next, Hall<Eig
   {
     const int ups = plan.ups();
     if (!known && task < ups && !t) asked = take();
-    if (task >= ups && task < ups + Downs && has(0, ups)) look_for(0, false);
+    if constexpr (PrefetchRows) {
+      if (task >= ups && task < ups + Downs && has(0, ups)) look_for(0, 0, false);
+    }
     if (task < ups || (task < ups + Downs && has(0, ups))) {
-      const Where from = weights(task, 0, ups);
+      const Where from = weights(task, 0, 0, ups);
 #pragma unroll
       for (int i = 0; i < Window; ++i) load(from, i);
     }
@@ -528,8 +578,10 @@ __device__ __forceinline__ int routed(const Round& a, const Next& next, Hall<Eig
     const int ups = plan.ups();
     const bool gate_behind = then < ups, last_behind = !gate_behind && then < ups + Downs && has(0, ups);
     if (gate_behind && !t) asked = take();
-    if (last_behind) look_for(0);
-    const Where from = weights(min(then, ups + Downs - 1), 0, ups);
+    if constexpr (PrefetchRows) {
+      if (last_behind) look_for(0, 0);
+    }
+    const Where from = weights(min(then, ups + Downs - 1), 0, 0, ups);
     const uint4* const x = &hall.first.x[places * Window * 2][line];
     Sums<Eights> sum;
     sum.clear();
@@ -539,8 +591,8 @@ __device__ __forceinline__ int routed(const Round& a, const Next& next, Hall<Eig
       if (gate_behind || last_behind) load(from, i);
     }
     // The two halves of a warp have the same columns.
-    if (Hall<Eights>::Sheets == 1) __syncthreads();  // whoever added up the tiles of the task before has read them
-    auto& tiles = hall.first.tiles[turn % Hall<Eights>::Sheets];
+    if (Hall<Eights, C>::Sheets == 1) __syncthreads();  // whoever added up the tiles of the task before has read them
+    auto& tiles = hall.first.tiles[turn % Hall<Eights, C>::Sheets];
 #pragma unroll
     for (int e = 0; e < Eights; ++e) {
       Tile& tile = sum.of[e];
@@ -552,21 +604,21 @@ __device__ __forceinline__ int routed(const Round& a, const Next& next, Hall<Eig
     __syncthreads();
     const int behind = gate_behind ? hall.ahead[turn] : None;
     if (warp < 2 * Eights) {
-      const int half = warp & 1, e = warp >> 1, line = lane >> 2, pair = lane & 3, number = (task - Chosen) / Ups, part = (task - Chosen) % Ups;
+      const int half = warp & 1, e = warp >> 1, line = lane >> 2, pair = lane & 3, number = (task - D::Chosen) / D::Ups, part = (task - D::Chosen) % D::Ups;
       const float scale = plan.scale[number];
       const auto sum_of = [&](int matrix) {
         const float2 v = all_of<8>(tiles[e], matrix * 16 + half * 8, line, pair);
         return make_float2(v.x * scale, v.y * scale);
       };
       const float2 g = sum_of(0), u = sum_of(1);
-      tell(a.middle + middle_at<Eights>(number, e * Rows + line, part / 2 * Panel + half * 16 + pair / 2 * 8) + part % 2 * 4 + pair % 2 * 2, let_through(g, u));
+      tell(a.middle + middle_at<Eights, C>(number, e * Rows + line, part / 2 * Panel + half * 16 + pair / 2 * 8) + part % 2 * 4 + pair % 2 * 2, let_through(g, u));
     }
     task = then, then = behind;
   }
   __syncthreads();
 #pragma unroll 1
   while (task < plan.ups() + Downs) {
-    const int ups = plan.ups(), panel = task - ups, turns = ((ups - Chosen) / Ups + Warps - 1) / Warps;  // turns: of sixteen experts
+    const int ups = plan.ups(), panel = task - ups, turns = ((ups - D::Chosen) / D::Ups + Warps - 1) / Warps;  // turns: of sixteen experts
     uint4(&in)[Places][R] = hall.last.in[warp];
     auto& tiles = hall.last.tiles;
     float sum = 0.f, others = 0.f, upper[Eights], lower[Eights];
@@ -584,9 +636,18 @@ __device__ __forceinline__ int routed(const Round& a, const Next& next, Hall<Eig
       }
     };
     // The shared expert's part: it has been there for long. Its weights are asked for in the last turn, when no others are any more, and it is added when these have been used.
+    static_assert(C == 1 || !Loader::Scaled);
     uint4 w{}, x[Eights]{};
-    const auto look_for_shared = [&] {
-      const uint4* const from = as<uint4>(a.middle) + (Jobs<Eights> * Places + warp) * R + line;
+    typename Loader::ProjectHeld shared_held{};
+    const auto w_shared = [&](int s) {
+      if constexpr (!Loader::Scaled) {
+        return __ldcs(Loader::shared_down_ptr(a.down, panel, lane >> 2 & 3, line, warp, (C == 4 ? a.rank * D::SlicePlaces : s * D::SlicePlaces)));
+      } else {
+        return uint4{};
+      }
+    };
+    const auto look_for_shared = [&](int s) {
+      const uint4* const from = as<uint4>(a.middle) + (Jobs<Eights> * D::Places + s * D::SlicePlaces + warp) * R + line;
       bool all = true;
 #pragma unroll
       for (int e = 0; e < Eights; ++e)
@@ -594,55 +655,110 @@ __device__ __forceinline__ int routed(const Round& a, const Next& next, Hall<Eig
       return all;
     };
     const auto ask_shared = [&] {
-      w = __ldcs(as<uint4>(a.down) + (panel * Panel + (lane >> 2 & 3) * 8 + line) * (512 / 8) + a.rank * Places + warp);
-      look_for_shared();
+      if constexpr (!Loader::Scaled) {
+        w = w_shared(0);
+        if constexpr (C == 1 && Eights == 1) {
+          // Ask ahead for shared down slices 1..3 into L2 (1.5 MiB across 64 blocks) before add_shared() (Eights == 1 only, see answers/24.log).
+          if ((warp & 3) == 0) {
+            const char* base = reinterpret_cast<const char*>(Loader::shared_down_ptr(a.down, panel, lane >> 2 & 3, line, warp, 0));
+#pragma unroll
+            for (int s = 1; s < D::Slices; ++s) asm volatile("prefetch.global.L2 [%0];" :: "l"(base + s * D::SlicePlaces * 16));
+          }
+        }
+      } else {
+        Loader::load_unit(shared_held, Loader::shared_down_ptr(a.down, panel, warp, lane));
+      }
+      look_for_shared(0);
     };
     const auto add_shared = [&] {
-      await(look_for_shared, a.state);
       Tile tile[Eights];
+      const float dscale = Loader::scale_of(a.down);
 #pragma unroll
-      for (int e = 0; e < Eights; ++e) tile[e].clear(), eight(tile[e], x[e], w), upper[e] = plan.gain[e * Rows + seat.row], lower[e] = plan.gain[e * Rows + seat.row + 2];
+      for (int e = 0; e < Eights; ++e) tile[e].clear(), upper[e] = plan.gain[e * Rows + seat.row] * dscale, lower[e] = plan.gain[e * Rows + seat.row + 2] * dscale;
+      if constexpr (!Loader::Scaled) {
+#pragma unroll 1
+        for (int s = 0; s < D::Slices; ++s) {
+          await([&] { return look_for_shared(s); }, a.state);
+          const uint4 ww = w;
+          if (s + 1 < D::Slices) w = w_shared(s + 1);
+#pragma unroll
+          for (int e = 0; e < Eights; ++e) eight(tile[e], x[e], ww), x[e] = {};
+          if (s + 1 < D::Slices) look_for_shared(s + 1);
+        }
+      } else {
+#pragma unroll 1
+        for (int s = 0; s < D::Slices; ++s) {
+          await([&] { return look_for_shared(s); }, a.state);
+          const uint4 ww = Loader::open_step(shared_held, s);
+#pragma unroll
+          for (int e = 0; e < Eights; ++e) eight(tile[e], x[e], ww), x[e] = {};
+          if (s + 1 < D::Slices) look_for_shared(s + 1);
+        }
+      }
       gather(others, tile, true);
     };
-    constexpr bool Late = Eights == 1;  // with sixteen rows no register is left for it
-    if (!Late) ask_shared(), add_shared();
+    constexpr bool Late = Eights == 1;  // with sixteen rows no register is left for prefetching it
+    constexpr bool DeferShared = !Late && C == 1;
+    if constexpr (!Late && !DeferShared) ask_shared(), add_shared();
 #pragma unroll 1
     for (int turn = 0; turn < turns; ++turn) {
-      const bool ends = turn + 1 == turns, takes = has(turn, ups), more = !ends && has(turn + 1, ups);
-      if (takes) await([&] { return look_for(turn); }, a.state);
-      const float* const by = plan.weight[min(turn * Warps + warp, Jobs<Eights> - 1)] + seat.row;
-#pragma unroll
-      for (int e = 0; e < Eights; ++e) {
-        upper[e] = takes ? by[e * Rows] : 0.f, lower[e] = takes ? by[e * Rows + 2] : 0.f;
-#pragma unroll
-        for (int i = 0; i < Brought; ++i) (&in[0][0])[lane + (e * Brought + i) * 32] = rows[e][i], rows[e][i] = {};
-      }
-      if (more) look_for(turn + 1);
-      if (ends && !t && then == None) asked = take();
-      if (Late && ends) ask_shared();
-      __syncwarp();
-      const Where from = weights(task, min(turn + 1, turns - 1), ups);
+      const bool ends = turn + 1 == turns, takes = has(turn, ups);
       Sums<Eights> sums;
       sums.clear();
+#pragma unroll 1
+      for (int s = 0; s < D::Slices; ++s) {
+        const bool last_s = s + 1 == D::Slices;
+        const bool more = !last_s ? takes : (!ends && has(turn + 1, ups));
+        const int nt = last_s ? min(turn + 1, turns - 1) : turn, ns = last_s ? 0 : s + 1;
+        if constexpr (PrefetchRows) {
+          if (takes) await([&] { return look_for(turn, s); }, a.state);
 #pragma unroll
-      for (int i = 0; i < Window; ++i) {
-        if (takes) sums.add([&](int second, int e) { return in[2 * i + second][e * Rows + line]; }, held[i].codes, held[i].scale);
-        if (more) load(from, i);
+          for (int e = 0; e < Eights; ++e)
+#pragma unroll
+            for (int i = 0; i < Brought; ++i) (&in[0][0])[lane + (e * Brought + i) * 32] = rows[e][i], rows[e][i] = {};
+          if (more) look_for(nt, ns);
+        } else {
+          const int number = min(turn * Warps + warp, Jobs<Eights> - 1), own = lane % R;
+          const bool wanted = takes && plan.weight[number][own] != 0.f;
+          const uint4* const src = as<uint4>(a.middle) + (number * D::Places + s * D::SlicePlaces) * R + lane;
+#pragma unroll 1
+          for (int k = 0; k < Eights * Brought; ++k) {
+            uint4 v{};
+            await([&] {
+              if (wanted && !there(v)) v = look4(src + k * 32);
+              return !wanted || there(v);
+            }, a.state);
+            (&in[0][0])[lane + k * 32] = v;
+          }
+        }
+        if (ends && last_s && !t && then == None) asked = take();
+        if (Late && ends && last_s) ask_shared();
+        __syncwarp();
+        const Where from = weights(task, nt, ns, ups);
+#pragma unroll
+        for (int i = 0; i < Window; ++i) {
+          if (takes) sums.add([&](int second, int e) { return in[2 * i + second][e * Rows + line]; }, held[i].codes, held[i].scale);
+          if (more) load(from, i);
+        }
       }
+      const float* const by = plan.weight[min(turn * Warps + warp, Jobs<Eights> - 1)] + seat.row;
+#pragma unroll
+      for (int e = 0; e < Eights; ++e) upper[e] = takes ? by[e * Rows] : 0.f, lower[e] = takes ? by[e * Rows + 2] : 0.f;
       gather(sum, sums.of, false);
     }
-    if (Late) add_shared();
+    if constexpr (DeferShared) ask_shared(), add_shared();
+    else if constexpr (Late) add_shared();
     if (row < R) hall.last.own[row][lane] = __float2half_rn(sum + others);
     if (!t) hall.ahead[0] = then == None ? int(asked) : then;
     __syncthreads();
     then = hall.ahead[0];
     if (then < ups + Downs && has(0, ups)) {
-      look_for(0);
-      const Where from = weights(then, 0, ups);
+      if constexpr (PrefetchRows) look_for(0, 0);
+      const Where from = weights(then, 0, 0, ups);
 #pragma unroll
       for (int i = 0; i < Window; ++i) load(from, i);
     }
-    if (warp < Cards * Eights) mixer::send(next, next.page(), panel, hall.last.own, here(warp));
+    if (warp < C * Eights) mixer::send(next, next.page(), panel, hall.last.own, here(warp));
     __syncthreads();
     task = then, then = None;
   }
@@ -650,8 +766,9 @@ __device__ __forceinline__ int routed(const Round& a, const Next& next, Hall<Eig
 }
 
 // What a block does for the layer, until it has a number that belongs to the mixer behind it. It comes with the first number that it has taken.
-template <int Eights, class Given, class Next, class Take>
-__device__ __forceinline__ mixer::Number layer(const Round& a, const Given& given, const Next& next, Hall<Eights>& hall, int task, const Take& take) {
+template <int Eights, int C, class Loader, class Given, class Next, class Take>
+__device__ __forceinline__ mixer::Number layer(const RoundT<Loader>& a, const Given& given, const Next& next, Hall<Eights, C>& hall, int task, const Take& take) {
+  using D = Dims<C>;
   unsigned number = 0;
   const auto ask = [&] {
     if (!self()) number = take();
@@ -666,7 +783,7 @@ __device__ __forceinline__ mixer::Number layer(const Round& a, const Given& give
     if (!rows) none_taken(), bring_rows(a, given, hall, scored), rows = true;
   };
 #pragma unroll 1
-  while (task < Chosen) {
+  while (task < D::Chosen) {
     if (task < Scored) score(a, given, hall, task, ask);
     else shared_up(a, hall, (task - Scored) * Sides + side(), bring, ask);
     __syncthreads();
@@ -676,7 +793,7 @@ __device__ __forceinline__ mixer::Number layer(const Round& a, const Given& give
     task = hall.task;
   }
   // Whose first number is a gate's in any case asks for the next one as well while there is time: a round chooses eight experts at least.
-  if (Early<Eights> && !self()) hall.ahead[1] = task < Chosen + Picks * Ups ? int(take()) : None;
+  if (Early<Eights> && !self()) hall.ahead[1] = task < D::Chosen + Picks * D::Ups ? int(take()) : None;
   const Bypass<Eights> bypass(a);
   bring();
   choose(a, hall, bypass);
@@ -685,15 +802,16 @@ __device__ __forceinline__ mixer::Number layer(const Round& a, const Given& give
 }
 
 // The last block that leaves makes all words nothing again that say themselves that they are there. It has made the plan, as all have.
-template <int Eights>
-__device__ __forceinline__ void clear(const Round& a, const Plan<Eights>& plan) {
+template <int Eights, int C, class Loader>
+__device__ __forceinline__ void clear(const RoundT<Loader>& a, const Plan<Eights, C>& plan) {
+  using D = Dims<C>;
   constexpr int R = Lines<Eights>;
   const int t = self();
   const auto none = [&](void* from, int words) {
 #pragma unroll 1
     for (int i = t; i < words; i += Threads) static_cast<uint4*>(from)[i] = {};
   };
-  none(a.scores, a.rows * Scored * 3), none(a.middle, plan.jobs * Places * R), none(a.middle + Jobs<Eights> * Places * R * 8, Places * R);
+  none(a.scores, a.rows * Scored * 3), none(a.middle, plan.jobs * D::Places * R), none(a.middle + Jobs<Eights> * D::Places * R * 8, D::Places * R);
   if (t < Counts) a.work[t] = 0;
 }
 

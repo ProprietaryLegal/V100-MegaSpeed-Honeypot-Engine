@@ -33,14 +33,16 @@ __global__ void normalized(D d) {
     write<half>(d.output)[row * Width + c] = __float2half_rn(bf(past[c] * inverse * number(d.weight, c)));
 }
 
-__global__ void keep(draft_dense_keep_t d) {
+template <int Kv, class D>
+__global__ void keep(D d) {
+  constexpr int W = Kv * Head;
   const int row = blockIdx.x;
   if (d.path && index_of(d.path, row) != row) return;
   const int slot = (index_of(d.first, 0) + row) % Slots;
   const int head = threadIdx.x / 32;
-  turn(read<half>(d.k) + row * 256 + head * Head, d.weight, read<float>(d.angles) + row * Head,
-       write<half>(d.keys) + slot * 256 + head * Head, 1.e-6f);
-  for (int c = threadIdx.x; c < 256; c += 64) write<half>(d.values)[slot * 256 + c] = read<half>(d.v)[row * 256 + c];
+  turn(read<half>(d.k) + row * W + head * Head, d.weight, read<float>(d.angles) + row * Head,
+       write<half>(d.keys) + slot * W + head * Head, 1.e-6f);
+  for (int c = threadIdx.x; c < W; c += Kv * 32) write<half>(d.values)[slot * W + c] = read<half>(d.v)[row * W + c];
 }
 
 // Adjacent pairs of query heads use the same K,V head. Each warp loads
@@ -146,7 +148,7 @@ __global__ void chain(draft_chain_t d) {
   }
 }
 
-const Kernels kernels(normalized<draft_dense_seed_t>, normalized<draft_dense_join_t>, keep, causal, combine<2, draft_causal_t>,
+const Kernels kernels(normalized<draft_dense_seed_t>, normalized<draft_dense_join_t>, keep<2, draft_dense_keep_t>, keep<4, draft_dense_keep_four_t>, causal, combine<2, draft_causal_t>,
                       chain, turn_rings, causal_rings, combine<2, draft_qwen_rings_t>);
 }
 }
@@ -162,7 +164,13 @@ int32_t draft_dense_join(const draft_dense_join_t* d, void* queue) {
 }
 int32_t draft_dense_keep(const draft_dense_keep_t* d, void* queue) {
   if (d->rows < 1 || d->rows > Window) return refuse("draft_dense_keep", "at most one window");
-  return launch("draft_dense_keep", keep, d->rows, 64, *d, queue);
+  return launch("draft_dense_keep", keep<2, draft_dense_keep_t>, d->rows, 64, *d, queue);
+}
+int32_t draft_dense_keep_four(const draft_dense_keep_four_t* d, void* queue) {
+  if (d->rows < 1 || d->rows > Window) return refuse("draft_dense_keep_four", "at most one window");
+  if (bad_ptr(d->first, 4) || bad_opt(d->path, 4) || bad_ptrs(d->angles, d->weight, d->k, d->v, d->keys, d->values))
+    return refuse("draft_dense_keep_four", "null or misaligned pointer");
+  return launch("draft_dense_keep_four", keep<4, draft_dense_keep_four_t>, d->rows, 128, *d, queue);
 }
 int32_t draft_causal(const draft_causal_t* d, void* queue) {
   if (d->rows < 2 || d->rows > 8) return refuse("draft_causal", "expected 2 to 8 rows");

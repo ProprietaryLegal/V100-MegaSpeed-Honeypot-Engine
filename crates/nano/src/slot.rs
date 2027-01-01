@@ -91,7 +91,9 @@ impl Slot {
                     return Seed::Prompt;
                 }
                 Start::Slot { from_copy: false, .. } => (),
-                Start::Pages { .. } | Start::Fork { .. } | Start::Store { .. } => panic!("Nano needs GDP and convolution history with its pages"),
+                Start::Pages { .. } | Start::Fork { .. } | Start::Waypoint { .. } | Start::Store { .. } => {
+                    panic!("Nano needs GDP and convolution history with its pages")
+                }
             }
         }
         let recent = self.recent.as_ref().expect("missing Nano slot");

@@ -40,3 +40,17 @@ door qwen_layers "Half layers of a written round of Qwen4 that follow each other
   rows       i32 8..=16       # which program: as round_qwen_layers_list says it, 8 or 16
   list       in  u8 [steps][192] @16
   counts     inout u32 [256] @16
+
+door qwen_layers_one "Half layers of a written round of Qwen4 that follow each other, state layers and experts by turns, for one or two companies of chats, on one card, joined by round_qwen_layers_list"
+  steps      i32 2..=256
+  second     i32 0..=254
+  rows       i32 8..=16
+  list       in  u8 [steps][192] @16
+  counts     inout u32 [256] @16
+
+door qwen_layers_twelve_one "Half layers of a written round of Qwen4 with twelve-bit dense weights, state layers and experts by turns, for one or two companies of chats, on one card, joined by round_qwen_layers_list"
+  steps      i32 2..=256
+  second     i32 0..=254
+  rows       i32 8..=16
+  list       in  u8 [steps][192] @16
+  counts     inout u32 [256] @16

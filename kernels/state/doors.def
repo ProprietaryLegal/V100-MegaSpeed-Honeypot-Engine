@@ -42,7 +42,7 @@ door lexical "Add gated n-gram values and their dilated convolution to the strea
 
 door delta "Gated DeltaNet, one FP32 matrix per value head, in causal order"
   rows i32 1..=4096
-  keep i32 1..=8                 # rows at up to 8, one final boundary for longer reads
+  keep i32 1..=8                 # rows at up to 8, or 1: the last one's only. One final boundary for longer reads
   projected in half [rows][12352]      # Q 2048, K 2048, V 4096, z 4096, b 32, a 32
   conv in half [8192][4]               # -3,-2,-1,0 on raw QKV then SiLU
   decay in half [32]                   # A_log
@@ -633,6 +633,181 @@ door qwen_settle "Bring the rows of a chat's last written round that stayed into
   before inout f32 [layers][slots][8][128][128] @16
   tail inout half [layers][slots][3][2048]
 
+door qwen_mixer_one "The four streams of up to sixteen rows on one card; before it, if named, a half layer's last matrix"
+  rows i32 1..=16
+  incoming i32 0..=1
+  seen maybe in half [rows][4096]
+  matrix maybe in half [2048][4096]
+  state inout u8 [256]
+  post inout u8 [419584]
+  wide inout f32 [rows][4][2048] @16
+  norm in half [4][2048]
+  down in half [256][8192]
+  up in half [8192][256]
+  block maybe in half [4][8192]
+  hidden out half [rows][2048]
+  gains inout f32 [rows][4]
+  work inout f32 [590032] @16
+
+door qwen_mixer_twelve_one "The four streams of up to sixteen rows on one card with twelve-bit weights; before it, if named, a half layer's last matrix"
+  rows i32 1..=16
+  incoming i32 0..=1
+  scale f32 x3                         # 2^(by - 3) for down, up, and optional matrix
+  seen maybe in half [rows][4096]
+  matrix maybe in u8 [12582912] @16    # 2048 x 4096 in twelve-bit units
+  state inout u8 [256]
+  post inout u8 [419584]
+  wide inout f32 [rows][4][2048] @16
+  norm in half [4][2048]
+  down in u8 [3145728] @16             # 256 x 8192 in twelve-bit units
+  up in u8 [3145728] @16               # 8192 x 256 in twelve-bit units
+  block maybe in half [4][8192]
+  hidden out half [rows][2048]
+  gains inout f32 [rows][4]
+  work inout f32 [590032] @16
+
+door qwen_delta_one "All of a state layer that comes before its experts, for up to sixteen rows of up to eight chats on one card, with the mixer behind it"
+  rows i32 1..=16
+  slots i32 1..=64
+  which i32 x8 0..=63
+  counts i32 x8 0..=8
+  stride i32 755712..=67108864         # bytes from a chat's tapes to those of the next slot, a multiple of 16
+  state inout u8 [256]
+  post inout u8 [419584]
+  hidden inout half [rows][2048]
+  matrix in half [12352][2048]
+  conv in half [8192][4]
+  decay in half [32]
+  bias in half [32]
+  norm in half [128]
+  pending in i32 [slots][4]
+  before inout f32 [slots][32][128][128] @16
+  tail in half [slots][3][8192]
+  tapes inout u8 [slots][stride]
+  last in half [2048][4096]
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048]
+  mix_down in half [256][8192]
+  mix_up in half [8192][256]
+  mix_block maybe in half [4][8192]
+  mixed maybe out half [rows][2048]
+  gains inout f32 [rows][4]
+  mix_work inout f32 [590032] @16
+  work inout u32 [493632] @16
+
+door qwen_delta_twelve_one "All of a state layer that comes before its experts, with twelve-bit projection, output, and mixer weights, for up to sixteen rows of up to eight chats on one card, with the mixer behind it"
+  rows i32 1..=16
+  slots i32 1..=64
+  which i32 x8 0..=63
+  counts i32 x8 0..=8
+  stride i32 755712..=67108864         # bytes from a chat's tapes to those of the next slot, a multiple of 16
+  scale f32 x4                         # 2^(by - 3) for matrix, last, mix_down, and mix_up
+  state inout u8 [256]
+  post inout u8 [419584]
+  hidden inout half [rows][2048]
+  matrix in u8 [37945344] @16          # 12352 x 2048 in twelve-bit units
+  conv in half [8192][4]
+  decay in half [32]
+  bias in half [32]
+  norm in half [128]
+  pending in i32 [slots][4]
+  before inout f32 [slots][32][128][128] @16
+  tail in half [slots][3][8192]
+  tapes inout u8 [slots][stride]
+  last in u8 [12582912] @16            # 2048 x 4096 in twelve-bit units
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048]
+  mix_down in u8 [3145728] @16         # 256 x 8192 in twelve-bit units
+  mix_up in u8 [3145728] @16           # 8192 x 256 in twelve-bit units
+  mix_block maybe in half [4][8192]
+  mixed maybe out half [rows][2048]
+  gains inout f32 [rows][4]
+  mix_work inout f32 [590032] @16
+  work inout u32 [493632] @16
+
+door qwen_delta_wide_twelve_one "All of a state layer that comes before its experts, with twelve-bit projection, output, and mixer weights, for 9 to 64 rows of up to eight chats on one card, with the mixer behind it"
+  rows i32 9..=64
+  slots i32 1..=64
+  which i32 x8 0..=63
+  counts i32 x8 0..=8
+  stride i32 755712..=67108864         # bytes from a chat's tapes to those of the next slot, a multiple of 16
+  scale f32 x4                         # 2^(by - 3) for matrix, last, mix_down, and mix_up
+  hidden inout half [rows][2048] @16
+  matrix in u8 [37945344] @16          # 12352 x 2048 in twelve-bit units
+  conv in half [8192][4]
+  decay in half [32]
+  bias in half [32]
+  norm in half [128]
+  pending in i32 [slots][4]
+  before inout f32 [slots][32][128][128] @16
+  tail in half [slots][3][8192]
+  tapes inout u8 [slots][stride]
+  last in u8 [12582912] @16            # 2048 x 4096 in twelve-bit units
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048]
+  mix_down in u8 [3145728] @16         # 256 x 8192 in twelve-bit units
+  mix_up in u8 [3145728] @16           # 8192 x 256 in twelve-bit units
+  mix_block maybe in half [4][8192]
+  mixed maybe out half [rows][2048] @16
+  gains inout f32 [rows][4]
+  work work u8 [4734976] @256
+
+door qwen_open_twelve "Expand a Qwen4 twelve-bit matrix (standard, shared_up, or shared_down) to exact row-major FP16"
+  rows i32 256..=12352                 # multiple of 8
+  cols i32 256..=8192                  # multiple of 128
+  layout i32 0..=2                     # 0=standard, 1=shared_up (512x2048), 2=shared_down (2048x512)
+  scale f32                            # 2^(by - 3)
+  codes in u8 [rows * cols * 3 / 2] @16
+  output out half [rows][cols] @16
+
+door qwen_settle_one "Bring the rows of a chat's last written round that stayed into the states of all its state layers on one card"
+  layers i32 1..=48
+  slots i32 1..=64
+  slot i32 0..=63
+  stride i32 755712..=67108864
+  pending in i32 [slots][4]
+  tapes in u8 [layers][slots][stride]
+  before inout f32 [layers][slots][32][128][128] @16
+  tail inout half [layers][slots][3][8192]
+
+door qwen_features_one "What the n-grams of up to sixteen rows stand for on one card: all four streams' keys and the values"
+  rows i32 1..=16
+  slots i32 1..=64
+  which i32 x8 0..=63
+  counts i32 x8 0..=8
+  stride i32 16..=67108864
+  first i32 0..=67108848
+  scale f32
+  letters in u8 [slots][stride] @16
+  key in half [8192][2048] @16
+  value in half [2048][2048] @16
+  keys out f32 [rows][4][2048] @16
+  mail inout u8 [131328] @16
+
+door qwen_lexed_one "The n-gram update of up to sixteen rows on one card, behind the first layer's experts, and the mixer behind it"
+  rows i32 1..=16
+  slots i32 1..=64
+  which i32 x8 0..=63
+  counts i32 x8 0..=8
+  state inout u8 [256]
+  post inout u8 [419584]
+  mail inout u8 [131328] @16
+  hidden out half [rows][2048]
+  keys in f32 [rows][4][2048] @16
+  nk in half [4][2048] @16
+  nq in half [4][2048] @16
+  nc in half [4][2048] @16
+  conv in half [8192][4] @16
+  past in half [slots][9][8192] @16
+  history inout half [slots][8][9][8192] @16
+  wide inout f32 [rows][4][2048] @16
+  mix_norm in half [4][2048]
+  mix_down in half [256][8192]
+  mix_up in half [8192][256]
+  mix_block maybe in half [4][8192]
+  gains inout f32 [rows][4]
+  mix_work inout f32 [590032] @16
+
 door qwen_lexical "Take expert sums while unpacking n-gram features for this chat"
   rank i32 0..=3
   cards i32 2..=4
@@ -871,6 +1046,21 @@ door qwen_block_delta "Advance the state of a prompt on four cards, 32 rows at a
   matrices out f32 [keep][32/cards][128][128]
   output out half [rows][4096/cards]
   scratch work f32 [rows][8192/cards] @16
+
+door qwen_block_delta_one "Advance the state of a prompt on one card, 32 rows at a time, on the tensor cores"
+  rows i32 9..=4096
+  keep i32 1..=1
+  projected in half [rows][12352]
+  conv in half [8192][4]
+  decay in half [32]
+  bias in half [32]
+  norm in half [128]
+  past in half [3][8192]
+  before in f32 [32][128][128]
+  history out half [keep][3][8192]
+  matrices out f32 [keep][32][128][128]
+  output out half [rows][4096]
+  scratch work f32 [up(rows,32)/32][231936] @16
 
 door qwen_block_inner "The same, but what the heads make of a row goes to the card that keeps the row's streams, beside what the three others put there"
   rank i32 0..=3

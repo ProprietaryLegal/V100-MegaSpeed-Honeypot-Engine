@@ -12,8 +12,8 @@ __device__ __forceinline__ void add(Tile& sum, uint4 x, uint4 w) {
   sum.add_row_column(make_uint2(x.z, x.w), make_uint2(w.z, w.w));
 }
 
-template <bool Inward>
-__global__ __launch_bounds__(Threads) void project(Work a) {
+template <bool Inward, int Middle>
+__global__ __launch_bounds__(Threads) void project(WorkOf<Middle> a) {
   const int t = threadIdx.x, lane = t % 32, block = blockIdx.y;
   const int* offsets = static_cast<const int*>(a.offsets);
   // A short pass may have fewer slots than there are experts. A group's first
@@ -30,7 +30,7 @@ __global__ __launch_bounds__(Threads) void project(Work a) {
   const int slot = slots[min(seat.line, count - 1)];
   const int panel = blockIdx.x * (Threads / 32) + t / 32;
   constexpr int depth = Inward ? Width : Middle, panels = (Inward ? 2 * Middle : Width) / 32;
-  const half* row = Inward ? static_cast<const half*>(a.hidden) + (slot / 8) * Width : static_cast<const half*>(a.middle) + slot * Middle;
+  const half* row = Inward ? static_cast<const half*>(a.hidden) + (slot / 8) * Width : static_cast<const half*>(a.middle) + size_t(slot) * Middle;
   const auto codes = static_cast<const uint2*>(Inward ? a.w13 : a.w2);
   const auto scales = static_cast<const uint8_t*>(Inward ? a.s13 : a.s2);
   const float scale = static_cast<const float*>(Inward ? a.g13 : a.g2)[expert] * Undone;
@@ -58,7 +58,7 @@ __global__ __launch_bounds__(Threads) void project(Work a) {
       if constexpr (Inward) return z / (1.f + expf(-z)) * (y * by);
       return z;
     };
-    half* dest = Inward ? static_cast<half*>(a.middle) + at * Middle : static_cast<half*>(a.parts) + at * Width;
+    half* dest = Inward ? static_cast<half*>(a.middle) + size_t(at) * Middle : static_cast<half*>(a.parts) + size_t(at) * Width;
     dest += panel * 32 + seat.column;
     *reinterpret_cast<half2*>(dest) = __floats2half2_rn(finish(v.x, u.x), finish(v.y, u.y));
     *reinterpret_cast<half2*>(dest + 4) = __floats2half2_rn(finish(v.z, u.z), finish(v.w, u.w));
@@ -67,11 +67,12 @@ __global__ __launch_bounds__(Threads) void project(Work a) {
   store(seat.row + 2, make_float4(sum.v2, sum.v3, sum.v6, sum.v7), make_float4(up.v2, up.v3, up.v6, up.v7));
 }
 
-Kernels programs(project<true>, project<false>);
+Kernels programs(project<true, 128>, project<false, 128>, project<true, 512>, project<false, 512>);
 
-int run(const Work& d, void* queue) {
+template <int Middle>
+int run(const WorkOf<Middle>& d, void* queue, const char* name) {
   const int blocks = min(256, d.rows * 8) + d.rows * 8 / Slots;
-  if (int e = launch(name, project<true>, dim3(Middle / Threads, blocks), Threads, d, queue)) return e;
-  return launch(name, project<false>, dim3(Width / Threads, blocks), Threads, d, queue);
+  if (int e = launch(name, project<true, Middle>, dim3(Middle / Threads, blocks), Threads, d, queue)) return e;
+  return launch(name, project<false, Middle>, dim3(Width / Threads, blocks), Threads, d, queue);
 }
 }  // namespace honeypot::experts::prompt::few

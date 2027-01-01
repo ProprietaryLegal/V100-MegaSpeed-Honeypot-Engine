@@ -92,7 +92,9 @@ __global__ void walk(Delta<Cards> a) {
   }
 }
 #include "qwen_tensor.cuh"
-Kernels kernels(prepare<2>, prepare<4>, walk<2>, walk<4>, finish<2>, finish<4>, tensor::prepare, tensor::sweep, tensor::settle);
+Kernels kernels(prepare<2>, prepare<4>, walk<2>, walk<4>, finish<2>, finish<4>,
+                tensor::prepare<4>, tensor::sweep<4>, tensor::settle<4>,
+                tensor::prepare<1>, tensor::sweep<1>, tensor::settle<1>);
 
 template <int Cards>
 int run(const state_delta_part_t& d, void* queue, const char* name) {
@@ -133,7 +135,20 @@ int32_t state_qwen_block_delta(const state_qwen_block_delta_t* d, void* queue) {
   using namespace honeypot::delta::wide;
   constexpr auto name = "state_qwen_block_delta";
   if (const char* e = d->cards == 4 ? wrong<256, 4096>(d) : "expected four cards") return honeypot::refuse(name, e);
-  return tensor::run(job_of(d, d->output), honeypot::inner_here(d->output, d->rows), queue, name);
+  return tensor::run<4>(job_of(d, d->output), honeypot::inner_here(d->output, d->rows), queue, name);
+}
+
+int32_t state_qwen_block_delta_one(const state_qwen_block_delta_one_t* d, void* queue) {
+  using namespace honeypot;
+  using namespace honeypot::delta::wide;
+  constexpr auto name = "state_qwen_block_delta_one";
+  if (d->rows < 9 || d->rows > 4096 || d->keep != 1)
+    return refuse(name, "invalid rows or snapshot count");
+  if (bad_ptrs(d->projected, d->conv, d->decay, d->bias, d->norm, d->past, d->before, d->history, d->matrices, d->output, d->scratch))
+    return refuse(name, "null or misaligned pointer");
+  const state_delta_t a{d->rows, d->keep, d->projected, d->conv, d->decay, d->bias, d->norm,
+                        d->past, d->before, d->history, d->matrices, d->output, d->scratch};
+  return tensor::run<1>(a, honeypot::Inner{}, queue, name);
 }
 
 int32_t state_qwen_block_inner(const state_qwen_block_inner_t* d, void* queue) {
@@ -141,5 +156,5 @@ int32_t state_qwen_block_inner(const state_qwen_block_inner_t* d, void* queue) {
   constexpr auto name = "state_qwen_block_inner";
   if (const char* e = d->cards == 4 ? wrong<256, 4096>(d) : "expected four cards") return honeypot::refuse(name, e);
   if (const char* e = honeypot::inner_wrong(*d)) return honeypot::refuse(name, e);
-  return tensor::run(job_of(d, nullptr), honeypot::inner_at(*d), queue, name);
+  return tensor::run<4>(job_of(d, nullptr), honeypot::inner_at(*d), queue, name);
 }

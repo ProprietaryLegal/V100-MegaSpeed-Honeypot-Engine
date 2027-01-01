@@ -501,6 +501,115 @@ door qwen_moe "A round's experts on one of four cards in one launch: router, cho
   mix_block maybe in half [4][8192] @16
   mix_work inout f32 [147664] @16
 
+door qwen_moe_one "A round's whole experts on one card in one launch: router, choice, plan, the chosen experts and the shared one; then the next mixer"
+  rows i32 1..=16
+  state inout u8 [256]
+  post inout u8 [419584]
+  hidden inout half [rows][2048] @16
+  router in half [256][2048] @16
+  gate in half [512][2048] @16
+  up in half [512][2048] @16
+  bypass in half [2048] @16
+  down in half [2048][512] @16
+  w13 in u4 [256][2][512][2048] @8
+  s13 in u8 [256][2][512][128]
+  g13 in f32 [256]
+  w2 in u4 [256][2048][512] @8
+  s2 in u8 [256][2048][32]
+  g2 in f32 [256]
+  scores inout f32 [16][3][32][4] @16
+  middle inout half [129][16][64][8] @16
+  work inout u32 [352] @16
+  wide inout f32 [rows][4][2048] @16
+  gains inout f32 [rows][4]
+  mixed maybe out half [rows][2048] @16
+  mix_norm maybe in half [4][2048] @16
+  mix_down maybe in half [256][8192] @16
+  mix_up maybe in half [8192][256] @16
+  mix_block maybe in half [4][8192] @16
+  mix_work inout f32 [590032] @16
+
+door qwen_moe_twelve_one "A round's whole experts on one card with twelve-bit shared expert and mixer weights"
+  rows i32 1..=16
+  scale f32 x5                         # 2^(by - 3) for gate, up, down, mix_down, mix_up
+  state inout u8 [256]
+  post inout u8 [419584]
+  hidden inout half [rows][2048] @16
+  router in half [256][2048] @16
+  gate in u8 [1572864] @16             # 512 x 2048 in twelve-bit shared_up units
+  up in u8 [1572864] @16               # 512 x 2048 in twelve-bit shared_up units
+  bypass in half [2048] @16
+  down in u8 [1572864] @16             # 2048 x 512 in twelve-bit shared_down units
+  w13 in u4 [256][2][512][2048] @8
+  s13 in u8 [256][2][512][128]
+  g13 in f32 [256]
+  w2 in u4 [256][2048][512] @8
+  s2 in u8 [256][2048][32]
+  g2 in f32 [256]
+  scores inout f32 [16][3][32][4] @16
+  middle inout half [129][16][64][8] @16
+  work inout u32 [352] @16
+  wide inout f32 [rows][4][2048] @16
+  gains inout f32 [rows][4]
+  mixed maybe out half [rows][2048] @16
+  mix_norm maybe in half [4][2048] @16
+  mix_down maybe in u8 [3145728] @16   # 256 x 8192 in twelve-bit units
+  mix_up maybe in u8 [3145728] @16     # 8192 x 256 in twelve-bit units
+  mix_block maybe in half [4][8192] @16
+  mix_work inout f32 [590032] @16
+
+door qwen_wide_one "A round's whole experts on one card for 1 to 64 rows, reading each chosen expert's weights once, with the next mixer"
+  rows i32 1..=64
+  hidden inout half [rows][2048] @16
+  router in half [256][2048] @16
+  gate in half [512][2048] @16
+  up in half [512][2048] @16
+  bypass in half [2048] @16
+  down in half [2048][512] @16
+  w13 in u4 [256][2][512][2048] @8
+  s13 in u8 [256][2][512][128]
+  g13 in f32 [256]
+  w2 in u4 [256][2048][512] @8
+  s2 in u8 [256][2048][32]
+  g2 in f32 [256]
+  work work u8 [5015552] @256
+  wide inout f32 [rows][4][2048] @16
+  gains inout f32 [rows][4]
+  mixed maybe out half [rows][2048] @16
+  mix_norm maybe in half [4][2048] @16
+  mix_down maybe in half [256][8192] @16
+  mix_up maybe in half [8192][256] @16
+  mix_block maybe in half [4][8192] @16
+
+door qwen_wide_twelve_one "A round's whole experts on one card for 1 to 64 rows with twelve-bit shared expert and mixer weights"
+  rows i32 1..=64
+  scale f32 x5                         # 2^(by - 3) for gate, up, down, mix_down, mix_up
+  hidden inout half [rows][2048] @16
+  router in half [256][2048] @16
+  gate in u8 [1572864] @16             # 512 x 2048 in twelve-bit shared_up units
+  up in u8 [1572864] @16               # 512 x 2048 in twelve-bit shared_up units
+  bypass in half [2048] @16
+  down in u8 [1572864] @16             # 2048 x 512 in twelve-bit shared_down units
+  w13 in u4 [256][2][512][2048] @8
+  s13 in u8 [256][2][512][128]
+  g13 in f32 [256]
+  w2 in u4 [256][2048][512] @8
+  s2 in u8 [256][2048][32]
+  g2 in f32 [256]
+  work work u8 [5015552] @256
+  wide inout f32 [rows][4][2048] @16
+  gains inout f32 [rows][4]
+  mixed maybe out half [rows][2048] @16
+  mix_norm maybe in half [4][2048] @16
+  mix_down maybe in u8 [3145728] @16   # 256 x 8192 in twelve-bit units
+  mix_up maybe in u8 [3145728] @16     # 8192 x 256 in twelve-bit units
+  mix_block maybe in half [4][8192] @16
+
+door qwen_post_one "Place up to 16 rows of FP16 expert sums into a one-card PostT<1> page for state_qwen_lexed_one"
+  rows i32 1..=16
+  sums in half [rows][2048] @16
+  post inout u8 [419584] @16
+
 
 # GATE_ROWS assigns ceil(rows / 4) adjacent rows to each rank. The last
 # rank may have none. Six FP32 weights per row, then six i32 IDs per row.
@@ -563,6 +672,33 @@ door qwen_rows "The eight routed experts of every row of a prompt on one of four
   g2 in f32 [256]
   middle work half [rows][8][128] @16   # SiLU(gate*x) * (up*x), no clamp
   parts out half [rows][8][2048] @16    # links qwen_share_experts adds them
+
+door qwen_rows_one "The eight routed experts of every row of a prompt on one card: what each of them adds to the row, as halves"
+  rows i32 9..=4096
+  hidden in half [rows][2048] @16
+  weights in f32 [rows][8]
+  perm in i32 [rows*8]
+  ids in i32 [rows*8]
+  offsets in i32 [rows*8+1]
+  w13 in u4 [256][2][512][2048]      # gate then up inside each expert
+  s13 in u8 [256][2][512][128]
+  g13 in f32 [256]                     # one common gate/up global per expert
+  w2 in u4 [256][2048][512]
+  s2 in u8 [256][2048][32]
+  g2 in f32 [256]
+  middle work half [rows][8][512] @16   # SiLU(gate*x) * (up*x), no clamp
+  parts out half [rows][8][2048] @16    # experts qwen_shared_one adds them
+
+door qwen_shared_one "Add the sigmoid-gated shared SwiGLU to the eight routed half contributions on one card"
+  rows i32 9..=4096
+  hidden in half [rows][2048] @16
+  parts in half [rows][8][2048] @16
+  gate in half [512][2048]
+  up in half [512][2048]
+  down in half [2048][512]
+  bypass in half [2048]                # multiply shared output by sigmoid(dot(bypass,hidden))
+  middle work half [rows][512]
+  result out half [rows][2048]
 
 door qwen_short_gate "Shared expert middle and bypass gain for one quarter of Qwen4 columns"
   rows i32 65..=511

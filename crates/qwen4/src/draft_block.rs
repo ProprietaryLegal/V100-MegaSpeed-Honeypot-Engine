@@ -3,11 +3,11 @@
 //!
 //! The layers read the planes where the pack's bytes lie. Two of a layer's matrices stand behind what the cards have shared out among them, the heads and the gated columns: of these a card
 //! wants all rows and the columns that belong to its own part, where the pack gives it some rows with all columns. That is as many bytes, so [`bind`] puts them in the same place.
-use super::{Draft, Planes, TAP_BYTES, round::Writer};
+use super::{Draft, Planes, round::Writer};
 use crate::{memory::Memory, round::Shape};
-use doors::draft::{QwenBlock, QwenPast};
+use doors::draft::{QwenBlock, QwenBlockFour, QwenBlockFourOne, QwenBlockOne, QwenPast, QwenPastOne, QwenPastTen, QwenPastTenOne};
 use model::{Lay, Spot, Step};
-use pack::Pack;
+use pack::{Pack, qwen4::draft::Shape as DraftShape};
 use std::{fs::File, os::unix::fs::FileExt, path::Path};
 
 /// Rows of a launch.
@@ -28,26 +28,51 @@ const OTHER: &[(&str, usize)] = &[
     ("self_attn.k_proj", 256),
     ("self_attn.v_proj", 256),
 ];
+const OTHER_FOUR: &[(&str, usize)] = &[
+    ("attention_conv.kernel_projection", 512),
+    ("mlp_conv.kernel_projection", 512),
+    ("self_attn.q_proj", 512),
+    ("self_attn.k_proj", 512),
+    ("self_attn.v_proj", 512),
+];
+const MLP_ONE: &[(&str, usize)] = &[("mlp.gate_proj", 6144), ("mlp.up_proj", 6144)];
+const OTHER_ONE: &[(&str, usize)] = &[
+    ("attention_conv.kernel_projection", 512),
+    ("mlp_conv.kernel_projection", 512),
+    ("self_attn.q_proj", 2048),
+    ("self_attn.k_proj", 256),
+    ("self_attn.v_proj", 256),
+];
+const OTHER_ONE_FOUR: &[(&str, usize)] = &[
+    ("attention_conv.kernel_projection", 512),
+    ("mlp_conv.kernel_projection", 512),
+    ("self_attn.q_proj", 2048),
+    ("self_attn.k_proj", 512),
+    ("self_attn.v_proj", 512),
+];
 
 pub(super) struct Together {
+    cards: usize,
+    shape: DraftShape,
     layers: Spot,
     /// For the launch of the layers, and for the one before it that keeps the rows: what the cards tell each other, and what a card's blocks do.
     letters: [Letters; 2],
-    /// Four transfers a layer in the plan, two by columns and two by codes.
+    /// Four transfers a layer in the plan on four cards (two by columns, two by codes); two on one card (codes only).
     transfers: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Copy)]
 struct Letters {
-    post: Spot,
+    post: Option<Spot>,
     work: Spot,
 }
 
 impl Letters {
     /// This card's post or another's.
     fn on(&self, rank: pack::Rank, card: usize) -> Spot {
+        let post = self.post.expect("post allocated");
         let on = if card == rank.index() { doors::On::Here } else { doors::On::Peer(card as u8) };
-        Spot { on, ..self.post }
+        Spot { on, ..post }
     }
 
     fn posts(&self, rank: pack::Rank) -> [Spot; CARDS] {
@@ -56,10 +81,18 @@ impl Letters {
 }
 
 impl Together {
-    pub fn new(planes: &Planes, lay: &mut Lay, fixed: &mut Vec<(Spot, Vec<u8>)>) -> Result<Self, String> {
+    pub fn new(rank: pack::Rank, shape: DraftShape, planes: &Planes, lay: &mut Lay, fixed: &mut Vec<(Spot, Vec<u8>)>) -> Result<Self, String> {
+        let cards = rank.count();
         let first = planes["layers.0.input_layernorm.weight"];
         let layers = Spot { bytes: planes["norm.weight"].end() - first.at, ..first };
-        if Some(layers.bytes) != QwenBlock::layers_bytes() {
+        let expected = match (cards, shape.kv_heads) {
+            (1, 2) => QwenBlockOne::layers_bytes(),
+            (1, 4) => QwenBlockFourOne::layers_bytes(),
+            (_, 2) => QwenBlock::layers_bytes(),
+            (_, 4) => QwenBlockFour::layers_bytes(),
+            (_, kv) => return Err(format!("unsupported drafter kv_heads {kv}")),
+        };
+        if Some(layers.bytes) != expected {
             return Err(format!("the drafter's five layers have {} bytes from the first norm to the last", layers.bytes));
         }
         // The runner writes these transfers over the original pack. Only
@@ -70,103 +103,222 @@ impl Together {
             let rows: usize = local.iter().map(|&(_, rows)| rows).sum();
             (codes::bytes(rows, 2048) + codes::bytes(2048, width)) as u64
         };
-        for i in 0..5 {
-            let plane = |part| planes[&format!("layers.{i}.{part}.weight")];
-            let gate = plane("mlp.gate_proj").part(0, size(MLP, 1536));
-            let up = plane("mlp.up_proj").part(0, size(OTHER, 512));
-            for spot in [plane("self_attn.o_proj"), plane("mlp.down_proj"), gate, up] {
-                fixed.push((spot, vec![0; spot.bytes as usize]));
+        if cards == 1 {
+            let other = if shape.kv_heads == 4 { OTHER_ONE_FOUR } else { OTHER_ONE };
+            for i in 0..5 {
+                let plane = |part| planes[&format!("layers.{i}.{part}.weight")];
+                let gate = plane("mlp.gate_proj").part(0, size(MLP_ONE, 6144));
+                let up = plane("mlp.up_proj").part(0, size(other, 2048));
+                for spot in [gate, up] {
+                    fixed.push((spot, vec![0; spot.bytes as usize]));
+                }
             }
+            let transfers = start..fixed.len();
+            let (block_work, past_post, past_work) = if shape.kv_heads == 4 {
+                (QwenBlockFourOne::work_bytes(), QwenPastTenOne::post_bytes(), QwenPastTenOne::work_bytes())
+            } else {
+                (QwenBlockOne::work_bytes(), QwenPastOne::post_bytes(), QwenPastOne::work_bytes())
+            };
+            let letters = [
+                Letters { post: None, work: lay.fit(block_work) },
+                Letters { post: Some(lay.fit(past_post)), work: lay.fit(past_work) },
+            ];
+            Ok(Self { cards, shape, layers, letters, transfers })
+        } else {
+            let other = if shape.kv_heads == 4 { OTHER_FOUR } else { OTHER };
+            for i in 0..5 {
+                let plane = |part| planes[&format!("layers.{i}.{part}.weight")];
+                let gate = plane("mlp.gate_proj").part(0, size(MLP, 1536));
+                let up = plane("mlp.up_proj").part(0, size(other, 512));
+                for spot in [plane("self_attn.o_proj"), plane("mlp.down_proj"), gate, up] {
+                    fixed.push((spot, vec![0; spot.bytes as usize]));
+                }
+            }
+            let transfers = start..fixed.len();
+            let letters = if shape.kv_heads == 4 {
+                [(QwenBlockFour::post0_bytes(), QwenBlockFour::work_bytes()), (QwenPastTen::post0_bytes(), QwenPastTen::work_bytes())]
+            } else {
+                [(QwenBlock::post0_bytes(), QwenBlock::work_bytes()), (QwenPast::post0_bytes(), QwenPast::work_bytes())]
+            };
+            Ok(Self { cards, shape, layers, letters: letters.map(|(post, work)| Letters { post: Some(lay.fit(post)), work: lay.fit(work) }), transfers })
         }
-        let transfers = start..fixed.len();
-        let letters = [(QwenBlock::post0_bytes(), QwenBlock::work_bytes()), (QwenPast::post0_bytes(), QwenPast::work_bytes())];
-        Ok(Self { layers, letters: letters.map(|(post, work)| Letters { post: lay.fit(post), work: lay.fit(work) }), transfers })
     }
 
-    pub fn bytes() -> u64 {
-        [QwenBlock::post0_bytes(), QwenBlock::work_bytes(), QwenPast::post0_bytes(), QwenPast::work_bytes()].map(|bytes| bytes.expect("sixteen rows")).iter().sum()
+    pub fn bytes(shape: DraftShape) -> u64 {
+        let sizes = if shape.kv_heads == 4 {
+            [QwenBlockFour::post0_bytes(), QwenBlockFour::work_bytes(), QwenPastTen::post0_bytes(), QwenPastTen::work_bytes()]
+        } else {
+            [QwenBlock::post0_bytes(), QwenBlock::work_bytes(), QwenPast::post0_bytes(), QwenPast::work_bytes()]
+        };
+        sizes.map(|bytes| bytes.expect("sixteen rows")).iter().sum()
+    }
+
+    pub fn bytes_one(shape: DraftShape) -> u64 {
+        let sizes = if shape.kv_heads == 4 {
+            [QwenBlockFourOne::work_bytes(), QwenPastTenOne::post_bytes(), QwenPastTenOne::work_bytes()]
+        } else {
+            [QwenBlockOne::work_bytes(), QwenPastOne::post_bytes(), QwenPastOne::work_bytes()]
+        };
+        sizes.map(|bytes| bytes.expect("sixteen rows")).iter().sum()
     }
 
     /// What stays from round to round: this card's posts and the others', and what its blocks have told each other.
-    pub fn kept(&self, rank: pack::Rank) -> impl Iterator<Item = Spot> {
-        self.letters.into_iter().flat_map(move |letters| letters.posts(rank).into_iter().chain([letters.work]))
+    pub fn kept(&self, rank: pack::Rank) -> Vec<Spot> {
+        if self.cards == 1 {
+            self.letters.into_iter().flat_map(|letters| letters.post.into_iter().chain([letters.work])).collect()
+        } else {
+            self.letters.into_iter().flat_map(move |letters| letters.posts(rank).into_iter().chain([letters.work])).collect()
+        }
     }
 
     /// Of all rows of these chats, one behind the other in `taps`, the keys and values that this card's queries look at go into the rings. No chat has more rows than a launch.
     pub fn keep(&self, m: &Memory, draft: &Draft, weights: &Planes, shapes: &[Shape], taps: Spot) -> Vec<Step> {
+        let tap_bytes = self.shape.tap_bytes();
         let rows: Vec<_> = shapes.iter().flat_map(|shape| (0..shape.rows()).map(|nth| (shape.slot as i32, nth as i32))).collect();
-        assert_eq!(rows.len() as u64 * TAP_BYTES, taps.bytes);
+        assert_eq!(rows.len() as u64 * tap_bytes, taps.bytes);
         let (sheet, slots) = (&draft.sheets[0], draft.sheets.len());
         let within = |spot: Spot| (spot.at - draft.all.at) as i32;
-        let [post0, post1, post2, post3] = self.letters[1].posts(m.rank);
-        let (rank, whole) = (m.rank.index(), weights["fc.weight"]);
-        let quarter = whole.bytes / CARDS as u64;
-        let launch = |(i, rows): (usize, &[(i32, i32)])| {
+        let whole = weights["fc.weight"];
+        let stride = (draft.all.bytes / slots as u64) as i32;
+        let launch = |(i, rows): (usize, &[(i32, i32)])| -> Step {
             let of = |what: fn(&(i32, i32)) -> i32| std::array::from_fn(|k| rows.get(k).map_or(0, what));
-            QwenPast {
-                rank: rank as i32,
-                rows: rows.len() as i32,
-                slots: slots as i32,
-                which: of(|row| row.0),
-                nth: of(|row| row.1),
-                stride: (draft.all.bytes / slots as u64) as i32,
-                first: within(sheet.first),
-                angles: within(sheet.angles),
-                ring: within(sheet.ring),
-                state: m.mesh.as_ref().expect("four cards have a mesh").state(),
-                post0,
-                post1,
-                post2,
-                post3,
-                work: self.letters[1].work,
-                taps: taps.part((i * ROWS as usize) as u64 * TAP_BYTES, rows.len() as u64 * TAP_BYTES),
-                matrix: whole.part(rank as u64 * quarter, quarter),
-                norm: weights["hidden_norm.weight"],
-                layers: self.layers,
-                sheets: draft.all,
+            let taps_part = taps.part((i * ROWS as usize) as u64 * tap_bytes, rows.len() as u64 * tap_bytes);
+            if self.cards == 1 {
+                macro_rules! past_one {
+                    ($door:ident) => {
+                        $door {
+                            rows: rows.len() as i32,
+                            slots: slots as i32,
+                            which: of(|row| row.0),
+                            nth: of(|row| row.1),
+                            stride,
+                            first: within(sheet.first),
+                            angles: within(sheet.angles),
+                            ring: within(sheet.ring),
+                            state: m.one.as_ref().expect("one card has One").state(),
+                            post: self.letters[1].post.expect("one-card past post"),
+                            work: self.letters[1].work,
+                            taps: taps_part,
+                            matrix: whole,
+                            norm: weights["hidden_norm.weight"],
+                            layers: self.layers,
+                            sheets: draft.all,
+                        }
+                        .into()
+                    };
+                }
+                if self.shape.taps.len() == 10 { past_one!(QwenPastTenOne) } else { past_one!(QwenPastOne) }
+            } else {
+                let [post0, post1, post2, post3] = self.letters[1].posts(m.rank);
+                let rank = m.rank.index();
+                let quarter = whole.bytes / CARDS as u64;
+                macro_rules! past_four {
+                    ($door:ident) => {
+                        $door {
+                            rank: rank as i32,
+                            rows: rows.len() as i32,
+                            slots: slots as i32,
+                            which: of(|row| row.0),
+                            nth: of(|row| row.1),
+                            stride,
+                            first: within(sheet.first),
+                            angles: within(sheet.angles),
+                            ring: within(sheet.ring),
+                            state: m.mesh.as_ref().expect("four cards have a mesh").state(),
+                            post0,
+                            post1,
+                            post2,
+                            post3,
+                            work: self.letters[1].work,
+                            taps: taps_part,
+                            matrix: whole.part(rank as u64 * quarter, quarter),
+                            norm: weights["hidden_norm.weight"],
+                            layers: self.layers,
+                            sheets: draft.all,
+                        }
+                        .into()
+                    };
+                }
+                if self.shape.taps.len() == 10 { past_four!(QwenPastTen) } else { past_four!(QwenPast) }
             }
-            .into()
         };
         rows.chunks(ROWS as usize).enumerate().map(launch).collect()
     }
 
     /// `block` rows of every chat that writes, into the target's rows.
     pub fn steps(&self, m: &Memory, draft: &Draft, writers: &[Writer<'_>], block: i32) -> Vec<Step> {
-        let [post0, post1, post2, post3] = self.letters[0].posts(m.rank);
         let slots = draft.sheets.len();
         let within = |spot: Spot| (spot.at - draft.all.at) as i32;
         let sheet = &draft.sheets[0];
-        let state = m.mesh.as_ref().expect("four cards have a mesh").state();
-        let launch = |(i, group): (usize, &[Writer<'_>])| {
+        let stride = (draft.all.bytes / slots as u64) as i32;
+        let launch = |(i, group): (usize, &[Writer<'_>])| -> Step {
             let of = |what: fn(&Writer<'_>) -> i32| std::array::from_fn(|k| group.get(k).map_or(0, what));
             let row = 4096 * block as u64;
-            QwenBlock {
-                rank: m.rank.index() as i32,
-                rows: group.len() as i32 * block,
-                block,
-                slots: slots as i32,
-                which: of(|w| w.slot as i32),
-                guessed: of(|w| i32::from(w.picks > 1)),
-                answered: m.reply_bytes as i32,
-                stride: (draft.all.bytes / slots as u64) as i32,
-                root: within(sheet.root),
-                extra: within(sheet.extra),
-                anchor: within(sheet.anchor),
-                turns: within(sheet.turns),
-                ring: within(sheet.ring),
-                state,
-                post0,
-                post1,
-                post2,
-                post3,
-                work: self.letters[0].work,
-                embed: m.embed,
-                layers: self.layers,
-                sheets: draft.all,
-                answers: m.plan.answer.part(0, m.reply_bytes * slots as u64),
-                output: m.work.hidden.part((i * (ROWS / block) as usize) as u64 * row, group.len() as u64 * row),
+            let output = m.work.hidden.part((i * (ROWS / block) as usize) as u64 * row, group.len() as u64 * row);
+            let answers = m.plan.answer.part(0, m.reply_bytes * slots as u64);
+            if self.cards == 1 {
+                macro_rules! block_one {
+                    ($door:ident) => {
+                        $door {
+                            rows: group.len() as i32 * block,
+                            block,
+                            slots: slots as i32,
+                            which: of(|w| w.slot as i32),
+                            guessed: of(|w| i32::from(w.picks > 1)),
+                            answered: m.reply_bytes as i32,
+                            stride,
+                            root: within(sheet.root),
+                            extra: within(sheet.extra),
+                            anchor: within(sheet.anchor),
+                            turns: within(sheet.turns),
+                            ring: within(sheet.ring),
+                            state: m.one.as_ref().expect("one card has One").state(),
+                            work: self.letters[0].work,
+                            embed: m.embed,
+                            layers: self.layers,
+                            sheets: draft.all,
+                            answers,
+                            output,
+                        }
+                        .into()
+                    };
+                }
+                if self.shape.kv_heads == 4 { block_one!(QwenBlockFourOne) } else { block_one!(QwenBlockOne) }
+            } else {
+                let [post0, post1, post2, post3] = self.letters[0].posts(m.rank);
+                macro_rules! block_four {
+                    ($door:ident) => {
+                        $door {
+                            rank: m.rank.index() as i32,
+                            rows: group.len() as i32 * block,
+                            block,
+                            slots: slots as i32,
+                            which: of(|w| w.slot as i32),
+                            guessed: of(|w| i32::from(w.picks > 1)),
+                            answered: m.reply_bytes as i32,
+                            stride,
+                            root: within(sheet.root),
+                            extra: within(sheet.extra),
+                            anchor: within(sheet.anchor),
+                            turns: within(sheet.turns),
+                            ring: within(sheet.ring),
+                            state: m.mesh.as_ref().expect("four cards have a mesh").state(),
+                            post0,
+                            post1,
+                            post2,
+                            post3,
+                            work: self.letters[0].work,
+                            embed: m.embed,
+                            layers: self.layers,
+                            sheets: draft.all,
+                            answers,
+                            output,
+                        }
+                        .into()
+                    };
+                }
+                if self.shape.kv_heads == 4 { block_four!(QwenBlockFour) } else { block_four!(QwenBlock) }
             }
-            .into()
         };
         writers.chunks((ROWS / block) as usize).enumerate().map(launch).collect()
     }
@@ -193,7 +345,7 @@ impl Source {
 
 /// The two matrices after shared products need this rank's columns
 /// across all four packs. Fit their codes only after turning them.
-fn layer(packs: &[Source], rank: usize, index: usize, fixed: &mut [(Spot, Vec<u8>); 4]) -> Result<(), String> {
+fn layer(packs: &[Source], rank: usize, index: usize, shape: DraftShape, fixed: &mut [(Spot, Vec<u8>); 4]) -> Result<(), String> {
     let [(_, output), (_, down), (_, gate), (_, up)] = fixed;
     let mut raw = Vec::new();
     let name = |part: &str| format!("dflash2.layers.{index}.{part}.weight");
@@ -216,12 +368,53 @@ fn layer(packs: &[Source], rank: usize, index: usize, fixed: &mut [(Spot, Vec<u8
         }
         codes::encode(turned, width, rest).map_err(|e| format!("rank {rank}: {}: {e}", name(last)))
     };
+    let other = if shape.kv_heads == 4 { OTHER_FOUR } else { OTHER };
     fill(gate, MLP, "mlp.down_proj", down, 1536)?;
-    fill(up, OTHER, "self_attn.o_proj", output, 512)
+    fill(up, other, "self_attn.o_proj", output, 512)
+}
+
+fn layer_one(pack: &Source, index: usize, shape: DraftShape, fixed: &mut [(Spot, Vec<u8>); 2]) -> Result<(), String> {
+    let [(_, gate), (_, up)] = fixed;
+    let mut raw = Vec::new();
+    let name = |part: &str| format!("dflash2.layers.{index}.{part}.weight");
+    let mut fill = |target: &mut [u8], local: &[(&str, usize)], last: &str, width: usize| {
+        let mut rest = target;
+        for &(part, height) in local {
+            let key = name(part);
+            pack.read(&key, [height, 2048], &mut raw)?;
+            let (matrix, tail) = rest.split_at_mut(codes::bytes(height, 2048));
+            codes::encode(&raw, 2048, matrix).map_err(|e| format!("rank 0: {key}: {e}"))?;
+            rest = tail;
+        }
+        let key = name(last);
+        pack.read(&key, [2048, width], &mut raw)?;
+        codes::encode(&raw, width, rest).map_err(|e| format!("rank 0: {key}: {e}"))
+    };
+    let other = if shape.kv_heads == 4 { OTHER_ONE_FOUR } else { OTHER_ONE };
+    fill(gate, MLP_ONE, "mlp.down_proj", 6144)?;
+    fill(up, other, "self_attn.o_proj", 2048)
 }
 
 pub(super) fn bind(m: &mut Memory, folder: &Path) -> Result<(), String> {
     let Some(together) = m.draft.as_ref().and_then(|draft| draft.program.together()) else { return Ok(()) };
+    let shape = together.shape;
+    if together.cards == 1 {
+        let path = folder.join("rank0.hpk");
+        let pack = Pack::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if pack.head().rank != pack::Rank::new(0, 1).unwrap() {
+            return Err(format!("{}: wrong rank for drafter", path.display()));
+        }
+        let file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let source = Source { file, pack };
+        let fixed = &mut m.plan.fixed[together.transfers.clone()];
+        return std::thread::scope(|scope| {
+            let jobs: Vec<_> = fixed.as_chunks_mut::<2>().0.iter_mut().enumerate().map(|(i, group)| {
+                let source = &source;
+                scope.spawn(move || layer_one(source, i, shape, group))
+            }).collect();
+            jobs.into_iter().try_for_each(|job| job.join().expect("draft encoder ended"))
+        });
+    }
     let packs = (0..CARDS).map(|rank| {
         let path = folder.join(format!("rank{rank}.hpk"));
         let pack = Pack::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -237,7 +430,7 @@ pub(super) fn bind(m: &mut Memory, folder: &Path) -> Result<(), String> {
     std::thread::scope(|scope| {
         let jobs: Vec<_> = fixed.as_chunks_mut::<4>().0.iter_mut().enumerate().map(|(i, group)| {
             let packs = &packs;
-            scope.spawn(move || layer(packs, rank, i, group))
+            scope.spawn(move || layer(packs, rank, i, shape, group))
         }).collect();
         jobs.into_iter().try_for_each(|job| job.join().expect("draft encoder ended"))
     })

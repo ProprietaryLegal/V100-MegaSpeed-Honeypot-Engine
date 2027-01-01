@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::chat::{Chat, Doing, Holds, Next, Running};
+use crate::chat::{Chat, Doing, Holds, Next, Running, Slot};
 use crate::copies::{Pick, Text};
 use crate::pages::Need;
 use crate::policy::{Entry, Reader};
@@ -34,6 +34,10 @@ enum Price {
 pub enum Drafter {
     /// All guesses of all chats come from one run, whose time hangs on the chats' words and guesses together. It says how sure each guess is.
     Block,
+    /// All guesses of up to `chunk` rows go in one launch without splitting a chat across launches,
+    /// with at most `most` guesses per chat from the drafter. It says how sure each guess is.
+    /// `offers`: representative `(predicted %, observed %)` pairs for guesses 1..=7.
+    Chunked { chunk: u32, most: u32, offers: &'static [([u8; 7], [u8; 7])] },
     /// Each guess is a further run for all chats. It does not say how sure a guess is. For each kind of text: of a hundred rounds so many had the first guess right,
     /// the first two, the first three.
     Levels(&'static [[u8; 3]]),
@@ -45,6 +49,7 @@ impl Drafter {
     pub fn best_guesses(self, chats: usize, most: Rows, room: Rows, time: impl Fn(Rows, Rows) -> Time) -> Rows {
         match self {
             Self::Block => surest::guesses(&surest::muse(), chats, most, room, time),
+            Self::Chunked { most: cap, offers, .. } => surest::guesses(&[offers.to_vec()], chats, most.min(Rows(cap)), room, time),
             Self::Levels(kinds) => surest::guesses(&kinds.iter().map(|fared| vec![surest::known(*fared)]).collect::<Vec<_>>(), chats, most, room, time),
         }
     }
@@ -70,6 +75,18 @@ impl Pass {
         let ranks = (0..ranks).map(|_| limits.iter().map(|n| AtomicU32::new(n.0)).collect()).collect();
         self.price = Price::Draft { drafter: Drafter::Block, ranks, greedy };
         self
+    }
+
+    /// As `drafting`, for a drafter whose launches each hold up to `chunk` rows without splitting a chat,
+    /// and that proposes at most `most` guesses per chat (e.g., 7 for an 8-row block, 4 for a 5-row block).
+    pub fn drafting_in_chunks(self, ranks: usize, limits: &[Rows], chunk: u32, most: u32, offers: &'static [([u8; 7], [u8; 7])]) -> Self {
+        assert!((1..=7).contains(&most) && chunk > most, "a chunked drafter must fit at least one full chat");
+        assert!(!offers.is_empty(), "a chunked drafter needs representative offers");
+        let capped: Vec<Rows> = limits.iter().map(|&n| n.min(Rows(most))).collect();
+        let mut pass = self.drafting(ranks, &capped, None);
+        let Price::Draft { drafter, .. } = &mut pass.price else { unreachable!("just made") };
+        *drafter = Drafter::Chunked { chunk, most, offers };
+        pass
     }
 
     /// As `drafting`, for a drafter that runs once more for each guess.
@@ -168,7 +185,7 @@ impl Batching {
     }
 
     /// What a read pass of so many rows takes. Between two passes of the table on the straight line from one to the other.
-    fn read_time(&self, rows: Rows) -> Time {
+    pub(crate) fn read_time(&self, rows: Rows) -> Time {
         let k = self.read.iter().position(|p| p.rows >= rows).expect("a read pass no longer than the longest");
         let Some(less) = k.checked_sub(1).map(|k| &self.read[k]) else { return self.read[k].cost };
         let (more, part) = (&self.read[k], u64::from(rows.0 - less.rows.0));
@@ -323,7 +340,7 @@ impl<M: Model> Desk<M> {
     }
 
     /// So many prompts are read or can come in to be read: a pass goes before each round.
-    fn prompts(&self) -> usize {
+    pub(crate) fn prompts(&self) -> usize {
         let free = self.slots.iter().filter(|s| s.is_free()).count();
         self.running.iter().filter(|r| r.reads()).count() + self.waiting.len().min(free)
     }
@@ -383,7 +400,7 @@ impl<M: Model> Desk<M> {
             let plan = self.model.batching().unwrap();
             let own = |w: &Writer| self.running.iter().find(|r| r.chat.no == w.chat).unwrap().chances(w.rows);
             // A family with a fixed chain may return no probabilities. The whole chain is then checked.
-            let timed = (!plan.company.is_empty() || matches!(plan.write[0].price, Price::Draft { .. } | Price::Measured { .. })) && group.iter().all(|w| {
+            let timed = (!plan.company.is_empty() || matches!(plan.write.last().unwrap().price, Price::Draft { .. } | Price::Measured { .. })) && group.iter().all(|w| {
                 let writer = self.running.iter().find(|r| r.chat.no == w.chat).unwrap();
                 matches!(&writer.doing, Doing::Writing { next: Next::Ready { drafts: Proposed::Here(d) }, .. } if d.words.len() == d.chances.len())
             });
@@ -459,10 +476,10 @@ impl<M: Model> Desk<M> {
         let budget = if nobody_waits { plan.max_read().0 } else { plan.beside_writer(self.settings.slots, self.prompts()).0 };
         // A cheaper width can make mixing possible after a pure read.
         // The previous read already spent this turn's entire read allowance.
-        let mixed = plan.mixed && n > 0 && n < budget && !self.reader_was_last;
+        let mixed = plan.mixed && n > 0 && n < budget && !self.reader_was_last && self.writer_credit == 0;
         let mut left = if mixed {
             budget - n
-        } else if n > 0 && self.reader_was_last {
+        } else if n > 0 && (self.reader_was_last || self.writer_credit > 0) {
             0
         } else {
             budget
@@ -482,6 +499,7 @@ impl<M: Model> Desk<M> {
                 let reader = Reader::Here(tower.chat);
                 if let Some(stage) = self.tower_turn(&reader, piece) {
                     self.reader_was_last = n > 0;
+                    self.writer_credit = 0;
                     return Some(self.send(stage));
                 }
                 let (prompt, _) = self.read_rows(reader, piece, Rows(left));
@@ -531,6 +549,7 @@ impl<M: Model> Desk<M> {
             if let Some(stage) = stage {
                 assert!(chunks.is_empty());
                 self.reader_was_last = n > 0;
+                self.writer_credit = 0;
                 return Some(self.send(stage));
             }
             let (prompt, _) = self.read_rows(reader, piece, Rows(left));
@@ -564,7 +583,35 @@ impl<M: Model> Desk<M> {
                 rounds.push(self.round(w.chat, piece, w.rows, copies_on));
             }
         }
-        self.reader_was_last = !chunks.is_empty() && rounds.is_empty() && n > 0;
+        let plan = self.model.batching().unwrap();
+        if !chunks.is_empty() && rounds.is_empty() && n > 0 {
+            self.reader_was_last = true;
+            self.writer_credit = self.model.writer_share_after().map_or(0, |after| {
+                let read_rows: u32 = chunks.iter().map(|c| match c { Chunk::Read(p) => p.rows.0, _ => 0 }).sum();
+                let max_left: u32 = chunks
+                    .iter()
+                    .map(|c| match c { Chunk::Read(p) => (p.words.len() as u32).saturating_sub(p.from.0 + p.rows.0), _ => 0 })
+                    .max()
+                    .unwrap_or(0);
+                let pass = plan.read.last().expect("no read passes");
+                let left_us = pass.cost.0 * u64::from(max_left) / u64::from(pass.rows.0);
+                if left_us > after.0 {
+                    let read_us = plan.read.iter().find(|p| p.rows.0 >= read_rows).unwrap_or(pass).cost.0;
+                    read_us / 3
+                } else {
+                    0
+                }
+            });
+        } else if chunks.is_empty() && !rounds.is_empty() {
+            self.reader_was_last = false;
+            if self.writer_credit > 0 {
+                let spent = plan.round_time(rounds.len(), Rows(n)).0.max(1);
+                self.writer_credit = self.writer_credit.saturating_sub(spent);
+            }
+        } else {
+            self.reader_was_last = false;
+            self.writer_credit = 0;
+        }
         let order = if chunks.is_empty() {
             Order::Write { piece, rounds }
         } else {
@@ -598,17 +645,38 @@ impl<M: Model> Desk<M> {
         if self.running.iter().any(|r| r.chat.ask.alone) || ask.alone && !self.running.is_empty() {
             return None;
         }
-        let free = || self.slots.iter().enumerate().filter(|(_, s)| s.is_free());
-        let (slot, _) = free().min_by_key(|(_, s)| match s.holds {
-            Holds::Kept { since, .. } => since,
-            _ => 0,
-        })?;
-        let mut slot = SlotNo(slot as u8);
+        // Keep a free slot untouched while a running chat still awaits its first read to copy a fork or waypoint from it (e.g. across Order::See).
+        let pinned = |i: usize| {
+            self.running.iter().any(|r| {
+                r.last == PieceNo(0)
+                    && match r.start {
+                        Start::Fork { from, .. } => usize::from(from.0) == i,
+                        Start::Waypoint { bank, .. } => self.waypoints.owner(bank) == Some(SlotNo(i as u8)),
+                        _ => false,
+                    }
+            })
+        };
+        let free = || self.slots.iter().enumerate().filter(|&(i, s)| s.is_free() && !pinned(i));
+        let oldest_free = |skip: Option<SlotNo>| -> Option<SlotNo> {
+            let key = |(_, s): &(usize, &Slot<M::Memory>)| match s.holds {
+                Holds::Kept { since, .. } => since,
+                _ => 0,
+            };
+            free()
+                .filter(|&(i, _)| skip != Some(SlotNo(i as u8)))
+                .min_by_key(key)
+                .or_else(|| free().min_by_key(key))
+                .map(|(i, _)| SlotNo(i as u8))
+        };
+        let default_slot = oldest_free(None)?;
+        let mut slot = default_slot;
         let plan = self.model.batching().unwrap();
         let need = Need::of(ask, self).expect("admitted request changed");
         let books = self.books.as_mut().unwrap();
         let need = need.initial(Pos::of(ask.question.prompt.len()), books.ahead);
         let mut hit = books.find(&ask.question.prompt, need);
+        let tree_hit_at = hit.at;
+        let mut used_writer_hit = false;
         let outstanding = |r: &Running| {
             !r.writes() && shared(&r.chat.ask.question.prompt, &ask.question.prompt) / PAGE as usize > hit.common.0 as usize / PAGE as usize
         };
@@ -628,8 +696,16 @@ impl<M: Model> Desk<M> {
                             &words[..words.len().min(hit.at.0 as usize + 1)]
                         } else { words };
                         let at = self.model.pick_up(&s.memory, s.record(), prefix)?;
-                        (slot_only || at.at() == hit.at || plan.window == Window::None && at.at() < hit.at)
-                            .then_some((SlotNo(i as u8), at))
+                        let needs_last = self.model.replay_needs_last()
+                            && matches!(at, Start::Slot { from_copy: true, .. })
+                            && s.record().is_some_and(|r| r.prompt.len() == words.len())
+                            && at.at().0 as usize + 1 == words.len();
+                        let ok = if needs_last {
+                            hit.common.0 as usize >= words.len()
+                        } else {
+                            at.at() == hit.at || plan.window == Window::None && at.at() < hit.at
+                        };
+                        (slot_only || ok).then_some((SlotNo(i as u8), at))
                     })
                     .max_by_key(|(_, s)| s.at());
                 if let Some((no, s)) = best {
@@ -643,11 +719,25 @@ impl<M: Model> Desk<M> {
                         if let Some(at) = self.model.fork(memory, &writer.chat.ask.question.prompt, &ask.question.prompt)
                             && at > start.at()
                         {
-                            if at > hit.at {
+                            if at > hit.at || (at.0 + 1 == ask.question.prompt.len() as u32 && hit.common <= at) {
                                 hit = books.writer_hit(writer, &ask.question.prompt);
+                                used_writer_hit = true;
                             }
-                            if at <= hit.at { start = Start::Fork { from, at }; }
+                            if at <= hit.at {
+                                start = Start::Fork { from, at };
+                                slot = oldest_free(Some(from)).unwrap_or(default_slot);
+                            }
                         }
+                    }
+                    if self.waypoints.is_enabled()
+                        && let Some((bank, at, owner)) = self.waypoints.best(&ask.question.prompt, tree_hit_at)
+                        && at > start.at()
+                    {
+                        if used_writer_hit {
+                            hit = books.find(&ask.question.prompt, need);
+                        }
+                        start = Start::Waypoint { bank, at };
+                        slot = oldest_free(Some(owner)).unwrap_or(default_slot);
                     }
                 }
             } else if hit.at > Pos::ZERO {
@@ -655,6 +745,7 @@ impl<M: Model> Desk<M> {
             }
             if let Some(offer) = waiting.offer.as_ref().filter(|o| o.at > start.at()) {
                 start = Start::Store { at: offer.at, entry: offer.entry, of: offer.of };
+                slot = default_slot;
             }
         }
         // One text is fetched at a time, that of the head of the line. The next one waits for its turn, and is not read from its beginning.
@@ -666,7 +757,11 @@ impl<M: Model> Desk<M> {
         {
             return None;
         }
-        books.admit(chat, need, &hit, start).then_some(Entry { chat, slot, start })
+        let admitted = books.admit(chat, need, &hit, start);
+        if admitted && let Start::Waypoint { bank, .. } = start {
+            self.waypoints.touch(bank);
+        }
+        admitted.then_some(Entry { chat, slot, start })
     }
 }
 
@@ -704,5 +799,75 @@ mod round_prices {
         for (rows, more) in [(8, 8), (12, 8), (31, 1)] {
             assert!(plan.may_grow(Rows(rows), Rows(more)) && !plan.may_grow(Rows(rows), Rows(more + 1)), "{rows} rows and {more} more");
         }
+    }
+
+    #[test]
+    fn writer_share_grants_credit_above_threshold_and_stops_when_writers_leave() {
+        #[derive(Clone)]
+        struct Shared(Batching, Option<Time>);
+        impl Model for Shared {
+            type Memory = ();
+            type Proposal = Drafts;
+            fn batching(&self) -> Option<&Batching> { Some(&self.0) }
+            fn writer_share_after(&self) -> Option<Time> { self.1 }
+            fn sizes(&self) -> Sizes { self.0.sizes() }
+            fn lag(&self) -> &[u8] { &[] }
+            fn next_chunk(&self, reading: &Reading) -> Cut { self.0.next_chunk(reading) }
+            fn unused(&self) {}
+            fn begin(&self, (): &mut (), _: Start, _: Option<()>) {}
+            fn ordered(&self, (): &mut (), _: Pos, _: &Arc<[Word]>) {}
+            fn pick_up(&self, (): &(), _: Option<&Record>, _: &[Word]) -> Option<Start> { None }
+            fn reach(&self) -> Rows { Rows(0) }
+        }
+        // Pass of 1,024 rows = 150 ms -> credit = 50 ms = 5 rounds of a 10 ms writer; 4,096 rows = 520 ms.
+        let plan = Batching {
+            common: 4096, window: Window::None, drafts: vec![Rows(0); 2],
+            read: vec![Pass::new(1024, 150_000), Pass::new(4096, 520_000)],
+            write: vec![Pass::new(2, 10_000)],
+            company: vec![], mixed: false, max_wait: Time(200_000),
+        };
+        let ask = |seed: u32, len: usize, most: u32| Ask {
+            question: Question { prompt: (0..len).map(|i| Word(seed + i as u32)).collect(), most: Rows(most), ends: Arc::from([]), draw: Draw::Greedy, more: None },
+            alone: false, every_row: false,
+        };
+        // Without writer_share_after: 1 write round per read pass even on a 20,000-word prompt.
+        let mut off = Desk::new(Shared(plan.clone(), None), Settings { slots: 2, longest: Pos(32_768), company_us: 0 });
+        off.arrive(ask(1, 16, 100), Time(0)).unwrap();
+        let o = off.next(Time(0)).unwrap();
+        off.done(o.piece(), vec![Said { words: vec![Word(9)], logs: None, drafts: Drafts::default() }]);
+        off.arrive(ask(1000, 20_000, 1), Time(0)).unwrap();
+        let r1 = off.next(Time(0)).unwrap();
+        assert!(matches!(r1, Order::Read { .. }));
+        off.done(r1.piece(), vec![]);
+        let w1 = off.next(Time(0)).unwrap();
+        assert!(matches!(w1, Order::Write { .. }));
+        off.done(w1.piece(), vec![Said { words: vec![Word(9)], logs: None, drafts: Drafts::default() }]);
+        assert!(matches!(off.next(Time(0)).unwrap(), Order::Read { .. }));
+
+        // With writer_share_after = 1 s: 5 write rounds after the first 1,024-row pass of 20,000 words,
+        // and immediate switch back to full 4,096-row reads if the writer leaves mid-credit!
+        let mut on = Desk::new(Shared(plan, Some(Time(1_000_000))), Settings { slots: 2, longest: Pos(32_768), company_us: 0 });
+        let writer = on.arrive(ask(1, 16, 100), Time(0)).unwrap();
+        let o = on.next(Time(0)).unwrap();
+        on.done(o.piece(), vec![Said { words: vec![Word(9)], logs: None, drafts: Drafts::default() }]);
+        on.arrive(ask(1000, 20_000, 1), Time(0)).unwrap();
+        let r1 = on.next(Time(0)).unwrap();
+        assert!(matches!(r1, Order::Read { .. }));
+        on.done(r1.piece(), vec![]);
+        for _ in 0..5 {
+            let w = on.next(Time(0)).unwrap();
+            assert!(matches!(w, Order::Write { .. }));
+            on.done(w.piece(), vec![Said { words: vec![Word(9)], logs: None, drafts: Drafts::default() }]);
+        }
+        let r2 = on.next(Time(0)).unwrap();
+        assert!(matches!(r2, Order::Read { .. }), "after 50 ms credit, reader must resume");
+        on.done(r2.piece(), vec![]);
+        // Writer leaves while credit is still non-zero -> reader immediately gets a full 4,096-row pass!
+        on.leave(writer);
+        on.tidy();
+        let r3 = on.next(Time(0)).unwrap();
+        let Order::Read { chunks, .. } = r3 else { panic!("expected full read after writer left") };
+        let Chunk::Read(p) = &chunks[0] else { panic!("expected text chunk") };
+        assert_eq!(p.rows, Rows(4096));
     }
 }

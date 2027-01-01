@@ -304,7 +304,8 @@ class Card:
                     start = request["prompt"]
                     end = start + request["rows"]
                     captured[inject//2-1, start:end] = self.f("wide").view(-1, 8192).numpy()
-        assert inject == 2 * self.layers
+        asking = any(s.get("op") == "head_greedy_half" for s in request["steps"])
+        assert inject == 2 * self.layers - (0 if asking else 2)
 
 
 @torch.inference_mode()

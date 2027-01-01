@@ -2,14 +2,14 @@
 //! Causal IncoAI DFlash 2. One confirmed ring and one prompt snapshot
 //! per slot. A fork always takes its parent's saved ring, never its tail.
 use crate::memory::Memory;
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, One};
 use crate::round::{Batch, End, Shape};
 use crate::weights::Weights;
 use doors::draft as d;
 use model::{Lay, Letter, Spot, Step, numbers};
 use pack::{
     Head,
-    qwen4::draft::{self, TAPS, WINDOW},
+    qwen4::draft::{self, INCOAI, Shape as DraftShape, WINDOW},
 };
 use std::collections::BTreeMap;
 use units::{Pos, Word};
@@ -17,8 +17,6 @@ use units::{Pos, Word};
 // A cancelled verification can return to its incoming boundary. Keep
 // eight slots beyond the visible window until the next order commits.
 const SLOTS: u32 = WINDOW + 8;
-const RING: u64 = SLOTS as u64 * 5120;
-const TAP_BYTES: u64 = 5 * 2048 * 2;
 const OFFSET: u64 = 32;
 // The largest reply is two header words, seven IDs, seven parents and
 // seven cumulative probabilities. Peer status follows on a 16-byte boundary.
@@ -86,14 +84,26 @@ impl Sheet {
     }
 }
 
+/// Where a chat's initial drafter ring is copied from on resume or fork.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RingSource {
+    Saved(usize),
+    Waypoint(usize),
+}
+
 pub struct Draft {
+    pub shape: DraftShape,
     panels: Option<crate::panels::Doors>,
     taps: Spot,
     screen: Option<screen::Screen>,
     /// All sheets, one as large as the other.
     all: Spot,
+    /// Shared waypoint rings (`waypoint_banks(chats)` rings of `shape.ring_bytes(SLOTS)` each).
+    waypoints: Spot,
     pub sheets: Vec<Sheet>,
     pub steps: i32,
+    /// Optional startup-timed pass holding per-chat-count guess limits (for `Together` without explicit `--drafts`).
+    pass: Option<desk::Pass>,
     pub angles: layers::Angles,
     peers: bool,
     program: round::Work,
@@ -106,13 +116,18 @@ fn tap_rows(pass: u32, chats: u8) -> u32 {
 }
 
 pub fn reserve(head: &Head, pass: u32, chats: u8) -> u64 {
-    // Taps, per-slot angle letters and two rings.
+    let shape = head.drafter.as_ref().and_then(|c| draft::Shape::read(c).ok()).unwrap_or(INCOAI);
+    // Taps, per-slot angle letters, two rings per slot, and shared waypoint rings.
     let rows = u64::from(pass.min(WINDOW));
-    let beside = u64::from(tap_rows(pass, chats)) * TAP_BYTES
-        + u64::from(chats) * (2 * RING + rows * 516 + 16384);
+    let wp_rings = u64::from(crate::memory::waypoint_banks(chats)) * shape.ring_bytes(SLOTS);
+    let beside = u64::from(tap_rows(pass, chats)) * shape.tap_bytes()
+        + u64::from(chats) * (2 * shape.ring_bytes(SLOTS) + rows * 516 + 16384)
+        + wp_rings;
     if Mesh::by_letters(head) {
         // A single set of posts serves successive groups of writers.
-        beside + together::Together::bytes() + pick::Pick::bytes()
+        beside + together::Together::bytes(shape) + pick::Pick::bytes()
+    } else if One::by_letters(head) {
+        beside + together::Together::bytes_one(shape) + pick::Pick::bytes_one()
     } else {
         // A reserve for the block, peer boxes and alignment. Each extra writer needs two
         // banks of three gate/up stripes and local rows for all five layers.
@@ -134,12 +149,13 @@ impl Draft {
         chats: u8,
         steps: u32,
         longest: u32,
+        draft_pass: Option<desk::Pass>,
     ) -> Result<Option<Self>, String> {
         let Some(config) = &head.drafter else { return Ok(None) };
-        draft::validate(config).map_err(|e| e.to_string())?;
+        let shape = draft::Shape::read(config).map_err(|e| e.to_string())?;
         let mut planes = Planes::new();
-        draft::planes(|name, shape, split| {
-            let mut local = shape.to_vec();
+        draft::planes_of(shape, |name, dims, split| {
+            let mut local = dims.to_vec();
             if split {
                 local[0] /= head.rank.count();
             }
@@ -155,6 +171,7 @@ impl Draft {
         if steps == 0 {
             return Ok(None);
         }
+        let steps = steps.min(shape.steps());
         // In FP16 these groups are consecutive rows of equal width. A
         // QPN8 plane ends in its own scales and cannot be joined this way.
         if head.rank.count() > 1 && w.panels.is_none() {
@@ -176,9 +193,14 @@ impl Draft {
                 join("self_attn", "kvq", &["k", "v", "q"])?;
             }
         }
-        let program = block(planes, lay, kept, head, steps as i32, chats, &mut w.fixed)?;
+        let program = block(planes, shape, lay, kept, head, steps as i32, chats, &mut w.fixed)?;
         let rows = pass.min(WINDOW);
-        let taps = lay.fit(d::SizedTap::taps_bytes(tap_rows(pass, chats) as i32, 2048));
+        let taps = match shape.taps.len() {
+            5 => lay.fit(d::SizedTap::taps_bytes(tap_rows(pass, chats) as i32, 2048)),
+            10 => lay.fit(d::SizedTapTen::taps_bytes(tap_rows(pass, chats) as i32, 2048)),
+            n => return Err(format!("unsupported drafter tap count {n}")),
+        };
+        let ring_bytes = shape.ring_bytes(SLOTS);
         // A launch for several chats finds each one's sheet by its slot.
         let mut one = Lay::default();
         let sheet = Sheet {
@@ -189,8 +211,8 @@ impl Draft {
             first: one.take(4),
             root: one.take(4),
             turns: one.take(15 * 512),
-            ring: one.take(RING),
-            saved: one.take(RING),
+            ring: one.take(ring_bytes),
+            saved: one.take(ring_bytes),
             anchor: one.take(4),
             extra: one.take(4),
             path: one.take(32),
@@ -199,17 +221,34 @@ impl Draft {
         let all = lay.take(u64::from(chats) * one);
         let sheets: Vec<_> = (0..u64::from(chats)).map(|slot| sheet.behind(all.at + slot * one)).collect();
         kept.push(all);
+        let waypoints = lay.take(u64::from(crate::memory::waypoint_banks(chats)) * ring_bytes);
+        kept.push(waypoints);
         Ok(Some(Self {
+            shape,
             panels: w.panels.map(|p| p.doors),
             taps,
             all,
+            waypoints,
             screen: (head.rank.count() == 4 && program.pick().is_none()).then(|| screen::Screen::new(lay, &mut w.fixed)),
             sheets,
             peers: head.rank.count() > 1,
             program,
             steps: steps as i32,
+            pass: draft_pass,
             angles: layers::Angles::new(10_000_000., Pos(longest.max(pass) + 16)),
         }))
+    }
+
+    /// How many guesses the drafter produces for `chats` active writers on `rank`.
+    /// When `--drafts N` was given (or on `Apart` packs), returns the fixed `self.steps`.
+    pub fn steps_for(&self, rank: pack::Rank, chats: usize) -> i32 {
+        if chats == 0 {
+            return 0;
+        }
+        match &self.pass {
+            Some(pass) => (pass.guesses(units::CardNo(rank.index() as u8), chats).0 as i32).min(self.steps),
+            None => self.steps,
+        }
     }
 
     /// Whether one launch goes through the five layers for all chats.
@@ -217,16 +256,23 @@ impl Draft {
         self.program.together().is_some()
     }
 
-    /// What the drafter keeps of these rows of the pass in front of this layer.
+    /// Whether the drafter taps the output behind layer 39's experts and final mixer.
+    pub fn wants_final_tap(&self) -> bool {
+        self.shape.taps.contains(&39)
+    }
+
+    /// What the drafter keeps of these rows of the pass in front of this layer (or behind layer 39 when `layer == 40`).
     pub fn tap(&self, list: &mut Vec<Step>, layer: usize, first: u64, rows: i32, hidden: Spot) {
-        // IncoAI's causal taps are the mixed inputs of the following
-        // attention blocks. The unweighted mean is for noncausal drafts.
-        if let Some(tap) = TAPS.iter().position(|id| id + 1 == layer) {
+        if let Some(tap) = self.shape.taps.iter().position(|&id| id + 1 == layer) {
             let skip = rows - tap_rows(rows as u32, self.sheets.len() as u8) as i32;
-            list.push(
-                d::SizedTap { rows: rows - skip, hidden: 2048, tap: tap as i32, input: hidden.from((first + skip as u64) * 4096), taps: self.taps.from(first * TAP_BYTES) }
-                    .into(),
-            );
+            let input = hidden.from((first + skip as u64) * 4096);
+            let taps = self.taps.from(first * self.shape.tap_bytes());
+            let step: Step = match self.shape.taps.len() {
+                5 => d::SizedTap { rows: rows - skip, hidden: 2048, tap: tap as i32, input, taps }.into(),
+                10 => d::SizedTapTen { rows: rows - skip, hidden: 2048, tap: tap as i32, input, taps }.into(),
+                n => unreachable!("unsupported drafter tap count {n}"),
+            };
+            list.push(step);
         }
     }
 
@@ -234,17 +280,25 @@ impl Draft {
         let rows = shape.rows() as u32;
         let kept = rows.min(WINDOW);
         let start = first + u64::from(tap_rows(rows, self.sheets.len() as u8) - kept);
-        self.taps.part(start * TAP_BYTES, u64::from(kept) * TAP_BYTES)
+        let tap_bytes = self.shape.tap_bytes();
+        self.taps.part(start * tap_bytes, u64::from(kept) * tap_bytes)
+    }
+
+    pub fn waypoint_ring(&self, bank: usize) -> Spot {
+        let ring_bytes = self.shape.ring_bytes(SLOTS);
+        self.waypoints.part(bank as u64 * ring_bytes, ring_bytes)
     }
 
     pub fn finish(&self, list: &mut Vec<Step>, m: &Memory, batch: &Batch) {
         self.program.run(list, m, self, batch);
     }
 
-    pub fn put(&self, letter: &mut Letter, shape: Shape, from: u32, saved: Option<usize>) {
+    pub fn put(&self, letter: &mut Letter, shape: Shape, from: u32, source: Option<RingSource>) {
         let s = &self.sheets[shape.slot];
-        if let Some(slot) = saved {
-            letter.copy(s.ring, self.sheets[slot].saved);
+        match source {
+            Some(RingSource::Saved(slot)) => letter.copy(s.ring, self.sheets[slot].saved),
+            Some(RingSource::Waypoint(bank)) => letter.copy(s.ring, self.waypoint_ring(bank)),
+            None => {}
         }
         let n = shape.rows() as u32;
         let end = from + n;
@@ -266,15 +320,18 @@ impl Draft {
         }
     }
 
-    pub fn reply(&self, data: &[u8], root: Word) -> Result<desk::Drafts, String> {
-        if self.peers {
+    pub fn reply(&self, data: &[u8], root: Word, steps: i32) -> Result<desk::Drafts, String> {
+        if steps == 0 {
+            return Ok(desk::Drafts::default());
+        }
+        if self.peers || self.together() {
             let header = data.get(STATUS as usize..REPLY as usize).ok_or("missing IncoAI exchange status")?;
             let fault = numbers(header).next().unwrap();
             if fault != 0 {
                 return Err(format!("IncoAI exchange failed with code {fault}"));
             }
         }
-        decode(data, root, self.steps as usize)
+        decode(data, root, steps as usize)
     }
 }
 
@@ -336,6 +393,34 @@ mod tests {
             let at = OFFSET as usize + 4 * field;
             damaged[at..at + 4].copy_from_slice(&invalid.to_le_bytes());
             assert!(decode(&damaged, root, 3).is_err());
+        }
+    }
+
+    #[test]
+    fn dynamic_steps_decode_and_pass_limits_round_trip() {
+        let root = Word(3833);
+        for steps in [1usize, 3, 7] {
+            let mut reply = vec![0; OFFSET as usize];
+            reply.extend([steps as i32, root.0 as i32].into_iter().flat_map(i32::to_le_bytes));
+            reply.extend((0..steps as i32).map(|i| 100 + i).flat_map(i32::to_le_bytes));
+            reply.extend((0..steps as i32).flat_map(i32::to_le_bytes));
+            reply.extend((0..steps).map(|i| 0.9_f32.powi(i as i32 + 1)).flat_map(f32::to_le_bytes));
+            let chain = decode(&reply, root, steps).unwrap();
+            assert_eq!(chain.words.len(), steps);
+            assert_eq!(chain.chances.len(), steps);
+            assert!(decode(&reply, root, if steps == 7 { 6 } else { steps + 1 }).is_err());
+        }
+        static OFFERS: [([u8; 7], [u8; 7]); 1] = [([60, 36, 22, 13, 8, 5, 3], [60, 36, 22, 13, 8, 5, 3])];
+        for most in [7u32, 4u32] {
+            let pass = desk::Pass::new(64, 23_000).drafting_in_chunks(4, &[units::Rows(7); 8], 16, most, &OFFERS);
+            assert!(matches!(pass.drafter(), Some(desk::Drafter::Chunked { chunk: 16, most: m, .. }) if m == most));
+            for rank in 0..4u8 {
+                assert_eq!(pass.guesses(units::CardNo(rank), 1), units::Rows(most));
+                pass.set_guesses(units::CardNo(rank), 4, units::Rows(3));
+                pass.set_guesses(units::CardNo(rank), 8, units::Rows(0));
+                assert_eq!(pass.guesses(units::CardNo(rank), 4), units::Rows(3));
+                assert_eq!(pass.guesses(units::CardNo(rank), 8), units::Rows(0));
+            }
         }
     }
 }

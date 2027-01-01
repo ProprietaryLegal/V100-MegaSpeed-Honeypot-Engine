@@ -41,6 +41,7 @@ mod prefix;
 mod rehearsal;
 mod surest;
 mod transfer;
+mod waypoints;
 
 #[cfg(test)]
 mod walk;

@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from head_doors(): the engine refuses one that was built for other doors. */
-#define HEAD_DOORS 0x5289a120a72089d2ull
+#define HEAD_DOORS 0x5221ea81cd920d9full
 
 #ifdef __cplusplus
 extern "C" {
@@ -147,6 +147,38 @@ typedef struct head_qwen_sift_t {
 DOORS_CHECK(sizeof(head_qwen_sift_t) == 96, "layout");
 DOORS_CHECK(offsetof(head_qwen_sift_t, best) == 88, "layout");
 int32_t head_qwen_sift(const head_qwen_sift_t* d, void* queue);
+
+/* The next word of up to sixteen rows on one card in one launch: the greatest FP32 score, that of greedy_half to the last bit. Six-bit codes say which words cannot win, the others are multiplied in full */
+typedef struct head_qwen_sift_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t columns; /* 80..=248320. live words; what lies behind them never wins */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [61696], at a multiple of 16 */
+  const void* input; /* read: half [rows][2048], at a multiple of 16 */
+  const void* codes; /* read: u8 [248320][1536], at a multiple of 16. [block 0..80][quarter 0..4][own 0..776]: word = block + (own * 4 + quarter) * 80; strips of eight */
+  const void* scales; /* read: f32 [248320][2], at a multiple of 16. in the same order: of a word's codes, and the length of what they get wrong */
+  const void* matrix; /* read: half [248320][2048], at a multiple of 16. in the words' own order */
+  void* best; /* written: i32 [rows], at a multiple of 4. -1 if a score of the row is no number */
+} head_qwen_sift_one_t;
+DOORS_CHECK(sizeof(head_qwen_sift_one_t) == 64, "layout");
+DOORS_CHECK(offsetof(head_qwen_sift_one_t, best) == 56, "layout");
+int32_t head_qwen_sift_one(const head_qwen_sift_one_t* d, void* queue);
+
+/* The next word of up to 64 rows on one card, reading six-bit codes once: exact FP32 score of greedy_half to the last bit */
+typedef struct head_qwen_sift_wide_one_t {
+  int32_t rows; /* 1..=64 */
+  int32_t columns; /* 80..=248320. live words; what lies behind them never wins */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* work; /* work space: u8 [8077312], at a multiple of 16. PageWide (128 KB) + looks[80][64][776] (7.58 MiB, only used for rows > 32) */
+  const void* input; /* read: half [rows][2048], at a multiple of 16 */
+  const void* codes; /* read: u8 [248320][1536], at a multiple of 16. [block 0..80][quarter 0..4][own 0..776]: word = block + (own * 4 + quarter) * 80; strips of eight */
+  const void* scales; /* read: f32 [248320][2], at a multiple of 16. in the same order: of a word's codes, and the length of what they get wrong */
+  const void* matrix; /* read: half [248320][2048], at a multiple of 16. in the words' own order */
+  void* best; /* written: i32 [rows], at a multiple of 4. -1 if a score of the row is no number */
+} head_qwen_sift_wide_one_t;
+DOORS_CHECK(sizeof(head_qwen_sift_wide_one_t) == 64, "layout");
+DOORS_CHECK(offsetof(head_qwen_sift_wide_one_t, best) == 56, "layout");
+int32_t head_qwen_sift_wide_one(const head_qwen_sift_wide_one_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

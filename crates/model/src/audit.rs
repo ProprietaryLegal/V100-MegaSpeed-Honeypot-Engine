@@ -12,6 +12,23 @@ pub fn audit(steps: &[Step], given: &[Spot]) -> Result<(), String> {
 
 /// The same with arrays that a launch names whole though it comes only to these parts of them, by numbers that it reads.
 pub fn audit_of(steps: &[Step], given: &[Spot], wholes: &[(Spot, Vec<Spot>)]) -> Result<(), String> {
+    walk(steps, given, wholes).map(|_| ())
+}
+
+/// As `audit`, and refuses work on a place that holds something for the next round: what held something when the round began holds something when it is over, because
+/// the next one goes out from there. Not for a family whose stages hand on rows in places where a later stage works once they are read (DeepSeek's long prompts).
+pub fn audit_kept(steps: &[Step], given: &[Spot]) -> Result<(), String> {
+    let known = walk(steps, given, &[])?;
+    for spot in given {
+        if let Some(gap) = known.gap(*spot) {
+            return Err(format!("behind the last step: {spot:?} held something when the round began, and from its byte {gap} on a launch had its work there"));
+        }
+    }
+    Ok(())
+}
+
+/// What holds something behind the last step.
+fn walk(steps: &[Step], given: &[Spot], wholes: &[(Spot, Vec<Spot>)]) -> Result<Known, String> {
     let mut known = Known(vec![]);
     given.iter().for_each(|spot| known.add(*spot));
     for (number, step) in steps.iter().enumerate() {
@@ -45,7 +62,7 @@ pub fn audit_of(steps: &[Step], given: &[Spot], wholes: &[(Spot, Vec<Spot>)]) ->
             }
         }
     }
-    Ok(())
+    Ok(known)
 }
 
 /// What holds something now: places that neither meet nor touch, in order.
@@ -120,6 +137,17 @@ mod tests {
         assert_eq!(refused(&[rms(1024, 1280).into()]), "step 0, norm_rms: `output` and `input` lie on each other");
         assert_eq!(refused(&[norm::Rms { rows: 0, ..rms(1024, 2048) }.into()]), "step 0, norm_rms: `rows` is 0, 1..=4096 is wanted");
         assert_eq!(refused(&[Step::Copy { to: spot(0, 8), from: spot(1024, 16) }]), "step 0: a copy of 16 bytes into 8");
+    }
+
+    #[test]
+    fn work_where_something_is_kept_for_the_next_round_is_named() {
+        // Two rows of 64 half numbers, their dice, 2,016 numbers of eight bytes to work with, and the two words that come out.
+        let pick = |board: u64| doors::draw::Pick { rows: 2, columns: 64, words: 64, parts: 1, scores: spot(0, 256), dice: spot(256, 64), board: spot(board, 16_128), drawn: spot(1024, 8) };
+        let given = [spot(0, 256), spot(256, 64), spot(65_536, 512)];
+        assert_eq!(audit_kept(&[pick(2048).into()], &given), Ok(()));
+        let why = audit_kept(&[pick(65_536 + 256).into()], &given).unwrap_err();
+        assert!(why.starts_with("behind the last step: ") && why.contains("from its byte 256 on a launch had its work there"), "{why}");
+        assert_eq!(audit_kept(&[pick(65_536 + 512).into()], &given), Ok(()), "behind it is beside it");
     }
 
     #[test]

@@ -122,6 +122,10 @@ pub struct Attention {
     indexed_project: unsafe extern "C" fn(*const RawIndexedProject, Handle) -> i32,
     indexed_part: unsafe extern "C" fn(*const RawIndexedPart, Handle) -> i32,
     qwen_heads: unsafe extern "C" fn(*const RawQwenHeads, Handle) -> i32,
+    qwen_heads_one: unsafe extern "C" fn(*const RawQwenHeadsOne, Handle) -> i32,
+    qwen_heads_twelve_one: unsafe extern "C" fn(*const RawQwenHeadsTwelveOne, Handle) -> i32,
+    qwen_heads_wide_one: unsafe extern "C" fn(*const RawQwenHeadsWideOne, Handle) -> i32,
+    qwen_heads_wide_twelve_one: unsafe extern "C" fn(*const RawQwenHeadsWideTwelveOne, Handle) -> i32,
     latent_prompt_split: unsafe extern "C" fn(*const RawLatentPromptSplit, Handle) -> i32,
     latent_prompt_read: unsafe extern "C" fn(*const RawLatentPromptRead, Handle) -> i32,
     latent_prompt_hot: unsafe extern "C" fn(*const RawLatentPromptHot, Handle) -> i32,
@@ -141,6 +145,7 @@ pub struct Attention {
     latent_prompt_clock: unsafe extern "C" fn(*const RawLatentPromptClock, Handle) -> i32,
     qwen_long_index: unsafe extern "C" fn(*const RawQwenLongIndex, Handle) -> i32,
     qwen_long_inner: unsafe extern "C" fn(*const RawQwenLongInner, Handle) -> i32,
+    qwen_long_index_one: unsafe extern "C" fn(*const RawQwenLongIndexOne, Handle) -> i32,
     ink_table: unsafe extern "C" fn(*const RawInkTable, Handle) -> i32,
     ink_local: unsafe extern "C" fn(*const RawInkLocal, Handle) -> i32,
     ink_global: unsafe extern "C" fn(*const RawInkGlobal, Handle) -> i32,
@@ -155,7 +160,7 @@ impl Attention {
         let library = Library::own(&file(folder, "attention")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x78440fd391f54fc4)?;
+            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0xdc707fa1f3fd6206)?;
             Ok(Self {
                 why: library.entry("attention_why")?,
                 ready: library.entry("attention_open")?,
@@ -273,6 +278,10 @@ impl Attention {
                 indexed_project: library.entry("attention_indexed_project")?,
                 indexed_part: library.entry("attention_indexed_part")?,
                 qwen_heads: library.entry("attention_qwen_heads")?,
+                qwen_heads_one: library.entry("attention_qwen_heads_one")?,
+                qwen_heads_twelve_one: library.entry("attention_qwen_heads_twelve_one")?,
+                qwen_heads_wide_one: library.entry("attention_qwen_heads_wide_one")?,
+                qwen_heads_wide_twelve_one: library.entry("attention_qwen_heads_wide_twelve_one")?,
                 latent_prompt_split: library.entry("attention_latent_prompt_split")?,
                 latent_prompt_read: library.entry("attention_latent_prompt_read")?,
                 latent_prompt_hot: library.entry("attention_latent_prompt_hot")?,
@@ -292,6 +301,7 @@ impl Attention {
                 latent_prompt_clock: library.entry("attention_latent_prompt_clock")?,
                 qwen_long_index: library.entry("attention_qwen_long_index")?,
                 qwen_long_inner: library.entry("attention_qwen_long_inner")?,
+                qwen_long_index_one: library.entry("attention_qwen_long_index_one")?,
                 ink_table: library.entry("attention_ink_table")?,
                 ink_local: library.entry("attention_ink_local")?,
                 ink_global: library.entry("attention_ink_global")?,
@@ -17761,13 +17771,13 @@ pub struct QwenHeads {
     pub post2: Spot,
     /// read and written: u8 [1010944], at a multiple of 16
     pub post3: Spot,
-    /// read and written: u8 [1245696], at a multiple of 16. what the cards tell each other of the groups that a row far in its chat reads
+    /// read and written: u8 [4915712], at a multiple of 16. what the cards tell each other of the groups that a row far in its chat reads
     pub far0: Spot,
-    /// read and written: u8 [1245696], at a multiple of 16
+    /// read and written: u8 [4915712], at a multiple of 16
     pub far1: Spot,
-    /// read and written: u8 [1245696], at a multiple of 16
+    /// read and written: u8 [4915712], at a multiple of 16
     pub far2: Spot,
-    /// read and written: u8 [1245696], at a multiple of 16
+    /// read and written: u8 [4915712], at a multiple of 16
     pub far3: Spot,
     /// read and written: half [rows][2048], at a multiple of 16. taken by the projection, then given by the mixer
     pub hidden: Spot,
@@ -17811,7 +17821,7 @@ pub struct QwenHeads {
     pub gains: Spot,
     /// read and written: f32 [147664], at a multiple of 16
     pub mix_work: Spot,
-    /// read and written: u32 [1704320], at a multiple of 16
+    /// read and written: u32 [2228416], at a multiple of 16
     pub work: Spot,
 }
 
@@ -17892,22 +17902,22 @@ impl QwenHeads {
 
     /// So many bytes `far0` has; none if the numbers make no size.
     pub fn far0_bytes() -> Option<u64> {
-        bytes(8, &[whole(1245696)])
+        bytes(8, &[whole(4915712)])
     }
 
     /// So many bytes `far1` has; none if the numbers make no size.
     pub fn far1_bytes() -> Option<u64> {
-        bytes(8, &[whole(1245696)])
+        bytes(8, &[whole(4915712)])
     }
 
     /// So many bytes `far2` has; none if the numbers make no size.
     pub fn far2_bytes() -> Option<u64> {
-        bytes(8, &[whole(1245696)])
+        bytes(8, &[whole(4915712)])
     }
 
     /// So many bytes `far3` has; none if the numbers make no size.
     pub fn far3_bytes() -> Option<u64> {
-        bytes(8, &[whole(1245696)])
+        bytes(8, &[whole(4915712)])
     }
 
     /// So many bytes `hidden` has; none if the numbers make no size.
@@ -18017,7 +18027,7 @@ impl QwenHeads {
 
     /// So many bytes `work` has; none if the numbers make no size.
     pub fn work_bytes() -> Option<u64> {
-        bytes(32, &[whole(1704320)])
+        bytes(32, &[whole(2228416)])
     }
 
     /// Whether numbers and places are what the door takes.
@@ -18157,6 +18167,1400 @@ impl QwenHeads {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_heads)(&raw, queue) }, of.why)
+    }
+}
+
+/// All of a layer of heads that comes before its experts, for up to sixteen rows of up to eight chats on one card, with the mixer behind it
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenHeadsOne {
+    /// 1..=16. one chat's stand together
+    pub rows: i32,
+    /// 1..=64. chats that the card has room for
+    pub slots: i32,
+    /// 0..=63. each chat's slot
+    pub which: [i32; 8],
+    /// 0..=8. each chat's rows; 0 behind the last one
+    pub counts: [i32; 8],
+    /// 16..=524288. words that the cache has room for, a multiple of 16
+    pub room: i32,
+    /// 16..=67108864. bytes from a slot's letters to those of the next one; this and the next four are multiples of 16
+    pub stride: i32,
+    /// 0..=67108848. where in a slot's letters its first row's place in the chat stands, i32
+    pub first: i32,
+    /// 0..=67108848. each row's place in the cache, i32; -1 if what is there stays, -2 in a round that only warms up
+    pub places: i32,
+    /// 0..=67108848. each row's 32 cosines and 32 sines, then those of its group's first word, f32
+    pub angles: i32,
+    /// 0..=67108848. page of the chat -> page of the cache, i32
+    pub table: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: u8 [419584], at a multiple of 16
+    pub post: Spot,
+    /// read and written: u8 [4375040], at a multiple of 16. ballot and double-buffered page choice for rows far in their chat
+    pub far: Spot,
+    /// read and written: half [rows][2048], at a multiple of 16. taken by the projection, then given by the mixer
+    pub hidden: Spot,
+    /// read: half [9856][2048], at a multiple of 16
+    pub matrix: Spot,
+    /// read: half [256], at a multiple of 16
+    pub qnorm: Spot,
+    /// read: half [256], at a multiple of 16
+    pub knorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iqnorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iknorm: Spot,
+    /// read: u8 [slots][stride], at a multiple of 16
+    pub letters: Spot,
+    /// read: half [slots][3][128], at a multiple of 16. raw index keys of the words behind a chat's last whole group
+    pub past: Spot,
+    /// read and written: half [slots][8][3][128], at a multiple of 16. the same behind each row of this round
+    pub history: Spot,
+    /// read and written: half [room][2][256], at a multiple of 16
+    pub keys: Spot,
+    /// read and written: half [room][2][256], at a multiple of 16
+    pub values: Spot,
+    /// read and written: half [room / 4][128], at a multiple of 16
+    pub index: Spot,
+    /// read: half [2048][4096], at a multiple of 16
+    pub last: Spot,
+    /// read and written: f32 [rows][4][2048], at a multiple of 16
+    pub wide: Spot,
+    /// read: half [4][2048], at a multiple of 16
+    pub mix_norm: Spot,
+    /// read: half [256][8192], at a multiple of 16
+    pub mix_down: Spot,
+    /// read: half [8192][256], at a multiple of 16
+    pub mix_up: Spot,
+    /// read: half [4][8192], at a multiple of 16; may be missing
+    pub mix_block: Option<Spot>,
+    /// written: half [rows][2048], at a multiple of 16; may be missing. if named, the mixer gives its rows here
+    pub mixed: Option<Spot>,
+    /// read and written: f32 [rows][4], at a multiple of 4
+    pub gains: Spot,
+    /// read and written: f32 [590032], at a multiple of 16
+    pub mix_work: Spot,
+    /// read and written: u32 [6709440], at a multiple of 16
+    pub work: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenHeadsOne {
+    rows: i32,
+    slots: i32,
+    which: [i32; 8],
+    counts: [i32; 8],
+    room: i32,
+    stride: i32,
+    first: i32,
+    places: i32,
+    angles: i32,
+    table: i32,
+    state: u64,
+    post: u64,
+    far: u64,
+    hidden: u64,
+    matrix: u64,
+    qnorm: u64,
+    knorm: u64,
+    iqnorm: u64,
+    iknorm: u64,
+    letters: u64,
+    past: u64,
+    history: u64,
+    keys: u64,
+    values: u64,
+    index: u64,
+    last: u64,
+    wide: u64,
+    mix_norm: u64,
+    mix_down: u64,
+    mix_up: u64,
+    mix_block: u64,
+    mixed: u64,
+    gains: u64,
+    mix_work: u64,
+    work: u64,
+}
+const _: () = assert!(size_of::<RawQwenHeadsOne>() == 296 && std::mem::offset_of!(RawQwenHeadsOne, work) == 288);
+
+impl QwenHeadsOne {
+    pub const NAME: &'static str = "attention_qwen_heads_one";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `post` has; none if the numbers make no size.
+    pub fn post_bytes() -> Option<u64> {
+        bytes(8, &[whole(419584)])
+    }
+
+    /// So many bytes `far` has; none if the numbers make no size.
+    pub fn far_bytes() -> Option<u64> {
+        bytes(8, &[whole(4375040)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(9856), whole(2048)])
+    }
+
+    /// So many bytes `qnorm` has; none if the numbers make no size.
+    pub fn qnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `knorm` has; none if the numbers make no size.
+    pub fn knorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `iqnorm` has; none if the numbers make no size.
+    pub fn iqnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `iknorm` has; none if the numbers make no size.
+    pub fn iknorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `letters` has; none if the numbers make no size.
+    pub fn letters_bytes(slots: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(stride)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(3), whole(128)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(8), whole(3), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[whole(room), whole(2), whole(256)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[whole(room), whole(2), whole(256)])
+    }
+
+    /// So many bytes `index` has; none if the numbers make no size.
+    pub fn index_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[over(whole(room), whole(4)), whole(128)])
+    }
+
+    /// So many bytes `last` has; none if the numbers make no size.
+    pub fn last_bytes() -> Option<u64> {
+        bytes(16, &[whole(2048), whole(4096)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4), whole(2048)])
+    }
+
+    /// So many bytes `mix_norm` has; none if the numbers make no size.
+    pub fn mix_norm_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(2048)])
+    }
+
+    /// So many bytes `mix_down` has; none if the numbers make no size.
+    pub fn mix_down_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(8192)])
+    }
+
+    /// So many bytes `mix_up` has; none if the numbers make no size.
+    pub fn mix_up_bytes() -> Option<u64> {
+        bytes(16, &[whole(8192), whole(256)])
+    }
+
+    /// So many bytes `mix_block` has; none if the numbers make no size.
+    pub fn mix_block_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(8192)])
+    }
+
+    /// So many bytes `mixed` has; none if the numbers make no size.
+    pub fn mixed_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `gains` has; none if the numbers make no size.
+    pub fn gains_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4)])
+    }
+
+    /// So many bytes `mix_work` has; none if the numbers make no size.
+    pub fn mix_work_bytes() -> Option<u64> {
+        bytes(32, &[whole(590032)])
+    }
+
+    /// So many bytes `work` has; none if the numbers make no size.
+    pub fn work_bytes() -> Option<u64> {
+        bytes(32, &[whole(6709440)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=16)?;
+        range("slots", &[self.slots], 1..=64)?;
+        range("which", &self.which, 0..=63)?;
+        range("counts", &self.counts, 0..=8)?;
+        range("room", &[self.room], 16..=524288)?;
+        range("stride", &[self.stride], 16..=67108864)?;
+        range("first", &[self.first], 0..=67108848)?;
+        range("places", &[self.places], 0..=67108848)?;
+        range("angles", &[self.angles], 0..=67108848)?;
+        range("table", &[self.table], 0..=67108848)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.post.takes("post", Self::post_bytes(), 16)?;
+        self.far.takes("far", Self::far_bytes(), 16)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.qnorm.takes("qnorm", Self::qnorm_bytes(), 16)?;
+        self.knorm.takes("knorm", Self::knorm_bytes(), 16)?;
+        self.iqnorm.takes("iqnorm", Self::iqnorm_bytes(), 16)?;
+        self.iknorm.takes("iknorm", Self::iknorm_bytes(), 16)?;
+        self.letters.takes("letters", Self::letters_bytes(self.slots, self.stride), 16)?;
+        self.past.takes("past", Self::past_bytes(self.slots), 16)?;
+        self.history.takes("history", Self::history_bytes(self.slots), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.room), 16)?;
+        self.values.takes("values", Self::values_bytes(self.room), 16)?;
+        self.index.takes("index", Self::index_bytes(self.room), 16)?;
+        self.last.takes("last", Self::last_bytes(), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(self.rows), 16)?;
+        self.mix_norm.takes("mix_norm", Self::mix_norm_bytes(), 16)?;
+        self.mix_down.takes("mix_down", Self::mix_down_bytes(), 16)?;
+        self.mix_up.takes("mix_up", Self::mix_up_bytes(), 16)?;
+        self.mix_block.map_or(Ok(()), |spot| spot.takes("mix_block", Self::mix_block_bytes(), 16))?;
+        self.mixed.map_or(Ok(()), |spot| spot.takes("mixed", Self::mixed_bytes(self.rows), 16))?;
+        self.gains.takes("gains", Self::gains_bytes(self.rows), 4)?;
+        self.mix_work.takes("mix_work", Self::mix_work_bytes(), 16)?;
+        self.work.takes("work", Self::work_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "state", self.state.first(Self::state_bytes()))),
+            Some((Use::InOut, "post", self.post.first(Self::post_bytes()))),
+            Some((Use::InOut, "far", self.far.first(Self::far_bytes()))),
+            Some((Use::InOut, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::In, "qnorm", self.qnorm.first(Self::qnorm_bytes()))),
+            Some((Use::In, "knorm", self.knorm.first(Self::knorm_bytes()))),
+            Some((Use::In, "iqnorm", self.iqnorm.first(Self::iqnorm_bytes()))),
+            Some((Use::In, "iknorm", self.iknorm.first(Self::iknorm_bytes()))),
+            Some((Use::In, "letters", self.letters.first(Self::letters_bytes(self.slots, self.stride)))),
+            Some((Use::In, "past", self.past.first(Self::past_bytes(self.slots)))),
+            Some((Use::InOut, "history", self.history.first(Self::history_bytes(self.slots)))),
+            Some((Use::InOut, "keys", self.keys.first(Self::keys_bytes(self.room)))),
+            Some((Use::InOut, "values", self.values.first(Self::values_bytes(self.room)))),
+            Some((Use::InOut, "index", self.index.first(Self::index_bytes(self.room)))),
+            Some((Use::In, "last", self.last.first(Self::last_bytes()))),
+            Some((Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.rows)))),
+            Some((Use::In, "mix_norm", self.mix_norm.first(Self::mix_norm_bytes()))),
+            Some((Use::In, "mix_down", self.mix_down.first(Self::mix_down_bytes()))),
+            Some((Use::In, "mix_up", self.mix_up.first(Self::mix_up_bytes()))),
+            self.mix_block.map(|spot| (Use::In, "mix_block", spot.first(Self::mix_block_bytes()))),
+            self.mixed.map(|spot| (Use::Out, "mixed", spot.first(Self::mixed_bytes(self.rows)))),
+            Some((Use::InOut, "gains", self.gains.first(Self::gains_bytes(self.rows)))),
+            Some((Use::InOut, "mix_work", self.mix_work.first(Self::mix_work_bytes()))),
+            Some((Use::InOut, "work", self.work.first(Self::work_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenHeadsOne> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenHeadsOne {
+            rows: self.rows,
+            slots: self.slots,
+            which: self.which,
+            counts: self.counts,
+            room: self.room,
+            stride: self.stride,
+            first: self.first,
+            places: self.places,
+            angles: self.angles,
+            table: self.table,
+            state: ground.address(self.state)?,
+            post: ground.address(self.post)?,
+            far: ground.address(self.far)?,
+            hidden: ground.address(self.hidden)?,
+            matrix: ground.address(self.matrix)?,
+            qnorm: ground.address(self.qnorm)?,
+            knorm: ground.address(self.knorm)?,
+            iqnorm: ground.address(self.iqnorm)?,
+            iknorm: ground.address(self.iknorm)?,
+            letters: ground.address(self.letters)?,
+            past: ground.address(self.past)?,
+            history: ground.address(self.history)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+            index: ground.address(self.index)?,
+            last: ground.address(self.last)?,
+            wide: ground.address(self.wide)?,
+            mix_norm: ground.address(self.mix_norm)?,
+            mix_down: ground.address(self.mix_down)?,
+            mix_up: ground.address(self.mix_up)?,
+            mix_block: self.mix_block.map_or(Ok(0), |spot| ground.address(spot))?,
+            mixed: self.mixed.map_or(Ok(0), |spot| ground.address(spot))?,
+            gains: ground.address(self.gains)?,
+            mix_work: ground.address(self.mix_work)?,
+            work: ground.address(self.work)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_heads_one)(&raw, queue) }, of.why)
+    }
+}
+
+/// All of a layer of heads that comes before its experts, with twelve-bit projection, output and mixer weights, for up to sixteen rows of up to eight chats on one card
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenHeadsTwelveOne {
+    /// 1..=16
+    pub rows: i32,
+    /// 1..=64
+    pub slots: i32,
+    /// 0..=63
+    pub which: [i32; 8],
+    /// 0..=8
+    pub counts: [i32; 8],
+    /// 16..=524288
+    pub room: i32,
+    /// 16..=67108864
+    pub stride: i32,
+    /// 0..=67108848
+    pub first: i32,
+    /// 0..=67108848
+    pub places: i32,
+    /// 0..=67108848
+    pub angles: i32,
+    /// 0..=67108848
+    pub table: i32,
+    /// 2^(by - 3) for matrix, last, mix_down, mix_up
+    pub scale: [f32; 4],
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: u8 [419584], at a multiple of 16
+    pub post: Spot,
+    /// read and written: u8 [4375040], at a multiple of 16
+    pub far: Spot,
+    /// read and written: half [rows][2048], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u8 [30277632], at a multiple of 16. 9856 x 2048 in twelve-bit units
+    pub matrix: Spot,
+    /// read: half [256], at a multiple of 16
+    pub qnorm: Spot,
+    /// read: half [256], at a multiple of 16
+    pub knorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iqnorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iknorm: Spot,
+    /// read: u8 [slots][stride], at a multiple of 16
+    pub letters: Spot,
+    /// read: half [slots][3][128], at a multiple of 16
+    pub past: Spot,
+    /// read and written: half [slots][8][3][128], at a multiple of 16
+    pub history: Spot,
+    /// read and written: half [room][2][256], at a multiple of 16
+    pub keys: Spot,
+    /// read and written: half [room][2][256], at a multiple of 16
+    pub values: Spot,
+    /// read and written: half [room / 4][128], at a multiple of 16
+    pub index: Spot,
+    /// read: u8 [12582912], at a multiple of 16. 2048 x 4096 in twelve-bit units
+    pub last: Spot,
+    /// read and written: f32 [rows][4][2048], at a multiple of 16
+    pub wide: Spot,
+    /// read: half [4][2048], at a multiple of 16
+    pub mix_norm: Spot,
+    /// read: u8 [3145728], at a multiple of 16. 256 x 8192 in twelve-bit units
+    pub mix_down: Spot,
+    /// read: u8 [3145728], at a multiple of 16. 8192 x 256 in twelve-bit units
+    pub mix_up: Spot,
+    /// read: half [4][8192], at a multiple of 16; may be missing
+    pub mix_block: Option<Spot>,
+    /// written: half [rows][2048], at a multiple of 16; may be missing
+    pub mixed: Option<Spot>,
+    /// read and written: f32 [rows][4], at a multiple of 4
+    pub gains: Spot,
+    /// read and written: f32 [590032], at a multiple of 16
+    pub mix_work: Spot,
+    /// read and written: u32 [6709440], at a multiple of 16
+    pub work: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenHeadsTwelveOne {
+    rows: i32,
+    slots: i32,
+    which: [i32; 8],
+    counts: [i32; 8],
+    room: i32,
+    stride: i32,
+    first: i32,
+    places: i32,
+    angles: i32,
+    table: i32,
+    scale: [f32; 4],
+    state: u64,
+    post: u64,
+    far: u64,
+    hidden: u64,
+    matrix: u64,
+    qnorm: u64,
+    knorm: u64,
+    iqnorm: u64,
+    iknorm: u64,
+    letters: u64,
+    past: u64,
+    history: u64,
+    keys: u64,
+    values: u64,
+    index: u64,
+    last: u64,
+    wide: u64,
+    mix_norm: u64,
+    mix_down: u64,
+    mix_up: u64,
+    mix_block: u64,
+    mixed: u64,
+    gains: u64,
+    mix_work: u64,
+    work: u64,
+}
+const _: () = assert!(size_of::<RawQwenHeadsTwelveOne>() == 312 && std::mem::offset_of!(RawQwenHeadsTwelveOne, work) == 304);
+
+impl QwenHeadsTwelveOne {
+    pub const NAME: &'static str = "attention_qwen_heads_twelve_one";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `post` has; none if the numbers make no size.
+    pub fn post_bytes() -> Option<u64> {
+        bytes(8, &[whole(419584)])
+    }
+
+    /// So many bytes `far` has; none if the numbers make no size.
+    pub fn far_bytes() -> Option<u64> {
+        bytes(8, &[whole(4375040)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(8, &[whole(30277632)])
+    }
+
+    /// So many bytes `qnorm` has; none if the numbers make no size.
+    pub fn qnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `knorm` has; none if the numbers make no size.
+    pub fn knorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `iqnorm` has; none if the numbers make no size.
+    pub fn iqnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `iknorm` has; none if the numbers make no size.
+    pub fn iknorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `letters` has; none if the numbers make no size.
+    pub fn letters_bytes(slots: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(stride)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(3), whole(128)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(8), whole(3), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[whole(room), whole(2), whole(256)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[whole(room), whole(2), whole(256)])
+    }
+
+    /// So many bytes `index` has; none if the numbers make no size.
+    pub fn index_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[over(whole(room), whole(4)), whole(128)])
+    }
+
+    /// So many bytes `last` has; none if the numbers make no size.
+    pub fn last_bytes() -> Option<u64> {
+        bytes(8, &[whole(12582912)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4), whole(2048)])
+    }
+
+    /// So many bytes `mix_norm` has; none if the numbers make no size.
+    pub fn mix_norm_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(2048)])
+    }
+
+    /// So many bytes `mix_down` has; none if the numbers make no size.
+    pub fn mix_down_bytes() -> Option<u64> {
+        bytes(8, &[whole(3145728)])
+    }
+
+    /// So many bytes `mix_up` has; none if the numbers make no size.
+    pub fn mix_up_bytes() -> Option<u64> {
+        bytes(8, &[whole(3145728)])
+    }
+
+    /// So many bytes `mix_block` has; none if the numbers make no size.
+    pub fn mix_block_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(8192)])
+    }
+
+    /// So many bytes `mixed` has; none if the numbers make no size.
+    pub fn mixed_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `gains` has; none if the numbers make no size.
+    pub fn gains_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4)])
+    }
+
+    /// So many bytes `mix_work` has; none if the numbers make no size.
+    pub fn mix_work_bytes() -> Option<u64> {
+        bytes(32, &[whole(590032)])
+    }
+
+    /// So many bytes `work` has; none if the numbers make no size.
+    pub fn work_bytes() -> Option<u64> {
+        bytes(32, &[whole(6709440)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=16)?;
+        range("slots", &[self.slots], 1..=64)?;
+        range("which", &self.which, 0..=63)?;
+        range("counts", &self.counts, 0..=8)?;
+        range("room", &[self.room], 16..=524288)?;
+        range("stride", &[self.stride], 16..=67108864)?;
+        range("first", &[self.first], 0..=67108848)?;
+        range("places", &[self.places], 0..=67108848)?;
+        range("angles", &[self.angles], 0..=67108848)?;
+        range("table", &[self.table], 0..=67108848)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.post.takes("post", Self::post_bytes(), 16)?;
+        self.far.takes("far", Self::far_bytes(), 16)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.qnorm.takes("qnorm", Self::qnorm_bytes(), 16)?;
+        self.knorm.takes("knorm", Self::knorm_bytes(), 16)?;
+        self.iqnorm.takes("iqnorm", Self::iqnorm_bytes(), 16)?;
+        self.iknorm.takes("iknorm", Self::iknorm_bytes(), 16)?;
+        self.letters.takes("letters", Self::letters_bytes(self.slots, self.stride), 16)?;
+        self.past.takes("past", Self::past_bytes(self.slots), 16)?;
+        self.history.takes("history", Self::history_bytes(self.slots), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.room), 16)?;
+        self.values.takes("values", Self::values_bytes(self.room), 16)?;
+        self.index.takes("index", Self::index_bytes(self.room), 16)?;
+        self.last.takes("last", Self::last_bytes(), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(self.rows), 16)?;
+        self.mix_norm.takes("mix_norm", Self::mix_norm_bytes(), 16)?;
+        self.mix_down.takes("mix_down", Self::mix_down_bytes(), 16)?;
+        self.mix_up.takes("mix_up", Self::mix_up_bytes(), 16)?;
+        self.mix_block.map_or(Ok(()), |spot| spot.takes("mix_block", Self::mix_block_bytes(), 16))?;
+        self.mixed.map_or(Ok(()), |spot| spot.takes("mixed", Self::mixed_bytes(self.rows), 16))?;
+        self.gains.takes("gains", Self::gains_bytes(self.rows), 4)?;
+        self.mix_work.takes("mix_work", Self::mix_work_bytes(), 16)?;
+        self.work.takes("work", Self::work_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "state", self.state.first(Self::state_bytes()))),
+            Some((Use::InOut, "post", self.post.first(Self::post_bytes()))),
+            Some((Use::InOut, "far", self.far.first(Self::far_bytes()))),
+            Some((Use::InOut, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::In, "qnorm", self.qnorm.first(Self::qnorm_bytes()))),
+            Some((Use::In, "knorm", self.knorm.first(Self::knorm_bytes()))),
+            Some((Use::In, "iqnorm", self.iqnorm.first(Self::iqnorm_bytes()))),
+            Some((Use::In, "iknorm", self.iknorm.first(Self::iknorm_bytes()))),
+            Some((Use::In, "letters", self.letters.first(Self::letters_bytes(self.slots, self.stride)))),
+            Some((Use::In, "past", self.past.first(Self::past_bytes(self.slots)))),
+            Some((Use::InOut, "history", self.history.first(Self::history_bytes(self.slots)))),
+            Some((Use::InOut, "keys", self.keys.first(Self::keys_bytes(self.room)))),
+            Some((Use::InOut, "values", self.values.first(Self::values_bytes(self.room)))),
+            Some((Use::InOut, "index", self.index.first(Self::index_bytes(self.room)))),
+            Some((Use::In, "last", self.last.first(Self::last_bytes()))),
+            Some((Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.rows)))),
+            Some((Use::In, "mix_norm", self.mix_norm.first(Self::mix_norm_bytes()))),
+            Some((Use::In, "mix_down", self.mix_down.first(Self::mix_down_bytes()))),
+            Some((Use::In, "mix_up", self.mix_up.first(Self::mix_up_bytes()))),
+            self.mix_block.map(|spot| (Use::In, "mix_block", spot.first(Self::mix_block_bytes()))),
+            self.mixed.map(|spot| (Use::Out, "mixed", spot.first(Self::mixed_bytes(self.rows)))),
+            Some((Use::InOut, "gains", self.gains.first(Self::gains_bytes(self.rows)))),
+            Some((Use::InOut, "mix_work", self.mix_work.first(Self::mix_work_bytes()))),
+            Some((Use::InOut, "work", self.work.first(Self::work_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenHeadsTwelveOne> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenHeadsTwelveOne {
+            rows: self.rows,
+            slots: self.slots,
+            which: self.which,
+            counts: self.counts,
+            room: self.room,
+            stride: self.stride,
+            first: self.first,
+            places: self.places,
+            angles: self.angles,
+            table: self.table,
+            scale: self.scale,
+            state: ground.address(self.state)?,
+            post: ground.address(self.post)?,
+            far: ground.address(self.far)?,
+            hidden: ground.address(self.hidden)?,
+            matrix: ground.address(self.matrix)?,
+            qnorm: ground.address(self.qnorm)?,
+            knorm: ground.address(self.knorm)?,
+            iqnorm: ground.address(self.iqnorm)?,
+            iknorm: ground.address(self.iknorm)?,
+            letters: ground.address(self.letters)?,
+            past: ground.address(self.past)?,
+            history: ground.address(self.history)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+            index: ground.address(self.index)?,
+            last: ground.address(self.last)?,
+            wide: ground.address(self.wide)?,
+            mix_norm: ground.address(self.mix_norm)?,
+            mix_down: ground.address(self.mix_down)?,
+            mix_up: ground.address(self.mix_up)?,
+            mix_block: self.mix_block.map_or(Ok(0), |spot| ground.address(spot))?,
+            mixed: self.mixed.map_or(Ok(0), |spot| ground.address(spot))?,
+            gains: ground.address(self.gains)?,
+            mix_work: ground.address(self.mix_work)?,
+            work: ground.address(self.work)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_heads_twelve_one)(&raw, queue) }, of.why)
+    }
+}
+
+/// Wide one-card indexed attention and mixer for 1 to 64 rows (1..=8 chats), reading matrix, last and mixer once
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenHeadsWideOne {
+    /// 1..=64
+    pub rows: i32,
+    /// 1..=64
+    pub slots: i32,
+    /// 0..=63
+    pub which: [i32; 8],
+    /// 0..=8
+    pub counts: [i32; 8],
+    /// 16..=524288
+    pub room: i32,
+    /// 16..=67108864
+    pub stride: i32,
+    /// 0..=67108848
+    pub first: i32,
+    /// 0..=67108848
+    pub places: i32,
+    /// 0..=67108848
+    pub angles: i32,
+    /// 0..=67108848
+    pub table: i32,
+    /// read and written: half [rows][2048], at a multiple of 16
+    pub hidden: Spot,
+    /// read: half [9856][2048], at a multiple of 16
+    pub matrix: Spot,
+    /// read: half [256], at a multiple of 16
+    pub qnorm: Spot,
+    /// read: half [256], at a multiple of 16
+    pub knorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iqnorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iknorm: Spot,
+    /// read: u8 [slots][stride], at a multiple of 16
+    pub letters: Spot,
+    /// read: half [slots][3][128], at a multiple of 16
+    pub past: Spot,
+    /// read and written: half [slots][8][3][128], at a multiple of 16
+    pub history: Spot,
+    /// read and written: half [room][2][256], at a multiple of 16
+    pub keys: Spot,
+    /// read and written: half [room][2][256], at a multiple of 16
+    pub values: Spot,
+    /// read and written: half [room / 4][128], at a multiple of 16
+    pub index: Spot,
+    /// read: half [2048][4096], at a multiple of 16
+    pub last: Spot,
+    /// read and written: f32 [rows][4][2048], at a multiple of 16
+    pub wide: Spot,
+    /// read: half [4][2048], at a multiple of 16
+    pub mix_norm: Spot,
+    /// read: half [256][8192], at a multiple of 16
+    pub mix_down: Spot,
+    /// read: half [8192][256], at a multiple of 16
+    pub mix_up: Spot,
+    /// read: half [4][8192], at a multiple of 16; may be missing
+    pub mix_block: Option<Spot>,
+    /// written: half [rows][2048], at a multiple of 16; may be missing
+    pub mixed: Option<Spot>,
+    /// read and written: f32 [rows][4], at a multiple of 4
+    pub gains: Spot,
+    /// work space: u8 [38896384], at a multiple of 256
+    pub work: Spot,
+    /// work space: u8 [5015552], at a multiple of 256
+    pub mix_work: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenHeadsWideOne {
+    rows: i32,
+    slots: i32,
+    which: [i32; 8],
+    counts: [i32; 8],
+    room: i32,
+    stride: i32,
+    first: i32,
+    places: i32,
+    angles: i32,
+    table: i32,
+    hidden: u64,
+    matrix: u64,
+    qnorm: u64,
+    knorm: u64,
+    iqnorm: u64,
+    iknorm: u64,
+    letters: u64,
+    past: u64,
+    history: u64,
+    keys: u64,
+    values: u64,
+    index: u64,
+    last: u64,
+    wide: u64,
+    mix_norm: u64,
+    mix_down: u64,
+    mix_up: u64,
+    mix_block: u64,
+    mixed: u64,
+    gains: u64,
+    work: u64,
+    mix_work: u64,
+}
+const _: () = assert!(size_of::<RawQwenHeadsWideOne>() == 272 && std::mem::offset_of!(RawQwenHeadsWideOne, mix_work) == 264);
+
+impl QwenHeadsWideOne {
+    pub const NAME: &'static str = "attention_qwen_heads_wide_one";
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(9856), whole(2048)])
+    }
+
+    /// So many bytes `qnorm` has; none if the numbers make no size.
+    pub fn qnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `knorm` has; none if the numbers make no size.
+    pub fn knorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `iqnorm` has; none if the numbers make no size.
+    pub fn iqnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `iknorm` has; none if the numbers make no size.
+    pub fn iknorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `letters` has; none if the numbers make no size.
+    pub fn letters_bytes(slots: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(stride)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(3), whole(128)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(8), whole(3), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[whole(room), whole(2), whole(256)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[whole(room), whole(2), whole(256)])
+    }
+
+    /// So many bytes `index` has; none if the numbers make no size.
+    pub fn index_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[over(whole(room), whole(4)), whole(128)])
+    }
+
+    /// So many bytes `last` has; none if the numbers make no size.
+    pub fn last_bytes() -> Option<u64> {
+        bytes(16, &[whole(2048), whole(4096)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4), whole(2048)])
+    }
+
+    /// So many bytes `mix_norm` has; none if the numbers make no size.
+    pub fn mix_norm_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(2048)])
+    }
+
+    /// So many bytes `mix_down` has; none if the numbers make no size.
+    pub fn mix_down_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(8192)])
+    }
+
+    /// So many bytes `mix_up` has; none if the numbers make no size.
+    pub fn mix_up_bytes() -> Option<u64> {
+        bytes(16, &[whole(8192), whole(256)])
+    }
+
+    /// So many bytes `mix_block` has; none if the numbers make no size.
+    pub fn mix_block_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(8192)])
+    }
+
+    /// So many bytes `mixed` has; none if the numbers make no size.
+    pub fn mixed_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `gains` has; none if the numbers make no size.
+    pub fn gains_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4)])
+    }
+
+    /// So many bytes `work` has; none if the numbers make no size.
+    pub fn work_bytes() -> Option<u64> {
+        bytes(8, &[whole(38896384)])
+    }
+
+    /// So many bytes `mix_work` has; none if the numbers make no size.
+    pub fn mix_work_bytes() -> Option<u64> {
+        bytes(8, &[whole(5015552)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=64)?;
+        range("slots", &[self.slots], 1..=64)?;
+        range("which", &self.which, 0..=63)?;
+        range("counts", &self.counts, 0..=8)?;
+        range("room", &[self.room], 16..=524288)?;
+        range("stride", &[self.stride], 16..=67108864)?;
+        range("first", &[self.first], 0..=67108848)?;
+        range("places", &[self.places], 0..=67108848)?;
+        range("angles", &[self.angles], 0..=67108848)?;
+        range("table", &[self.table], 0..=67108848)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.qnorm.takes("qnorm", Self::qnorm_bytes(), 16)?;
+        self.knorm.takes("knorm", Self::knorm_bytes(), 16)?;
+        self.iqnorm.takes("iqnorm", Self::iqnorm_bytes(), 16)?;
+        self.iknorm.takes("iknorm", Self::iknorm_bytes(), 16)?;
+        self.letters.takes("letters", Self::letters_bytes(self.slots, self.stride), 16)?;
+        self.past.takes("past", Self::past_bytes(self.slots), 16)?;
+        self.history.takes("history", Self::history_bytes(self.slots), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.room), 16)?;
+        self.values.takes("values", Self::values_bytes(self.room), 16)?;
+        self.index.takes("index", Self::index_bytes(self.room), 16)?;
+        self.last.takes("last", Self::last_bytes(), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(self.rows), 16)?;
+        self.mix_norm.takes("mix_norm", Self::mix_norm_bytes(), 16)?;
+        self.mix_down.takes("mix_down", Self::mix_down_bytes(), 16)?;
+        self.mix_up.takes("mix_up", Self::mix_up_bytes(), 16)?;
+        self.mix_block.map_or(Ok(()), |spot| spot.takes("mix_block", Self::mix_block_bytes(), 16))?;
+        self.mixed.map_or(Ok(()), |spot| spot.takes("mixed", Self::mixed_bytes(self.rows), 16))?;
+        self.gains.takes("gains", Self::gains_bytes(self.rows), 4)?;
+        self.work.takes("work", Self::work_bytes(), 256)?;
+        self.mix_work.takes("mix_work", Self::mix_work_bytes(), 256)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::In, "qnorm", self.qnorm.first(Self::qnorm_bytes()))),
+            Some((Use::In, "knorm", self.knorm.first(Self::knorm_bytes()))),
+            Some((Use::In, "iqnorm", self.iqnorm.first(Self::iqnorm_bytes()))),
+            Some((Use::In, "iknorm", self.iknorm.first(Self::iknorm_bytes()))),
+            Some((Use::In, "letters", self.letters.first(Self::letters_bytes(self.slots, self.stride)))),
+            Some((Use::In, "past", self.past.first(Self::past_bytes(self.slots)))),
+            Some((Use::InOut, "history", self.history.first(Self::history_bytes(self.slots)))),
+            Some((Use::InOut, "keys", self.keys.first(Self::keys_bytes(self.room)))),
+            Some((Use::InOut, "values", self.values.first(Self::values_bytes(self.room)))),
+            Some((Use::InOut, "index", self.index.first(Self::index_bytes(self.room)))),
+            Some((Use::In, "last", self.last.first(Self::last_bytes()))),
+            Some((Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.rows)))),
+            Some((Use::In, "mix_norm", self.mix_norm.first(Self::mix_norm_bytes()))),
+            Some((Use::In, "mix_down", self.mix_down.first(Self::mix_down_bytes()))),
+            Some((Use::In, "mix_up", self.mix_up.first(Self::mix_up_bytes()))),
+            self.mix_block.map(|spot| (Use::In, "mix_block", spot.first(Self::mix_block_bytes()))),
+            self.mixed.map(|spot| (Use::Out, "mixed", spot.first(Self::mixed_bytes(self.rows)))),
+            Some((Use::InOut, "gains", self.gains.first(Self::gains_bytes(self.rows)))),
+            Some((Use::Work, "work", self.work.first(Self::work_bytes()))),
+            Some((Use::Work, "mix_work", self.mix_work.first(Self::mix_work_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenHeadsWideOne> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenHeadsWideOne {
+            rows: self.rows,
+            slots: self.slots,
+            which: self.which,
+            counts: self.counts,
+            room: self.room,
+            stride: self.stride,
+            first: self.first,
+            places: self.places,
+            angles: self.angles,
+            table: self.table,
+            hidden: ground.address(self.hidden)?,
+            matrix: ground.address(self.matrix)?,
+            qnorm: ground.address(self.qnorm)?,
+            knorm: ground.address(self.knorm)?,
+            iqnorm: ground.address(self.iqnorm)?,
+            iknorm: ground.address(self.iknorm)?,
+            letters: ground.address(self.letters)?,
+            past: ground.address(self.past)?,
+            history: ground.address(self.history)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+            index: ground.address(self.index)?,
+            last: ground.address(self.last)?,
+            wide: ground.address(self.wide)?,
+            mix_norm: ground.address(self.mix_norm)?,
+            mix_down: ground.address(self.mix_down)?,
+            mix_up: ground.address(self.mix_up)?,
+            mix_block: self.mix_block.map_or(Ok(0), |spot| ground.address(spot))?,
+            mixed: self.mixed.map_or(Ok(0), |spot| ground.address(spot))?,
+            gains: ground.address(self.gains)?,
+            work: ground.address(self.work)?,
+            mix_work: ground.address(self.mix_work)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_heads_wide_one)(&raw, queue) }, of.why)
+    }
+}
+
+/// Wide one-card indexed attention and mixer for 1 to 64 rows (1..=8 chats) with twelve-bit projection, output and mixer weights
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenHeadsWideTwelveOne {
+    /// 1..=64
+    pub rows: i32,
+    /// 1..=64
+    pub slots: i32,
+    /// 0..=63
+    pub which: [i32; 8],
+    /// 0..=8
+    pub counts: [i32; 8],
+    /// 16..=524288
+    pub room: i32,
+    /// 16..=67108864
+    pub stride: i32,
+    /// 0..=67108848
+    pub first: i32,
+    /// 0..=67108848
+    pub places: i32,
+    /// 0..=67108848
+    pub angles: i32,
+    /// 0..=67108848
+    pub table: i32,
+    /// 2^(by - 3) for matrix, last, mix_down, mix_up
+    pub scale: [f32; 4],
+    /// read and written: half [rows][2048], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u8 [30277632], at a multiple of 16. 9856 x 2048 in twelve-bit units
+    pub matrix: Spot,
+    /// read: half [256], at a multiple of 16
+    pub qnorm: Spot,
+    /// read: half [256], at a multiple of 16
+    pub knorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iqnorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iknorm: Spot,
+    /// read: u8 [slots][stride], at a multiple of 16
+    pub letters: Spot,
+    /// read: half [slots][3][128], at a multiple of 16
+    pub past: Spot,
+    /// read and written: half [slots][8][3][128], at a multiple of 16
+    pub history: Spot,
+    /// read and written: half [room][2][256], at a multiple of 16
+    pub keys: Spot,
+    /// read and written: half [room][2][256], at a multiple of 16
+    pub values: Spot,
+    /// read and written: half [room / 4][128], at a multiple of 16
+    pub index: Spot,
+    /// read: u8 [12582912], at a multiple of 16. 2048 x 4096 in twelve-bit units
+    pub last: Spot,
+    /// read and written: f32 [rows][4][2048], at a multiple of 16
+    pub wide: Spot,
+    /// read: half [4][2048], at a multiple of 16
+    pub mix_norm: Spot,
+    /// read: u8 [3145728], at a multiple of 16. 256 x 8192 in twelve-bit units
+    pub mix_down: Spot,
+    /// read: u8 [3145728], at a multiple of 16. 8192 x 256 in twelve-bit units
+    pub mix_up: Spot,
+    /// read: half [4][8192], at a multiple of 16; may be missing
+    pub mix_block: Option<Spot>,
+    /// written: half [rows][2048], at a multiple of 16; may be missing
+    pub mixed: Option<Spot>,
+    /// read and written: f32 [rows][4], at a multiple of 4
+    pub gains: Spot,
+    /// work space: u8 [38896384], at a multiple of 256
+    pub work: Spot,
+    /// work space: u8 [5015552], at a multiple of 256
+    pub mix_work: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenHeadsWideTwelveOne {
+    rows: i32,
+    slots: i32,
+    which: [i32; 8],
+    counts: [i32; 8],
+    room: i32,
+    stride: i32,
+    first: i32,
+    places: i32,
+    angles: i32,
+    table: i32,
+    scale: [f32; 4],
+    hidden: u64,
+    matrix: u64,
+    qnorm: u64,
+    knorm: u64,
+    iqnorm: u64,
+    iknorm: u64,
+    letters: u64,
+    past: u64,
+    history: u64,
+    keys: u64,
+    values: u64,
+    index: u64,
+    last: u64,
+    wide: u64,
+    mix_norm: u64,
+    mix_down: u64,
+    mix_up: u64,
+    mix_block: u64,
+    mixed: u64,
+    gains: u64,
+    work: u64,
+    mix_work: u64,
+}
+const _: () = assert!(size_of::<RawQwenHeadsWideTwelveOne>() == 288 && std::mem::offset_of!(RawQwenHeadsWideTwelveOne, mix_work) == 280);
+
+impl QwenHeadsWideTwelveOne {
+    pub const NAME: &'static str = "attention_qwen_heads_wide_twelve_one";
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(8, &[whole(30277632)])
+    }
+
+    /// So many bytes `qnorm` has; none if the numbers make no size.
+    pub fn qnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `knorm` has; none if the numbers make no size.
+    pub fn knorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `iqnorm` has; none if the numbers make no size.
+    pub fn iqnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `iknorm` has; none if the numbers make no size.
+    pub fn iknorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `letters` has; none if the numbers make no size.
+    pub fn letters_bytes(slots: i32, stride: i32) -> Option<u64> {
+        bytes(8, &[whole(slots), whole(stride)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(3), whole(128)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(8), whole(3), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[whole(room), whole(2), whole(256)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[whole(room), whole(2), whole(256)])
+    }
+
+    /// So many bytes `index` has; none if the numbers make no size.
+    pub fn index_bytes(room: i32) -> Option<u64> {
+        bytes(16, &[over(whole(room), whole(4)), whole(128)])
+    }
+
+    /// So many bytes `last` has; none if the numbers make no size.
+    pub fn last_bytes() -> Option<u64> {
+        bytes(8, &[whole(12582912)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4), whole(2048)])
+    }
+
+    /// So many bytes `mix_norm` has; none if the numbers make no size.
+    pub fn mix_norm_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(2048)])
+    }
+
+    /// So many bytes `mix_down` has; none if the numbers make no size.
+    pub fn mix_down_bytes() -> Option<u64> {
+        bytes(8, &[whole(3145728)])
+    }
+
+    /// So many bytes `mix_up` has; none if the numbers make no size.
+    pub fn mix_up_bytes() -> Option<u64> {
+        bytes(8, &[whole(3145728)])
+    }
+
+    /// So many bytes `mix_block` has; none if the numbers make no size.
+    pub fn mix_block_bytes() -> Option<u64> {
+        bytes(16, &[whole(4), whole(8192)])
+    }
+
+    /// So many bytes `mixed` has; none if the numbers make no size.
+    pub fn mixed_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `gains` has; none if the numbers make no size.
+    pub fn gains_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4)])
+    }
+
+    /// So many bytes `work` has; none if the numbers make no size.
+    pub fn work_bytes() -> Option<u64> {
+        bytes(8, &[whole(38896384)])
+    }
+
+    /// So many bytes `mix_work` has; none if the numbers make no size.
+    pub fn mix_work_bytes() -> Option<u64> {
+        bytes(8, &[whole(5015552)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=64)?;
+        range("slots", &[self.slots], 1..=64)?;
+        range("which", &self.which, 0..=63)?;
+        range("counts", &self.counts, 0..=8)?;
+        range("room", &[self.room], 16..=524288)?;
+        range("stride", &[self.stride], 16..=67108864)?;
+        range("first", &[self.first], 0..=67108848)?;
+        range("places", &[self.places], 0..=67108848)?;
+        range("angles", &[self.angles], 0..=67108848)?;
+        range("table", &[self.table], 0..=67108848)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.qnorm.takes("qnorm", Self::qnorm_bytes(), 16)?;
+        self.knorm.takes("knorm", Self::knorm_bytes(), 16)?;
+        self.iqnorm.takes("iqnorm", Self::iqnorm_bytes(), 16)?;
+        self.iknorm.takes("iknorm", Self::iknorm_bytes(), 16)?;
+        self.letters.takes("letters", Self::letters_bytes(self.slots, self.stride), 16)?;
+        self.past.takes("past", Self::past_bytes(self.slots), 16)?;
+        self.history.takes("history", Self::history_bytes(self.slots), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.room), 16)?;
+        self.values.takes("values", Self::values_bytes(self.room), 16)?;
+        self.index.takes("index", Self::index_bytes(self.room), 16)?;
+        self.last.takes("last", Self::last_bytes(), 16)?;
+        self.wide.takes("wide", Self::wide_bytes(self.rows), 16)?;
+        self.mix_norm.takes("mix_norm", Self::mix_norm_bytes(), 16)?;
+        self.mix_down.takes("mix_down", Self::mix_down_bytes(), 16)?;
+        self.mix_up.takes("mix_up", Self::mix_up_bytes(), 16)?;
+        self.mix_block.map_or(Ok(()), |spot| spot.takes("mix_block", Self::mix_block_bytes(), 16))?;
+        self.mixed.map_or(Ok(()), |spot| spot.takes("mixed", Self::mixed_bytes(self.rows), 16))?;
+        self.gains.takes("gains", Self::gains_bytes(self.rows), 4)?;
+        self.work.takes("work", Self::work_bytes(), 256)?;
+        self.mix_work.takes("mix_work", Self::mix_work_bytes(), 256)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::In, "qnorm", self.qnorm.first(Self::qnorm_bytes()))),
+            Some((Use::In, "knorm", self.knorm.first(Self::knorm_bytes()))),
+            Some((Use::In, "iqnorm", self.iqnorm.first(Self::iqnorm_bytes()))),
+            Some((Use::In, "iknorm", self.iknorm.first(Self::iknorm_bytes()))),
+            Some((Use::In, "letters", self.letters.first(Self::letters_bytes(self.slots, self.stride)))),
+            Some((Use::In, "past", self.past.first(Self::past_bytes(self.slots)))),
+            Some((Use::InOut, "history", self.history.first(Self::history_bytes(self.slots)))),
+            Some((Use::InOut, "keys", self.keys.first(Self::keys_bytes(self.room)))),
+            Some((Use::InOut, "values", self.values.first(Self::values_bytes(self.room)))),
+            Some((Use::InOut, "index", self.index.first(Self::index_bytes(self.room)))),
+            Some((Use::In, "last", self.last.first(Self::last_bytes()))),
+            Some((Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.rows)))),
+            Some((Use::In, "mix_norm", self.mix_norm.first(Self::mix_norm_bytes()))),
+            Some((Use::In, "mix_down", self.mix_down.first(Self::mix_down_bytes()))),
+            Some((Use::In, "mix_up", self.mix_up.first(Self::mix_up_bytes()))),
+            self.mix_block.map(|spot| (Use::In, "mix_block", spot.first(Self::mix_block_bytes()))),
+            self.mixed.map(|spot| (Use::Out, "mixed", spot.first(Self::mixed_bytes(self.rows)))),
+            Some((Use::InOut, "gains", self.gains.first(Self::gains_bytes(self.rows)))),
+            Some((Use::Work, "work", self.work.first(Self::work_bytes()))),
+            Some((Use::Work, "mix_work", self.mix_work.first(Self::mix_work_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenHeadsWideTwelveOne> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenHeadsWideTwelveOne {
+            rows: self.rows,
+            slots: self.slots,
+            which: self.which,
+            counts: self.counts,
+            room: self.room,
+            stride: self.stride,
+            first: self.first,
+            places: self.places,
+            angles: self.angles,
+            table: self.table,
+            scale: self.scale,
+            hidden: ground.address(self.hidden)?,
+            matrix: ground.address(self.matrix)?,
+            qnorm: ground.address(self.qnorm)?,
+            knorm: ground.address(self.knorm)?,
+            iqnorm: ground.address(self.iqnorm)?,
+            iknorm: ground.address(self.iknorm)?,
+            letters: ground.address(self.letters)?,
+            past: ground.address(self.past)?,
+            history: ground.address(self.history)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+            index: ground.address(self.index)?,
+            last: ground.address(self.last)?,
+            wide: ground.address(self.wide)?,
+            mix_norm: ground.address(self.mix_norm)?,
+            mix_down: ground.address(self.mix_down)?,
+            mix_up: ground.address(self.mix_up)?,
+            mix_block: self.mix_block.map_or(Ok(0), |spot| ground.address(spot))?,
+            mixed: self.mixed.map_or(Ok(0), |spot| ground.address(spot))?,
+            gains: ground.address(self.gains)?,
+            work: ground.address(self.work)?,
+            mix_work: ground.address(self.mix_work)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_heads_wide_twelve_one)(&raw, queue) }, of.why)
     }
 }
 
@@ -20755,6 +22159,262 @@ impl QwenLongInner {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_long_inner)(&raw, queue) }, of.why)
+    }
+}
+
+/// Score query rows on one card, share KV across eight rows and eight query heads per KV head
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenLongIndexOne {
+    /// 9..=4096
+    pub rows: i32,
+    /// 1..=1
+    pub keep: i32,
+    /// 1..=65536
+    pub pages: i32,
+    /// 16..=1048576
+    pub slots: i32,
+    /// read: i32 [1], at a multiple of 4
+    pub first: Spot,
+    /// read: i32 [rows], at a multiple of 4
+    pub places: Spot,
+    /// read: i32 [pages], at a multiple of 4
+    pub table: Spot,
+    /// read: half [rows][9856], at a multiple of 16
+    pub projected: Spot,
+    /// read: half [256], at a multiple of 16
+    pub qnorm: Spot,
+    /// read: half [256], at a multiple of 16
+    pub knorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iqnorm: Spot,
+    /// read: half [128], at a multiple of 16
+    pub iknorm: Spot,
+    /// read: f32 [rows][2][64], at a multiple of 4
+    pub angles: Spot,
+    /// read: half [3][128], at a multiple of 16
+    pub past: Spot,
+    /// written: half [keep][3][128], at a multiple of 16
+    pub history: Spot,
+    /// read and written: half [slots][2][256], at a multiple of 16
+    pub keys: Spot,
+    /// read and written: half [slots][2][256], at a multiple of 16
+    pub values: Spot,
+    /// read and written: half [slots / 4][128], at a multiple of 16
+    pub index: Spot,
+    /// work space: f32 [rows][slots / 4], at a multiple of 16
+    pub scores: Spot,
+    /// work space: i32 [rows][512], at a multiple of 16
+    pub chosen: Spot,
+    /// work space: f32 [(rows * 12864) + ((up(rows, 8) / 8) * 8224)], at a multiple of 16
+    pub sums: Spot,
+    /// written: half [rows][16][256], at a multiple of 16; may be missing
+    pub output: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenLongIndexOne {
+    rows: i32,
+    keep: i32,
+    pages: i32,
+    slots: i32,
+    first: u64,
+    places: u64,
+    table: u64,
+    projected: u64,
+    qnorm: u64,
+    knorm: u64,
+    iqnorm: u64,
+    iknorm: u64,
+    angles: u64,
+    past: u64,
+    history: u64,
+    keys: u64,
+    values: u64,
+    index: u64,
+    scores: u64,
+    chosen: u64,
+    sums: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawQwenLongIndexOne>() == 160 && std::mem::offset_of!(RawQwenLongIndexOne, output) == 152);
+
+impl QwenLongIndexOne {
+    pub const NAME: &'static str = "attention_qwen_long_index_one";
+
+    /// So many bytes `first` has; none if the numbers make no size.
+    pub fn first_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `places` has; none if the numbers make no size.
+    pub fn places_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `table` has; none if the numbers make no size.
+    pub fn table_bytes(pages: i32) -> Option<u64> {
+        bytes(32, &[whole(pages)])
+    }
+
+    /// So many bytes `projected` has; none if the numbers make no size.
+    pub fn projected_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(9856)])
+    }
+
+    /// So many bytes `qnorm` has; none if the numbers make no size.
+    pub fn qnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `knorm` has; none if the numbers make no size.
+    pub fn knorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(256)])
+    }
+
+    /// So many bytes `iqnorm` has; none if the numbers make no size.
+    pub fn iqnorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `iknorm` has; none if the numbers make no size.
+    pub fn iknorm_bytes() -> Option<u64> {
+        bytes(16, &[whole(128)])
+    }
+
+    /// So many bytes `angles` has; none if the numbers make no size.
+    pub fn angles_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(2), whole(64)])
+    }
+
+    /// So many bytes `past` has; none if the numbers make no size.
+    pub fn past_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(128)])
+    }
+
+    /// So many bytes `history` has; none if the numbers make no size.
+    pub fn history_bytes(keep: i32) -> Option<u64> {
+        bytes(16, &[whole(keep), whole(3), whole(128)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(2), whole(256)])
+    }
+
+    /// So many bytes `values` has; none if the numbers make no size.
+    pub fn values_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[whole(slots), whole(2), whole(256)])
+    }
+
+    /// So many bytes `index` has; none if the numbers make no size.
+    pub fn index_bytes(slots: i32) -> Option<u64> {
+        bytes(16, &[over(whole(slots), whole(4)), whole(128)])
+    }
+
+    /// So many bytes `scores` has; none if the numbers make no size.
+    pub fn scores_bytes(rows: i32, slots: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), over(whole(slots), whole(4))])
+    }
+
+    /// So many bytes `chosen` has; none if the numbers make no size.
+    pub fn chosen_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[plus(times(whole(rows), whole(12864)), times(over(up(whole(rows), whole(8)), whole(8)), whole(8224)))])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(16), whole(256)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 9..=4096)?;
+        range("keep", &[self.keep], 1..=1)?;
+        range("pages", &[self.pages], 1..=65536)?;
+        range("slots", &[self.slots], 16..=1048576)?;
+        self.first.takes("first", Self::first_bytes(), 4)?;
+        self.places.takes("places", Self::places_bytes(self.rows), 4)?;
+        self.table.takes("table", Self::table_bytes(self.pages), 4)?;
+        self.projected.takes("projected", Self::projected_bytes(self.rows), 16)?;
+        self.qnorm.takes("qnorm", Self::qnorm_bytes(), 16)?;
+        self.knorm.takes("knorm", Self::knorm_bytes(), 16)?;
+        self.iqnorm.takes("iqnorm", Self::iqnorm_bytes(), 16)?;
+        self.iknorm.takes("iknorm", Self::iknorm_bytes(), 16)?;
+        self.angles.takes("angles", Self::angles_bytes(self.rows), 4)?;
+        self.past.takes("past", Self::past_bytes(), 16)?;
+        self.history.takes("history", Self::history_bytes(self.keep), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.slots), 16)?;
+        self.values.takes("values", Self::values_bytes(self.slots), 16)?;
+        self.index.takes("index", Self::index_bytes(self.slots), 16)?;
+        self.scores.takes("scores", Self::scores_bytes(self.rows, self.slots), 16)?;
+        self.chosen.takes("chosen", Self::chosen_bytes(self.rows), 16)?;
+        self.sums.takes("sums", Self::sums_bytes(self.rows), 16)?;
+        self.output.map_or(Ok(()), |spot| spot.takes("output", Self::output_bytes(self.rows), 16))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::In, "first", self.first.first(Self::first_bytes()))),
+            Some((Use::In, "places", self.places.first(Self::places_bytes(self.rows)))),
+            Some((Use::In, "table", self.table.first(Self::table_bytes(self.pages)))),
+            Some((Use::In, "projected", self.projected.first(Self::projected_bytes(self.rows)))),
+            Some((Use::In, "qnorm", self.qnorm.first(Self::qnorm_bytes()))),
+            Some((Use::In, "knorm", self.knorm.first(Self::knorm_bytes()))),
+            Some((Use::In, "iqnorm", self.iqnorm.first(Self::iqnorm_bytes()))),
+            Some((Use::In, "iknorm", self.iknorm.first(Self::iknorm_bytes()))),
+            Some((Use::In, "angles", self.angles.first(Self::angles_bytes(self.rows)))),
+            Some((Use::In, "past", self.past.first(Self::past_bytes()))),
+            Some((Use::Out, "history", self.history.first(Self::history_bytes(self.keep)))),
+            Some((Use::InOut, "keys", self.keys.first(Self::keys_bytes(self.slots)))),
+            Some((Use::InOut, "values", self.values.first(Self::values_bytes(self.slots)))),
+            Some((Use::InOut, "index", self.index.first(Self::index_bytes(self.slots)))),
+            Some((Use::Work, "scores", self.scores.first(Self::scores_bytes(self.rows, self.slots)))),
+            Some((Use::Work, "chosen", self.chosen.first(Self::chosen_bytes(self.rows)))),
+            Some((Use::Work, "sums", self.sums.first(Self::sums_bytes(self.rows)))),
+            self.output.map(|spot| (Use::Out, "output", spot.first(Self::output_bytes(self.rows)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenLongIndexOne> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenLongIndexOne {
+            rows: self.rows,
+            keep: self.keep,
+            pages: self.pages,
+            slots: self.slots,
+            first: ground.address(self.first)?,
+            places: ground.address(self.places)?,
+            table: ground.address(self.table)?,
+            projected: ground.address(self.projected)?,
+            qnorm: ground.address(self.qnorm)?,
+            knorm: ground.address(self.knorm)?,
+            iqnorm: ground.address(self.iqnorm)?,
+            iknorm: ground.address(self.iknorm)?,
+            angles: ground.address(self.angles)?,
+            past: ground.address(self.past)?,
+            history: ground.address(self.history)?,
+            keys: ground.address(self.keys)?,
+            values: ground.address(self.values)?,
+            index: ground.address(self.index)?,
+            scores: ground.address(self.scores)?,
+            chosen: ground.address(self.chosen)?,
+            sums: ground.address(self.sums)?,
+            output: self.output.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_long_index_one)(&raw, queue) }, of.why)
     }
 }
 

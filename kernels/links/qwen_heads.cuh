@@ -29,54 +29,82 @@ constexpr int Key = Values, Value = Key + Wide, Sign = Value + Wide, Gate = Sign
 constexpr int Leaf = 16, Group = 4, Fours = Leaf / Group;  // words of a page of the cache; words that have an index key together; groups of a page
 constexpr int Chosen = 512;                                // groups that a row reads at most
 constexpr int Shares = 32, FarShares = 64;                 // of a chat's words: every 32nd page; for a row that chooses every 64th
-constexpr int MostPages = (1 << 20) / Leaf;                // of the cache, as the door has it, and so of all chats of a launch
+constexpr int MostPages = (1 << 20) / Leaf;                // of the cache of four cards, as the door has it, and so of a chat
+// One card has room for half as much at most, and so has its door. Chats with one beginning share its pages: together those of a launch can have far more pages than the
+// cache has (MEASURED 2027-01-01, one V100: eight chats over one text of 140,000 words have 70,000, and the card stood still when there was room for 65,544).
+template <int C>
+constexpr int ChatPages = C == 1 ? MostPages / 2 : MostPages;
 static_assert(Values == mixer::Seen && Columns == 3200);
 
+template <int C = Cards>
+struct Dims {
+  static constexpr int KvHeads = C == 1 ? 2 : 1, Heads = 16 / C, Values = Heads * Wide, GroupsPerShare = 4 / C;
+  static constexpr int Key = Values, Value = Key + KvHeads * Wide, Sign = Value + KvHeads * Wide;
+  static constexpr int Gate = Sign + Narrow, Ask = Gate + Values, Columns = Ask + Asks * Narrow;
+  static constexpr int All = Columns / 8;
+};
+
 // Between this card's own blocks, in words that announce themselves. Two pages in turn: a launch clears the one of the launch before.
-struct Page {
-  float lines[Most][Columns];  // what the projection gives; of a gate, how far it is open
-  half output[Most][Values];   // what the last matrix takes
+template <int C = Cards>
+struct PageT {
+  using D = Dims<C>;
+  float lines[Most][D::Columns];  // what the projection gives; of a gate, how far it is open
+  half output[Most][D::Values];   // what the last matrix takes
 };
+using Page = PageT<Cards>;
 // What a share has for a head of a row. Whoever reads it makes it 0 again.
-struct Found {
-  float sums[Most][Heads][FarShares][Wide];
-  float2 about[Most][Heads][FarShares];  // its highest score, and the sum of its weights, each in relation to that word's
+template <int C = Cards>
+struct FoundT {
+  using D = Dims<C>;
+  float sums[Most][D::Heads][FarShares][Wide];
+  float2 about[Most][D::Heads][FarShares];  // its highest score, and the sum of its weights, each in relation to that word's
 };
+using Found = FoundT<Cards>;
 constexpr int Bins = 256;
-struct Work {
+template <int C = Cards>
+struct WorkT {
   unsigned page, next, through;
   unsigned choice, counted;  // which page of the choice is this turn's; blocks that have counted
   unsigned spare[59];
-  Page pages[2];
-  Found found;
+  PageT<C> pages[2];
+  FoundT<C> found;
   // For rows that choose: of this card's groups so many have a score in each range, over all of its blocks; so many it has told of; and the scores
-  // of its pages.
+  // of its pages, for each row of the launch: those of a chat's rows stand together, page by page.
   unsigned counts[Most][Bins], close[Most], more[48];
-  float scores[MostPages / Cards + Chats][Rows][Fours];
+  float scores[Most * (ChatPages<C> / C + 1)][Fours];
 };
-static_assert(sizeof(Work) == 6817280);
+using Work = WorkT<Cards>;
+static_assert(sizeof(Work) == 8913664 && sizeof(WorkT<1>) == 26837760);
 
 // What the cards tell each other of the choice.
 constexpr int Levels = 7, Close = 256;
-struct Ballot {
-  uint4 counts[Levels][Cards][Most][Bins / 8];  // 16 bits a range: so many of the card's groups have a score in it, the highest bit always set
-  uint2 close[Most][Cards][Close];              // the groups in the range in which the 512th stands
-  uint2 least[Most];                            // this card's own: the last that a row takes
+template <int C = Cards>
+struct BallotT {
+  uint4 counts[Levels][C][Most][Bins / 8];  // 16 bits a range: so many of the card's groups have a score in it, the highest bit always set
+  uint2 close[Most][C][Close];              // the groups in the range in which the 512th stands
+  uint2 least[Most];                        // this card's own: the last that a row takes
   unsigned spare[32];
 };
-struct Choice {
-  Ballot ballots[2];       // in turn, as the pages
-  uint2 pages[MostPages];  // of the launch's chats: a byte a row, its highest bit set, the four lowest say which groups of the page the row reads
+using Ballot = BallotT<Cards>;
+// On one card (C == 1), four Q-head-group read blocks share each page's choice concurrently, so `pages` is double-buffered and cleared by score() instead of read().
+template <int C = Cards>
+struct ChoiceT {
+  BallotT<C> ballots[2];                   // in turn, as the pages
+  uint2 pages[C == 1 ? 2 : 1][Chats * ChatPages<C>];  // of each of the launch's chats: a byte a row, its highest bit set, the four lowest say which groups of the page the row reads
 };
-static_assert(sizeof(Ballot) == 360704 && sizeof(Choice) == 1245696);
+using Choice = ChoiceT<Cards>;
+static_assert(sizeof(Ballot) == 360704 && sizeof(Choice) == 4915712 && sizeof(BallotT<1>) == 90368 && sizeof(ChoiceT<1>) == 4375040);
 
-struct Round {
+template <int C = Cards>
+struct RoundT {
+  static constexpr int Ranks = C;
+  using D = Dims<C>;
   int rank, rows;
   Groups chats;
   void* state;
   const half *hidden, *matrix, *qnorm, *knorm, *iqnorm, *iknorm, *last;
-  Work* work;
-  Choice *zero, *one, *two, *three;
+  WorkT<C>* work;
+  ChoiceT<C> *zero, *one, *two, *three;
   half *keys, *values, *index;  // the cache
   // A slot's letters, `stride` bytes from one slot's to the next one's, and where in them they lie.
   const char* letters;
@@ -87,16 +115,24 @@ struct Round {
 
   template <class T>
   __device__ __forceinline__ const T* letter(int chat, int at) const { return reinterpret_cast<const T*>(letters + chats.slot(chat) * stride + at); }
-  __device__ __forceinline__ Choice& choice(int card) const { return *(card < 2 ? (card ? one : zero) : (card == 2 ? two : three)); }
+  __device__ __forceinline__ ChoiceT<C>& choice(int card) const {
+    if constexpr (C == 1) return *zero;
+    else return *(card < 2 ? (card ? one : zero) : (card == 2 ? two : three));
+  }
+  __device__ __forceinline__ half* kv_at(half* base, int place, int kv) const { return base + (size_t(place) * D::KvHeads + kv) * Wide; }
+  __device__ __forceinline__ const half* kv_at(const half* base, int place, int kv) const { return base + (size_t(place) * D::KvHeads + kv) * Wide; }
 };
+using Round = RoundT<Cards>;
 
 // The pages that are this launch's and the last one's.
-struct Now {
-  Page &own, &old;
-  Found& found;
+template <int C = Cards>
+struct NowT {
+  PageT<C> &own, &old;
+  FoundT<C>& found;
   int choice;
-  __device__ __forceinline__ explicit Now(const Round& a, uint4 head) : own(a.work->pages[head.x & 1]), old(a.work->pages[~head.x & 1]), found(a.work->found), choice(head.w & 1) {}
+  __device__ __forceinline__ explicit NowT(const RoundT<C>& a, uint4 head) : own(a.work->pages[head.x & 1]), old(a.work->pages[~head.x & 1]), found(a.work->found), choice(head.w & 1) {}
 };
+using Now = NowT<Cards>;
 
 // A chat's rows: the first one's number in the launch, and its place in the chat.
 struct Lines {
@@ -117,46 +153,66 @@ struct Lines {
 
 // Where eight columns of this card's begin in the whole matrix: each of sixteen heads has 256 columns of queries and 256 gates; then come two heads
 // of keys, two of values, the four queries and the key of the index, which all cards have.
+template <int C = Cards>
 __device__ __forceinline__ int source(int rank, int c) {
+  using D = Dims<C>;
   constexpr int All = 16 * 2 * Wide;
-  const auto of_heads = [&](int c) { return (rank * Heads + c / Wide) * 2 * Wide + c % Wide; };
-  if (c < Key) return of_heads(c);
-  if (c < Value) return All + rank / 2 * Wide + c - Key;
-  if (c < Sign) return All + (2 + rank / 2) * Wide + c - Value;
-  if (c < Gate) return All + 4 * Wide + Asks * Narrow + c - Sign;
-  if (c < Ask) return of_heads(c - Gate) + Wide;
-  return All + 4 * Wide + c - Ask;
+  const auto of_heads = [&](int c) { return ((C == 1 ? 0 : rank * D::Heads) + c / Wide) * 2 * Wide + c % Wide; };
+  if (c < D::Key) return of_heads(c);
+  if (c < D::Value) return All + (C == 1 ? 0 : rank / 2 * Wide) + c - D::Key;
+  if (c < D::Sign) return All + (C == 1 ? 2 * Wide : (2 + rank / 2) * Wide) + c - D::Value;
+  if (c < D::Gate) return All + 4 * Wide + Asks * Narrow + c - D::Sign;
+  if (c < D::Ask) return of_heads(c - D::Gate) + Wide;
+  return All + 4 * Wide + c - D::Ask;
 }
 
-// The projection, and its columns for this card's blocks: a part for every side, then two more for some of them. Without rows that choose, nobody
+// The projection, and its columns for this card's blocks: a part for every side, then two more for some of them (on one card, 7-8 passes of 160 parts). Without rows that choose, nobody
 // asks for the queries of the index; with some, these and the index' keys come first, and between the parts the blocks do what the choice
 // takes (`between`): so what the cards tell each other for it is on its way while the memory brings the next part.
 constexpr int First = (Asks + 1) * Narrow / 8, All = Columns / 8, Again = (Ask / 8 - Crew) / 2, FarAgain = (All - Crew) / 2;
 static_assert(Crew + 2 * Again == Ask / 8 && Again % Sides == 0 && Crew + 2 * FarAgain == All && FarAgain % Sides == 0);
-template <int Eights, class Ask_, class Between>
-__device__ __forceinline__ void carry(const Round& a, Product<Eights>& hall, const Now& now, int part, bool far, const Ask_& ask, const Between& between) {
+template <int Eights, class Loader = weights::Half, int Carriers = Crew / Sides, int C, class Ask_, class Between>
+__device__ __forceinline__ void carry_with(const RoundT<C>& a, typename Loader::Source matrix, Product<Eights>& hall, const NowT<C>& now, int part, bool far, const Ask_& ask, const Between& between) {
+  using D = Dims<C>;
   const int t = in_side(), lane = t & 31, warp = t >> 5;
   const auto column_of = [&](int part) {
-    if (!far) return part * 8;
-    if (part < First) return part < First - Narrow / 8 ? Ask + part * 8 : Sign + part * 8 - Asks * Narrow;
+    if (!far) {
+      if constexpr (C == 1 && Loader::Scaled) {
+        // K0(32), V0(32), Q0+Q1(256), K1(32), V1(32), Q2+Q3(256), Sign(16), Gate0..3(512)
+        if (part < 32) return D::Key + part * 8;
+        if (part < 64) return D::Value + (part - 32) * 8;
+        if (part < 320) return (part - 64) * 8;
+        if (part < 352) return D::Key + Wide + (part - 320) * 8;
+        if (part < 384) return D::Value + Wide + (part - 352) * 8;
+        if (part < 640) return 2048 + (part - 384) * 8;
+      }
+      return part * 8;
+    }
+    if (part < First) return part < First - Narrow / 8 ? D::Ask + part * 8 : D::Sign + part * 8 - Asks * Narrow;
     part -= First;
-    return part * 8 < Sign ? part * 8 : Gate - Sign + part * 8;
+    return part * 8 < D::Sign ? part * 8 : D::Gate - D::Sign + part * 8;
   };
   const auto then = [&](int part) {
-    const int again = far ? FarAgain : Again;
-    if (part == Idle) return End;
-    if (part < Crew) return part < again ? part + Crew : far ? Idle : End;
-    return part < Crew + again ? part + again : End;
+    if constexpr (C == 1) {
+      const int step = far ? Crew : Carriers * Sides;
+      const int limit = far ? D::All : D::Ask / 8;
+      return part + step < limit ? part + step : End;
+    } else {
+      const int again = far ? FarAgain : Again;
+      if (part == Idle) return End;
+      if (part < Crew) return part < again ? part + Crew : far ? Idle : End;
+      return part < Crew + again ? part + again : End;
+    }
   };
-  project(mixer::Plain{a.hidden}, a.rows, hall, part, [&](int part) { return a.matrix + size_t(source(a.rank, column_of(part))) * Hidden; }, then, [] {},
+  project<Eights, Loader>(mixer::Plain{a.hidden}, a.rows, hall, part, [&](int part) { return Loader::strip(matrix, source<C>(a.rank, column_of(part))); }, then, [] {},
           [&](int, bool more) { if (!more && !far) ask(); },
           [&](int part, const float2(&v)[Eights]) {
             const int column = column_of(part);
             // The columns of the index' queries are cleared by others too, for a launch without them.
             if (t < 2 * Most) *reinterpret_cast<uint4*>(now.old.lines[t / 2] + column + t % 2 * 4) = {};
-            else if (t < 4 * Most && column < Asks * Narrow) *reinterpret_cast<uint4*>(now.old.lines[t / 2 - Most] + Ask + column + t % 2 * 4) = {};
-            else if (t >= 4 * Most && t < 5 * Most && column < Values) *reinterpret_cast<uint4*>(now.old.output[t - 4 * Most] + column) = {};
-            const bool gates = column >= Gate && column < Ask;
+            else if (t < 4 * Most && column < Asks * Narrow) *reinterpret_cast<uint4*>(now.old.lines[t / 2 - Most] + D::Ask + column + t % 2 * 4) = {};
+            else if (t >= 4 * Most && t < 5 * Most && column < D::Values) *reinterpret_cast<uint4*>(now.old.output[t - 4 * Most] + column) = {};
+            const bool gates = column >= D::Gate && column < D::Ask;
 #pragma unroll
             for (int e = 0; e < Eights; ++e) {
               const int row = e * Rows + warp;
@@ -164,7 +220,11 @@ __device__ __forceinline__ void carry(const Round& a, Product<Eights>& hall, con
               const float2 x = gates ? make_float2(sigmoid(v[e].x), sigmoid(v[e].y)) : v[e];
               tell(reinterpret_cast<uint2*>(now.own.lines[row] + column) + lane / 8, make_uint2(shown(x.x), shown(x.y)));
             }
-          }, between);
+          }, between, Loader::scale_of(matrix));
+}
+template <int Eights, int C, class Ask_, class Between>
+__device__ __forceinline__ void carry(const RoundT<C>& a, Product<Eights>& hall, const NowT<C>& now, int part, bool far, const Ask_& ask, const Between& between) {
+  carry_with<Eights, weights::Half>(a, a.matrix, hall, now, part, far, ask, between);
 }
 
 // A warp's vector of 128 or 256 numbers, four of each 128 a lane, brought to a mean square of 1 and weighed; then its first 64 are turned by the place
@@ -194,8 +254,8 @@ __device__ __forceinline__ uint4 as_words(float4 v) { return make_uint4(__float_
 __device__ __forceinline__ uint2 halves(float4 v) { return make_uint2(as_bits(__floats2half2_rn(v.x, v.y)), as_bits(__floats2half2_rn(v.z, v.w))); }
 
 // Columns of a row that the projection gives, for a warp in such parts.
-template <int Parts>
-__device__ __forceinline__ void hear(const Round& a, const float* line, float4 (&x)[Parts]) {
+template <int Parts, int C>
+__device__ __forceinline__ void hear(const RoundT<C>& a, const float* line, float4 (&x)[Parts]) {
   uint4 got[Parts]{};
   await([&] { return seen_all(got, [&](int i) { return line + 128 * i + 4 * (self() & 31); }); }, a.state);
 #pragma unroll
@@ -203,32 +263,35 @@ __device__ __forceinline__ void hear(const Round& a, const float* line, float4 (
 }
 
 // A row's key as the cache gets it: for the block that keeps it, and for those that read it at once.
-__device__ __forceinline__ void key_of(const Round& a, const Now& now, const Lines& c, int row, uint2 (&key)[2]) {
+template <int C>
+__device__ __forceinline__ void key_of(const RoundT<C>& a, const NowT<C>& now, const Lines& c, int row, int kv, uint2 (&key)[2]) {
   float4 x[2];
-  hear(a, now.own.lines[c.row + row] + Key, x);
-  settle(x, a.knorm, a.letter<float>(c.chat, a.angles) + row * 128);
+  hear(a, now.own.lines[c.row + row] + Dims<C>::Key + kv * Wide, x);
+  settle(x, a.knorm, a.template letter<float>(c.chat, a.angles) + row * 128);
   key[0] = halves(x[0]), key[1] = halves(x[1]);
 }
-__device__ __forceinline__ void value_of(const Round& a, const Now& now, const Lines& c, int row, uint2 (&value)[2]) {
+template <int C>
+__device__ __forceinline__ void value_of(const RoundT<C>& a, const NowT<C>& now, const Lines& c, int row, int kv, uint2 (&value)[2]) {
   float4 x[2];
-  hear(a, now.own.lines[c.row + row] + Value, x);
+  hear(a, now.own.lines[c.row + row] + Dims<C>::Value + kv * Wide, x);
   value[0] = halves(x[0]), value[1] = halves(x[1]);
 }
 
 // A warp's raw index key of the word `back` words before a row's: from the projection or, if that word came in an earlier round, from what was kept
 // of it.
-__device__ __forceinline__ uint2 raw_key(const Round& a, const Now& now, const Lines& c, int row, int back) {
+template <int C>
+__device__ __forceinline__ uint2 raw_key(const RoundT<C>& a, const NowT<C>& now, const Lines& c, int row, int back) {
   const int word = c.first + row;
   if (back <= row) {
     float4 x[1];
-    hear(a, now.own.lines[c.row + row - back] + Sign, x);
+    hear(a, now.own.lines[c.row + row - back] + Dims<C>::Sign, x);
     return halves(x[0]);
   }
   return back <= word % Group ? as<uint2>(a.past + (a.chats.slot(c.chat) * (Group - 1) + word % Group - back) * Narrow)[self() & 31] : uint2{};
 }
 // The index' key of the group that ends with a row's word, from the raw ones of its four.
-template <class Raw>
-__device__ __forceinline__ uint2 index_key(const Round& a, const Lines& c, int row, const Raw& raw) {
+template <int C, class Raw>
+__device__ __forceinline__ uint2 index_key(const RoundT<C>& a, const Lines& c, int row, const Raw& raw) {
   float4 x[1]{};
 #pragma unroll
   for (int back = Group - 1; back >= 0; --back) {
@@ -237,7 +300,7 @@ __device__ __forceinline__ uint2 index_key(const Round& a, const Lines& c, int r
     x[0] = make_float4(x[0].x + low.x, x[0].y + low.y, x[0].z + high.x, x[0].w + high.y);
   }
   x[0] = times(x[0], .25f);
-  settle(x, a.iknorm, a.letter<float>(c.chat, a.angles) + row * 128 + 64);
+  settle(x, a.iknorm, a.template letter<float>(c.chat, a.angles) + row * 128 + 64);
   return halves(x[0]);
 }
 
@@ -278,22 +341,23 @@ __device__ __forceinline__ void ask_for(const half* line) {
   asm volatile("prefetch.global.L2 [%0];" :: "l"(line + 32));
 }
 
-// `part`: of the chat's, first those for the rows that read all; `told`: where the chat's pages begin in what the cards have told of the choice.
-template <class Ask_>
-__device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now, const Lines& c, int part, int told, const Ask_& ask) {
+// `part`: of the chat's, first those for the rows that read all; `group`: which four-head Q group (0 on four cards, 0..3 on one card); `told`: where the chat's pages begin in what the cards have told of the choice.
+template <int C, class Ask_>
+__device__ __forceinline__ void read(const RoundT<C>& a, Reading& in, const NowT<C>& now, const Lines& c, int part, int group, int told, const Ask_& ask) {
   const int t = self(), lane = t & 31, warp = t >> 5;
   const Seat seat(lane);
   constexpr int Lists = Reading::Lists, Threads = 256 * Sides;
+  const int kv = C == 1 ? group / 2 : 0, h0 = C == 1 ? group * Heads : 0;
   const bool far = part >= c.near_shares();
   const int share = far ? part - c.near_shares() : part, every = far ? FarShares : Shares;
   const int from = far ? c.near() : 0, rows = far ? c.rows - from : c.near(), queries = rows * Heads, eights = (queries + 7) / 8;
   const int last = c.first + from + rows - 1, pages = (last / Leaf + every - share) / every;  // of this share
-  const auto cached = [&](int word) { return a.letter<int>(c.chat, a.table)[word / Leaf] * Leaf + word % Leaf; };
+  const auto cached = [&](int word) { return a.template letter<int>(c.chat, a.table)[word / Leaf] * Leaf + word % Leaf; };
   // What the cache has of a share of a short chat is asked for now, a line a thread, and is in the second cache when the queries are there: behind the
   // weights that all others are reading by then it would come 6 us later. To take it from there right now would be no better: the questions for
   // the queries would stand behind it.
   if (const int leaf = share + every * (t / 128); !far && leaf * Leaf < c.first)
-    ask_for((t / 64 % 2 ? a.values : a.keys) + (size_t(cached(leaf * Leaf)) * Wide + t % 64 * 64));
+    ask_for(a.kv_at(t / 64 % 2 ? a.values : a.keys, cached(leaf * Leaf) + (t % 64) / 4, kv) + (t % 4) * 64);
   // Which groups of its pages are read, and how many stand in front of each page's.
   int groups = 0;
 #pragma unroll 1
@@ -301,9 +365,11 @@ __device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now
     const int own = first + t, page = share + every * own;
     uint2 taken{};
     if (far) {
-      uint2* const word = a.choice(a.rank).pages + told + page;
+      uint2* const word = a.choice(a.rank).pages[C == 1 ? now.choice : 0] + told + page;
       await([&] { return own >= pages || there(taken = look2(word)); }, a.state);
-      if (own < pages) *word = {};
+      if constexpr (C == 4) {
+        if (own < pages) *word = {};
+      }
     } else if (own < pages) {
       const auto four = [&](int row) {
         unsigned all = 0;
@@ -334,15 +400,15 @@ __device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now
   }
   if (t < Reading::Queries) in.high[t] = -CUDART_INF_F, in.mass[t] = 0;
   // Two heads of a row a warp, four numbers of each 128 a lane.
-  first_sign(now.own.lines[c.row + from + share % rows] + share % 32 * 32);
+  first_sign(now.own.lines[c.row + from + share % rows] + h0 * Wide + share % 32 * 32);
   const int row = warp % Rows;
   if (row < rows) {
 #pragma unroll 1
     for (int i = 0; i < 2; ++i) {
       const int head = warp / Rows * 2 + i;
       float4 x[2];
-      hear(a, now.own.lines[c.row + from + row] + head * Wide, x);
-      settle(x, a.qnorm, a.letter<float>(c.chat, a.angles) + (from + row) * 128);
+      hear(a, now.own.lines[c.row + from + row] + (h0 + head) * Wide, x);
+      settle(x, a.qnorm, a.template letter<float>(c.chat, a.angles) + (from + row) * 128);
 #pragma unroll
       for (int k = 0; k < 2; ++k) reinterpret_cast<uint2*>(&in.queries[lane / 2 + 16 * k][turned(row * Heads + head, lane / 2)])[lane % 2] = halves(x[k]);
     }
@@ -352,12 +418,12 @@ __device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now
     const int before = c.first % Group, word = warp - before;  // of the round
     if (warp >= Reading::Own) return;
     uint2 x[2]{};
-    if (word < 0 || word < c.rows && a.letter<int>(c.chat, a.places)[word] == -1) {  // the cache has this word already, and what it has there counts
-      const uint2* const there = as<uint2>((value ? a.values : a.keys) + size_t(cached(c.first + word)) * Wide);
+    if (word < 0 || word < c.rows && a.template letter<int>(c.chat, a.places)[word] == -1) {  // the cache has this word already, and what it has there counts
+      const uint2* const there = as<uint2>(a.kv_at(value ? a.values : a.keys, cached(c.first + word), kv));
       x[0] = there[lane], x[1] = there[32 + lane];
     } else if (word < c.rows) {
-      if (value) value_of(a, now, c, word, x);
-      else key_of(a, now, c, word, x);
+      if (value) value_of(a, now, c, word, kv, x);
+      else key_of(a, now, c, word, kv, x);
     }
     in.own[warp][lane] = x[0], in.own[warp][32 + lane] = x[1];
   };
@@ -375,9 +441,9 @@ __device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now
       const int before = in.before[own] - begin;
 #pragma unroll
       for (int i = 0; i < Fours; ++i) {
-        const int at = before + __popc(any & ((1u << i) - 1u)), group = (share + every * own) * Fours + i, late = group - c.first / Group;
+        const int at = before + __popc(any & ((1u << i) - 1u)), group_id = (share + every * own) * Fours + i, late = group_id - c.first / Group;
         if (!(any >> i & 1) || at < 0 || at >= Lists) continue;
-        in.group[at] = group, in.readers[at] = rows_of(taken, i), in.place[at] = late < 0 ? cached(group * Group) : -1 - late;
+        in.group[at] = group_id, in.readers[at] = rows_of(taken, i), in.place[at] = late < 0 ? cached(group_id * Group) : -1 - late;
         if (late >= 0) in.own_too = 1;
       }
     }
@@ -386,14 +452,14 @@ __device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now
     if (own) own_words(false);
     __syncthreads();
     if (turn == turns - 1) ask();
-    const auto word_of = [&](int list, bool value) {
+    const auto word_at = [&](int list, int offset, bool value) {
       const int place = in.place[min(list, many - 1)];
-      return place < 0 ? as<half>(in.own[(-1 - place) * Group]) : (value ? a.values : a.keys) + size_t(place) * Wide;
+      return place < 0 ? as<half>(in.own[(-1 - place) * Group + offset]) : a.kv_at(value ? a.values : a.keys, place + offset, kv);
     };
     // Eight words of keys a warp, a group of lanes every fourth eight of their columns.
     if (2 * warp < many) {
       constexpr int Quarter = Wide / 8 / 4;
-      const uint4* const from = as<uint4>(word_of(2 * warp + seat.line / Group, false) + seat.line % Group * Wide) + seat.group;
+      const uint4* const from = as<uint4>(word_at(2 * warp + seat.line / Group, seat.line % Group, false)) + seat.group;
       uint4 key[Quarter];
 #pragma unroll
       for (int i = 0; i < Quarter; ++i) key[i] = from[4 * i];
@@ -446,7 +512,7 @@ __device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now
       const int column = warp * Each + seat.group % 2 * 8;
       uint2 value[Ahead];
 #pragma unroll
-      for (int i = 0; i < Ahead; ++i) value[i] = as<uint2>(word_of(first + i, true) + seat.line % Group * Wide + column)[seat.line / Group];
+      for (int i = 0; i < Ahead; ++i) value[i] = as<uint2>(word_at(first + i, seat.line % Group, true) + column)[seat.line / Group];
 #pragma unroll
       for (int pair = 0; pair < 2; ++pair) {
         if (2 * pair >= eights) break;
@@ -470,11 +536,11 @@ __device__ __forceinline__ void read(const Round& a, Reading& in, const Now& now
     const int query = i / (Wide / 4), quad = i % (Wide / 4), row = from + query / Heads;
     if (query >= queries || share >= Lines::shares_at(c.first + row)) continue;
     const float4 x = turns ? as<float4>(in.sums[query])[quad] : float4{};
-    tell(now.found.sums[c.row + row][query % Heads][share] + quad * 4, shown(as_words(x)));
+    tell(now.found.sums[c.row + row][h0 + query % Heads][share] + quad * 4, shown(as_words(x)));
   }
   // Last, as the sign for whoever gathers.
   if (t < queries && share < Lines::shares_at(c.first + from + t / Heads))
-    tell(reinterpret_cast<uint2*>(&now.found.about[c.row + from + t / Heads][t % Heads][share]), make_uint2(shown(in.high[t]), shown(float(in.mass[t]) * 0x1p-24f)));
+    tell(reinterpret_cast<uint2*>(&now.found.about[c.row + from + t / Heads][h0 + t % Heads][share]), make_uint2(shown(in.high[t]), shown(float(in.mass[t]) * 0x1p-24f)));
 }
 
 // A head of a row for a side, whose word is at `place` in its chat: what the shares have found, each by its highest score, and the gate. A lane has four
@@ -483,13 +549,14 @@ struct Gathering {
   float4 values[4][Wide / 4];
   uint2 out[Wide / 4];
 };
-template <class Ask_>
-__device__ __forceinline__ void gather(const Round& a, Gathering& room, const Now& now, int row, int head, int place, const Ask_& ask) {
+template <int C, class Ask_>
+__device__ __forceinline__ void gather(const RoundT<C>& a, Gathering& room, const NowT<C>& now, int row, int head, int place, const Ask_& ask) {
+  using D = Dims<C>;
   const int t = in_side(), lane = t & 31, warp = t >> 5, shares = Lines::shares_at(place), quad = warp % 2 * 32 + lane;
   constexpr int Each = Shares / 4;
   float(*const sums)[Wide] = now.found.sums[row][head];
   float2* const about = now.found.about[row][head];
-  first_sign(about + (row * Heads + head) % shares);
+  first_sign(about + (row * D::Heads + head) % shares);
   uint2 what[2]{};
   uint4 open{};
   float by[2], scale = 0.f;
@@ -506,7 +573,7 @@ __device__ __forceinline__ void gather(const Round& a, Gathering& room, const No
 #pragma unroll
       for (int i = 0; i < 2; ++i)
         if (i * Shares + lane < shares && !there(what[i])) what[i] = look2(about + i * Shares + lane), all = all && there(what[i]);
-      if (warp < 2 && !there(open)) open = look4(now.own.lines[row] + Gate + head * Wide + 4 * quad), all = all && there(open);
+      if (warp < 2 && !there(open)) open = look4(now.own.lines[row] + D::Gate + head * Wide + 4 * quad), all = all && there(open);
       return all;
     }, a.state);
     if (!turn) {
@@ -544,19 +611,22 @@ __device__ __forceinline__ void gather(const Round& a, Gathering& room, const No
 }
 
 // A row's key and value into the cache; what of its group of four is not whole yet, for the next round; and the index' key, if it is.
+// On one card (C == 1), warps 6 and 7 write the second KV head (K1 and V1) in parallel with warps 0..5.
 struct Keeping {
   uint2 raw[Group][32];  // the raw index keys of the last four words, this row's first
 };
-__device__ __forceinline__ void keep(const Round& a, Keeping& room, const Now& now, const Lines& c, int row) {
+template <int C>
+__device__ __forceinline__ void keep(const RoundT<C>& a, Keeping& room, const NowT<C>& now, const Lines& c, int row) {
   const int t = in_side(), lane = t & 31, warp = t >> 5, word = c.first + row, open = (word + 1) % Group;
   const bool mine = row < c.rows;
-  const int place = mine ? a.letter<int>(c.chat, a.places)[row] : -1;  // -1: the cache has it and keeps it; -2: a round that only warms up
-  if (mine && warp < 2) {
+  const int place = mine ? a.template letter<int>(c.chat, a.places)[row] : -1;  // -1: the cache has it and keeps it; -2: a round that only warms up
+  if (mine && (warp < 2 || (C == 1 && warp >= 2 + Group))) {
+    const int kv = warp >= 2 + Group ? 1 : 0, is_v = warp & 1;
     uint2 x[2];
-    if (warp) value_of(a, now, c, row, x);
-    else key_of(a, now, c, row, x);
+    if (is_v) value_of(a, now, c, row, kv, x);
+    else key_of(a, now, c, row, kv, x);
     if (place >= 0) {
-      uint2* const to = reinterpret_cast<uint2*>((warp ? a.values : a.keys) + size_t(place) * Wide);
+      uint2* const to = reinterpret_cast<uint2*>(a.kv_at(is_v ? a.values : a.keys, place, kv));
       to[lane] = x[0], to[32 + lane] = x[1];
     }
   } else if (mine && warp < 2 + Group) {

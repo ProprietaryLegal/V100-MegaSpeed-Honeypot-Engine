@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Where the time of a round goes: the round as it is served, and each of its steps, added up by door: alone on one card, where it stands in the round on
-//! several, since there a step may wait for other cards. The chat before it holds zeros, which no kernel can tell from words.
+//! Where the time of a round goes: the round as it is served, and each of its steps where it stands in the round, added up by door. A step by itself would
+//! work on what the round left behind: every layer's experts on the last layer's words. The chat before it holds zeros, which no kernel can tell from words.
 
 mod stream;
 
@@ -13,7 +13,7 @@ use model::{Family, Fit, Part};
 use pack::Pack;
 use runner::Bare;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -60,24 +60,25 @@ pub fn run<F: Family>(family: &F, packs: &[Pack], options: &Options) -> Result<(
             let bare = Bare::new(card, CardNo(0), &kernels)?;
             let room = options.of(bare.room()?).map_err(Fault::refused)?;
             let mut fit = family.fit(room, &options.wishes).map_err(Fault::refused)?;
+            take_text(options, fit.words).map_err(Fault::refused)?;
             let mut part = fit.parts.pop().expect("a model has a card");
             part.bind(&options.pack).map_err(Fault::refused)?;
             let mut runner = bare.lay(part, pack)?;
             let before = Pos(options.behind);
             let Timed { first, rounds } = Timed::of::<F>(&fit, before, options)?;
             for order in first {
-                runner.time(&order)?;
+                runner.trace(&order, 1)?;
             }
             for (does, rows, order) in rounds {
-                let (round, steps) = runner.time(&order)?;
-                let alone: Duration = steps.iter().map(|(_, time)| *time).sum();
+                let (round, steps) = runner.trace(&order, laps(rows))?;
+                let sum: Duration = steps.iter().map(|(_, time)| *time).sum();
                 println!(
-                    "{does} {rows} rows behind {}: {} ms, {:.0} rows a second; its {} steps alone {} ms",
+                    "{does} {rows} rows behind {}: {} ms, {:.0} rows a second; its {} steps one after the other {} ms",
                     before.0,
                     ms(round),
                     f64::from(rows) / round.as_secs_f64(),
                     steps.len(),
-                    ms(alone)
+                    ms(sum)
                 );
                 breakdown(steps);
             }
@@ -234,6 +235,11 @@ impl Timed {
     }
 }
 
+/// How often a round of so many rows is timed.
+fn laps(rows: u32) -> u32 {
+    if rows <= 64 { 21 } else { 3 }
+}
+
 /// Every card's thread does the same orders in the same sequence; the first one's room and faults are everybody's.
 fn group<F: Family>(family: &F, packs: &[Pack], options: &Options, machine: &Machine) -> Done {
     let cards = packs.len();
@@ -253,6 +259,10 @@ fn group<F: Family>(family: &F, packs: &[Pack], options: &Options, machine: &Mac
                     together.wait();
                     let room = options.of(room.load(Ordering::SeqCst)).map_err(Fault::refused)?;
                     let mut fit = family.fit(room, &options.wishes).map_err(Fault::refused)?;
+                    if k == 0 {
+                        take_text(options, fit.words).map_err(Fault::refused)?;
+                    }
+                    together.wait();
                     let Timed { first, rounds } = Timed::of::<F>(&fit, before, options)?;
                     let mut part = fit.parts.swap_remove(k);
                     part.bind(&options.pack).map_err(Fault::refused)?;
@@ -261,8 +271,7 @@ fn group<F: Family>(family: &F, packs: &[Pack], options: &Options, machine: &Mac
                         runner.trace(&order, 1)?;
                     }
                     for (no, (does, rows, order)) in rounds.into_iter().enumerate() {
-                        let laps = if rows <= 64 { 21 } else { 3 };
-                        let _ = tell.send((no, does, rows, runner.trace(&order, laps)?));
+                        let _ = tell.send((no, does, rows, runner.trace(&order, laps(rows))?));
                     }
                     Ok(())
                 });
@@ -425,10 +434,42 @@ fn chat(slot: SlotNo) -> ChatNo {
     ChatNo(1 + u64::from(slot.0))
 }
 
+/// The words of --text, for all cards of a team.
+static TEXT: OnceLock<Vec<Word>> = OnceLock::new();
+
+/// Real text instead of made-up words. Every made-up word looks elsewhere in the chat: behind 60,000 of them Qwen4's search takes 356 ms a pass of 4,096 rows more
+/// than behind 1,000, where a real text takes 66 (MEASURED 1 January 2027, one V100).
+fn take_text(options: &Options, words: u32) -> Result<(), String> {
+    let Some(path) = &options.text else { return Ok(()) };
+    let text = std::fs::read_to_string(path).map_err(|why| format!("{}: {why}", path.display()))?;
+    let text = numbers(&text, words).map_err(|why| format!("{}: {why}", path.display()))?;
+    TEXT.set(text).map_err(|_| "a text is taken once".to_string())
+}
+
+fn numbers(text: &str, words: u32) -> Result<Vec<Word>, String> {
+    let all = text
+        .split_whitespace()
+        .map(|n| match n.parse() {
+            Ok(id) if id < words => Ok(Word(id)),
+            Ok(id) => Err(format!("{id} is no word of this model, which has {words}")),
+            Err(_) => Err(format!("{n:?} is not the number of a word")),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if all.is_empty() { Err("holds no words".into()) } else { Ok(all) }
+}
+
+/// Every chat begins elsewhere in the text; a text that is too short begins anew.
+fn of(text: &[Word], slot: SlotNo, at: u32) -> Word {
+    text[(usize::from(slot.0) * (text.len() / 64) + at as usize) % text.len()]
+}
+
 /// The word that stands there in the chat of this slot: another one in every row and every chat, as in real texts. A model with experts asks for those that each word
 /// needs. Rows all alike ask for the same few, and a round of many rows then looks far cheaper than it is.
 fn word(slot: SlotNo, at: u32) -> Word {
-    Word(1000 + (u32::from(slot.0) * 4_729 + at % 50_000 * 7_919) % 50_000)
+    match TEXT.get() {
+        Some(text) => of(text, slot, at),
+        None => Word(1000 + (u32::from(slot.0) * 4_729 + at % 50_000 * 7_919) % 50_000),
+    }
 }
 
 fn read(slot: SlotNo, before: Pos, rows: u32, begins: Option<Tables>) -> Chunk {
@@ -590,6 +631,17 @@ mod tests {
         assert_eq!(priced.round_time(4, Rows(8)), Time(156));
         let mut desk = desk::Desk::new(priced, fit.settings);
         assert_eq!(desk.next(Time(0)), None);
+    }
+
+    #[test]
+    fn a_text_is_the_numbers_of_its_words() {
+        assert_eq!(numbers("5 7\n\n9\t3", 10), Ok(vec![Word(5), Word(7), Word(9), Word(3)]));
+        for (text, why) in [("5 10", "10 is no word of this model, which has 10"), ("5 x", "\"x\" is not the number of a word"), (" \n", "holds no words")] {
+            assert_eq!(numbers(text, 10), Err(why.to_string()));
+        }
+        let text: Vec<Word> = (0..640).map(Word).collect();
+        // Chat 2 begins a thirty-second of the text further on, and behind the last word comes the first.
+        assert_eq!([(0, 0), (0, 639), (0, 640), (2, 0), (63, 9), (63, 10)].map(|(slot, at)| of(&text, SlotNo(slot), at).0), [0, 639, 0, 20, 639, 0]);
     }
 
     #[test]

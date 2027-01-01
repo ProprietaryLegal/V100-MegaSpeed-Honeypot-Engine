@@ -349,10 +349,13 @@ mod tests {
         let (plain, _bell) = Shelf::new(0);
         assert!(plain.spare.lock().unwrap().is_empty());
 
-        // `fault_pages` backs every anonymous 4 KiB page of a freshly mmap'd buffer (> 32 MiB so
-        // glibc never serves it from its arena), verified directly on those pages with `mincore`.
+        // `fault_pages` backs every anonymous 4 KiB page of a freshly mmap'd buffer, verified directly
+        // on those pages with `mincore`. The test maps the buffer itself: a `Vec` of any size comes out
+        // of glibc's arena, its pages already there, when other tests have left a free piece as large.
         unsafe extern "C" {
             fn mincore(addr: *mut std::ffi::c_void, length: usize, vec: *mut u8) -> std::ffi::c_int;
+            fn mmap(addr: *mut std::ffi::c_void, length: usize, prot: std::ffi::c_int, flags: std::ffi::c_int, fd: std::ffi::c_int, offset: i64) -> *mut std::ffi::c_void;
+            fn munmap(addr: *mut std::ffi::c_void, length: usize) -> std::ffi::c_int;
         }
         let resident = |buf: &[u8]| -> (usize, usize) {
             const PAGE: usize = 4096;
@@ -365,13 +368,20 @@ mod tests {
             assert_eq!(unsafe { mincore(start as *mut std::ffi::c_void, len, flags.as_mut_ptr()) }, 0);
             (flags.iter().filter(|&&b| b & 1 != 0).count(), pages)
         };
-        let mut sample = vec![0u8; 36 << 20];
-        let (before, pages) = resident(&sample);
+        const SAMPLE: usize = 36 << 20;
+        // PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS.
+        // SAFETY: a new anonymous mapping of `SAMPLE` bytes, zeroed by the kernel, owned by this test until `munmap`.
+        let base = unsafe { mmap(std::ptr::null_mut(), SAMPLE, 1 | 2, 0x02 | 0x20, -1, 0) };
+        assert_ne!(base as isize, -1, "mmap of 36 MiB failed");
+        // SAFETY: the mapping above, readable and writable, with no other reference to it.
+        let sample = unsafe { std::slice::from_raw_parts_mut(base.cast::<u8>(), SAMPLE) };
+        let (before, pages) = resident(sample);
         assert_eq!(before, 0, "freshly mapped 36 MiB buffer already had {before}/{pages} resident pages");
-        fault_pages(&mut sample);
-        let (after, _) = resident(&sample);
+        fault_pages(sample);
+        let (after, _) = resident(sample);
         assert_eq!(after, pages, "fault_pages left {} of {pages} pages unmapped", pages - after);
-        drop(sample);
+        // SAFETY: `sample` is not used after this.
+        assert_eq!(unsafe { munmap(base, SAMPLE) }, 0);
 
         // Pre-faulting the full drive working set (Shelf 155.6 MB + cache 272.6 MB + 3 rings 7.1 MB)
         // must finish well within 1 second of this thread's own CPU time (CLOCK_THREAD_CPUTIME_ID)

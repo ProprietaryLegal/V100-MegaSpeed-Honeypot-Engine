@@ -8,13 +8,13 @@
 namespace honeypot::drafting {
 namespace {
 
-template <class D>
+template <class D, int N = 5>
 __global__ void tap(D d) {
   const int i = blockIdx.x * 256 + threadIdx.x;
   int Row = H / 8;
   if constexpr (requires { d.hidden; }) Row = d.hidden / 8;
   if (i < d.rows * Row)
-    write<uint4>(d.taps)[(i / Row * 5 + d.tap) * Row + i % Row] = read<uint4>(d.input)[i];
+    write<uint4>(d.taps)[(i / Row * N + d.tap) * Row + i % Row] = read<uint4>(d.input)[i];
 }
 
 // One thread walks each tree. Prompts have one draw and no tree to walk.
@@ -111,7 +111,7 @@ __global__ void features(draft_features_t d) {
   }
 }
 
-const Kernels kernels(tap<draft_tap_t>, tap<draft_sized_tap_t>, follow, shift, features);
+const Kernels kernels(tap<draft_tap_t>, tap<draft_sized_tap_t>, tap<draft_sized_tap_ten_t, 10>, follow, shift, features);
 }  // namespace
 }  // namespace honeypot::drafting
 
@@ -144,4 +144,11 @@ int32_t draft_sized_tap(const draft_sized_tap_t* d, void* queue) {
   if (!rows_ok(d->rows) || d->tap < 0 || d->tap >= 5 || d->hidden % 8 || d->hidden < 2048 || d->hidden > H)
     return refuse("draft_sized_tap", "invalid target tap");
   return launch("draft_sized_tap", tap<draft_sized_tap_t>, (d->rows * (d->hidden / 8) + 255) / 256, 256, *d, queue);
+}
+
+int32_t draft_sized_tap_ten(const draft_sized_tap_ten_t* d, void* queue) {
+  if (!rows_ok(d->rows) || d->tap < 0 || d->tap >= 10 || d->hidden % 8 || d->hidden < 2048 || d->hidden > H)
+    return refuse("draft_sized_tap_ten", "invalid target tap");
+  if (bad_ptrs(d->input, d->taps)) return refuse("draft_sized_tap_ten", "null or misaligned pointer");
+  return launch("draft_sized_tap_ten", tap<draft_sized_tap_ten_t, 10>, (d->rows * (d->hidden / 8) + 255) / 256, 256, *d, queue);
 }

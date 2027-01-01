@@ -14,6 +14,8 @@ pub struct Round {
     nano: unsafe extern "C" fn(*const RawNano, Handle) -> i32,
     nano_draft: unsafe extern "C" fn(*const RawNanoDraft, Handle) -> i32,
     qwen_layers: unsafe extern "C" fn(*const RawQwenLayers, Handle) -> i32,
+    qwen_layers_one: unsafe extern "C" fn(*const RawQwenLayersOne, Handle) -> i32,
+    qwen_layers_twelve_one: unsafe extern "C" fn(*const RawQwenLayersTwelveOne, Handle) -> i32,
 }
 
 impl Round {
@@ -21,7 +23,7 @@ impl Round {
         let library = Library::own(&file(folder, "round")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("round", library.entry::<unsafe extern "C" fn() -> u64>("round_doors")?(), 0xa9059245a2ac8e51)?;
+            fits("round", library.entry::<unsafe extern "C" fn() -> u64>("round_doors")?(), 0x9f3b35db0998fe4b)?;
             Ok(Self {
                 why: library.entry("round_why")?,
                 ready: library.entry("round_open")?,
@@ -31,6 +33,8 @@ impl Round {
                 nano: library.entry("round_nano")?,
                 nano_draft: library.entry("round_nano_draft")?,
                 qwen_layers: library.entry("round_qwen_layers")?,
+                qwen_layers_one: library.entry("round_qwen_layers_one")?,
+                qwen_layers_twelve_one: library.entry("round_qwen_layers_twelve_one")?,
             })
         }
     }
@@ -474,5 +478,155 @@ impl QwenLayers {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_layers)(&raw, queue) }, of.why)
+    }
+}
+
+/// Half layers of a written round of Qwen4 that follow each other, state layers and experts by turns, for one or two companies of chats, on one card, joined by round_qwen_layers_list
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenLayersOne {
+    /// 2..=256
+    pub steps: i32,
+    /// 0..=254
+    pub second: i32,
+    /// 8..=16
+    pub rows: i32,
+    /// read: u8 [steps][192], at a multiple of 16
+    pub list: Spot,
+    /// read and written: u32 [256], at a multiple of 16
+    pub counts: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenLayersOne {
+    steps: i32,
+    second: i32,
+    rows: i32,
+    list: u64,
+    counts: u64,
+}
+const _: () = assert!(size_of::<RawQwenLayersOne>() == 32 && std::mem::offset_of!(RawQwenLayersOne, counts) == 24);
+
+impl QwenLayersOne {
+    pub const NAME: &'static str = "round_qwen_layers_one";
+
+    /// So many bytes `list` has; none if the numbers make no size.
+    pub fn list_bytes(steps: i32) -> Option<u64> {
+        bytes(8, &[whole(steps), whole(192)])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(256)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("steps", &[self.steps], 2..=256)?;
+        range("second", &[self.second], 0..=254)?;
+        range("rows", &[self.rows], 8..=16)?;
+        self.list.takes("list", Self::list_bytes(self.steps), 16)?;
+        self.counts.takes("counts", Self::counts_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "list", self.list.first(Self::list_bytes(self.steps))),
+            (Use::InOut, "counts", self.counts.first(Self::counts_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenLayersOne> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenLayersOne {
+            steps: self.steps,
+            second: self.second,
+            rows: self.rows,
+            list: ground.address(self.list)?,
+            counts: ground.address(self.counts)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Round, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_layers_one)(&raw, queue) }, of.why)
+    }
+}
+
+/// Half layers of a written round of Qwen4 with twelve-bit dense weights, state layers and experts by turns, for one or two companies of chats, on one card, joined by round_qwen_layers_list
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenLayersTwelveOne {
+    /// 2..=256
+    pub steps: i32,
+    /// 0..=254
+    pub second: i32,
+    /// 8..=16
+    pub rows: i32,
+    /// read: u8 [steps][192], at a multiple of 16
+    pub list: Spot,
+    /// read and written: u32 [256], at a multiple of 16
+    pub counts: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenLayersTwelveOne {
+    steps: i32,
+    second: i32,
+    rows: i32,
+    list: u64,
+    counts: u64,
+}
+const _: () = assert!(size_of::<RawQwenLayersTwelveOne>() == 32 && std::mem::offset_of!(RawQwenLayersTwelveOne, counts) == 24);
+
+impl QwenLayersTwelveOne {
+    pub const NAME: &'static str = "round_qwen_layers_twelve_one";
+
+    /// So many bytes `list` has; none if the numbers make no size.
+    pub fn list_bytes(steps: i32) -> Option<u64> {
+        bytes(8, &[whole(steps), whole(192)])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(256)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("steps", &[self.steps], 2..=256)?;
+        range("second", &[self.second], 0..=254)?;
+        range("rows", &[self.rows], 8..=16)?;
+        self.list.takes("list", Self::list_bytes(self.steps), 16)?;
+        self.counts.takes("counts", Self::counts_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "list", self.list.first(Self::list_bytes(self.steps))),
+            (Use::InOut, "counts", self.counts.first(Self::counts_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenLayersTwelveOne> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenLayersTwelveOne {
+            steps: self.steps,
+            second: self.second,
+            rows: self.rows,
+            list: ground.address(self.list)?,
+            counts: ground.address(self.counts)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Round, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_layers_twelve_one)(&raw, queue) }, of.why)
     }
 }

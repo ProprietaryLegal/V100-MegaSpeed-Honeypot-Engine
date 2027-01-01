@@ -34,6 +34,8 @@ pub enum Start {
     Slot { at: Pos, from_copy: bool },
     /// Copy the immutable prompt boundary of a writer into this reader's slot.
     Fork { from: SlotNo, at: Pos },
+    /// Copy a saved intermediate waypoint from waypoint bank `bank` into this slot.
+    Waypoint { bank: u8, at: Pos },
     /// Bring the rows of a saved chat into the slot, up to `at`.
     Store { at: Pos, entry: EntryNo, of: Save },
 }
@@ -42,7 +44,7 @@ impl Start {
     pub fn at(self) -> Pos {
         match self {
             Start::Empty => Pos::ZERO,
-            Start::Slot { at, .. } | Start::Fork { at, .. } | Start::Store { at, .. } | Start::Pages { at } => at,
+            Start::Slot { at, .. } | Start::Fork { at, .. } | Start::Waypoint { at, .. } | Start::Store { at, .. } | Start::Pages { at } => at,
         }
     }
 }
@@ -63,6 +65,8 @@ pub enum Save {
     Prompt,
     /// A place inside a long read, where another chat with the same beginning can start.
     Place,
+    /// Save an on-card waypoint into shared waypoint bank `0..waypoints`.
+    Waypoint(u8),
 }
 
 /// Two independent physical address spaces. Empty for a slot-only model.

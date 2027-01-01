@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from attention_doors(): the engine refuses one that was built for other doors. */
-#define ATTENTION_DOORS 0x78440fd391f54fc4ull
+#define ATTENTION_DOORS 0xdc707fa1f3fd6206ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -2218,10 +2218,10 @@ typedef struct attention_qwen_heads_t {
   void* post1; /* read and written: u8 [1010944], at a multiple of 16 */
   void* post2; /* read and written: u8 [1010944], at a multiple of 16 */
   void* post3; /* read and written: u8 [1010944], at a multiple of 16 */
-  void* far0; /* read and written: u8 [1245696], at a multiple of 16. what the cards tell each other of the groups that a row far in its chat reads */
-  void* far1; /* read and written: u8 [1245696], at a multiple of 16 */
-  void* far2; /* read and written: u8 [1245696], at a multiple of 16 */
-  void* far3; /* read and written: u8 [1245696], at a multiple of 16 */
+  void* far0; /* read and written: u8 [4915712], at a multiple of 16. what the cards tell each other of the groups that a row far in its chat reads */
+  void* far1; /* read and written: u8 [4915712], at a multiple of 16 */
+  void* far2; /* read and written: u8 [4915712], at a multiple of 16 */
+  void* far3; /* read and written: u8 [4915712], at a multiple of 16 */
   void* hidden; /* read and written: half [rows][2048], at a multiple of 16. taken by the projection, then given by the mixer */
   const void* matrix; /* read: half [9856][2048], at a multiple of 16 */
   const void* qnorm; /* read: half [256], at a multiple of 16 */
@@ -2243,11 +2243,175 @@ typedef struct attention_qwen_heads_t {
   void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing. if named, the mixer gives its rows here */
   void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
   void* mix_work; /* read and written: f32 [147664], at a multiple of 16 */
-  void* work; /* read and written: u32 [1704320], at a multiple of 16 */
+  void* work; /* read and written: u32 [2228416], at a multiple of 16 */
 } attention_qwen_heads_t;
 DOORS_CHECK(sizeof(attention_qwen_heads_t) == 352, "layout");
 DOORS_CHECK(offsetof(attention_qwen_heads_t, work) == 344, "layout");
 int32_t attention_qwen_heads(const attention_qwen_heads_t* d, void* queue);
+
+/* All of a layer of heads that comes before its experts, for up to sixteen rows of up to eight chats on one card, with the mixer behind it */
+typedef struct attention_qwen_heads_one_t {
+  int32_t rows; /* 1..=16. one chat's stand together */
+  int32_t slots; /* 1..=64. chats that the card has room for */
+  int32_t which[8]; /* 0..=63. each chat's slot */
+  int32_t counts[8]; /* 0..=8. each chat's rows; 0 behind the last one */
+  int32_t room; /* 16..=524288. words that the cache has room for, a multiple of 16 */
+  int32_t stride; /* 16..=67108864. bytes from a slot's letters to those of the next one; this and the next four are multiples of 16 */
+  int32_t first; /* 0..=67108848. where in a slot's letters its first row's place in the chat stands, i32 */
+  int32_t places; /* 0..=67108848. each row's place in the cache, i32; -1 if what is there stays, -2 in a round that only warms up */
+  int32_t angles; /* 0..=67108848. each row's 32 cosines and 32 sines, then those of its group's first word, f32 */
+  int32_t table; /* 0..=67108848. page of the chat -> page of the cache, i32 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [419584], at a multiple of 16 */
+  void* far; /* read and written: u8 [4375040], at a multiple of 16. ballot and double-buffered page choice for rows far in their chat */
+  void* hidden; /* read and written: half [rows][2048], at a multiple of 16. taken by the projection, then given by the mixer */
+  const void* matrix; /* read: half [9856][2048], at a multiple of 16 */
+  const void* qnorm; /* read: half [256], at a multiple of 16 */
+  const void* knorm; /* read: half [256], at a multiple of 16 */
+  const void* iqnorm; /* read: half [128], at a multiple of 16 */
+  const void* iknorm; /* read: half [128], at a multiple of 16 */
+  const void* letters; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* past; /* read: half [slots][3][128], at a multiple of 16. raw index keys of the words behind a chat's last whole group */
+  void* history; /* read and written: half [slots][8][3][128], at a multiple of 16. the same behind each row of this round */
+  void* keys; /* read and written: half [room][2][256], at a multiple of 16 */
+  void* values; /* read and written: half [room][2][256], at a multiple of 16 */
+  void* index; /* read and written: half [room / 4][128], at a multiple of 16 */
+  const void* last; /* read: half [2048][4096], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: half [256][8192], at a multiple of 16 */
+  const void* mix_up; /* read: half [8192][256], at a multiple of 16 */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing. if named, the mixer gives its rows here */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* mix_work; /* read and written: f32 [590032], at a multiple of 16 */
+  void* work; /* read and written: u32 [6709440], at a multiple of 16 */
+} attention_qwen_heads_one_t;
+DOORS_CHECK(sizeof(attention_qwen_heads_one_t) == 296, "layout");
+DOORS_CHECK(offsetof(attention_qwen_heads_one_t, work) == 288, "layout");
+int32_t attention_qwen_heads_one(const attention_qwen_heads_one_t* d, void* queue);
+
+/* All of a layer of heads that comes before its experts, with twelve-bit projection, output and mixer weights, for up to sixteen rows of up to eight chats on one card */
+typedef struct attention_qwen_heads_twelve_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t counts[8]; /* 0..=8 */
+  int32_t room; /* 16..=524288 */
+  int32_t stride; /* 16..=67108864 */
+  int32_t first; /* 0..=67108848 */
+  int32_t places; /* 0..=67108848 */
+  int32_t angles; /* 0..=67108848 */
+  int32_t table; /* 0..=67108848 */
+  float scale[4]; /* 2^(by - 3) for matrix, last, mix_down, mix_up */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [419584], at a multiple of 16 */
+  void* far; /* read and written: u8 [4375040], at a multiple of 16 */
+  void* hidden; /* read and written: half [rows][2048], at a multiple of 16 */
+  const void* matrix; /* read: u8 [30277632], at a multiple of 16. 9856 x 2048 in twelve-bit units */
+  const void* qnorm; /* read: half [256], at a multiple of 16 */
+  const void* knorm; /* read: half [256], at a multiple of 16 */
+  const void* iqnorm; /* read: half [128], at a multiple of 16 */
+  const void* iknorm; /* read: half [128], at a multiple of 16 */
+  const void* letters; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* past; /* read: half [slots][3][128], at a multiple of 16 */
+  void* history; /* read and written: half [slots][8][3][128], at a multiple of 16 */
+  void* keys; /* read and written: half [room][2][256], at a multiple of 16 */
+  void* values; /* read and written: half [room][2][256], at a multiple of 16 */
+  void* index; /* read and written: half [room / 4][128], at a multiple of 16 */
+  const void* last; /* read: u8 [12582912], at a multiple of 16. 2048 x 4096 in twelve-bit units */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: u8 [3145728], at a multiple of 16. 256 x 8192 in twelve-bit units */
+  const void* mix_up; /* read: u8 [3145728], at a multiple of 16. 8192 x 256 in twelve-bit units */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* mix_work; /* read and written: f32 [590032], at a multiple of 16 */
+  void* work; /* read and written: u32 [6709440], at a multiple of 16 */
+} attention_qwen_heads_twelve_one_t;
+DOORS_CHECK(sizeof(attention_qwen_heads_twelve_one_t) == 312, "layout");
+DOORS_CHECK(offsetof(attention_qwen_heads_twelve_one_t, work) == 304, "layout");
+int32_t attention_qwen_heads_twelve_one(const attention_qwen_heads_twelve_one_t* d, void* queue);
+
+/* Wide one-card indexed attention and mixer for 1 to 64 rows (1..=8 chats), reading matrix, last and mixer once */
+typedef struct attention_qwen_heads_wide_one_t {
+  int32_t rows; /* 1..=64 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t counts[8]; /* 0..=8 */
+  int32_t room; /* 16..=524288 */
+  int32_t stride; /* 16..=67108864 */
+  int32_t first; /* 0..=67108848 */
+  int32_t places; /* 0..=67108848 */
+  int32_t angles; /* 0..=67108848 */
+  int32_t table; /* 0..=67108848 */
+  void* hidden; /* read and written: half [rows][2048], at a multiple of 16 */
+  const void* matrix; /* read: half [9856][2048], at a multiple of 16 */
+  const void* qnorm; /* read: half [256], at a multiple of 16 */
+  const void* knorm; /* read: half [256], at a multiple of 16 */
+  const void* iqnorm; /* read: half [128], at a multiple of 16 */
+  const void* iknorm; /* read: half [128], at a multiple of 16 */
+  const void* letters; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* past; /* read: half [slots][3][128], at a multiple of 16 */
+  void* history; /* read and written: half [slots][8][3][128], at a multiple of 16 */
+  void* keys; /* read and written: half [room][2][256], at a multiple of 16 */
+  void* values; /* read and written: half [room][2][256], at a multiple of 16 */
+  void* index; /* read and written: half [room / 4][128], at a multiple of 16 */
+  const void* last; /* read: half [2048][4096], at a multiple of 16 */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: half [256][8192], at a multiple of 16 */
+  const void* mix_up; /* read: half [8192][256], at a multiple of 16 */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* work; /* work space: u8 [38896384], at a multiple of 256 */
+  void* mix_work; /* work space: u8 [5015552], at a multiple of 256 */
+} attention_qwen_heads_wide_one_t;
+DOORS_CHECK(sizeof(attention_qwen_heads_wide_one_t) == 272, "layout");
+DOORS_CHECK(offsetof(attention_qwen_heads_wide_one_t, mix_work) == 264, "layout");
+int32_t attention_qwen_heads_wide_one(const attention_qwen_heads_wide_one_t* d, void* queue);
+
+/* Wide one-card indexed attention and mixer for 1 to 64 rows (1..=8 chats) with twelve-bit projection, output and mixer weights */
+typedef struct attention_qwen_heads_wide_twelve_one_t {
+  int32_t rows; /* 1..=64 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t counts[8]; /* 0..=8 */
+  int32_t room; /* 16..=524288 */
+  int32_t stride; /* 16..=67108864 */
+  int32_t first; /* 0..=67108848 */
+  int32_t places; /* 0..=67108848 */
+  int32_t angles; /* 0..=67108848 */
+  int32_t table; /* 0..=67108848 */
+  float scale[4]; /* 2^(by - 3) for matrix, last, mix_down, mix_up */
+  void* hidden; /* read and written: half [rows][2048], at a multiple of 16 */
+  const void* matrix; /* read: u8 [30277632], at a multiple of 16. 9856 x 2048 in twelve-bit units */
+  const void* qnorm; /* read: half [256], at a multiple of 16 */
+  const void* knorm; /* read: half [256], at a multiple of 16 */
+  const void* iqnorm; /* read: half [128], at a multiple of 16 */
+  const void* iknorm; /* read: half [128], at a multiple of 16 */
+  const void* letters; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* past; /* read: half [slots][3][128], at a multiple of 16 */
+  void* history; /* read and written: half [slots][8][3][128], at a multiple of 16 */
+  void* keys; /* read and written: half [room][2][256], at a multiple of 16 */
+  void* values; /* read and written: half [room][2][256], at a multiple of 16 */
+  void* index; /* read and written: half [room / 4][128], at a multiple of 16 */
+  const void* last; /* read: u8 [12582912], at a multiple of 16. 2048 x 4096 in twelve-bit units */
+  void* wide; /* read and written: f32 [rows][4][2048], at a multiple of 16 */
+  const void* mix_norm; /* read: half [4][2048], at a multiple of 16 */
+  const void* mix_down; /* read: u8 [3145728], at a multiple of 16. 256 x 8192 in twelve-bit units */
+  const void* mix_up; /* read: u8 [3145728], at a multiple of 16. 8192 x 256 in twelve-bit units */
+  const void* mix_block; /* read: half [4][8192], at a multiple of 16; may be missing */
+  void* mixed; /* written: half [rows][2048], at a multiple of 16; may be missing */
+  void* gains; /* read and written: f32 [rows][4], at a multiple of 4 */
+  void* work; /* work space: u8 [38896384], at a multiple of 256 */
+  void* mix_work; /* work space: u8 [5015552], at a multiple of 256 */
+} attention_qwen_heads_wide_twelve_one_t;
+DOORS_CHECK(sizeof(attention_qwen_heads_wide_twelve_one_t) == 288, "layout");
+DOORS_CHECK(offsetof(attention_qwen_heads_wide_twelve_one_t, mix_work) == 280, "layout");
+int32_t attention_qwen_heads_wide_twelve_one(const attention_qwen_heads_wide_twelve_one_t* d, void* queue);
 
 /* Split joined Q8 output, stamp positions and turns before normalization */
 typedef struct attention_latent_prompt_split_t {
@@ -2591,6 +2755,35 @@ typedef struct attention_qwen_long_inner_t {
 DOORS_CHECK(sizeof(attention_qwen_long_inner_t) == 264, "layout");
 DOORS_CHECK(offsetof(attention_qwen_long_inner_t, inner3) == 256, "layout");
 int32_t attention_qwen_long_inner(const attention_qwen_long_inner_t* d, void* queue);
+
+/* Score query rows on one card, share KV across eight rows and eight query heads per KV head */
+typedef struct attention_qwen_long_index_one_t {
+  int32_t rows; /* 9..=4096 */
+  int32_t keep; /* 1..=1 */
+  int32_t pages; /* 1..=65536 */
+  int32_t slots; /* 16..=1048576 */
+  const void* first; /* read: i32 [1], at a multiple of 4 */
+  const void* places; /* read: i32 [rows], at a multiple of 4 */
+  const void* table; /* read: i32 [pages], at a multiple of 4 */
+  const void* projected; /* read: half [rows][9856], at a multiple of 16 */
+  const void* qnorm; /* read: half [256], at a multiple of 16 */
+  const void* knorm; /* read: half [256], at a multiple of 16 */
+  const void* iqnorm; /* read: half [128], at a multiple of 16 */
+  const void* iknorm; /* read: half [128], at a multiple of 16 */
+  const void* angles; /* read: f32 [rows][2][64], at a multiple of 4 */
+  const void* past; /* read: half [3][128], at a multiple of 16 */
+  void* history; /* written: half [keep][3][128], at a multiple of 16 */
+  void* keys; /* read and written: half [slots][2][256], at a multiple of 16 */
+  void* values; /* read and written: half [slots][2][256], at a multiple of 16 */
+  void* index; /* read and written: half [slots / 4][128], at a multiple of 16 */
+  void* scores; /* work space: f32 [rows][slots / 4], at a multiple of 16 */
+  void* chosen; /* work space: i32 [rows][512], at a multiple of 16 */
+  void* sums; /* work space: f32 [(rows * 12864) + ((up(rows, 8) / 8) * 8224)], at a multiple of 16 */
+  void* output; /* written: half [rows][16][256], at a multiple of 16; may be missing */
+} attention_qwen_long_index_one_t;
+DOORS_CHECK(sizeof(attention_qwen_long_index_one_t) == 160, "layout");
+DOORS_CHECK(offsetof(attention_qwen_long_index_one_t, output) == 152, "layout");
+int32_t attention_qwen_long_index_one(const attention_qwen_long_index_one_t* d, void* queue);
 
 /* Transpose the relative bank, extend the current tap and retain the Q and R factors */
 typedef struct attention_ink_table_t {

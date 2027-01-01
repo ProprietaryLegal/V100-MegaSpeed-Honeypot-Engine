@@ -436,3 +436,151 @@ fn every_small_batch() {
     assert!(seen.shared.into_iter().chain(seen.forks).all(|n| n > 0));
     assert!(seen.put_back > seen.put_back_reader && seen.put_back_reader > 0 && seen.oldest_advanced > 0);
 }
+
+#[derive(Clone)]
+struct WaypointModel(Batching, u8);
+
+impl Model for WaypointModel {
+    type Memory = Option<Pos>;
+    type Proposal = Drafts;
+
+    fn batching(&self) -> Option<&Batching> { Some(&self.0) }
+    fn needs_slot(&self) -> bool { true }
+    fn waypoints(&self) -> u8 { self.1 }
+    fn sizes(&self) -> Sizes { self.0.sizes() }
+    fn lag(&self) -> &[u8] { &[] }
+    fn next_chunk(&self, reading: &Reading) -> Cut { self.0.next_chunk(reading) }
+    fn unused(&self) -> Option<Pos> { None }
+    fn begin(&self, memory: &mut Option<Pos>, start: Start, _: Option<Option<Pos>>) {
+        if matches!(start, Start::Empty | Start::Waypoint { .. }) {
+            *memory = None;
+        }
+    }
+    fn ordered(&self, memory: &mut Option<Pos>, to: Pos, prompt: &std::sync::Arc<[Word]>) {
+        if to == Pos::of(prompt.len()) {
+            *memory = Some(to);
+        }
+    }
+    fn fork(&self, memory: &Option<Pos>, prompt: &[Word], words: &[Word]) -> Option<Pos> {
+        let end = (*memory)?;
+        let n = end.0 as usize;
+        (n > 0 && n == prompt.len() && words.starts_with(prompt))
+            .then_some(if words.len() > n { end } else { Pos(end.0 - 1) })
+    }
+    fn pick_up(&self, memory: &Option<Pos>, record: Option<&Record>, words: &[Word]) -> Option<Start> {
+        let record = record?;
+        let n = record.done.0 as usize;
+        let old = record.prompt.iter().chain(&record.answer);
+        if n > record.prompt.len() && n < words.len() && old.take(n).eq(&words[..n]) {
+            return Some(Start::Slot { at: record.done, from_copy: false });
+        }
+        let end = (*memory)?;
+        let k = end.0 as usize;
+        if k == 0 || k != record.prompt.len() || record.done < end || !words.starts_with(&record.prompt) {
+            return None;
+        }
+        Some(Start::Slot { at: if words.len() > k { end } else { Pos(end.0 - 1) }, from_copy: true })
+    }
+    fn reach(&self) -> Rows { Rows(0) }
+}
+
+/// Exhaustive state-space walk for a slot-and-waypoint model under tight cache pressure,
+/// shared prefixes, cancellations, put-backs, and page evictions.
+#[test]
+fn every_waypoint_batch() {
+    let make = |prefix: u32, plen: u32, tail: u32, tlen: u32, most: u32| {
+        let mut prompt: Vec<Word> = (prefix..prefix + plen).map(Word).collect();
+        prompt.extend((tail..tail + tlen).map(Word));
+        let question = Question { more: None, prompt: prompt.into(), most: Rows(most), ends: [Word(0)].into(), draw: Draw::Greedy };
+        Ask { question, alone: false, every_row: false }
+    };
+    let casts: Vec<(Vec<Ask>, u32, u8)> = vec![
+        // Two prompts sharing 24 words (div=16) + unrelated prompt under tight 4-page cache (forces eviction!).
+        (vec![make(1, 24, 100, 10, 2), make(1, 24, 200, 10, 2), make(500, 34, 600, 1, 1)], 4, 2),
+        // Same shared prefix with 1 waypoint bank and 1 slot, plus identical repeat!
+        (vec![make(1, 32, 100, 4, 2), make(1, 32, 200, 4, 2), make(1, 32, 100, 4, 1)], 5, 1),
+        // 33-word boundary (len = pass + 1 = 33 -> waypoint=32 and end-1=32 coincide!): exact repeat vs last-word diff!
+        (vec![make(1, 32, 100, 1, 2), make(1, 32, 200, 1, 2), make(1, 32, 100, 1, 1)], 5, 2),
+    ];
+    let mut wp_saves = 0usize;
+    let mut wp_starts = 0usize;
+    let mut ends = 0usize;
+    let mut states = 0usize;
+
+    for (asks, common, banks) in casts {
+        let plan = Batching {
+            company: vec![],
+            common,
+            window: Window::None,
+            mixed: false,
+            read: vec![Pass::new(16, 8), Pass::new(32, 16)],
+            write: vec![Pass::new(4, 4)],
+            max_wait: Time(12),
+            drafts: vec![Rows(0); 2],
+        };
+        let settings = Settings { slots: 2, longest: Pos(64), company_us: 0 };
+        let first = Desk::new(WaypointModel(plan, banks), settings.with_ahead(Rows(1)));
+        let mut todo = vec![(first, 0u8)];
+        let mut visited = HashSet::new();
+        while let Some((d, arrived)) = todo.pop() {
+            let mut h = Wide(1);
+            (arrived, &d.waiting, &d.running, &d.slots, &d.flight, d.reader_was_last, d.given, &d.books, &d.waypoints, d.vain).hash(&mut h);
+            if !visited.insert(h.0) {
+                continue;
+            }
+            states += 1;
+            let books = d.books.as_ref().unwrap();
+            assert_eq!(d.running.len(), books.active.len());
+            for (i, ask) in asks.iter().enumerate() {
+                if arrived & (1 << i) == 0 {
+                    let mut then = d.clone();
+                    then.arrive(ask.clone(), Time(0)).unwrap();
+                    todo.push((then, arrived | (1 << i)));
+                }
+            }
+            for chat in d.waiting.iter().map(|w| w.chat.no).chain(d.running.iter().map(|r| r.chat.no)) {
+                let mut then = d.clone();
+                assert!(then.leave(chat));
+                todo.push((then, arrived));
+            }
+            if let Some(f) = d.flight.first() {
+                let mut then = d.clone();
+                let said: Vec<Said> = f
+                    .answers
+                    .iter()
+                    .map(|_| Said { logs: None, words: vec![Word(9)], drafts: Drafts::default() })
+                    .collect();
+                let _ = then.done(f.piece, said);
+                todo.push((then, arrived));
+            } else if d.is_idle() {
+                ends += 1;
+            } else {
+                let mut then = d.clone();
+                let order = then.next(Time(0)).expect("stalled waypoint walk");
+                if let Order::Read { chunks, .. } = &order {
+                    for c in chunks {
+                        let Chunk::Read(p) = c else { panic!("no mixed chunks") };
+                        if let Some(Save::Waypoint(bank)) = p.save {
+                            wp_saves += 1;
+                            assert!(bank < banks);
+                            assert!(p.last.is_none());
+                            let end = p.from.plus(p.rows);
+                            assert!(end.0.is_multiple_of(PAGE) && (end.0 as usize) < p.words.len());
+                        }
+                        if let Some(Start::Waypoint { bank, at }) = p.start {
+                            wp_starts += 1;
+                            assert!(bank < banks);
+                            assert!(at.0.is_multiple_of(PAGE) && (at.0 as usize) < p.words.len());
+                            assert!(p.pages.common.read_only >= at, "waypoint start {at:?} exceeds read_only {:?}", p.pages.common.read_only);
+                            // Verify the bank held a committed matching prefix in `d`!
+                            let found = d.waypoints.best(&p.words, p.pages.common.read_only);
+                            assert!(found.is_some_and(|(b, pos, _)| b == bank && pos == at), "invalid waypoint start {bank}/{at:?}");
+                        }
+                    }
+                }
+                todo.push((then, arrived));
+            }
+        }
+    }
+    assert!(states > 500 && ends > 0 && wp_saves > 0 && wp_starts > 0, "states={states} ends={ends} wp_saves={wp_saves} wp_starts={wp_starts}");
+}

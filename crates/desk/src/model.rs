@@ -94,6 +94,10 @@ pub trait Model {
 
     /// None for the staged pipeline. A single stage may pack rows from many chats.
     fn batching(&self) -> Option<&crate::Batching> { None }
+    /// When a prompt read beside active writers still has more than this much estimated reading
+    /// time left, grant writers roughly a quarter of the card's time (`read_cost / 3` credit)
+    /// between read passes. `None` keeps one write round per read pass.
+    fn writer_share_after(&self) -> Option<Time> { None }
     /// Maximum total rows packed into one multi-chat writing round on a staged model (`1` keeps one writer per round).
     fn multi_write_rows(&self) -> usize { 1 }
     /// Round times for choosing chats and rows by expected words per line turn (`None` uses balanced water-filling).
@@ -102,6 +106,11 @@ pub trait Model {
     fn copy_write_rows(&self) -> Rows { Rows(6) }
     /// Some families must also find their state in a slot before reusing known pages.
     fn needs_slot(&self) -> bool { false }
+    /// Number of on-card waypoint banks shared across slots (`0` if the model keeps no waypoints).
+    fn waypoints(&self) -> u8 { 0 }
+    /// Whether an exact-prompt `Start::Slot { from_copy: true }` at `len - 1` replays without running layers,
+    /// and therefore requires the last prompt row (`len`) to already be cached in `hit.common`.
+    fn replay_needs_last(&self) -> bool { false }
     /// A writer's prompt snapshot can be copied while the writer keeps its live rows.
     fn fork(&self, _: &Self::Memory, _: &[Word], _: &[Word]) -> Option<Pos> { None }
     fn drafts(&self, chats: u8) -> Rows {

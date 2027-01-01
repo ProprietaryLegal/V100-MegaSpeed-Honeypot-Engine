@@ -13,25 +13,31 @@ use units::{ChatNo, Pos, Word};
 pub struct Track {
     pub before: Spot,
     pub after: Spot,
-    saved: Spot,
+    pub saved: Spot,
+    /// Waypoint bank 0 (stride `before.bytes`, `waypoints` banks).
+    waypoint: Spot,
     /// What the rows of a written round do to it stands in a tape.
     taped: bool,
 }
 
 impl Track {
-    pub fn new(lay: &mut Lay, tracks: &mut Vec<Self>, chats: u8, bytes: u64) -> Self {
-        Self::layers(lay, tracks, chats, bytes, 1, false)[0]
+    pub fn new(lay: &mut Lay, tracks: &mut Vec<Self>, chats: u8, waypoints: u8, bytes: u64) -> Self {
+        Self::layers(lay, tracks, chats, waypoints, bytes, 1, false)[0]
     }
 
-    /// Of several layers: all inputs come first, then all outputs, then all that is saved; in each, a layer has all slots one behind the other,
-    /// so that one launch finds the chats it wants. The track is that of slot 0.
-    pub fn layers(lay: &mut Lay, tracks: &mut Vec<Self>, chats: u8, bytes: u64, layers: u64, taped: bool) -> Vec<Self> {
+    /// Of several layers: all inputs come first, then all outputs, then all that is saved, then all waypoints;
+    /// in each, a layer has all slots (or waypoint banks) one behind the other, so that one launch finds the chats it wants.
+    /// The track is that of slot 0.
+    pub fn layers(lay: &mut Lay, tracks: &mut Vec<Self>, chats: u8, waypoints: u8, bytes: u64, layers: u64, taped: bool) -> Vec<Self> {
         let (each, behind) = (u64::from(chats) * bytes, if taped { 1 } else { 8 });
-        let all = lay.take((2 + behind) * layers * each);
+        let wp_each = u64::from(waypoints) * bytes;
+        let slot_total = (2 + behind) * layers * each;
+        let all = lay.take(slot_total + layers * wp_each);
         let track = |i: u64| Self {
             before: all.part(i * each, bytes),
             after: all.part((layers + behind * i) * each, behind * bytes),
             saved: all.part(((1 + behind) * layers + i) * each, bytes),
+            waypoint: all.part(slot_total + i * wp_each, if waypoints > 0 { bytes } else { 0 }),
             taped,
         };
         let layers: Vec<_> = (0..layers).map(track).collect();
@@ -44,12 +50,37 @@ impl Track {
         Self { before: shift(self.before), after: shift(self.after), saved: shift(self.saved), ..self }
     }
 
+    pub fn waypoint(self, bank: usize) -> Spot {
+        assert_eq!(self.waypoint.bytes, self.before.bytes, "waypoint bank unavailable");
+        Spot { at: self.waypoint.at + bank as u64 * self.before.bytes, ..self.waypoint }
+    }
+
     fn row(self, row: usize) -> Spot {
         self.after.part(if self.taped { 0 } else { row as u64 * self.before.bytes }, self.before.bytes)
     }
 
+    pub fn is_taped(self) -> bool {
+        self.taped
+    }
+
     pub fn save(self, rows: usize) -> Step {
         Step::Copy { to: self.saved, from: self.row(if rows > 8 { 0 } else { rows - 1 }) }
+    }
+
+    pub fn copy_before_to_saved(self) -> Step {
+        Step::Copy { to: self.saved, from: self.before }
+    }
+
+    pub fn copy_saved_to_waypoint(self, bank: usize) -> Step {
+        Step::Copy { to: self.waypoint(bank), from: self.saved }
+    }
+
+    pub fn save_waypoint(self, bank: usize, rows: usize) -> Step {
+        Step::Copy { to: self.waypoint(bank), from: self.row(if rows > 8 { 0 } else { rows - 1 }) }
+    }
+
+    pub fn load_waypoint(self, bank: usize, letter: &mut Letter) {
+        letter.copy(self.before, self.waypoint(bank));
     }
 
     pub fn fork(self, writer: Self, letter: &mut Letter) {
@@ -246,9 +277,51 @@ mod tests {
         let mut tracks = Vec::new();
         let mut lay = Lay::default();
         let zero = lay.take(3 * 128 * 2);
-        let track = Track::new(&mut lay, &mut tracks, 1, zero.bytes);
+        let track = Track::new(&mut lay, &mut tracks, 1, 1, zero.bytes);
         let mut letter = Letter::new(&mut []);
         track.restore(source, zero, &mut letter);
         assert!(letter.copies().is_empty(), "the input is already in place");
+    }
+
+    #[test]
+    fn saved_short_prompt_keeps_tape_so_replay_and_continue_both_work() {
+        let before = Context([264, 599]);
+        let after = before.push(Word(3641), 248044);
+        let slot = Slot {
+            recent: Some(Recent { chat: ChatNo(1), from: Pos(176), incoming: before, rows: 4, tails: [after; 8], tape: Some(1) }),
+            saved: Some((Pos(180), after)),
+            ..Slot::default()
+        };
+        let mut tracks = Vec::new();
+        let mut lay = Lay::default();
+        let zero = lay.take(3 * 128 * 2);
+        let taped = Track::layers(&mut lay, &mut tracks, 1, 1, zero.bytes, 1, true)[0];
+        let untaped = Track::new(&mut lay, &mut tracks, 1, 1, zero.bytes);
+
+        // Replay at `from` keeps `before` untouched and discards tape 1 (rows = 0).
+        let (replay, tail) = slot.resume(Pos(176), false);
+        assert_eq!(tail.0, before.0);
+        assert_eq!(replay.pending(), (16, 0));
+        let mut letter = Letter::new(&mut []);
+        taped.restore(replay, zero, &mut letter);
+        untaped.restore(replay, zero, &mut letter);
+        assert!(letter.copies().is_empty());
+
+        // Continue at `from + rows` applies tape 1 to `before` and restores untaped row 3.
+        let (cont, tail) = slot.resume(Pos(180), false);
+        assert_eq!(tail.0, after.0);
+        assert_eq!(cont.pending(), (4 + 16, 0));
+        taped.restore(cont, zero, &mut letter);
+        assert!(letter.copies().is_empty());
+        untaped.restore(cont, zero, &mut letter);
+        assert_eq!(letter.copies(), &[(untaped.before, untaped.after.part(3 * zero.bytes, zero.bytes))]);
+
+        // Saved snapshot resume copies `saved` into `before` with fresh pending.
+        let (saved, tail) = slot.resume(Pos(180), true);
+        assert_eq!(tail.0, after.0);
+        assert_eq!(saved.pending(), (48, 0));
+        let mut letter = Letter::new(&mut []);
+        taped.restore(saved, zero, &mut letter);
+        assert_eq!(letter.copies(), &[(taped.before, taped.saved)]);
     }
 }

@@ -34,16 +34,20 @@ constexpr int Window = 2048, Slots = Window + 8;  // of the ring
 struct Filter {
   half base[Taps][Hidden], side[Deltas][Hidden];
 };
-struct Layer {
+template <int C = Cards, int Kv = 2>
+struct LayerT {
+  static constexpr int Heads = 16 / C, Own = Heads * Narrow, Inner = 6144 / C, KvHeads = Kv, KvWidth = Kv * Narrow;
   half norms[2][Hidden];
   Filter filters[2];
   half query_norm[Narrow], key_norm[Narrow];
-  half keys[2 * Narrow][Hidden], values[2 * Narrow][Hidden], queries[Own][Hidden];
+  half keys[KvWidth][Hidden], values[KvWidth][Hidden], queries[Own][Hidden];
   half output[Hidden][Own];
   half gate[Inner][Hidden], up[Inner][Hidden];
   half down[Hidden][Inner];
 };
-static_assert(sizeof(Layer) == 29401600);
+using Layer = LayerT<Cards, 2>;
+static_assert(sizeof(Layer) == 29401600 && sizeof(LayerT<1, 2>) == 98607616);
+static_assert(sizeof(LayerT<Cards, 4>) == 31498752 && sizeof(LayerT<1, 4>) == 100704768);
 
 // Eight places of all rows, together as a tile takes them: so the threads of a warp find what they bring side by side, in memory and in the block's own.
 template <int Eights>

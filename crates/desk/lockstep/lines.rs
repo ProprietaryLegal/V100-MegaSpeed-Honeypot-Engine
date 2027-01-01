@@ -103,7 +103,7 @@ fn chunk(chats: &Chats, c: &Prompt) -> String {
         None => "goes-on".to_string(),
         Some(Start::Empty) => "empty".to_string(),
         Some(Start::Pages { .. }) => panic!("the pipeline has no common pages"),
-        Some(Start::Fork { .. }) => panic!("the pipeline has no prompt forks"),
+        Some(Start::Fork { .. }) | Some(Start::Waypoint { .. }) => panic!("the pipeline has no prompt forks"),
         Some(Start::Slot { at, from_copy }) => format!("{}:{}", if from_copy { "copy" } else { "slot" }, at.0),
         Some(Start::Store { at, entry, of }) => format!("store:{}:{}:{}", at.0, entry.0, save(Some(of))),
     };
@@ -121,6 +121,7 @@ fn save(save: Option<Save>) -> &'static str {
         None => "-",
         Some(Save::Prompt) => "prompt",
         Some(Save::Place) => "place",
+        Some(Save::Waypoint(_)) => "waypoint",
     }
 }
 

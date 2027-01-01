@@ -16,6 +16,8 @@ pub struct Head {
     scan: unsafe extern "C" fn(*const RawScan, Handle) -> i32,
     nano_sift: unsafe extern "C" fn(*const RawNanoSift, Handle) -> i32,
     qwen_sift: unsafe extern "C" fn(*const RawQwenSift, Handle) -> i32,
+    qwen_sift_one: unsafe extern "C" fn(*const RawQwenSiftOne, Handle) -> i32,
+    qwen_sift_wide_one: unsafe extern "C" fn(*const RawQwenSiftWideOne, Handle) -> i32,
 }
 
 impl Head {
@@ -23,7 +25,7 @@ impl Head {
         let library = Library::own(&file(folder, "head")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("head", library.entry::<unsafe extern "C" fn() -> u64>("head_doors")?(), 0x5289a120a72089d2)?;
+            fits("head", library.entry::<unsafe extern "C" fn() -> u64>("head_doors")?(), 0x5221ea81cd920d9f)?;
             Ok(Self {
                 why: library.entry("head_why")?,
                 ready: library.entry("head_open")?,
@@ -35,6 +37,8 @@ impl Head {
                 scan: library.entry("head_scan")?,
                 nano_sift: library.entry("head_nano_sift")?,
                 qwen_sift: library.entry("head_qwen_sift")?,
+                qwen_sift_one: library.entry("head_qwen_sift_one")?,
+                qwen_sift_wide_one: library.entry("head_qwen_sift_wide_one")?,
             })
         }
     }
@@ -986,5 +990,255 @@ impl QwenSift {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.qwen_sift)(&raw, queue) }, of.why)
+    }
+}
+
+/// The next word of up to sixteen rows on one card in one launch: the greatest FP32 score, that of greedy_half to the last bit. Six-bit codes say which words cannot win, the others are multiplied in full
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenSiftOne {
+    /// 1..=16
+    pub rows: i32,
+    /// 80..=248320. live words; what lies behind them never wins
+    pub columns: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// read and written: u8 [61696], at a multiple of 16
+    pub post: Spot,
+    /// read: half [rows][2048], at a multiple of 16
+    pub input: Spot,
+    /// read: u8 [248320][1536], at a multiple of 16. [block 0..80][quarter 0..4][own 0..776]: word = block + (own * 4 + quarter) * 80; strips of eight
+    pub codes: Spot,
+    /// read: f32 [248320][2], at a multiple of 16. in the same order: of a word's codes, and the length of what they get wrong
+    pub scales: Spot,
+    /// read: half [248320][2048], at a multiple of 16. in the words' own order
+    pub matrix: Spot,
+    /// written: i32 [rows], at a multiple of 4. -1 if a score of the row is no number
+    pub best: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenSiftOne {
+    rows: i32,
+    columns: i32,
+    state: u64,
+    post: u64,
+    input: u64,
+    codes: u64,
+    scales: u64,
+    matrix: u64,
+    best: u64,
+}
+const _: () = assert!(size_of::<RawQwenSiftOne>() == 64 && std::mem::offset_of!(RawQwenSiftOne, best) == 56);
+
+impl QwenSiftOne {
+    pub const NAME: &'static str = "head_qwen_sift_one";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `post` has; none if the numbers make no size.
+    pub fn post_bytes() -> Option<u64> {
+        bytes(8, &[whole(61696)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `codes` has; none if the numbers make no size.
+    pub fn codes_bytes() -> Option<u64> {
+        bytes(8, &[whole(248320), whole(1536)])
+    }
+
+    /// So many bytes `scales` has; none if the numbers make no size.
+    pub fn scales_bytes() -> Option<u64> {
+        bytes(32, &[whole(248320), whole(2)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(248320), whole(2048)])
+    }
+
+    /// So many bytes `best` has; none if the numbers make no size.
+    pub fn best_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=16)?;
+        range("columns", &[self.columns], 80..=248320)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.post.takes("post", Self::post_bytes(), 16)?;
+        self.input.takes("input", Self::input_bytes(self.rows), 16)?;
+        self.codes.takes("codes", Self::codes_bytes(), 16)?;
+        self.scales.takes("scales", Self::scales_bytes(), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.best.takes("best", Self::best_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "state", self.state.first(Self::state_bytes())),
+            (Use::InOut, "post", self.post.first(Self::post_bytes())),
+            (Use::In, "input", self.input.first(Self::input_bytes(self.rows))),
+            (Use::In, "codes", self.codes.first(Self::codes_bytes())),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes())),
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+            (Use::Out, "best", self.best.first(Self::best_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenSiftOne> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenSiftOne {
+            rows: self.rows,
+            columns: self.columns,
+            state: ground.address(self.state)?,
+            post: ground.address(self.post)?,
+            input: ground.address(self.input)?,
+            codes: ground.address(self.codes)?,
+            scales: ground.address(self.scales)?,
+            matrix: ground.address(self.matrix)?,
+            best: ground.address(self.best)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Head, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_sift_one)(&raw, queue) }, of.why)
+    }
+}
+
+/// The next word of up to 64 rows on one card, reading six-bit codes once: exact FP32 score of greedy_half to the last bit
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QwenSiftWideOne {
+    /// 1..=64
+    pub rows: i32,
+    /// 80..=248320. live words; what lies behind them never wins
+    pub columns: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub state: Spot,
+    /// work space: u8 [8077312], at a multiple of 16. PageWide (128 KB) + looks[80][64][776] (7.58 MiB, only used for rows > 32)
+    pub work: Spot,
+    /// read: half [rows][2048], at a multiple of 16
+    pub input: Spot,
+    /// read: u8 [248320][1536], at a multiple of 16. [block 0..80][quarter 0..4][own 0..776]: word = block + (own * 4 + quarter) * 80; strips of eight
+    pub codes: Spot,
+    /// read: f32 [248320][2], at a multiple of 16. in the same order: of a word's codes, and the length of what they get wrong
+    pub scales: Spot,
+    /// read: half [248320][2048], at a multiple of 16. in the words' own order
+    pub matrix: Spot,
+    /// written: i32 [rows], at a multiple of 4. -1 if a score of the row is no number
+    pub best: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawQwenSiftWideOne {
+    rows: i32,
+    columns: i32,
+    state: u64,
+    work: u64,
+    input: u64,
+    codes: u64,
+    scales: u64,
+    matrix: u64,
+    best: u64,
+}
+const _: () = assert!(size_of::<RawQwenSiftWideOne>() == 64 && std::mem::offset_of!(RawQwenSiftWideOne, best) == 56);
+
+impl QwenSiftWideOne {
+    pub const NAME: &'static str = "head_qwen_sift_wide_one";
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `work` has; none if the numbers make no size.
+    pub fn work_bytes() -> Option<u64> {
+        bytes(8, &[whole(8077312)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `codes` has; none if the numbers make no size.
+    pub fn codes_bytes() -> Option<u64> {
+        bytes(8, &[whole(248320), whole(1536)])
+    }
+
+    /// So many bytes `scales` has; none if the numbers make no size.
+    pub fn scales_bytes() -> Option<u64> {
+        bytes(32, &[whole(248320), whole(2)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(248320), whole(2048)])
+    }
+
+    /// So many bytes `best` has; none if the numbers make no size.
+    pub fn best_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=64)?;
+        range("columns", &[self.columns], 80..=248320)?;
+        self.state.takes("state", Self::state_bytes(), 16)?;
+        self.work.takes("work", Self::work_bytes(), 16)?;
+        self.input.takes("input", Self::input_bytes(self.rows), 16)?;
+        self.codes.takes("codes", Self::codes_bytes(), 16)?;
+        self.scales.takes("scales", Self::scales_bytes(), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.best.takes("best", Self::best_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "state", self.state.first(Self::state_bytes())),
+            (Use::Work, "work", self.work.first(Self::work_bytes())),
+            (Use::In, "input", self.input.first(Self::input_bytes(self.rows))),
+            (Use::In, "codes", self.codes.first(Self::codes_bytes())),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes())),
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+            (Use::Out, "best", self.best.first(Self::best_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawQwenSiftWideOne> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawQwenSiftWideOne {
+            rows: self.rows,
+            columns: self.columns,
+            state: ground.address(self.state)?,
+            work: ground.address(self.work)?,
+            input: ground.address(self.input)?,
+            codes: ground.address(self.codes)?,
+            scales: ground.address(self.scales)?,
+            matrix: ground.address(self.matrix)?,
+            best: ground.address(self.best)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Head, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.qwen_sift_wide_one)(&raw, queue) }, of.why)
     }
 }

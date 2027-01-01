@@ -24,7 +24,8 @@ struct Count {
 };
 
 // A turn's mixer and all that it has to know of the walk. The host writes it but for the pages.
-struct Turn : mixer::Round {
+template <int C = Cards, class Loader = weights::Half>
+struct TurnT : mixer::RoundT<C, Loader> {
   half* taps;               // where the drafter wants the rows that come out of this turn, or none
   int number, last;         // which one of the walk; which one the walk ends with
   unsigned now, before;     // the pages of this turn and of the one before it
@@ -32,38 +33,40 @@ struct Turn : mixer::Round {
   __device__ __forceinline__ void open(unsigned first) { now = (first + number) % 3, before = (first + number + 2) % 3; }
 
   __device__ __forceinline__ unsigned page() const { return now; }
-  __device__ __forceinline__ mixer::Sheet& sheet() const { return work->sheets[number & 1]; }
+  __device__ __forceinline__ mixer::SheetT<C>& sheet() const { return this->work->sheets[number & 1]; }
   // The turn before has written them down when its mixer's first parts are done.
   __device__ __forceinline__ void await_streams() const {
     if (!number) return;
-    if (!in_side()) until(&work->ready[before], mixer::Downs, state, Silence);
+    if (!in_side()) until(&this->work->ready[before], mixer::Downs, this->state, Silence);
     __syncthreads();
   }
   __device__ __forceinline__ float gain(int row, int stream) const {
-    if (!number) return __ldcg(&gains[row * mixer::Streams + stream]);
-    const float* const told = own().pages[before].from[stream].gains + row;
+    if (!number) return __ldcg(&this->gains[row * mixer::Streams + stream]);
+    const float* const told = gain_of(this->own().pages[before], stream, row);
     unsigned got;
-    await([&] { return there(got = look(told)); }, state);
+    await([&] { return there(got = look(told)); }, this->state);
     return 2.f / (1.f + expf(-.25f * __uint_as_float(got)));
   }
   __device__ __forceinline__ bool ends() const { return number == last; }
   __device__ __forceinline__ half* tap() const { return taps; }
 };
+using Turn = TurnT<Cards>;
 
-// The rows that a turn takes: the first one those that lie in this card's memory, any other what the four cards tell, each a quarter of the places.
-struct Rows {
-  const Turn& turn;
+// The rows that a turn takes: the first one those that lie in this card's memory, any other what the cards tell, each a share of the places.
+template <int C = Cards, class Loader = weights::Half>
+struct RowsT {
+  const TurnT<C, Loader>& turn;
   __device__ __forceinline__ const uint4* at(int row, int eight) const {
-    constexpr int Each = Hidden / 8 / Cards;
+    constexpr int Each = Hidden / 8 / C;
     if (!turn.number) return as<uint4>(turn.hidden) + row * (Hidden / 8) + eight;
     return as<uint4>(turn.own().pages[turn.before].from[eight / Each].hidden[eight % Each][row]);
   }
   // Of a block, before all its warps ask: a word of each card's is there. The parts of a card's mixer end at about the same time.
   __device__ __forceinline__ void sign(int some) const {
-    constexpr int Each = Hidden / 8 / Cards;
+    constexpr int Each = Hidden / 8 / C;
     const int card = in_side();
     if (!turn.number) return;
-    if (card < Cards) {
+    if (card < C) {
       some = here(some);
       const uint4* const word = at(some % turn.rows, card * Each + some * 29 % Each);
 #pragma unroll 1
@@ -82,16 +85,16 @@ struct Rows {
       for (int i = 0; i < N; ++i) got[i] = __ldcg(at(i));
     }
   }
-  // With one address for all of them: Step is a card's quarter or an even part of it.
+  // With one address for all of them: Step is a card's share or an even part of it.
   template <int Step, int N>
   __device__ __forceinline__ void every(uint4 (&got)[N], int row, int first) const {
-    constexpr int Each = Hidden / 8 / Cards;
-    static_assert(Each % Step == 0 && sizeof(Letter) % 16 == 0);
+    constexpr int Each = Hidden / 8 / C;
+    static_assert(Each % Step == 0 && sizeof(LetterT<C>) % 16 == 0);
     const uint4* const from = at(row, first);
 #pragma unroll
     for (int i = 0; i < N; ++i) got[i] = {};
     if (turn.number) {
-      await([&] { return seen_all(got, [&](int i) { return from + i * Step / Each * int(sizeof(Letter) / 16) + i * Step % Each * Most; }); }, turn.state);
+      await([&] { return seen_all(got, [&](int i) { return from + i * Step / Each * int(sizeof(LetterT<C>) / 16) + i * Step % Each * Most; }); }, turn.state);
     } else {
 #pragma unroll
       for (int i = 0; i < N; ++i) got[i] = __ldcg(from + i * Step);
@@ -99,5 +102,6 @@ struct Rows {
   }
   static constexpr bool Waits = true;
 };
+using Rows = RowsT<Cards>;
 
 }  // namespace honeypot::qwen::walked

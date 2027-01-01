@@ -65,32 +65,56 @@ int run(const D& d, void* output, const Inner& to, void* queue, const char* name
   const Group group{d.rank, Cards, 0, box(d.mail0), box(d.mail1), box(d.mail2), box(d.mail3)};
   const Peers p{group, static_cast<Box*>(d.state), static_cast<uint4*>(d.peer0),
                 static_cast<uint4*>(d.peer1), static_cast<uint4*>(d.peer2)};
-  constexpr int blocks = (Layout<Cards>::queries + 4 + 1 + 1 + 7) / 8;
+  constexpr int blocks = (Layout<Cards>::queries + 4 + Layout<Cards>::kv / 256 + 1 + 7) / 8;
   if (int e = launch(name, cache<Cards>, dim3(blocks, d.rows), 256, a, queue)) return e;
   const int count = min(screen::Blocks, (d.slots / 4 + 32 * screen::Warps - 1) / (32 * screen::Warps));
-  const screen::Search search{a, p, count};
-  if (int e = launch(name, screen::score, dim3(count, search.bands()), 32 * screen::Warps, search, queue)) return e;
+  const screen::Search<Cards> search{a, p, count};
+  if (int e = launch(name, screen::score<Cards>, dim3(count, search.bands()), 32 * screen::Warps, search, queue)) return e;
   if (int e = launch(name, ready, 1, 1, Fence{p, a, 0}, queue)) return e;
-  if (int e = launch(name, screen::finish, search.rows(), screen::Threads, search, queue)) return e;
+  if (int e = launch(name, screen::finish<Cards>, search.rows(), screen::Threads, search, queue)) return e;
   if (int e = launch(name, ready, 1, 256, Fence{p, a, 1}, queue)) return e;
   if constexpr (Cards == 4) {
     static_assert(band::Collectors == screen::Threads);
     const int bands = (a.rows + band::Rows - 1) / band::Rows;
-    if (int e = launch(name, band::collect, bands, screen::Threads, a, queue)) return e;
+    if (int e = launch(name, band::collect<4>, bands, screen::Threads, a, queue)) return e;
     // Two blocks per SM on 80 SMs. Split a short grid along the list.
     const band::Reading reading{a, to};
     if (bands < 160) {
       if (!output) return refuse(name, "a short grid leaves its numbers in a table");
-      if (int e = launch(name, band::read<2>, dim3(bands, 2), band::Threads, reading, queue)) return e;
-      return launch(name, band::combine, a.rows, 256, a, queue);
+      if (int e = launch(name, band::read<4, 2>, dim3(bands, 2), band::ReadThreads<4>, reading, queue)) return e;
+      return launch(name, band::combine<4>, a.rows, 256, a, queue);
     }
-    return launch(name, band::read<1>, bands, band::Threads, reading, queue);
+    return launch(name, band::read<4, 1>, bands, band::ReadThreads<4>, reading, queue);
   }
   return launch(name, read_indexed<2>, dim3(2, a.rows), 256, a, queue);
 }
 
-Kernels programs(cache<2>, cache<4>, screen::score, ready, screen::finish, read_indexed<2>,
-                 band::collect, band::read<1>, band::read<2>, band::combine);
+int run_one(const attention_qwen_long_index_one_t& d, void* queue, const char* name) {
+  const A a{d.rows, d.keep, d.pages, d.slots, d.first, d.places, d.table, d.projected,
+            d.qnorm, d.knorm, d.iqnorm, d.iknorm, d.angles, d.past, d.history, d.keys, d.values,
+            d.index, d.scores, d.chosen, d.sums, d.output};
+  constexpr int blocks = (Layout<1>::queries + 4 + Layout<1>::kv / 256 + 1 + 7) / 8;
+  if (int e = launch(name, cache<1>, dim3(blocks, d.rows), 256, a, queue)) return e;
+  if (!d.output) return 0;
+  const int count = min(16, (d.slots / 4 + 32 * screen::Warps - 1) / (32 * screen::Warps));
+  const screen::Search<1> search{a, Peers{}, count};
+  if (int e = launch(name, screen::score<1>, dim3(search.bands(), count), 32 * screen::Warps, search, queue)) return e;
+  if (int e = launch(name, screen::finish<1>, search.rows(), screen::Threads, search, queue)) return e;
+  static_assert(band::Collectors == screen::Threads);
+  const int bands = (a.rows + band::BandRows<1> - 1) / band::BandRows<1>;
+  if (int e = launch(name, band::collect<1>, bands, screen::Threads, a, queue)) return e;
+  const band::Reading reading{a, Inner{}};
+  if (bands < 80) {
+    if (int e = launch(name, band::read<1, 2>, dim3(bands, 2, 2), band::ReadThreads<1>, reading, queue)) return e;
+    return launch(name, band::combine<1>, dim3(a.rows, 4), 256, a, queue);
+  }
+  return launch(name, band::read<1, 1>, dim3(bands, 2), band::ReadThreads<1>, reading, queue);
+}
+
+Kernels programs(cache<1>, cache<2>, cache<4>, screen::score<1>, screen::score<2>, screen::score<4>, ready,
+                 screen::finish<1>, screen::finish<2>, screen::finish<4>, read_indexed<2>,
+                 band::collect<1>, band::collect<4>, band::read<1, 1>, band::read<1, 2>,
+                 band::read<4, 1>, band::read<4, 2>, band::combine<1>, band::combine<4>);
 
 template <class D>
 const char* wrong(const D* d) {
@@ -124,4 +148,17 @@ int32_t attention_qwen_long_inner(const attention_qwen_long_inner_t* d, void* qu
   if (const char* e = d->cards == 4 ? wrong(d) : "expected four cards") return honeypot::refuse(name, e);
   if (const char* e = honeypot::inner_wrong(*d)) return honeypot::refuse(name, e);
   return run<4>(*d, nullptr, honeypot::inner_at(*d), queue, name);
+}
+
+int32_t attention_qwen_long_index_one(const attention_qwen_long_index_one_t* d, void* queue) {
+  using namespace honeypot;
+  using namespace honeypot::indexed::stripes;
+  constexpr auto name = "attention_qwen_long_index_one";
+  if (d->rows < 9 || d->rows > 4096 || d->slots < 16 || d->slots > 1048576 || d->slots % 16 || d->pages < 1 || d->pages > d->slots / 16 || d->keep != 1)
+    return refuse(name, "invalid rows, page or snapshot count");
+  if (bad_ptrs<4>(d->first, d->places, d->table) ||
+      bad_ptrs(d->projected, d->qnorm, d->knorm, d->iqnorm, d->iknorm, d->angles, d->past, d->history, d->keys, d->values, d->index, d->scores, d->chosen, d->sums) ||
+      bad_opt(d->output, 16))
+    return refuse(name, "null or misaligned pointer");
+  return run_one(*d, queue, name);
 }

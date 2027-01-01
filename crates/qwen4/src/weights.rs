@@ -1,16 +1,66 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Read the ordered planes once. A fused door must not span padding or a
 //! neighbouring expert's data, even in an otherwise valid v1 pack.
-use model::{Lay, Spot};
-use pack::{Head, Layout};
+use model::{Away, Lay, Spot};
+use pack::{Head, Layout, Weight};
 use crate::panels::{self, Product};
 
 type Result<T> = std::result::Result<T, String>;
 
+struct Cursor<'a> {
+    all: Spot,
+    away: &'a Away,
+    data_bytes: usize,
+    list: std::slice::Iter<'a, Weight>,
+    end: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(head: &'a Head, all: Spot, away: &'a Away) -> Result<Self> {
+        let expected = (head.data_bytes as u64)
+            .checked_sub(away.bytes())
+            .ok_or("away exceeds pack data bytes")?;
+        if all.bytes != expected {
+            return Err(format!("weights spot has {} bytes, expected {expected}", all.bytes));
+        }
+        Ok(Self { all, away, data_bytes: head.data_bytes, list: head.tensors.iter(), end: 0 })
+    }
+
+    fn take(&mut self, name: &str, shape: &[usize], bytes: usize) -> Result<(Spot, Layout)> {
+        let t = self.list.next().ok_or_else(|| format!("missing {name}"))?;
+        if t.name != name
+            || t.shape != shape
+            || t.bytes != bytes
+            || t.offset != self.end.next_multiple_of(pack::ALIGN)
+            || t.offset.checked_add(bytes).is_none_or(|end| end > self.data_bytes)
+        {
+            return Err(format!("expected {name} {shape:?} ({bytes} bytes), got {t:?}"));
+        }
+        self.end = t.offset + bytes;
+        let place = self.away.place(&(t.offset as u64..(t.offset + bytes) as u64));
+        let spot = if place.is_empty() {
+            Spot { on: doors::On::Here, at: 0, bytes: 0 }
+        } else {
+            if place.end - place.start != bytes as u64 {
+                return Err(format!("{name} is partially away"));
+            }
+            self.all.part(place.start, bytes as u64)
+        };
+        Ok((spot, t.layout))
+    }
+
+    fn finish(&self) -> Result<()> {
+        if self.list.len() != 0 || self.end.next_multiple_of(pack::STEP) != self.data_bytes {
+            return Err("trailing weights or padding".into());
+        }
+        Ok(())
+    }
+}
+
 pub struct Weights<'a> {
     pub fixed: Vec<(Spot, Vec<u8>)>,
     pub panels: Option<panels::Profile>,
-    cursor: layers::Cursor<'a>,
+    cursor: Cursor<'a>,
 }
 
 pub struct Mix {
@@ -75,8 +125,8 @@ fn contiguous(spots: impl IntoIterator<Item = Spot>) -> Result<Spot> {
 }
 
 impl<'a> Weights<'a> {
-    pub fn new(head: &'a Head, all: Spot) -> Result<Self> {
-        Ok(Self { fixed: vec![], panels: panels::profile(head)?, cursor: layers::Weights::new(head, all).cursor() })
+    pub fn new(head: &'a Head, all: Spot, away: &'a Away) -> Result<Self> {
+        Ok(Self { fixed: vec![], panels: panels::profile(head)?, cursor: Cursor::new(head, all, away)? })
     }
 
     pub fn finish(&self) -> Result<()> {

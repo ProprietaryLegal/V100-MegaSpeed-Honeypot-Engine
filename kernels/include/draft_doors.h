@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from draft_doors(): the engine refuses one that was built for other doors. */
-#define DRAFT_DOORS 0x1fdf8dbddf124c64ull
+#define DRAFT_DOORS 0xc981a33fa3bf18ecull
 
 #ifdef __cplusplus
 extern "C" {
@@ -308,6 +308,18 @@ DOORS_CHECK(sizeof(draft_sized_tap_t) == 32, "layout");
 DOORS_CHECK(offsetof(draft_sized_tap_t, taps) == 24, "layout");
 int32_t draft_sized_tap(const draft_sized_tap_t* d, void* queue);
 
+/* Put one target residual in its columns of the ten-tap fc input */
+typedef struct draft_sized_tap_ten_t {
+  int32_t hidden; /* 2048..=6656 */
+  int32_t rows; /* 1..=4096 */
+  int32_t tap; /* 0..=9 */
+  const void* input; /* read: half [rows][hidden], at a multiple of 16 */
+  void* taps; /* written: half [rows][10][hidden], at a multiple of 16. writes only [row][tap], all ten calls precede fc */
+} draft_sized_tap_ten_t;
+DOORS_CHECK(sizeof(draft_sized_tap_ten_t) == 32, "layout");
+DOORS_CHECK(offsetof(draft_sized_tap_ten_t, taps) == 24, "layout");
+int32_t draft_sized_tap_ten(const draft_sized_tap_ten_t* d, void* queue);
+
 /* Project five adjacent target taps with a dense fc matrix */
 typedef struct draft_half_features_t {
   int32_t hidden; /* 2048..=6656 */
@@ -319,6 +331,18 @@ typedef struct draft_half_features_t {
 DOORS_CHECK(sizeof(draft_half_features_t) == 32, "layout");
 DOORS_CHECK(offsetof(draft_half_features_t, output) == 24, "layout");
 int32_t draft_half_features(const draft_half_features_t* d, void* queue);
+
+/* Project ten adjacent target taps with a dense fc matrix */
+typedef struct draft_half_features_ten_t {
+  int32_t hidden; /* 2048..=2048 */
+  int32_t rows; /* 1..=4096 */
+  const void* taps; /* read: half [rows][10][hidden], at a multiple of 16 */
+  const void* weight; /* read: half [hidden][10 * hidden], at a multiple of 16 */
+  void* output; /* written: half [rows][hidden], at a multiple of 16 */
+} draft_half_features_ten_t;
+DOORS_CHECK(sizeof(draft_half_features_ten_t) == 32, "layout");
+DOORS_CHECK(offsetof(draft_half_features_ten_t, output) == 24, "layout");
+int32_t draft_half_features_ten(const draft_half_features_ten_t* d, void* queue);
 
 /* One side of a two-tap causal convolution per chat, groups of sixteen */
 typedef struct draft_sized_filter_t {
@@ -1220,6 +1244,22 @@ DOORS_CHECK(sizeof(draft_dense_keep_t) == 72, "layout");
 DOORS_CHECK(offsetof(draft_dense_keep_t, values) == 64, "layout");
 int32_t draft_dense_keep(const draft_dense_keep_t* d, void* queue);
 
+/* Store accepted K and V (four KV heads) by absolute position modulo 2056 */
+typedef struct draft_dense_keep_four_t {
+  int32_t rows; /* 1..=2048 */
+  const void* first; /* read: i32 [1], at a multiple of 4 */
+  const void* path; /* read: i32 [rows], at a multiple of 4; may be missing */
+  const void* angles; /* read: f32 [rows][128], at a multiple of 4 */
+  const void* weight; /* read: half [128], at a multiple of 16 */
+  const void* k; /* read: half [rows][512], at a multiple of 16 */
+  const void* v; /* read: half [rows][512], at a multiple of 16 */
+  void* keys; /* read and written: half [2056][512], at a multiple of 16 */
+  void* values; /* read and written: half [2056][512], at a multiple of 16 */
+} draft_dense_keep_four_t;
+DOORS_CHECK(sizeof(draft_dense_keep_four_t) == 72, "layout");
+DOORS_CHECK(offsetof(draft_dense_keep_four_t, values) == 64, "layout");
+int32_t draft_dense_keep_four(const draft_dense_keep_four_t* d, void* queue);
+
 /* Causal IncoAI attention including the current noise key, GQA 16 to 2 */
 typedef struct draft_causal_t {
   int32_t rows; /* 2..=8 */
@@ -1264,6 +1304,79 @@ DOORS_CHECK(sizeof(draft_qwen_past_t) == 248, "layout");
 DOORS_CHECK(offsetof(draft_qwen_past_t, sheets) == 240, "layout");
 int32_t draft_qwen_past(const draft_qwen_past_t* d, void* queue);
 
+/* What Qwen4's drafter keeps of up to sixteen rows, in one launch on one card: for each of its five layers both heads of keys and values */
+typedef struct draft_qwen_past_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64. chats that the card has room for */
+  int32_t which[16]; /* 0..=63. the slot of each row's chat */
+  int32_t nth[16]; /* 0..=15. which of its chat's rows it is */
+  int32_t stride; /* 16..=1073741824. bytes from a slot's sheet to the next one's */
+  int32_t first; /* 0..=1073741820. where in a sheet stands the place of the chat's first row, i32 */
+  int32_t angles; /* 0..=1073741820. the cosines and sines of its rows, f32 [rows][2][64] */
+  int32_t ring; /* 0..=1073741820. keys and values, as qwen_block_one reads them */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [196608], at a multiple of 16 */
+  void* work; /* read and written: u8 [41216], at a multiple of 16 */
+  const void* taps; /* read: half [rows][5][2048], at a multiple of 16 */
+  const void* matrix; /* read: half [2048][10240], at a multiple of 16. whole fc */
+  const void* norm; /* read: half [2048], at a multiple of 16 */
+  const void* layers; /* read: u8 [493042176], at a multiple of 16. five whole one-card layers and final norm */
+  void* sheets; /* read and written: u8 [slots][stride], at a multiple of 16 */
+} draft_qwen_past_one_t;
+DOORS_CHECK(sizeof(draft_qwen_past_one_t) == 216, "layout");
+DOORS_CHECK(offsetof(draft_qwen_past_one_t, sheets) == 208, "layout");
+int32_t draft_qwen_past_one(const draft_qwen_past_one_t* d, void* queue);
+
+/* What a ten-tap, four-KV-head Qwen4 drafter keeps of up to sixteen rows on each of four cards */
+typedef struct draft_qwen_past_ten_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[16]; /* 0..=63 */
+  int32_t nth[16]; /* 0..=15 */
+  int32_t stride; /* 16..=1073741824 */
+  int32_t first; /* 0..=1073741820 */
+  int32_t angles; /* 0..=1073741820 */
+  int32_t ring; /* 0..=1073741820 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [196608], at a multiple of 16 */
+  void* post1; /* read and written: u8 [196608], at a multiple of 16 */
+  void* post2; /* read and written: u8 [196608], at a multiple of 16 */
+  void* post3; /* read and written: u8 [196608], at a multiple of 16 */
+  void* work; /* read and written: u8 [20736], at a multiple of 16 */
+  const void* taps; /* read: half [rows][10][2048], at a multiple of 16 */
+  const void* matrix; /* read: half [512][20480], at a multiple of 16 */
+  const void* norm; /* read: half [2048], at a multiple of 16 */
+  const void* layers; /* read: u8 [157497856], at a multiple of 16 */
+  void* sheets; /* read and written: u8 [slots][stride], at a multiple of 16 */
+} draft_qwen_past_ten_t;
+DOORS_CHECK(sizeof(draft_qwen_past_ten_t) == 248, "layout");
+DOORS_CHECK(offsetof(draft_qwen_past_ten_t, sheets) == 240, "layout");
+int32_t draft_qwen_past_ten(const draft_qwen_past_ten_t* d, void* queue);
+
+/* What a ten-tap, four-KV-head Qwen4 drafter keeps of up to sixteen rows on one card */
+typedef struct draft_qwen_past_ten_one_t {
+  int32_t rows; /* 1..=16 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[16]; /* 0..=63 */
+  int32_t nth[16]; /* 0..=15 */
+  int32_t stride; /* 16..=1073741824 */
+  int32_t first; /* 0..=1073741820 */
+  int32_t angles; /* 0..=1073741820 */
+  int32_t ring; /* 0..=1073741820 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [196608], at a multiple of 16 */
+  void* work; /* read and written: u8 [82176], at a multiple of 16 */
+  const void* taps; /* read: half [rows][10][2048], at a multiple of 16 */
+  const void* matrix; /* read: half [2048][20480], at a multiple of 16 */
+  const void* norm; /* read: half [2048], at a multiple of 16 */
+  const void* layers; /* read: u8 [503527936], at a multiple of 16 */
+  void* sheets; /* read and written: u8 [slots][stride], at a multiple of 16 */
+} draft_qwen_past_ten_one_t;
+DOORS_CHECK(sizeof(draft_qwen_past_ten_one_t) == 216, "layout");
+DOORS_CHECK(offsetof(draft_qwen_past_ten_one_t, sheets) == 208, "layout");
+int32_t draft_qwen_past_ten_one(const draft_qwen_past_ten_one_t* d, void* queue);
+
 /* All five layers of Qwen4's drafter in one launch on each of four cards, for up to sixteen rows: of every chat its last word and a mask for each guess. What the cards tell each other, and what the blocks of a card do, is in it */
 typedef struct draft_qwen_block_t {
   int32_t rank; /* 0..=3 */
@@ -1294,6 +1407,89 @@ typedef struct draft_qwen_block_t {
 DOORS_CHECK(sizeof(draft_qwen_block_t) == 200, "layout");
 DOORS_CHECK(offsetof(draft_qwen_block_t, output) == 192, "layout");
 int32_t draft_qwen_block(const draft_qwen_block_t* d, void* queue);
+
+/* All five layers of Qwen4's drafter in one launch on one card, for up to sixteen rows: of every chat its last word and a mask for each guess */
+typedef struct draft_qwen_block_one_t {
+  int32_t rows; /* 2..=16. chats times block */
+  int32_t block; /* 2..=8. rows of a chat */
+  int32_t slots; /* 1..=64. chats that the card has room for */
+  int32_t which[8]; /* 0..=63. each chat's slot */
+  int32_t guessed[8]; /* 0..=1. whether its last round had guesses */
+  int32_t answered; /* 16..=1048576. bytes from a slot's answer to the next one's, a multiple of 4 */
+  int32_t stride; /* 16..=1073741824. bytes from a slot's sheet to the next one's; this and the next five are multiples of 4 */
+  int32_t root; /* 0..=1073741820. where in a sheet stands how many words lay before the last round's guesses, i32 */
+  int32_t extra; /* 0..=1073741820. how many of those were right, i32 */
+  int32_t anchor; /* 0..=1073741820. and the word behind them, i32 */
+  int32_t turns; /* 0..=1073741820. cosines and sines of the fifteen places from `root` on, f32 [15][2][64] */
+  int32_t ring; /* 0..=1073741820. keys and values of the last 2,048 words, half [5][2][2056][2][128] */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* work; /* read and written: u8 [15132928], at a multiple of 16 */
+  const void* embed; /* read: half [248320][2048], at a multiple of 16 */
+  const void* layers; /* read: u8 [493042176], at a multiple of 16. five whole one-card layers with L4_16 overlays in gate/up and final norm */
+  const void* sheets; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* answers; /* read: u8 [slots][answered], at a multiple of 4 */
+  void* output; /* written: half [rows][2048], at a multiple of 16 */
+} draft_qwen_block_one_t;
+DOORS_CHECK(sizeof(draft_qwen_block_one_t) == 160, "layout");
+DOORS_CHECK(offsetof(draft_qwen_block_one_t, output) == 152, "layout");
+int32_t draft_qwen_block_one(const draft_qwen_block_one_t* d, void* queue);
+
+/* All five layers of a four-KV-head Qwen4 drafter in one launch on each of four cards */
+typedef struct draft_qwen_block_four_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 2..=16 */
+  int32_t block; /* 2..=8 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t guessed[8]; /* 0..=1 */
+  int32_t answered; /* 16..=1048576 */
+  int32_t stride; /* 16..=1073741824 */
+  int32_t root; /* 0..=1073741820 */
+  int32_t extra; /* 0..=1073741820 */
+  int32_t anchor; /* 0..=1073741820 */
+  int32_t turns; /* 0..=1073741820 */
+  int32_t ring; /* 0..=1073741820 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post0; /* read and written: u8 [2621440], at a multiple of 16 */
+  void* post1; /* read and written: u8 [2621440], at a multiple of 16 */
+  void* post2; /* read and written: u8 [2621440], at a multiple of 16 */
+  void* post3; /* read and written: u8 [2621440], at a multiple of 16 */
+  void* work; /* read and written: u8 [6103808], at a multiple of 16 */
+  const void* embed; /* read: half [248320][2048], at a multiple of 16 */
+  const void* layers; /* read: u8 [157497856], at a multiple of 16 */
+  const void* sheets; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* answers; /* read: u8 [slots][answered], at a multiple of 4 */
+  void* output; /* written: half [rows][2048], at a multiple of 16 */
+} draft_qwen_block_four_t;
+DOORS_CHECK(sizeof(draft_qwen_block_four_t) == 200, "layout");
+DOORS_CHECK(offsetof(draft_qwen_block_four_t, output) == 192, "layout");
+int32_t draft_qwen_block_four(const draft_qwen_block_four_t* d, void* queue);
+
+/* All five layers of a four-KV-head Qwen4 drafter in one launch on one card */
+typedef struct draft_qwen_block_four_one_t {
+  int32_t rows; /* 2..=16 */
+  int32_t block; /* 2..=8 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[8]; /* 0..=63 */
+  int32_t guessed[8]; /* 0..=1 */
+  int32_t answered; /* 16..=1048576 */
+  int32_t stride; /* 16..=1073741824 */
+  int32_t root; /* 0..=1073741820 */
+  int32_t extra; /* 0..=1073741820 */
+  int32_t anchor; /* 0..=1073741820 */
+  int32_t turns; /* 0..=1073741820 */
+  int32_t ring; /* 0..=1073741820 */
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* work; /* read and written: u8 [15296768], at a multiple of 16 */
+  const void* embed; /* read: half [248320][2048], at a multiple of 16 */
+  const void* layers; /* read: u8 [503527936], at a multiple of 16 */
+  const void* sheets; /* read: u8 [slots][stride], at a multiple of 16 */
+  const void* answers; /* read: u8 [slots][answered], at a multiple of 4 */
+  void* output; /* written: half [rows][2048], at a multiple of 16 */
+} draft_qwen_block_four_one_t;
+DOORS_CHECK(sizeof(draft_qwen_block_four_one_t) == 160, "layout");
+DOORS_CHECK(offsetof(draft_qwen_block_four_one_t, output) == 152, "layout");
+int32_t draft_qwen_block_four_one(const draft_qwen_block_four_one_t* d, void* queue);
 
 /* Qwen4 turns and causal attention over independent K,V rings */
 typedef struct draft_qwen_rings_t {
@@ -1801,6 +1997,45 @@ typedef struct draft_qwen_pick_t {
 DOORS_CHECK(sizeof(draft_qwen_pick_t) == 336, "layout");
 DOORS_CHECK(offsetof(draft_qwen_pick_t, answers) == 328, "layout");
 int32_t draft_qwen_pick(const draft_qwen_pick_t* d, void* queue);
+
+/* Qwen4 drafts a chain for each writer from up to sixteen masks on one card */
+typedef struct draft_qwen_pick_one_t {
+  int32_t chats; /* 1..=16 */
+  int32_t steps; /* 1..=7 */
+  int32_t slots; /* 1..=64 */
+  int32_t which[16]; /* 0..=63 */
+  int32_t guessed[16]; /* 0..=1 */
+  int32_t stride; /* 4..=1073741824 */
+  int32_t anchor; /* 0..=1073741820 */
+  int32_t extra; /* 0..=1073741820 */
+  int32_t pitch; /* 32..=1073741824 */
+  int32_t dice; /* 0..=1073741792 */
+  int32_t answered; /* 144..=1048576 */
+  float sharp;
+  float luck;
+  float tail;
+  float miss;
+  float warm;
+  float deeper;
+  void* state; /* read and written: u8 [256], at a multiple of 16 */
+  void* post; /* read and written: u8 [1087488], at a multiple of 16 */
+  void* work; /* read and written: u8 [4352], at a multiple of 16 */
+  const void* input; /* read: half [chats][steps + 1][2048], at a multiple of 16 */
+  const void* matrix; /* read: half [248320][2048], at a multiple of 16 */
+  const void* signs; /* read: u8 [248320][128], at a multiple of 16 */
+  const void* means; /* read: f32 [248320], at a multiple of 16 */
+  const void* codes; /* read: u8 [248320][1024], at a multiple of 16 */
+  const void* scales; /* read: f32 [248320], at a multiple of 16 */
+  const void* projection; /* read: half [256][2048], at a multiple of 16 */
+  const void* before; /* read: half [248320][256], at a multiple of 16 */
+  const void* after; /* read: half [248320][256], at a multiple of 16 */
+  const void* sheets; /* read: u8 [slots][stride], at a multiple of 4 */
+  const void* letters; /* read: u8 [slots][pitch], at a multiple of 4 */
+  void* answers; /* read and written: u8 [slots][answered], at a multiple of 4 */
+} draft_qwen_pick_one_t;
+DOORS_CHECK(sizeof(draft_qwen_pick_one_t) == 312, "layout");
+DOORS_CHECK(offsetof(draft_qwen_pick_one_t, answers) == 304, "layout");
+int32_t draft_qwen_pick_one(const draft_qwen_pick_one_t* d, void* queue);
 
 /* DFlash anchors and masks from the same FP16 word table as the target */
 typedef struct draft_begin_half_t {

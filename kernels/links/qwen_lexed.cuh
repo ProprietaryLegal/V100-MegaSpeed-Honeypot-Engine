@@ -19,19 +19,23 @@ constexpr int Wide = mixer::Streams * Hidden;
 constexpr float Least = 1e-6f;
 static_assert(First % Sides == 0);
 
-// What the four cards tell each other for this, all 0 before and behind it.
-struct Mail {
-  float values[Cards][Hidden / Cards / 8][Most][8];  // each card's quarter of the values: eight places of all rows lie together
-  float gains[Cards][Most];                          // each card's stream's
+// What the cards tell each other for this, all 0 before and behind it.
+template <int C = Cards>
+struct MailT {
+  float values[C][Hidden / C / 8][Most][8];  // each card's share of the values: eight places of all rows lie together
+  float gains[mixer::Streams][Most];         // each stream's gain
 };
-static_assert(sizeof(Mail) == 131328);
+using Mail = MailT<Cards>;
+static_assert(sizeof(Mail) == 131328 && sizeof(MailT<1>) == 131328);
 
 // Between this card's own blocks, on the mixer's second sheet, which only walks take otherwise.
-struct Sheet {
-  float4 measures[Most][Measures];  // of 128 columns: the key's squares, the stream's, their product, the values' squares
-  float squares[Most];              // of all values of a row
+template <int C = Cards>
+struct SheetT {
+  float4 measures[4 / C][Most][Measures];  // of 128 columns: the key's squares, the stream's, their product, the values' squares
+  float squares[Most];                     // of all values of a row
 };
-static_assert(sizeof(Sheet) <= sizeof(mixer::Sheet));
+using Sheet = SheetT<Cards>;
+static_assert(sizeof(Sheet) <= sizeof(mixer::Sheet) && sizeof(SheetT<1>) <= sizeof(mixer::SheetT<1>));
 
 template <int Eights>
 struct Hall {
@@ -43,21 +47,25 @@ struct Hall {
 __device__ __forceinline__ float2 halved(uint2 v, int second) { return as_floats(second ? v.y : v.x); }
 __device__ __forceinline__ float silu(float x) { return x * sigmoid(x); }
 
-struct Round : mixer::Round {
+template <int C = Cards>
+struct RoundT : mixer::RoundT<C> {
   Groups chats;
-  Mail *zeroth, *first, *second, *third;
-  const float* keys;         // this card's stream's, a row behind the other
+  MailT<C> *zeroth, *first, *second, *third;
+  const float* keys;         // this card's stream(s)' keys, a row behind the other
   const half *nk, *nq, *nc;  // what key, stream and value are multiplied with
   const half* conv;          // four taps a column
   const half* past;          // a slot's nine rows before these
   half* history;             // behind each of these rows the last nine; a slot has room for eight
   uint2 (*fresh)[Most][32];  // of the hall
 
-  __device__ __forceinline__ Mail& mail(int card) const { return *(card < 2 ? (card ? first : zeroth) : (card == 2 ? second : third)); }
-  __device__ __forceinline__ Sheet& own_sheet() const { return *reinterpret_cast<Sheet*>(&work->sheets[1]); }
+  __device__ __forceinline__ MailT<C>& mail(int card) const {
+    if constexpr (C == 1) return *zeroth;
+    else return *(card < 2 ? (card ? first : zeroth) : (card == 2 ? second : third));
+  }
+  __device__ __forceinline__ SheetT<C>& own_sheet() const { return *reinterpret_cast<SheetT<C>*>(&this->work->sheets[1]); }
   __device__ __forceinline__ const float* value_at(int row, int column) const {
-    constexpr int Each = Hidden / Cards;
-    return &mail(rank).values[column / Each][column % Each / 8][row][column % 8];
+    constexpr int Each = Hidden / C;
+    return &mail(C == 1 ? 0 : this->rank).values[column / Each][column % Each / 8][row][column % 8];
   }
 
   struct Place {
@@ -83,7 +91,7 @@ struct Round : mixer::Round {
 #pragma unroll
       for (int k = 0; k < Taps - 1; ++k) {
         const int back = is.place - (Past - k * Apart);
-        if (is.row < rows && back < 0) before[e][k] = *as<uint2>(old(is, back) + at);
+        if (is.row < this->rows && back < 0) before[e][k] = *as<uint2>(old(is, back) + at);
       }
     }
     const uint2 by_value = *as<uint2>(nc + at);
@@ -92,13 +100,13 @@ struct Round : mixer::Round {
 #pragma unroll
     for (int e = 0; e < Eights; ++e) {
       const int row = e * Rows + warp;
-      if (row >= rows) continue;
+      if (row >= this->rows) continue;
       uint4 got{};
       unsigned gain = 0, squares = 0;
       await([&] {
-        got = look4(value_at(row, from + 4 * lane)), gain = look(&mail(rank).gains[stream][row]), squares = look(&own_sheet().squares[row]);
+        got = look4(value_at(row, from + 4 * lane)), gain = look(&mail(C == 1 ? 0 : this->rank).gains[stream][row]), squares = look(&own_sheet().squares[row]);
         return there(got) && there(gain) && there(squares);
-      }, state);
+      }, this->state);
       const float by = __uint_as_float(gain), near = by * rsqrtf(by * by * __uint_as_float(squares) / Hidden + Least);
       const float4 one = floats(got);
       grown[e] = times(one, by);
@@ -109,7 +117,7 @@ struct Round : mixer::Round {
 #pragma unroll
     for (int e = 0; e < Eights; ++e) {
       const Place is(chats, e * Rows + warp);
-      if (is.row >= rows) continue;
+      if (is.row >= this->rows) continue;
       float4 sum{};
 #pragma unroll
       for (int k = 0; k < Taps; ++k) {
@@ -130,7 +138,7 @@ struct Round : mixer::Round {
   __device__ __forceinline__ void keep(int stream, int from) const {
     const int lane = self() & 31, warp = in_side() >> 5, at = stream * Hidden + from + 4 * lane;
 #pragma unroll 1
-    for (int row = warp; row < rows; row += Rows) {
+    for (int row = warp; row < this->rows; row += Rows) {
       const Place is(chats, row);
       half* const to = history + size_t(is.slot * Rows + is.place) * (Past * Wide) + at;
 #pragma unroll
@@ -140,35 +148,39 @@ struct Round : mixer::Round {
       }
     }
   }
-  // All parts of the first kind are through: a 64th of what they have read becomes nothing again.
+  // All parts of the first kind are through: a share of what they have read becomes nothing again.
   __device__ __forceinline__ void clear_behind(int number) const {
-    constexpr int Words = sizeof(Mail::values) / 16 / mixer::Ups;
+    constexpr int Ups = Hidden / C / 8, Words = sizeof(MailT<C>::values) / 16 / Ups;
     static_assert(Words <= 256);
     const int t = in_side();
-    if (t < Words) reinterpret_cast<uint4*>(mail(rank).values)[number * Words + t] = {};
-    if (!number && t < Cards * Most) mail(rank).gains[t / Most][t % Most] = 0.f;
+    if (t < Words) reinterpret_cast<uint4*>(mail(C == 1 ? 0 : this->rank).values)[number * Words + t] = {};
+    if (!number && t < mixer::Streams * Most) mail(C == 1 ? 0 : this->rank).gains[t / Most][t % Most] = 0.f;
     if (!number && t < Most) own_sheet().squares[t] = 0.f;
   }
 };
+using Round = RoundT<Cards>;
 
-// 128 columns of this card's stream, a warp a row of each eight, four columns a lane.
-template <int Eights>
-__device__ __forceinline__ void measure(const Round& a, int number) {
-  const int lane = self() & 31, warp = in_side() >> 5, first = number * Columns, column = first + 4 * lane, at = a.rank * Hidden + column;
-  const Page& page = a.own().pages[a.page()];
+// 128 columns of one stream, a warp a row of each eight, four columns a lane.
+template <int Eights, int C>
+__device__ __forceinline__ void measure(const RoundT<C>& a, int stream, int number) {
+  const int lane = self() & 31, warp = in_side() >> 5, first = number * Columns, column = first + 4 * lane, at = stream * Hidden + column;
+  const PageT<C>& page = a.own().pages[a.page()];
   float4 key[Eights]{}, query[Eights]{};
 #pragma unroll
   for (int e = 0; e < Eights; ++e) {
     const int row = e * Rows + warp;
-    if (row < a.rows) key[e] = *as<float4>(a.keys + row * Hidden + column), query[e] = *as<float4>(a.wide + (row * mixer::Streams + a.rank) * Hidden + column);
+    if (row < a.rows) {
+      key[e] = *as<float4>(a.keys + (row * (4 / C) + (C == 4 ? 0 : stream)) * Hidden + column);
+      query[e] = *as<float4>(a.wide + (row * mixer::Streams + stream) * Hidden + column);
+    }
   }
   const uint2 nk = *as<uint2>(a.nk + at), nq = *as<uint2>(a.nq + at);
-  first_sign(page.from[number % Cards].sums[first / Told][number % a.rows]);
+  first_sign(page.from[number % C].sums[first / Told][number % a.rows]);
 #pragma unroll
   for (int e = 0; e < Eights; ++e) {
     const int row = e * Rows + warp;
     if (row >= a.rows) continue;
-    const float4 k = key[e], q = mixer::added(a, page, row, a.rank, first, query[e]);
+    const float4 k = key[e], q = mixer::added(a, page, row, stream, first, query[e]);
     uint4 got{};
     await([&] { return there(got = look4(a.value_at(row, column))); }, a.state);
     const auto by = [](float4 v, uint2 n) {
@@ -176,15 +188,16 @@ __device__ __forceinline__ void measure(const Round& a, int number) {
       return make_float4(v.x * (1.f + low.x), v.y * (1.f + low.y), v.z * (1.f + high.x), v.w * (1.f + high.y));
     };
     const float4 v = floats(got), all = make_float4(warp_sum(dot(k, k)), warp_sum(dot(q, q)), warp_sum(dot(by(k, nk), by(q, nq))), warp_sum(dot(v, v)));
-    if (!lane) tell(&a.own_sheet().measures[row][number], shown(all));
+    if (!lane) tell(&a.own_sheet().measures[C == 4 ? 0 : stream][row][number], shown(all));
   }
 }
 
-// The gain of this card's stream for eight rows, half a warp each: a thread has one of the sixteen measures.
-__device__ __forceinline__ void steps(const Round& a, int eight) {
+// The gain of one stream for eight rows, half a warp each: a thread has one of the sixteen measures.
+template <int C>
+__device__ __forceinline__ void steps(const RoundT<C>& a, int stream, int eight) {
   const int t = in_side(), row = eight * Rows + t / Measures, lane = t % Measures;
   if (t >= Rows * Measures) return;
-  float4* const from = &a.own_sheet().measures[min(row, a.rows - 1)][lane];
+  float4* const from = &a.own_sheet().measures[C == 4 ? 0 : stream][min(row, a.rows - 1)][lane];
   uint4 got{};
   await([&] { return row >= a.rows || there(got = look4(from)); }, a.state);
   if (row < a.rows) *from = {};
@@ -192,10 +205,10 @@ __device__ __forceinline__ void steps(const Round& a, int eight) {
 #pragma unroll
   for (int far = 1; far < Measures; far *= 2)
     v = make_float4(v.x + __shfl_xor_sync(~0u, v.x, far), v.y + __shfl_xor_sync(~0u, v.y, far), v.z + __shfl_xor_sync(~0u, v.z, far), v.w + __shfl_xor_sync(~0u, v.w, far));
-  if (row >= a.rows || lane >= Cards) return;
+  if (row >= a.rows || lane >= C) return;
   const float d = v.z * rsqrtf(v.x / Hidden + Least) * rsqrtf(v.y / Hidden + Least) * rsqrtf(float(Hidden));
-  tell(&a.mail(lane).gains[a.rank][row], shown(sigmoid(copysignf(d == 0.f ? 0.f : sqrtf(fmaxf(fabsf(d), Least)), d))));
-  if (!lane) tell(&a.own_sheet().squares[row], shown(v.w));
+  tell(&a.mail(lane).gains[stream][row], shown(sigmoid(copysignf(d == 0.f ? 0.f : sqrtf(fmaxf(fabsf(d), Least)), d))));
+  if (!lane && (C == 4 || !stream)) tell(&a.own_sheet().squares[row], shown(v.w));
 }
 
 }  // namespace honeypot::qwen::lexed
