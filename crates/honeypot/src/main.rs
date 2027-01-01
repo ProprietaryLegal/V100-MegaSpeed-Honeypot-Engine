@@ -102,7 +102,7 @@ fn dispatch(options: &Options, packs: Vec<Pack>) -> Result<(), String> {
                 Command::Words | Command::Serve if !options.on_paper() => {
                     let family = shared(deepseek::DeepSeek::read(&heads)?, options)?.with_pictures(&options.pack, heads[0])?;
                     family.check_cards(options.cards.len())?;
-                    let family = engram(family, heads[0], options)?;
+                    let (family, _) = engram(family, heads[0], options)?;
                     // its pictures lie beside the cards' files, and those know nothing of them
                     let head = Head { pictures: family.sees(), ..packs[0].head().clone() };
                     let start = || {
@@ -315,7 +315,7 @@ fn shared(family: deepseek::DeepSeek, options: &Options) -> Result<deepseek::Dee
     }
 }
 
-fn engram(family: deepseek::DeepSeek, head: &Head, options: &Options) -> Result<deepseek::DeepSeek, String> {
+fn engram(family: deepseek::DeepSeek, head: &Head, options: &Options) -> Result<(deepseek::DeepSeek, bool), String> {
     let choice = options.engram.unwrap_or_default();
     let folder = options.engram_dir.clone().unwrap_or_else(|| options.pack.join("engram"));
     let tables = head.sizes.get("host_tables").ok_or("missing DeepSeek host tables")?
@@ -323,14 +323,24 @@ fn engram(family: deepseek::DeepSeek, head: &Head, options: &Options) -> Result<
     let experts = tables.get("routed").map(|v| v.at("routed").whole::<u64>()).transpose().map_err(|e| e.to_string())?.unwrap_or(0);
     let files = (options.plan.is_none() || options.engram_dir.is_some()).then_some(folder.as_path());
     let launch = options.command != Command::Check;
-    let stages = family.host_bytes().next_multiple_of(4096);
-    let (mode, plan) = choice.budget(files, experts, stages, launch)?;
+    let teams = if options.cards.is_empty() { 1 } else { (options.cards.len() / family.cards()).max(1) };
+    let chats = options.wishes.chats.unwrap_or(3);
+    let cards = family.cards() * teams;
+    let recorded = family.recorded_rounds(chats);
+    let stages = family.host_bytes().next_multiple_of(4096) * teams as u64;
+    let budget = choice.budget(files, experts * teams as u64, stages, cards, recorded, launch)?;
     if launch {
-        eprintln!("{plan}. Tables in {}", folder.display());
+        if !budget.fits {
+            return Err(budget.plan);
+        }
+        eprintln!("{} Tables in {}.", budget.plan, folder.display());
     } else {
-        println!("{plan}");
+        println!("{}", budget.plan);
+        if budget.fits && budget.mode == deepseek::Engram::Drive {
+            deepseek::probe_drive(files)?;
+        }
     }
-    family.with_engram(mode, folder)
+    Ok((family.with_engram(budget.mode, folder)?, budget.fits))
 }
 
 fn check_stages(heads: &[&Head], options: &Options) -> Result<(), String> {
@@ -340,11 +350,15 @@ fn check_stages(heads: &[&Head], options: &Options) -> Result<(), String> {
     }
     // A pack that is to be written may get its pictures later, so the plan has room for them.
     let family = if options.plan.is_some() { family.planning_pictures() } else { family.with_pictures(&options.pack, heads[0])? };
-    let family = engram(family, heads[0], options)?;
+    let (family, fits) = engram(family, heads[0], options)?;
     host_weights(heads[0])?;
     let active = family.host_bytes();
     println!("host stage buffers {active} bytes, {} pinned", active.next_multiple_of(4096));
-    check(&family, options)
+    check(&family, options)?;
+    if !fits {
+        return Err("selected Engram mode does not fit on this host".into());
+    }
+    Ok(())
 }
 
 fn host_weights(head: &Head) -> Result<u64, String> {
@@ -380,4 +394,150 @@ fn staged_capacity() {
         assert!(check(&family, &args(26000000000)).is_err());
         check(&family, &args(31998 << 20)).unwrap();
     }
+}
+
+#[test]
+fn deepseek_sh_resolves_relative_engram_dir_from_caller_cwd() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("honeypot-drive4-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    let caller = root.join("caller dir");
+    let tables = caller.join("my tables");
+    for d in [repo.join("scripts"), repo.join("out/build/release"), repo.join("out/packs/deepseek-12"), tables.clone()] {
+        std::fs::create_dir_all(&d).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+    for name in ["deepseek.sh", "common.sh"] {
+        std::fs::copy(src.join(name), repo.join("scripts").join(name)).unwrap();
+    }
+    std::fs::write(repo.join("out/packs/deepseek-12/rank0.hpk"), "pack").unwrap();
+    let fake = repo.join("out/build/release/honeypot");
+    std::fs::write(
+        &fake,
+        "#!/usr/bin/env bash\nset -e\nwhile (($#)); do\n  if [[ $1 == --engram-dir ]]; then\n    printf 'DIR=%s\\n' \"$2\"\n    [[ -d $2 ]] && echo 'EXISTS=1' || echo 'EXISTS=0'\n    exit 0\n  fi\n  shift\ndone\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = Command::new(repo.join("scripts/deepseek.sh"))
+        .args(["--settings", "12"])
+        .current_dir(&caller)
+        .env_remove("HONEYPOT_HOME")
+        .env("ENGRAM", "drive")
+        .env("ENGRAM_DIR", "my tables")
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("EXISTS=1"), "relative ENGRAM_DIR did not resolve against caller cwd: {text}");
+
+    // Also resolve a non-existent relative ENGRAM_DIR (with spaces) to its full path from caller cwd.
+    let missing = Command::new(repo.join("scripts/deepseek.sh"))
+        .args(["--settings", "12"])
+        .current_dir(&caller)
+        .env_remove("HONEYPOT_HOME")
+        .env("ENGRAM", "drive")
+        .env("ENGRAM_DIR", "missing tables/sub")
+        .output()
+        .unwrap();
+    let mtext = format!("{}{}", String::from_utf8_lossy(&missing.stdout), String::from_utf8_lossy(&missing.stderr));
+    let expected = caller.join("missing tables/sub");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(missing.status.success(), "{mtext}");
+    assert!(mtext.contains(&format!("DIR={}", expected.display())) && mtext.contains("EXISTS=0"), "{mtext}");
+}
+
+#[test]
+fn deepseek_sh_does_not_save_drive_when_drive_probe_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("honeypot-drive7-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    for d in [repo.join("scripts"), repo.join("out/build/release"), repo.join("out/packs/deepseek-12")] {
+        std::fs::create_dir_all(&d).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+    for name in ["deepseek.sh", "common.sh"] {
+        std::fs::copy(src.join(name), repo.join("scripts").join(name)).unwrap();
+    }
+    std::fs::write(repo.join("out/packs/deepseek-12/rank0.hpk"), "pack").unwrap();
+    let fake = repo.join("out/build/release/honeypot");
+    // auto picks memory and exits 0 without probing io_uring; explicit drive fails io_uring probe.
+    std::fs::write(
+        &fake,
+        "#!/usr/bin/env bash\nset -e\nmode=\nwhile (($#)); do\n  [[ $1 == --engram ]] && mode=$2\n  shift\ndone\nif [[ $mode == drive ]]; then\n  echo 'honeypot: io_uring_setup refused (EPERM; Docker default seccomp)' >&2\n  exit 1\nfi\nprintf 'Engram auto chose memory.\\nEngram bytes 213689598976 17040496400 520000000000 203073081344 unlimited\\n'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let script = repo.join("scripts/deepseek.sh");
+    let py = "import os, pty, subprocess, sys\n\
+        m, s = pty.openpty()\n\
+        env = {k: v for k, v in os.environ.items() if k not in ('HONEYPOT_HOME', 'ENGRAM', 'ENGRAM_DIR', 'PICTURES', 'OPTIONS')}\n\
+        env['BASH_FUNC_ulimit%%'] = '() { :; }'\n\
+        p = subprocess.Popen([sys.argv[1], '--settings', '12'], env=env, stdin=s, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n\
+        os.close(s)\n\
+        os.write(m, b'n\\n')\n\
+        out, _ = p.communicate(timeout=10)\n\
+        os.close(m)\n\
+        print(out, end='')\n\
+        sys.exit(p.returncode)\n";
+    let out = Command::new("python3").args(["-c", py, script.to_str().unwrap()]).output().unwrap();
+    let saved = repo.join("out/packs/deepseek-12.engram").exists();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success(), "expected failing drive check: {text}");
+    assert!(!saved, "deepseek.sh saved broken 'drive' setting before drive check succeeded: {text}");
+
+    // Also verify the serve path prints stdout from a failing second check (never swallows it to /dev/null) and saves nothing.
+    for d in [repo.join("bin"), repo.join("out/packs/deepseek-4"), repo.join("out/build/release/kernels"), repo.join("crates"), repo.join("kernels")] {
+        std::fs::create_dir_all(&d).unwrap();
+    }
+    std::fs::write(repo.join("Cargo.toml"), "1").unwrap();
+    std::fs::write(repo.join("Cargo.lock"), "1").unwrap();
+    std::fs::write(repo.join("rust-toolchain.toml"), "1").unwrap();
+    for stub in [repo.join("build.sh"), repo.join("kernels/build.sh")] {
+        std::fs::write(&stub, "#!/usr/bin/env bash\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(repo.join("out/packs/deepseek-4/rank0.hpk"), "pack").unwrap();
+    std::fs::write(repo.join("out/build/release/pack"), "#!/usr/bin/env bash\n").unwrap();
+    std::fs::write(repo.join("out/build/release/kernels/libhoneypot_round.so"), "so").unwrap();
+    let smi = repo.join("bin/nvidia-smi");
+    std::fs::write(&smi, "#!/usr/bin/env bash\necho \"00000000:1$2:00.0, Tesla V100-SXM2-32GB, 32768, 4\"\n").unwrap();
+    std::fs::set_permissions(&smi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        &fake,
+        "#!/usr/bin/env bash\nset -e\nmode=\nwhile (($#)); do\n  [[ $1 == --engram ]] && mode=$2\n  shift\ndone\nif [[ $mode == drive ]]; then\n  echo 'Engram drive does not fit: card plan failed.'\n  exit 1\nfi\nprintf 'Engram auto chose memory.\\nEngram bytes 213689598976 17040496400 520000000000 203073081344 unlimited\\n'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let py_serve = "import os, pty, subprocess, sys\n\
+        m, s = pty.openpty()\n\
+        env = {k: v for k, v in os.environ.items() if k not in ('HONEYPOT_HOME', 'ENGRAM', 'ENGRAM_DIR', 'PICTURES', 'OPTIONS')}\n\
+        env['PATH'] = sys.argv[2] + ':' + env['PATH']\n\
+        env['BASH_FUNC_ulimit%%'] = '() { :; }'\n\
+        p = subprocess.Popen([sys.argv[1], '0', '1', '2', '3'], env=env, stdin=s, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n\
+        os.close(s)\n\
+        os.write(m, b'n\\n')\n\
+        out, _ = p.communicate(timeout=10)\n\
+        os.close(m)\n\
+        print(out, end='')\n\
+        sys.exit(p.returncode)\n";
+    let sout = Command::new("python3")
+        .args(["-c", py_serve, script.to_str().unwrap(), repo.join("bin").to_str().unwrap()])
+        .output()
+        .unwrap();
+    let saved4 = repo.join("out/packs/deepseek-4.engram").exists();
+    let stext = format!("{}{}", String::from_utf8_lossy(&sout.stdout), String::from_utf8_lossy(&sout.stderr));
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!sout.status.success(), "expected failing drive check on serve: {stext}");
+    assert!(!saved4, "deepseek.sh saved 'drive' on serve when second check failed: {stext}");
+    assert!(stext.contains("card plan failed"), "serve swallowed failing second check output: {stext}");
 }

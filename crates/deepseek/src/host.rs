@@ -22,6 +22,17 @@ mod drive;
 mod room;
 pub use room::EngramChoice;
 
+/// Verify that this host can run `--engram drive` by trying io_uring_setup and one direct read of each shard.
+pub fn probe_drive(dir: Option<&Path>) -> Result<(), String> {
+    crate::held::ring::Ring::new().map(drop).map_err(|e| e.to_string())?;
+    if let Some(dir) = dir {
+        for shard in [47, 48] {
+            drive::probe_direct(&dir.join(shard_name(shard))).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Engram {
     #[default]
@@ -174,7 +185,9 @@ impl Lexicon {
 
     /// `row` hears of the rows that come from a drive.
     pub fn open_at(dir: &Path, config: &json::Object, mode: Engram, tables: &Path, row: LastRow) -> io::Result<Self> {
-        let map = fs::read(dir.join("token-map.bin"))?;
+        let map_path = dir.join("token-map.bin");
+        let map = fs::read(&map_path)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e} (keep token-map.bin in the pack folder)", map_path.display())))?;
         let crc = Crc32c::new()?;
         let cfg = json::Value::Object(config.clone());
         let field = |name| cfg.at("head").field(name).map_err(bad);
@@ -185,7 +198,9 @@ impl Lexicon {
         let map = words(&map)?;
         if mode == Engram::Drive {
             let drive = drive::Drive::open(tables, &sums, crc, row)?;
-            return Ok(Self::with(map, Rows::Drive(Box::new(drive)), HELPERS));
+            let lexicon = Self::with(map, Rows::Drive(Box::new(drive)), HELPERS);
+            lexicon.shelf.preallocate(24 * ROW, crate::family::PASS as usize);
+            return Ok(lexicon);
         }
         let shards = load(tables, &sums, PIECE, crc)?;
         let headers = [Shard::parse(&shards[0])?, Shard::parse(&shards[1])?];
@@ -387,6 +402,19 @@ mod tests {
         write(47, b"123456789123456788");
         assert_eq!(said(&[NINE, NINE, NINE, 0x527D_5351]), Err("Engram shard 47 CRC mismatch at 9".into()));
         fs::remove_dir_all(&host).unwrap();
+    }
+
+    #[test]
+    fn missing_token_map_names_path() {
+        let empty = std::env::temp_dir().join(format!("honeypot-nomap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&empty);
+        fs::create_dir_all(&empty).unwrap();
+        let err = Lexicon::open_at(&empty, &json::Object::default(), Engram::Drive, &empty, LastRow::default())
+            .err()
+            .expect("missing token-map.bin must fail")
+            .to_string();
+        let _ = fs::remove_dir_all(&empty);
+        assert!(err.contains("token-map.bin"), "{err}");
     }
 
     /// What the maker's own code takes from the tables around a picture: tests/look_back.py has printed it, with the same vocabulary as here.

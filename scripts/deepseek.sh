@@ -5,6 +5,7 @@
 # ENGRAM=memory|drive|auto overrides the saved choice. ENGRAM_DIR holds both table shards.
 # HONEYPOT_HOME defaults to out/. CUDA names the toolkit. PORT defaults to 8000.
 set -euo pipefail
+caller_pwd=$PWD
 cd "$(dirname "$0")/.."
 source scripts/common.sh
 action=serve
@@ -32,7 +33,12 @@ fi
 settings=$pack.engram
 if [[ ${PICTURES:-0} == 1 ]]; then settings=$pack-pictures.engram; fi
 args=(--chats "${CHATS:-$chats}" --longest "${LONGEST:-524288}")
-if [[ -v ENGRAM_DIR ]]; then args+=(--engram-dir "$ENGRAM_DIR"); fi
+if [[ -v ENGRAM_DIR ]]; then
+  if [[ -n $ENGRAM_DIR && $ENGRAM_DIR != /* ]]; then
+    ENGRAM_DIR=$(realpath -m -- "$caller_pwd/$ENGRAM_DIR")
+  fi
+  args+=(--engram-dir "$ENGRAM_DIR")
+fi
 
 # Reject an invalid choice before checking cards, building or fetching the model.
 mode=
@@ -97,24 +103,28 @@ if [[ ${PICTURES:-0} == 1 ]]; then
   pack=$seeing
 fi
 
-# Use the permitted hard limit. The engine checks the soft limit in bytes.
-ulimit -S -l "$(ulimit -H -l)"
+# Raise the lock limit as far as permitted: unlimited if privileged, otherwise up to the hard limit.
+ulimit -l unlimited 2>/dev/null || ulimit -S -l "$(ulimit -H -l)" 2>/dev/null || true
+save_choice=0
 if [[ -z $mode && ! -t 0 ]]; then
   echo "No terminal or saved setting. Using ENGRAM=auto." >&2
   mode=auto
 elif [[ -z $mode ]]; then
-  plan=$("$engine/honeypot" check "$pack" "${args[@]}" --engram auto)
+  if ! plan=$("$engine/honeypot" check "$pack" "${args[@]}" --engram auto); then
+    printf '%s\n' "$plan" >&2
+    exit 1
+  fi
   read -r _ _ memory drive available locked allowance < <(grep '^Engram bytes ' <<<"$plan")
-  gb() { awk -v b="$1" 'BEGIN {printf "%.1f", b / 1e9}'; }
+  gb() { awk -v b="$1" 'BEGIN {printf "%.2f", b / 1e9}'; }
   echo "With $n cards, the server needs $(gb "$memory") GB with n-grams in memory or $(gb "$drive") GB from the drive. $(gb "$available") GB is available." >&2
   if ((available < drive)); then
-    echo "Neither fits. $drive bytes needed at minimum, $available available." >&2
+    echo "Neither fits: $(gb "$drive") GB needed at minimum, $(gb "$available") GB available." >&2
     exit 1
   elif ((available < memory)); then
-    echo "Only drive fits. Using drive." >&2
+    echo "Only drive fits ($(gb "$drive") GB vs $(gb "$memory") GB for memory). Using drive." >&2
     mode=drive
   elif [[ $allowance != unlimited ]] && ((allowance < locked)); then
-    echo "Only drive fits the lock limit of $allowance bytes. Memory would lock $locked bytes." >&2
+    echo "RAM fits memory, but the lock limit is $allowance bytes and memory locks $(gb "$locked") GB; using drive. Set 'memlock unlimited' in /etc/security/limits.d (re-login), LimitMEMLOCK=infinity in systemd, or --ulimit memlock=-1 in docker to use memory." >&2
     mode=drive
   else
     read -r -p "Keep the n-gram tables in memory for faster replies? [Y/n] " answer
@@ -124,11 +134,23 @@ elif [[ -z $mode ]]; then
       *) echo "Expected yes or no. Nothing saved." >&2; exit 1 ;;
     esac
   fi
-  (set -C; printf '%s\n' "$mode" >"$settings")
-  echo "Saved $mode in $settings. ENGRAM overrides it." >&2
+  save_choice=1
 fi
 args+=(--engram "$mode")
 if [[ $action != serve ]]; then
-  exec "$engine/honeypot" check "$pack" "${args[@]}"
+  "$engine/honeypot" check "$pack" "${args[@]}"
+  if ((save_choice)); then
+    (set -C; printf '%s\n' "$mode" >"$settings")
+    echo "Saved $mode in $settings. ENGRAM overrides it." >&2
+  fi
+  exit 0
+fi
+if ((save_choice)); then
+  if ! plan=$("$engine/honeypot" check "$pack" "${args[@]}"); then
+    printf '%s\n' "$plan" >&2
+    exit 1
+  fi
+  (set -C; printf '%s\n' "$mode" >"$settings")
+  echo "Saved $mode in $settings. ENGRAM overrides it." >&2
 fi
 exec "$engine/honeypot" serve "$pack" "${cards[@]}" --name deepseek "${args[@]}" --port "${PORT:-8000}" ${OPTIONS:-}

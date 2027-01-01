@@ -40,12 +40,12 @@ OUT/release/honeypot check OUT/tp4 --chats 1 --longest 524288 --room 33775157248
 
 **Keep the entire twelve-card pack in place.** The new directory links to it for the expert weights, Engram tables, tokenizer, chat template, token map and expert recipe. The twelve-card pack is needed every time the server starts. The original checkpoint shards can be put away once the pack is complete.
 
-**ESTIMATE** from the pack headers and one team of 32 GB V100s. GB here means one billion bytes. Host totals include stages and the startup reserve. Leave additional RAM for other programs.
+**ESTIMATE** from the pack headers and one team of 32 GB V100s. GB here means one billion bytes. Host totals include stages and the startup reserve for one chat on four cards and three chats on eight cards (one chat on eight cards is 499.54 / 302.89 GB). Leave additional RAM for other programs.
 
 | Cards | Layers per board | Additional disk | Host with memory | Host with drive |
 |---|---|---:|---:|---:|
-| 4 | 0–39 | 39 GB | 496.15 GB | 299.50 GB |
-| 8 | 0–19, 20–39 | 44.3 GB | 497.80 GB | 301.15 GB |
+| 4 | 0–39 | 39 GB | 496.48 GB | 299.83 GB |
+| 8 | 0–19, 20–39 | 44.3 GB | 499.79 GB | 303.14 GB |
 
 The host weights include one copy of all 15,360 routed experts (288.78 GB) and the word tables. At startup the engine sizes the expert cache from free card memory after allowing for the requested chats. It fetches missing weights as needed. No offload switch is required. The `check` command above uses a proposed free byte count per card and needs no GPU.
 

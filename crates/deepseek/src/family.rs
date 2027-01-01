@@ -135,6 +135,17 @@ impl DeepSeek {
         }
     }
 
+    /// Number of cards in one team of this pack.
+    pub fn cards(&self) -> usize {
+        self.images.len()
+    }
+
+    /// Number of CUDA graphs recorded per card at startup for `chats` slots.
+    pub fn recorded_rounds(&self, chats: u8) -> usize {
+        let per_chat = if self.images[0].planes() && self.images.len() == 12 { 13 } else { 12 };
+        usize::from(chats) * per_chat
+    }
+
     /// Common pinned address space for stage traffic, expert rows and receipts.
     pub fn host_bytes(&self) -> u64 {
         let cards = self.images.len();

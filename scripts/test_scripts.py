@@ -232,6 +232,47 @@ class Scripts(unittest.TestCase):
             self.assertIn("Move that file away", said)
         self.assertEqual(stray.read_text(), "keep")
 
+    def test_deepseek_engram_settings_and_auto(self) -> None:
+        """deepseek.sh propagates check's exit code, explains ulimit -l interactively, and saves nothing if neither fits."""
+        (self.top / "out/packs/deepseek-12").mkdir(parents=True)
+        (self.top / "out/build/release").mkdir(parents=True)
+        self.write("out/packs/deepseek-12/rank0.hpk", "pack")
+        self.write("out/build/release/honeypot", NOTE + 'note "$1 $*"; printf "%s\\n" "$FAKE_PLAN"; exit "${FAKE_EXIT:-0}"\n').chmod(0o755)
+        self.write("out/build/release/pack", NOTE + "note pack\n").chmod(0o755)
+        # --settings propagates non-zero exit when check says the saved mode does not fit
+        self.write("out/packs/deepseek-12.engram", "memory\n")
+        env = {k: v for k, v in os.environ.items() if k not in ("HONEYPOT_HOME", "ENGRAM", "PICTURES", "OPTIONS")}
+        calls = self.write("calls", "")
+        env |= {"CALLS": str(calls), "PATH": f"{self.top / 'bin'}:{env['PATH']}", "BASH_FUNC_ulimit%%": "() { :; }", "FAKE_EXIT": "1", "FAKE_PLAN": "Engram memory does not fit."}
+        run = subprocess.run([self.top / "scripts/deepseek.sh", "--settings", "12"], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("does not fit", run.stdout)
+        # Interactive setup via PTY when neither mode fits: exits 1 and writes no settings file
+        (self.top / "out/packs/deepseek-12.engram").unlink()
+        import pty
+        def run_pty(fake_plan: str, fake_exit: str) -> tuple[int, str]:
+            master, slave = pty.openpty()
+            e = dict(env) | {"FAKE_PLAN": fake_plan, "FAKE_EXIT": fake_exit}
+            proc = subprocess.Popen(
+                [self.top / "scripts/deepseek.sh", "--settings", "12"],
+                env=e, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            os.close(slave)
+            out, _ = proc.communicate(timeout=10)
+            os.close(master)
+            return proc.returncode, out
+        code, out = run_pty("Engram auto chose drive, which does not fit.\nEngram bytes 213689598976 17040496400 12000000000 203073081344 unlimited", "1")
+        self.assertEqual(code, 1)
+        self.assertIn("does not fit", out)
+        self.assertFalse((self.top / "out/packs/deepseek-12.engram").exists())
+        # Interactive setup when RAM fits memory (520 GB) but lock limit is 8 MiB: picks drive, explains memlock cure, saves drive
+        code, out = run_pty("Engram auto chose drive.\nEngram bytes 213689598976 17040496400 520000000000 203073081344 8388608", "0")
+        self.assertEqual(code, 0)
+        self.assertIn("/etc/security/limits.d", out)
+        self.assertIn("LimitMEMLOCK=infinity", out)
+        self.assertIn("--ulimit memlock=-1", out)
+        self.assertEqual((self.top / "out/packs/deepseek-12.engram").read_text().strip(), "drive")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,7 @@ units.workspace = true
 [dev-dependencies]
 card.workspace = true
 runner.workspace = true
+watch.workspace = true
 
 
 [lints]

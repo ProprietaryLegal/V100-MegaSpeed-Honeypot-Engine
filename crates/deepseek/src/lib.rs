@@ -26,7 +26,7 @@ mod tower;
 pub use attend::{KEYS, LATENT, OUT, compress, plane_queries, plane_read, quick, raw, search};
 pub use draft::spark_verify;
 pub use family::DeepSeek;
-pub use host::{Engram, EngramChoice, Lexicon, Table};
+pub use host::{Engram, EngramChoice, Lexicon, Table, probe_drive};
 pub use pack::deepseek::{Attention, Image, Sizes, Stage};
 pub use policy::{Policy, verify};
 pub use read::{ReadPiece, ReadingStep};

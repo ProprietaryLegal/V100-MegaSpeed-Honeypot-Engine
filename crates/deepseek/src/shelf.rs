@@ -53,10 +53,20 @@ impl Wanted {
 /// Gathers the rows of `words[from..to]`, one thread's work.
 pub type Gather<'a> = dyn Fn(&Wanted, std::ops::Range<usize>, &mut [u8]) + Sync + 'a;
 
+/// Touch one byte of every 4 KiB page so anonymous buffers are backed at startup instead of faulting under load.
+pub(crate) fn fault_pages(bytes: &mut [u8]) {
+    for i in (0..bytes.len()).step_by(pack::PAGE) {
+        // SAFETY: `i < bytes.len()`, writing 0 to our own mutable buffer.
+        unsafe { std::ptr::write_volatile(bytes.as_mut_ptr().add(i), 0) };
+    }
+}
+
 pub struct Job {
     of: Wanted,
     /// Bytes of a word's rows.
     each: usize,
+    /// Active pieces for this job; `rooms` may hold more pre-allocated buffers for later full-chunk jobs.
+    pieces: usize,
     rooms: Vec<Mutex<Vec<u8>>>,
     next: AtomicUsize,
     done: Mutex<usize>,
@@ -73,7 +83,10 @@ impl Job {
     pub fn help(&self, gather: &Gather) {
         loop {
             let n = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some(room) = self.rooms.get(n) else { return };
+            if n >= self.pieces {
+                return;
+            }
+            let room = &self.rooms[n];
             let words = self.piece(n);
             let mut room = room.lock().expect("whoever gathers does not panic");
             room.resize(words.len() * self.each, 0);
@@ -81,7 +94,7 @@ impl Job {
             drop(room);
             let mut done = self.done.lock().expect("a count");
             *done += 1;
-            if *done == self.rooms.len() {
+            if *done == self.pieces {
                 self.all.notify_all();
             }
         }
@@ -92,8 +105,8 @@ impl Job {
         assert_eq!(into.len(), self.of.rows * self.each, "a letter with room for other rows");
         self.help(gather);
         let done = self.done.lock().expect("a count");
-        drop(self.all.wait_while(done, |done| *done < self.rooms.len()).expect("a count"));
-        for (room, into) in self.rooms.iter().zip(into.chunks_mut(PIECE * self.each)) {
+        drop(self.all.wait_while(done, |done| *done < self.pieces).expect("a count"));
+        for (room, into) in self.rooms[..self.pieces].iter().zip(into.chunks_mut(PIECE * self.each)) {
             into.copy_from_slice(&room.lock().expect("whoever gathers does not panic"));
         }
     }
@@ -111,6 +124,7 @@ impl Bell {
 
 pub struct Shelf {
     jobs: Mutex<VecDeque<Arc<Job>>>,
+    spare: Mutex<Vec<Vec<Mutex<Vec<u8>>>>>,
     helpers: usize,
     call: Sender<Arc<Job>>,
 }
@@ -119,7 +133,23 @@ impl Shelf {
     /// Every new job rings the bell for so many helpers. With none, whoever comes for the rows does all of it.
     pub fn new(helpers: usize) -> (Self, Bell) {
         let (call, bell) = channel();
-        (Self { jobs: Mutex::default(), helpers, call }, Bell(Arc::new(Mutex::new(bell))))
+        (Self { jobs: Mutex::default(), spare: Mutex::default(), helpers, call }, Bell(Arc::new(Mutex::new(bell))))
+    }
+
+    /// Pre-allocate and page-fault all `KEPT` job buffers for `--engram drive` so prompt reads do not fault host pages under load.
+    pub(crate) fn preallocate(&self, each: usize, max_rows: usize) {
+        let rooms_per_job = max_rows.div_ceil(PIECE);
+        let room_bytes = PIECE * each;
+        let mut spare = self.spare.lock().expect("spare buffers");
+        while spare.len() < KEPT {
+            let mut rooms = Vec::with_capacity(rooms_per_job);
+            for _ in 0..rooms_per_job {
+                let mut buf = vec![0u8; room_bytes];
+                fault_pages(&mut buf);
+                rooms.push(Mutex::new(buf));
+            }
+            spare.push(rooms);
+        }
     }
 
     /// The job for these rows. A new one is begun.
@@ -131,9 +161,14 @@ impl Shelf {
         let n = of.rows.div_ceil(PIECE);
         // The memory of the oldest one serves again, unless somebody still copies from it.
         let old = if jobs.len() == KEPT { jobs.pop_front().and_then(Arc::into_inner) } else { None };
-        let mut rooms = old.map(|job| job.rooms).unwrap_or_default();
-        rooms.resize_with(n, Mutex::default);
-        let job = Arc::new(Job { of: of.clone(), each, rooms, next: 0.into(), done: 0.into(), all: Condvar::new() });
+        let mut rooms = old
+            .map(|job| job.rooms)
+            .or_else(|| self.spare.lock().expect("spare buffers").pop())
+            .unwrap_or_default();
+        if rooms.len() < n {
+            rooms.resize_with(n, Mutex::default);
+        }
+        let job = Arc::new(Job { of: of.clone(), each, pieces: n, rooms, next: 0.into(), done: 0.into(), all: Condvar::new() });
         jobs.push_back(job.clone());
         for _ in 0..self.helpers {
             self.call.send(job.clone()).expect("a shelf's helpers wait as long as it is there");
@@ -283,5 +318,92 @@ mod tests {
         held.give(&gather, &mut into);
         assert!(into.chunks_exact(EACH).zip(0..).all(|(row, at)| row == said(&pass(0), at)));
         assert_eq!(shelf.jobs.lock().unwrap().len(), KEPT);
+    }
+
+    #[test]
+    fn short_pass_preserves_preallocated_room_capacity_for_later_full_pass() {
+        let (shelf, _bell) = Shelf::new(0);
+        let words: Arc<[Word]> = (0..10_000).map(Word).collect();
+        let gather = |of: &Wanted, words: std::ops::Range<usize>, into: &mut [u8]| {
+            for (at, row) in words.zip(into.chunks_exact_mut(EACH)) {
+                row.copy_from_slice(&said(of, at));
+            }
+        };
+        // Fill all KEPT jobs with full 4,092-word passes so every job has 32 allocated rooms.
+        for i in 0..KEPT {
+            let of = wanted(&words, Table::BeforeOne, i * 10, 4092);
+            let mut into = vec![0; 4092 * EACH];
+            shelf.take(&of, EACH, &gather, &mut into);
+        }
+        // Recycle the oldest job for a short 200-word pass (2 pieces): must keep all 32 rooms intact.
+        let short = wanted(&words, Table::BeforeOne, 100, 200);
+        let mut into = vec![0; 200 * EACH];
+        shelf.take(&short, EACH, &gather, &mut into);
+        let short_job = shelf.jobs.lock().unwrap().back().unwrap().clone();
+        assert_eq!(short_job.rooms.len(), 4092usize.div_ceil(PIECE), "short pass must not drop pre-allocated rooms");
+    }
+
+    #[test]
+    fn preallocate_faults_and_reuses_buffers_within_one_second() {
+        // Memory mode (`Shelf::new` without `preallocate`) allocates zero spare buffers.
+        let (plain, _bell) = Shelf::new(0);
+        assert!(plain.spare.lock().unwrap().is_empty());
+
+        // `fault_pages` backs every anonymous 4 KiB page in RSS (verified via /proc/self/statm).
+        let rss_pages = || -> usize {
+            std::fs::read_to_string("/proc/self/statm")
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let mut sample = vec![0u8; 32 << 20];
+        let before = rss_pages();
+        fault_pages(&mut sample);
+        let after = rss_pages();
+        assert!(after.saturating_sub(before) >= 7000, "expected >= 7000 resident pages added for 32 MiB, got {before} -> {after}");
+        drop(sample);
+
+        // Pre-faulting the full drive working set (Shelf 155.6 MB + cache 272.6 MB + 3 rings 7.1 MB)
+        // must finish well within 1 second of this thread's own CPU time (CLOCK_THREAD_CPUTIME_ID)
+        // so parallel test runs on a busy machine do not flake on wall-clock scheduling.
+        #[repr(C)]
+        struct TimeSpec {
+            tv_sec: i64,
+            tv_nsec: i64,
+        }
+        unsafe extern "C" {
+            fn clock_gettime(clock_id: std::ffi::c_int, tp: *mut TimeSpec) -> std::ffi::c_int;
+        }
+        const CLOCK_THREAD_CPUTIME_ID: std::ffi::c_int = 3;
+        let thread_cpu = || -> std::time::Duration {
+            let mut ts = TimeSpec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: valid writable TimeSpec for the current thread's CPU clock.
+            assert_eq!(unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) }, 0);
+            std::time::Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+        };
+        let started = thread_cpu();
+        let (shelf, _bell) = Shelf::new(0);
+        shelf.preallocate(24 * 264, 4092);
+        let mut sim_cache = vec![0u8; 272_629_760];
+        fault_pages(&mut sim_cache);
+        let mut sim_rings = vec![0u8; 3 * crate::held::ring::BYTES];
+        fault_pages(&mut sim_rings);
+        let took = thread_cpu().saturating_sub(started);
+        eprintln!("pre-faulted 435 MB drive working set in {:.1} ms thread CPU", took.as_secs_f64() * 1e3);
+        assert!(took < std::time::Duration::from_secs(1), "pre-faulting drive buffers took {took:?} thread CPU (> 1 s)");
+        drop((sim_cache, sim_rings));
+
+        // Verify Shelf pops from `spare` and reuses exact buffer pointers without reallocation.
+        assert_eq!(shelf.spare.lock().unwrap().len(), KEPT);
+        let first_ptr = shelf.spare.lock().unwrap().last().unwrap()[0].lock().unwrap().as_ptr();
+        let words: Arc<[Word]> = (0..5000).map(Word).collect();
+        let of = wanted(&words, Table::BeforeOne, 0, 200);
+        let job = shelf.job(&of, 24 * 264);
+        assert_eq!(shelf.spare.lock().unwrap().len(), KEPT - 1);
+        assert_eq!(job.rooms.len(), 4092usize.div_ceil(PIECE));
+        assert_eq!(job.rooms[0].lock().unwrap().as_ptr(), first_ptr, "job must reuse pre-allocated buffer without realloc");
     }
 }
