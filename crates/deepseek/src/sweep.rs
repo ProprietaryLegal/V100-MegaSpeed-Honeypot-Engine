@@ -18,6 +18,71 @@ use std::ops::Range;
 #[path = "sweep/experts.rs"]
 mod products;
 
+/// The two boards' work slots of a paired eight-card order.
+#[derive(Clone, Copy)]
+pub(crate) struct Paired<'a> {
+    pub first: Option<&'a Work>,
+    pub last: Option<&'a Work>,
+}
+
+impl<'a> Paired<'a> {
+    pub(crate) fn from_work(work: &'a [Option<Work>]) -> Option<Self> {
+        let [first, last] = work else { return None };
+        let (first, last) = (first.as_ref(), last.as_ref());
+        let paired = first.is_some_and(|w| w.of == PARTS)
+            || last.is_some_and(|w| w.of > 20 && Group::is(&w.chunk));
+        paired.then_some(Self { first, last })
+    }
+
+    pub(crate) fn of(order: &'a Order) -> Option<Self> {
+        let Order::Part { work, .. } = order else { return None };
+        Self::from_work(work)
+    }
+
+    pub(crate) fn restores(self) -> bool {
+        self.first.is_none_or(|x| x.of != PARTS)
+    }
+}
+
+/// What a paired eight-card order asks of board P's loaned places (`29..40`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loan {
+    /// `Split::Start { part: 0 }`: borrow layers 29..40's own places for layers 9..20.
+    Open,
+    /// Loan stays open across `Split::Start { part: 1.. }` and `Split::Last` before final restore join.
+    Hold,
+    /// Final part of `Split::Last` with `restore`: `refills.before_work` joins all restores on `main`.
+    Close,
+}
+
+impl Loan {
+    pub(crate) fn of(order: &Order, board: usize) -> Option<Self> {
+        if board != 1 {
+            return None;
+        }
+        let paired = Paired::of(order)?;
+        if let Some(p) = paired.last {
+            return Some(if paired.restores() && p.end == p.of { Self::Close } else { Self::Hold });
+        }
+        Some(if paired.first.unwrap().first == 0 { Self::Open } else { Self::Hold })
+    }
+}
+
+/// Through layer eight X owns each group. P takes these layers,
+/// except in the last group where it returns the borrowed blocks.
+pub(crate) const PARTNER: Range<usize> = 9..20;
+/// Handoff, eleven times eight attention calls and a product, then keys.
+pub(crate) const PARTS: u8 = 1 + 11 * 9 + 1;
+
+#[path = "sweep/partner.rs"]
+mod partner;
+pub(crate) use partner::{borrow, reserve};
+#[path = "sweep/layers.rs"]
+mod layers;
+#[path = "sweep/handoff.rs"]
+mod handoff;
+use layers::Split;
+
 struct Saved {
     wide: Spot,
     pre: Spot,
@@ -32,12 +97,18 @@ pub(crate) struct Space {
     ending: Saved,
     gains: Spot,
     ids: Spot,
-    meta: Spot,
+    pub(crate) meta: Spot,
     sending: Spot,
     head: Spot,
 }
 
 impl Space {
+    /// All that a group works in.
+    pub fn works(&self) -> Spot {
+        let first = self.pieces[0].wide;
+        Spot { bytes: self.head.end() - first.at, ..first }
+    }
+
     pub fn capacity(&self) -> usize {
         self.pieces.len()
     }
@@ -249,6 +320,7 @@ pub(crate) enum Phase {
 pub(crate) enum Turn {
     #[default]
     Ordinary,
+    Split(Split),
     Send(Group),
     First {
         send: Option<Group>,
@@ -268,6 +340,9 @@ impl Turn {
         let wide = |w: &&Work| Group::is(&w.chunk);
         if let [only] = &work[..] {
             return only.as_ref().filter(wide).map_or(Self::Ordinary, |w| Self::on_one_board(m, w));
+        }
+        if let Some(paired) = Paired::from_work(work) {
+            return Self::Split(Split::new(m, paired));
         }
         let [first, last] = &work[..] else {
             return Self::Ordinary;
@@ -305,7 +380,7 @@ impl Turn {
     /// No ordinary pass of this board stands in the same order.
     pub fn owns_pass(self) -> bool {
         match self {
-            Self::First { .. } | Self::Over(_) => true,
+            Self::First { .. } | Self::Over(_) | Self::Split(_) => true,
             Self::Last(group) => !group.cuts.ends,
             Self::Ordinary | Self::Send(_) => false,
         }
@@ -316,17 +391,34 @@ impl Turn {
         matches!(self, Self::First { group, phase: Phase::Experts { .. }, .. } if group.cuts.count() <= 3)
     }
 
+    /// True on board P's empty parts while X finishes its ending group and P's restores run on `refills.queue`.
+    pub fn is_idle_split(self) -> bool {
+        matches!(self, Self::Split(split) if split.is_idle())
+    }
+
     /// The first board begins with a group.
     pub fn opens(self) -> bool {
-        matches!(self, Self::First { phase: Phase::Attention { layer: 0, index: 0 }, .. })
+        matches!(self.current(), Some((_, Phase::Attention { layer: 0, index: 0 }, _)))
+    }
+
+    fn current(self) -> Option<(Group, Phase, usize)> {
+        match self {
+            Self::First { group, phase, .. } => Some((group, phase, 0)),
+            Self::Split(split) => split.current(),
+            _ => None,
+        }
     }
 }
 
 impl Group {
     fn phase(self, w: &Work) -> Phase {
         assert!(w.end == w.first + 1, "expected one part of the group");
+        self.phase_at(w.first as usize)
+    }
+
+    fn phase_at(self, part: usize) -> Phase {
         let phases = self.cuts.count() + 1;
-        let (layer, index) = (w.first as usize / phases, w.first as usize % phases);
+        let (layer, index) = (part / phases, part % phases);
         if index < self.cuts.count() { Phase::Attention { layer, index } } else { Phase::Experts { layer } }
     }
 
@@ -393,9 +485,7 @@ impl Turn {
     /// lookup. Each attention then asks for its successor. Asking for
     /// all at once would evict the first rows before use.
     pub fn coming(self, order: &Order) -> Option<Wanted> {
-        let Self::First { group, phase, .. } = self else {
-            return None;
-        };
+        let (group, phase, board) = self.current()?;
         let (layer, index) = match phase {
             Phase::Experts { layer } => (layer + 1, 0),
             Phase::Attention { layer, index } => (layer, index + 1),
@@ -408,7 +498,7 @@ impl Turn {
             14 => Table::BeforeFourteen,
             _ => return None,
         };
-        let (p, ..) = crate::share::prompt(order, 0).expect("group without prompt");
+        let (p, ..) = crate::share::prompt(order, board).expect("group without prompt");
         Some(group.wanted(p, table, index))
     }
 
@@ -418,6 +508,12 @@ impl Turn {
         let older = || &work[1].as_ref().unwrap().chunk;
         match self {
             Self::Ordinary => (),
+            Self::Split(split) => {
+                split.letter(share, work, piece.0, letter);
+                if let Some(of) = self.coming(order) {
+                    share.tables().ahead(&of);
+                }
+            }
             Self::Send(g) => g.headers(older(), piece.0, g.sent(), g.space(m).sending, letter),
             Self::Over(g) => g.headers(&work[0].as_ref().unwrap().chunk, piece.0, g.sent(), g.space(m).sending, letter),
             Self::First { send, group, phase } => {
@@ -446,6 +542,7 @@ impl Turn {
         let m = &share.m;
         match self {
             Self::Ordinary => (),
+            Self::Split(split) => split.steps(m, traffic, out),
             Self::Last(g) => {
                 for k in 0..g.cuts.packets() {
                     out.push(Step::Copy {
@@ -472,7 +569,7 @@ impl Turn {
                         if let Some(older) = send {
                             older.send(m, out);
                         }
-                        group.work(m, phase, traffic, out);
+                        group.work(m, phase, 0..20, traffic, out);
                     }
                     _ => unreachable!(),
                 }
@@ -497,6 +594,7 @@ impl Pass<'_> {
             pre: None,
             mirror: Some(cache),
             blocks: None,
+            chosen: None,
             ..self.packet(send)
         }.into());
     }
@@ -568,13 +666,13 @@ impl Group {
         if index < self.cuts.keys() { &space.pieces[index] } else { &space.ending }
     }
 
-    fn work(self, m: &Memory, phase: Phase, traffic: Traffic, out: &mut Vec<Step>) {
+    fn work(self, m: &Memory, phase: Phase, range: Range<usize>, traffic: Traffic, out: &mut Vec<Step>) {
         let space = self.space(m);
         let (layer, indices) = match phase {
             Phase::Attention { layer, index } => (layer, index..index + 1),
             Phase::Experts { layer } if self.is_one() => (layer, 0..1),
             Phase::Experts { layer } => {
-                self.together(m, layer, traffic, out);
+                self.together(m, layer, range.clone(), traffic, out);
                 (layer, 0..0)
             }
         };
@@ -591,7 +689,7 @@ impl Group {
             let route = saved.routes(space, span);
             match phase {
                 Phase::Attention { .. } => {
-                    self.bring(m, layer, k, out);
+                    self.choose(m, layer, k, range.clone(), out);
                     let (at, count) = pass.stream_rows();
                     if layer == 0 {
                         out.push(
@@ -631,6 +729,7 @@ impl Group {
                         from: mix(m.mix),
                         to: mix(saved.mix),
                     });
+                    self.send_for(m, layer, k, range.clone(), out);
                 }
                 Phase::Experts { .. } => {
                     pass.products(layer, route, traffic, out);

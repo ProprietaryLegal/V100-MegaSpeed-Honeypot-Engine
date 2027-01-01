@@ -27,7 +27,7 @@ fn desk(slots: u8) -> Desk<Policy> {
 }
 
 pub(super) fn desk_for(cards: usize, slots: u8) -> Desk<Policy> {
-    let policy = Policy::with_pass(cards, Rows(32736)).unwrap();
+    let policy = Policy::with_pass_for(cards, Rows(32736), true).unwrap();
     Desk::new(
         policy,
         Settings {
@@ -210,6 +210,7 @@ fn both_boards_restore_a_saved_prompt_before_a_grouped_suffix() {
     let hand = next(&mut d);
     let Order::Part { work, .. } = &hand else { panic!("missing handoff") };
     assert_eq!(work[1].as_ref().unwrap().chunk.no, p.no);
+    exchanges(&fit.parts);
     for (rank, part) in fit.parts.iter_mut().enumerate() {
         let order = if rank < 4 { &start } else { &hand };
         let mut room = vec![0; part.plan().letter as usize];
@@ -293,6 +294,14 @@ fn fit(width: u32) -> model::Fit<crate::Share, Policy> {
     fit_at(width, 33_775_157_248)
 }
 
+/// A letter says what the processor's work costs, and that stands in each board's exchange, 84 MiB behind the one before.
+fn exchanges(parts: &[crate::Share]) {
+    for keeper in &parts.last().unwrap().keepers {
+        let words: Vec<_> = (0..crate::processor::service::BYTES as usize / 4).map(|_| std::sync::atomic::AtomicU32::new(0)).collect();
+        keeper.bind(words.leak()).unwrap();
+    }
+}
+
 fn fit_at(width: u32, bytes: u64) -> model::Fit<crate::Share, Policy> {
     let wishes = Wishes {
         chats: Some(1),
@@ -313,22 +322,31 @@ fn each_layer_routes_every_piece_before_any_expert_runs() {
 /// so a table that differed from its neighbour's would count a quarter twice, or not at all.
 #[test]
 fn the_four_cards_of_a_board_begin_with_the_same_table() {
-    for chats in 1..=4 {
-        let wishes = Wishes { chats: Some(chats), ..Wishes::default() };
-        let fit = family().fit(33_775_157_248, &wishes).unwrap();
-        let tables = |part: &crate::Share| part.m.plan.fixed.iter().filter(|(_, bytes)| bytes.len() == 384 * 4).map(|(_, bytes)| bytes.clone()).collect::<Vec<_>>();
-        for board in fit.parts.chunks(4) {
-            let first = tables(&board[0]);
-            assert_eq!(first.len(), 20);
-            for (card, part) in board.iter().enumerate() {
-                for (layer, (a, b)) in first.iter().zip(tables(part)).enumerate() {
-                    let held = |t: &[u8]| t.as_chunks::<4>().0.iter().filter(|w| i32::from_le_bytes(**w) >= 0).count();
-                    assert!(*a == b, "{chats} chats, layer {layer} of a board: card 0 holds {}, card {card} holds {}", held(a), held(&b));
+    for paired in [false, true] {
+        for chats in 1..=4 {
+            let wishes = Wishes { chats: Some(chats), ..Wishes::default() };
+            let fit = family().using_paired(paired).fit(33_775_157_248, &wishes).unwrap();
+            let tables = |part: &crate::Share| part.m.plan.fixed.iter().filter(|(_, bytes)| bytes.len() == 384 * 4).map(|(_, bytes)| bytes.clone()).collect::<Vec<_>>();
+            for (stage, board) in fit.parts.chunks(4).enumerate() {
+                let first = tables(&board[0]);
+                // Twenty owners on either board. When paired reads are enabled, P also has the eleven
+                // independent maps of layers 9..19 during a lone long read.
+                assert_eq!(first.len(), [20, if paired { 31 } else { 20 }][stage]);
+                for (card, part) in board.iter().enumerate() {
+                    let local = tables(part);
+                    assert_eq!(local.len(), first.len());
+                    for (layer, (a, b)) in first.iter().zip(local).enumerate() {
+                        let held = |t: &[u8]| t.as_chunks::<4>().0.iter().filter(|w| i32::from_le_bytes(**w) >= 0).count();
+                        assert!(*a == b, "paired={paired} {chats} chats, layer {layer} of a board: card 0 holds {}, card {card} holds {}", held(a), held(&b));
+                    }
                 }
             }
         }
     }
 }
+
+#[path = "sweep/layer_tests.rs"]
+mod layer_tests;
 
 #[test]
 fn a_pack_with_a_picture_tower_still_groups_plain_text() {
@@ -344,9 +362,11 @@ pub(super) struct Layer {
     pub products: Vec<(usize, i32)>,
     pub tables: Vec<(usize, i32)>,
     pub single: Vec<(usize, i32)>,
-    /// The parts in which experts were chosen and sent on their way, and the one that takes them all.
-    pub chosen: Vec<usize>,
-    pub brought: Vec<usize>,
+    /// The parts in which experts were chosen, and for which layer.
+    pub chosen: Vec<(usize, i32)>,
+    /// The parts in which they were sent for: whose, which planes, and whether they wait until the main queue is through with their places.
+    pub brought: Vec<(usize, i32, i32, bool)>,
+    /// The parts that compute what all pieces ask for.
     pub sweeps: Vec<usize>,
     pub owners: Vec<(i32, model::Spot)>,
     pub writes: Vec<(i32, model::Spot)>,
@@ -362,28 +382,29 @@ impl Layer {
         };
         let n = rows.iter().sum::<i32>();
         let at = |k: usize| rows[..k].iter().sum::<i32>();
+        // Whose experts a list names.
+        let mut lists = std::collections::HashMap::new();
         for (j, order) in parts.iter().enumerate() {
             for step in part.steps(&part.shape(order)) {
                 match step {
-                    // It counts the routes of the pieces before this one: those of the last of them are new.
                     Step::Run(Launch::ExpertsBankChoose(d)) => {
-                        assert_eq!((d.layer, d.piece as usize, d.rows, l.choices.len()), (layer as i32, j, n, j));
-                        assert_eq!((d.first, d.routed), (at(j.saturating_sub(1)), at(j)));
-                        // 24 beside the attention of 4,092 rows.
-                        assert_eq!(d.quota, (24 * rows[j]).unsigned_abs().div_ceil(4092) as i32);
-                        l.chosen.push(j);
+                        assert_eq!(d.rows, n);
+                        if rows.len() > 3 {
+                            // Nearly every expert is asked for: all that are absent, before anybody knows.
+                            assert_eq!((d.piece, d.first, d.routed, d.quota), (0, 0, 0, 384));
+                        } else {
+                            // It counts the routes of the pieces before this one: those of the last of them are new. 24 beside the attention of 4,092 rows.
+                            assert_eq!((d.piece as usize, d.first, d.routed, l.choices.len()), (j, at(j.saturating_sub(1)), at(j), j));
+                            assert_eq!(d.quota, (24 * rows[j]).unsigned_abs().div_ceil(4092) as i32);
+                        }
+                        lists.insert(d.arrivals, d.layer);
+                        l.chosen.push((j, d.layer));
                     }
-                    Step::Run(Launch::ExpertsBankBring(d)) => {
-                        assert_eq!((d.layer, d.piece as usize), (layer as i32, j));
-                        assert_eq!((l.chosen.len(), l.choices.len()), (j + 1, j), "it travels beside the piece's attention");
-                        l.brought.push(j);
-                    }
-                    Step::Run(Launch::ExpertsBankSweep(d)) => {
-                        assert_eq!((d.layer, d.rows, d.first), (layer as i32, n, at(rows.len() - 1)));
+                    Step::Run(Launch::ExpertsBankBring(d)) => l.brought.push((j, lists[&d.arrivals], d.half, d.behind == 1)),
+                    Step::Run(Launch::ExpertsBankRest(d)) => {
+                        assert_eq!((d.layer, d.rows, d.first), (layer as i32, n, if rows.len() > 3 { 0 } else { at(rows.len() - 1) }));
+                        lists.insert(d.arrivals, d.layer);
                         l.sweeps.push(j);
-                    }
-                    Step::Run(Launch::ExpertsGatherCold(_) | Launch::ExpertsSweepPull(_) | Launch::ExpertsSweep(_) | Launch::ExpertsAheadRead(_)) => {
-                        panic!("a second way for what a layer misses")
                     }
                     Step::Run(Launch::ExpertsPrefetchRead(d)) => l.single.push((j, d.rows)),
                     Step::Run(Launch::StateFlashReadFold(d)) => l.owners.push((d.rows, d.wide)),
@@ -413,14 +434,30 @@ impl Layer {
         let width = rows.len();
         let expected = rows.iter().copied().enumerate().collect::<Vec<_>>();
         assert_eq!(self.choices, expected);
-        // A piece alone fetches what it asks for, as every read of that length does.
-        // Of more, what a layer misses comes beside its attention, and the last part takes it for all.
-        let pieces = (0..width).collect::<Vec<_>>();
-        if width == 1 {
-            assert_eq!((&self.single, &self.chosen, &self.brought, &self.sweeps), (&vec![(1, rows[0])], &vec![], &vec![], &vec![]));
-        } else {
-            assert_eq!((&self.single, &self.chosen, &self.brought, &self.sweeps), (&vec![], &pieces, &pieces, &vec![width]));
+        // A piece alone fetches what it asks for, as every read of that length does. Of more, what a layer misses comes once for all: of two or
+        // three pieces some with each piece's attention, of more all of the next layer's while this one's products run. The rest comes at the end.
+        const UP: i32 = 0;
+        const DOWN: i32 = 1;
+        const BOTH: i32 = 2;
+        let own = layer as i32;
+        let (mut chosen, mut brought) = (vec![], vec![]);
+        if (2..=3).contains(&width) {
+            chosen.extend((0..width).map(|k| (k, own)));
+            brought.extend((0..width).map(|k| (k, own, BOTH, false)));
+        } else if width > 3 && layer == 0 {
+            chosen.push((0, 0));
+            brought.extend([(0, 0, UP, false), (0, 0, DOWN, false)]);
         }
+        if width > 1 {
+            brought.push((width, own, BOTH, false));
+        }
+        if width > 3 && layer < 19 {
+            chosen.push((width - 1, own + 1));
+            brought.extend([(width, own + 1, UP, true), (width, own + 1, DOWN, true)]);
+        }
+        assert_eq!((&self.chosen, &self.brought), (&chosen, &brought));
+        let (single, sweeps) = if width == 1 { (vec![(1, rows[0])], vec![]) } else { (vec![], vec![width]) };
+        assert_eq!((&self.single, &self.sweeps), (&single, &sweeps));
         let rank = part.m.rank.index() % 4;
         assert_eq!(self.owners.len(), width);
         for (k, &(count, wide)) in self.owners.iter().enumerate() {
@@ -820,6 +857,7 @@ fn a_round_behind_a_grouped_prompt_finds_the_words_before_it() {
     let q = ask(8141, 1);
     d.arrive(q.clone(), Time(0)).unwrap();
     let order = next(&mut d);
+    exchanges(&fit.parts);
     let part = &mut fit.parts[0];
     let mut room = vec![0; part.plan().letter as usize];
     part.letter(&order, &mut Letter::new(&mut room));
@@ -834,11 +872,11 @@ fn the_physical_cuts_and_the_end() {
         check_cuts(cards);
     }
     // Twelve cards hold all experts and keep the cuts that their answers were judged with.
-    assert!(Policy::with_pass(12, Rows(8184)).is_err());
+    assert!(Policy::with_pass_for(12, Rows(8184), false).is_err());
 }
 
 fn check_cuts(cards: usize) {
-    let policy = Policy::with_pass(cards, Rows(32736)).unwrap();
+    let policy = Policy::with_pass_for(cards, Rows(32736), true).unwrap();
     let cuts = |end, every_row| {
         let mut d = desk_for(cards, 1);
         let mut a = ask(end, 1);
@@ -870,7 +908,7 @@ fn check_cuts(cards: usize) {
     assert_eq!(cuts(2 * 4092 + 3072, true), [4092, 4092, 1024, 1024, 1024]);
     assert_eq!(policy.sizes().chunk, Rows(4092));
     for pass in [0, 4093, 4092 * 9] {
-        assert!(Policy::with_pass(cards, Rows(pass)).is_err());
+        assert!(Policy::with_pass_for(cards, Rows(pass), true).is_err());
     }
 }
 
@@ -894,6 +932,7 @@ fn the_next_group_starts_in_the_order_that_sends_the_previous_one() {
     };
     assert_eq!(work[0].as_ref().unwrap().chunk.from, Pos(20460));
     assert_eq!(work[1].as_ref().unwrap().chunk.from, Pos(0));
+    exchanges(&fit.parts);
     for (rank, part) in fit.parts.iter_mut().enumerate() {
         let mut room = vec![0; part.plan().letter as usize];
         let mut letter = Letter::new(&mut room);
@@ -1021,7 +1060,8 @@ fn check_products(leave: bool) {
     let fit = fit(8);
     let mut d = Desk::new(fit.batching, fit.settings);
     let chat = d.arrive(ask(31488, 1), Time(0)).unwrap();
-    let mut previous: [Option<doors::experts::BankSweep>; 4] = [None; 4];
+    type Calls = (doors::experts::BankRest, doors::experts::BankGate, doors::experts::BankDown);
+    let mut previous: [Vec<Calls>; 4] = [const { vec![] }; 4];
     for layer in 0..20 {
         for _ in 0..8 {
             let attention = next(&mut d);
@@ -1034,36 +1074,52 @@ fn check_products(leave: bool) {
         }
         for (part, prior) in fit.parts[..4].iter().zip(&mut previous) {
             let steps = part.steps(&part.shape(&group));
-            let calls: Vec<_> = steps
-                .iter()
-                .filter_map(|s| match s {
-                    Step::Run(Launch::ExpertsBankSweep(d)) => Some(d),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(calls.len(), 1);
-            let first = *calls[0];
-            // Seven full pieces and 2,844 rows share one ID array. The bank
-            // can hold all 384 - floor(5797/20) missing quarters of a layer.
-            assert_eq!(first.width, 95);
-            assert_eq!((first.layer, first.rows, first.first), (layer, 31488, 7 * 4092));
-            assert_eq!(first.ids.bytes, 31488 * 24);
-            assert_eq!(first.gains.bytes, 31488 * 24);
+            let one = |found: Vec<Launch>| {
+                assert_eq!(found.len(), 1);
+                found[0]
+            };
+            let calls = |wanted: fn(&Launch) -> bool| -> Vec<Launch> {
+                steps.iter().filter_map(|s| if let Step::Run(l) = s && wanted(l) { Some(*l) } else { None }).collect()
+            };
+            let Launch::ExpertsBankRest(rest) = one(calls(|l| matches!(l, Launch::ExpertsBankRest(_)))) else { unreachable!() };
+            let Launch::ExpertsBankDown(down) = one(calls(|l| matches!(l, Launch::ExpertsBankDown(_)))) else { unreachable!() };
+            let gates = calls(|l| matches!(l, Launch::ExpertsBankGate(_)));
+            let [Launch::ExpertsBankGate(first), Launch::ExpertsBankGate(late)] = gates[..] else { panic!("{} first products", gates.len()) };
+            assert_eq!((first.late, late), (0, doors::experts::BankGate { late: 1, ..first }));
+            // Seven full pieces and 2,844 rows share one ID array. Full grouped fit adds Borrow::prefix
+            // (20.attn 1,976,832 + 20.six.compress 5,507,584 = 7,484,416 B) and Space::new(8) (1,093,980,704 B),
+            // with unified `model::graph_bytes(12)` = 128 MiB + 12 * 3.2 MiB (fixed = 3,089,528,576 B):
+            // 33,775,157,248 - 3,089,528,576 - 7,484,416 - 1,093,980,704 - 80,128 - 61,696 = 29,584,021,728 B,
+            // floor(29,584,021,728 / 4,538,368) = 6,518 quarters; bank width = ceil((7,680 - 6,518) / 19) = 62,
+            // leaving 6,518 - 62 = 6,456 resident places (384 - floor(6,456 / 20) = 62 misses).
+            assert_eq!(rest.width, 62);
+            assert_eq!((rest.layer, rest.rows, rest.first), (layer, 31488, 0));
+            assert_eq!([rest.ids.bytes, down.gains.bytes], [31488 * 24; 2]);
             assert_eq!(first.hidden.bytes, 31488 * 10240);
-            assert_eq!(first.order.bytes, 31488 * 6 * 4);
+            assert_eq!(rest.order.bytes, 31488 * 6 * 4);
             assert_eq!(first.mid.bytes, 31488 * 6 * 576 * 2);
-            assert_eq!(first.band.bytes, 31488 * 6 * 256 * 2);
-            let scratch = [first.hidden, first.mid, first.band, first.order, first.plan];
+            assert_eq!(down.band.bytes, 31488 * 6 * 256 * 2);
+            // One hands to the next what it has made.
+            assert_eq!((rest.plan, rest.order), (first.plan, first.order));
+            assert_eq!((first.plan, first.order, first.mid, first.hidden), (down.plan, down.order, down.mid, down.hidden));
+            assert!([(first.pool, first.cache), (down.pool, down.cache)].iter().all(|two| *two == (first.pool, first.cache)));
+            let scratch = [first.hidden, first.mid, down.band, first.order, first.plan];
             for (i, spot) in scratch.iter().enumerate() {
                 assert!(scratch[..i].iter().all(|other| !spot.meets(*other)));
             }
-            // One bank for all layers. Their panels lie one behind the other in the host's memory.
-            if let Some(before) = prior.replace(first) {
-                assert_eq!((before.table, before.pool, before.source.end()), (first.table, first.pool, first.source.at));
-                assert!(!before.cache.meets(first.cache) && !before.places.meets(first.places) && !before.history.meets(first.history));
+            assert_eq!(first.pool.bytes, 62 * 4_538_368);
+            // Those are the last places. Before them lie some where no expert is while a prompt is read, and some of these are the bank's.
+            let own = first.cache.from(first.cache.bytes - 6456 * 4_538_368);
+            assert!([rest.places, rest.history, own].iter().all(|own| !own.meets(rest.table) && !own.meets(first.pool)));
+            // One bank for all layers, and two directories of it by turns.
+            if let [.., (before, gate, _)] = prior[..] {
+                assert_eq!((gate.pool, gate.cache), (first.pool, first.cache));
+                assert!(!before.table.meets(rest.table) && !before.places.meets(rest.places) && !before.history.meets(rest.history));
             }
-            assert_eq!(first.pool.bytes, 95 * 4_700_160);
-            assert!([first.places, first.history, first.cache].iter().all(|own| !own.meets(first.table) && !own.meets(first.pool)));
+            if let [.., (before, ..), _] = prior[..] {
+                assert_eq!(before.table, rest.table);
+            }
+            prior.push((rest, first, down));
             let mut copies = vec![];
             let mut posts = vec![];
             let mut started = false;
@@ -1074,7 +1130,7 @@ fn check_products(leave: bool) {
                         assert_eq!(to.bytes, from.bytes);
                         copies.push(to);
                     }
-                    Step::Run(Launch::ExpertsBankSweep(_)) => started = true,
+                    Step::Run(Launch::ExpertsBankRest(_)) => started = true,
                     Step::Run(Launch::ExpertsSweepPost(p)) => {
                         assert!(started);
                         assert_eq!(p.routed.bytes, p.rows as u64 * 10240);
@@ -1108,13 +1164,13 @@ fn check_products(leave: bool) {
 }
 
 #[test]
-fn short_groups_share_one_request_per_layer_on_the_first_board() {
+fn short_groups_share_one_request_per_layer() {
     use crate::read::Traffic;
     use crate::read::sweep::{Phase, Turn};
     use model::{Launch, Step};
     let wishes = Wishes { chats: Some(1), pass: Some(Rows(32736)), ..Wishes::default() };
-    for enabled in [true, false] {
-        let fit = family().using_processor(enabled).fit(33_775_157_248, &wishes).unwrap();
+    for (cards, enabled) in [(8, true), (8, false), (4, true), (4, false)] {
+        let fit = family_for(cards).using_processor(enabled).fit(33_775_157_248, &wishes).unwrap();
         for (rows, pieces) in [(5066, 2), (8184, 2), (8192, 3), (12276, 3), (12288, 4)] {
             let mut d = Desk::new(fit.batching.clone(), fit.settings);
             d.arrive(ask(rows, 1), Time(0)).unwrap();
@@ -1148,10 +1204,11 @@ fn short_groups_share_one_request_per_layer_on_the_first_board() {
                                 calls.push("send");
                             }
                             Launch::AttentionLatentPromptMeet(_) if !calls.contains(&"product") => calls.push("meet"),
-                            Launch::ExpertsBankSweep(a) => {
+                            Launch::ExpertsBankRest(a) => {
                                 assert_eq!(a.selected, selected.map(|flags| flags.part(0, 384 * 4)));
                                 calls.push("product");
                             }
+                            Launch::ExpertsBankDown(a) => assert_eq!(a.selected, selected.map(|flags| flags.part(0, 384 * 4))),
                             Launch::ExpertsSweepSum(a) => {
                                 let send = sent.unwrap();
                                 assert_eq!((send.mail, send.selected), (a.mail, a.selected));

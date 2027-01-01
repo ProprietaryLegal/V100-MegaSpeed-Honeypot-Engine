@@ -123,6 +123,8 @@ So each quarter of a processor begins a tensor instruction every 8.2 cycles and 
 
 **MEASURED** [J figs. 3.3–7]. Instruction figures are inverse throughput from a warmed independent FFMA stream, read off a chart. They include issue stalls. There is no separate data L0 or data L1.5 in this experiment. Growing code evicted constants. **ESTIMATE** 12 KiB / 16 B = 768 SASS instructions per scheduler before accounting for set conflicts. Measure the hot path when unrolling.
 
+**MEASURED** here on 31 December 2026 on a V100-SXM2-32GB at 185 W. Before each run of three programs of a DeepSeek layer every unit ran other straight code, up to 192 KB of it, so that nothing of theirs was left in any instruction cache. The first one then asked for its data at most 1.2 µs later, and the other two together took 2 to 3 µs longer, of about 200. Shorter program text is worth about 1 % of such a round at most.
+
 **MAKER** [PG table 24, §19.6]. CUDA constant space is 64 KiB and the listed working set is 8 KiB per SM. **MEASURED** [J §3.4] probed a 2 KiB fast level. Use the manual for allocation and the smaller measured footprint for a hot broadcast table. [Prof §2.3.3](sources/kernels/INDEX.md#prof) uses generic TPC/GPC cache names across generations. Prefer the V100 eviction tests for the sharing seen by a kernel.
 
 ### Sectors, slices and atomics

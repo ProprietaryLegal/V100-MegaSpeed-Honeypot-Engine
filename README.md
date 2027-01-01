@@ -17,11 +17,11 @@ One program, `honeypot`. A model is a file for each card; the program looks into
 | [Qwen4-35B-A3B](docs/qwen4-run.md) | 4 | On four cards with 16 or 32 GB and NVLink. [RadixArk's NVFP4](https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4) by default, or [PLI Labs' NVFP4](https://huggingface.co/ProprietaryLegal/Qwen4-35B-A3B-Megaspeed-Honeypot-NVFP4). Inco AI's drafter. Text, tools and reasoning, and pictures with `PICTURES=1` |
 | [Mistral 5 Nano (NemoChonk 95B)](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 4 | Answers right. Still slow |
 
-[Version 5.0.2](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5.0.2) · December 31, 2026 · Before it: [Version 5.0.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5.0.1) · [Version 5](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5) · [Version 4.1.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1.1) · [Version 4.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1) · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · [Run it](#run-it) · [Measurements](#how-fast)
+[Version 5.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5.1) · January 1, 2027 · Before it: [Version 5.0.2](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5.0.2) · [Version 5.0.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5.0.1) · [Version 5](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v5) · [Version 4.1.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1.1) · [Version 4.1](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/releases/tag/v4.1) · [Version 4](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine/commit/9cdbe89b6404a3c82061090f5bd7124bf577c502) · [Run it](#run-it) · [Measurements](#how-fast)
 
 ## How fast
 
-The figures for DeepSeek on twelve cards are from December 29, before version 4. Those for eight cards were measured with version 4.1. The December 30 checks from a fresh clone cover Muse with Meta’s weights on one, two and four cards, Qwen4 and Nano on four, and DeepSeek text on four, eight and twelve. Version 5 changes nothing in the kernels of DeepSeek and Muse; their figures were not measured again.
+The figures for DeepSeek are from January 1, 2027, with version 5.1, those for Muse from December 30 and those for Qwen4 from December 31. With version 5.1 Muse runs as fast as before on one, two and four cards, and Qwen4 on four: we measured both beside version 5.0.2 on the same cards. We built version 5.1 from a fresh clone and started it with DeepSeek on twelve and on eight cards.
 
 **DeepSeek reads pictures if you ask for it**, on twelve cards: `PICTURES=1` before `scripts/deepseek.sh`. On December 30, 2026, one experimental run on twelve 32 GB V100s (eight at 185 W, four at 200 W) got 42 of 45 picture questions and all nine follow-ups right. Median time to first text was 330 ms. Scans fell short at four of six against five required, so pictures are not on by themselves. [What it sees, and how](docs/deepseek-pictures.md).
 
@@ -29,36 +29,36 @@ The figures for DeepSeek on twelve cards are from December 29, before version 4.
 
 | Prompt | Reads | Writes code | Writes prose | First word after |
 |---|---:|---:|---:|---:|
-| 1K | 3,704 | 428 | 198 | 0.28 s |
-| 8K | 8,649 | 446 | 216 | 0.95 s |
-| 32K | 12,963 | 405 | 217 | 2.53 s |
-| 64K | 14,502 | 418 | 207 | 4.52 s |
-| 128K | 15,239 | 360 | 213 | 8.60 s |
-| 256K | 15,227 | 387 | 208 | 17.2 s |
+| 1K | 3,886 | 445 | 208 | 0.26 s |
+| 8K | 9,062 | 467 | 226 | 0.90 s |
+| 32K | 13,950 | 421 | 227 | 2.35 s |
+| 64K | 15,653 | 433 | 216 | 4.19 s |
+| 128K | 16,474 | 373 | 222 | 7.96 s |
+| 256K | 16,336 | 399 | 215 | 16.0 s |
 
 Several chats of 32,768 tokens at once:
 
 | Chats | Code, together | Prose, together | Reads | Last first word |
 |---|---:|---:|---:|---:|
-| 2 | 763 | 439 | 12,859 | 5.09 s |
-| 3 | 999 | 566 | 12,837 | 7.65 s |
-| 4 | 998 | 566 | 12,807 | 10.2 s |
-| 8 | 999 | 567 | 12,737 | 20.6 s |
+| 2 | 793 | 459 | 13,788 | 4.75 s |
+| 3 | 1,081 | 616 | 13,711 | 7.17 s |
+| 4 | 1,083 | 617 | 13,677 | 9.58 s |
+| 8 | 1,340 | 995 | 13,604 | 19.3 s |
 
-Greedy, thinking off, prompts the server has never seen, over HTTP, 185 to 200 W a card; memory at 1,053 MHz on eight of the cards ([how](https://github.com/ProprietaryLegal/v100-memory-clock)), at the stock 877 MHz on four. [Every figure](docs/deepseek-bench.md).
+January 1, 2027, version 5.1, over HTTP: greedy, thinking off, prompts the server has never seen, 185 to 200 W a card; memory at 1,053 MHz on eight of the cards ([how](https://github.com/ProprietaryLegal/v100-memory-clock)), at the stock 877 MHz on four. [Every figure](docs/deepseek-bench.md).
 
 **DeepSeek V4.1 Flash 1214 on eight cards**, every routed expert at DeepSeek's own 4 bits, one chat, tokens a second:
 
 | Prompt | Reads | Writes code | Writes prose | First word after |
 |---|---:|---:|---:|---:|
-| 1K | 735 | 214 | 127 | 1.39 s |
-| 8K | 3,476 | 212 | 146 | 2.36 s |
-| 32K | 6,622 | 199 | 140 | 4.95 s |
-| 64K | 7,246 | 204 | 133 | 9.05 s |
-| 128K | 7,464 | 185 | 135 | 17.6 s |
-| 256K | 7,250 | 182 | 140 | 36.2 s |
+| 1K | 2,078 | 360 | 201 | 0.49 s |
+| 8K | 5,885 | 360 | 213 | 1.39 s |
+| 32K | 8,734 | 350 | 207 | 3.75 s |
+| 64K | 8,929 | 354 | 194 | 7.34 s |
+| 128K | 8,854 | 327 | 202 | 14.8 s |
+| 256K | 8,565 | 338 | 196 | 30.6 s |
 
-December 30, 2026, version 4.1, 185 W a card, memory at 1,053 MHz on four of the cards and at 877 MHz on four; the experts and the n-gram tables in the computer's memory, asked in the same way. How to run it, several chats, and how its answers were checked: [V-8 FP](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4).
+January 1, 2027, version 5.1, 185 W a card, memory at 1,053 MHz on four of the cards and at 877 MHz on four; the experts and the n-gram tables in the computer's memory, asked in the same way. How to run it, several chats, and how its answers were checked: [V-8 FP](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-8-FP-DeepSeek-V4.1-Flash-1214-NVFP4-RAM-8x32GB-PP2xTP4).
 
 **Its answers, on public test sets:** HumanEval 98.2 %, HumanEval+ 93.3 %, MBPP 97.6 %, MBPP+ 83.3 %, GSM8K 96.2 %, MATH-500 97.0 %. Twelve cards, thinking on, temperature 0, eight questions at a time, December 29, 2026. [How it was tested](docs/deepseek-bench.md#public-test-sets).
 
@@ -93,7 +93,7 @@ You need Linux on x86-64 with SSE4.2, Tesla V100 cards with 32 GB (16 GB are eno
 
 DeepSeek on four, eight or twelve cards can keep its n-gram tables in 203.07 GB of locked RAM or read from NVMe with 6.42 GB of table data and buffers. The answers are the same either way. From a drive they come more slowly: with one NVMe, eight cards read 128,000 tokens at 1,214 a second and twelve at 1,313, and a slow drive only makes the wait longer. Run `honeypot check PACK --engram auto` for the host totals, including experts and staging. See [measurements and settings](docs/deepseek-engram.md).
 
-On eight cards the processor helps read long prompts. Small rounding differences can change an answer even at temperature zero. Use `OPTIONS="--processor off"` to keep expert calculations on the cards. See [how groups of tokens are read](crates/deepseek/README.md#eight-cards-read-a-long-prompt-in-groups).
+On four and eight cards the processor helps to read and to write. Small rounding differences can change an answer even at temperature zero. Use `OPTIONS="--processor off"` to keep expert calculations on the cards. See [how groups of tokens are read](crates/deepseek/README.md#four-and-eight-cards-read-a-long-prompt-in-groups).
 
 ```bash
 git clone https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-Engine.git honeypot

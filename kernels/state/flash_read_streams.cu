@@ -10,7 +10,7 @@
 
 namespace {
 constexpr int H = 5120;
-constexpr int Streams = 4, Mixes = 24, Columns = 256, Tiles = H / Columns, Rows = 8, Threads = Columns / 2, Warps = Threads / 32, Partials = Mixes + 1;
+constexpr int Streams = 4, Mixes = 24, Columns = 256, Tiles = H / Columns, Rows = 4, Threads = Columns / 2, Warps = Threads / 32, Partials = Mixes + 1;
 
 __device__ __forceinline__ float pair_dot(const float2 (&a)[Streams], const float2 (&b)[Streams]) {
   const float even = __fmul_rn(a[0].x, b[0].x) + __fmul_rn(a[1].x, b[1].x) + __fmul_rn(a[2].x, b[2].x) + __fmul_rn(a[3].x, b[3].x);
@@ -18,28 +18,19 @@ __device__ __forceinline__ float pair_dot(const float2 (&a)[Streams], const floa
   return even + odd;
 }
 
-// Lane l keeps the sum of row (l & 16 ? 1 : 0) + (l & 8 ? 2 : 0) + (l & 4 ? 4 : 0).
-__device__ __forceinline__ float fold8(const float (&v)[Rows], int lane) {
-  constexpr int first = 16, second = 8;
-
-  float a[4], b[2];
-  const bool one = lane & 16, two = lane & 8, four = lane & 4;
-  const bool p = one, q = two;
-
-#pragma unroll
-  for (int k = 0; k < 4; ++k) {
-    const float x = v[2 * k], y = v[2 * k + 1];
-    a[k] = (p ? y : x) + __shfl_xor_sync(0xffffffffu, p ? x : y, first);
-  }
+// Lane l keeps the sum of row (l & 16 ? 1 : 0) + (l & 8 ? 2 : 0).
+__device__ __forceinline__ float fold4(const float (&v)[Rows], int lane) {
+  float a[2];
+  const bool one = lane & 16, two = lane & 8;
 #pragma unroll
   for (int k = 0; k < 2; ++k) {
-    const float x = a[2 * k], y = a[2 * k + 1];
-    b[k] = (q ? y : x) + __shfl_xor_sync(0xffffffffu, q ? x : y, second);
+    const float x = v[2 * k], y = v[2 * k + 1];
+    a[k] = (one ? y : x) + __shfl_xor_sync(0xffffffffu, one ? x : y, 16);
   }
-  float s = (four ? b[1] : b[0]) + __shfl_xor_sync(0xffffffffu, four ? b[0] : b[1], 4);
+  float s = (two ? a[1] : a[0]) + __shfl_xor_sync(0xffffffffu, two ? a[0] : a[1], 8);
+  s += __shfl_xor_sync(0xffffffffu, s, 4);
   s += __shfl_xor_sync(0xffffffffu, s, 2);
   return s + __shfl_xor_sync(0xffffffffu, s, 1);
-
 }
 
 // The same four additions as expand_norm, including the FP32 boundary
@@ -68,7 +59,7 @@ __device__ __forceinline__ void update(const state_flash_read_update_t& a, int r
     const float lo = add(combine(x, m+4+j, 4), mul(m[j], y.x));
     const float hi = add(combine(z, m+4+j, 4), mul(m[j], y.y));
     n[j] = make_float2(lo, hi);
-    *reinterpret_cast<float2*>(dest + j*H) = n[j];
+    __stcs(reinterpret_cast<float2*>(dest + j*H), n[j]);
   }
 }
 
@@ -82,7 +73,7 @@ __global__ void __launch_bounds__(Threads) fold(Fold a) {
   __shared__ float part[Warps][Rows * Partials];
   const int tile = blockIdx.x, first = blockIdx.y * Rows, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
   const int col = tile * Columns + 2 * tid;
-  const int mine = (lane & 16 ? 1 : 0) + (lane & 8 ? 2 : 0) + (lane & 4 ? 4 : 0);
+  const int mine = (lane & 16 ? 1 : 0) + (lane & 8 ? 2 : 0);
 
   float2 n[Rows][Streams];
   float v[Rows];
@@ -97,8 +88,8 @@ __global__ void __launch_bounds__(Threads) fold(Fold a) {
     }
     v[r] = pair_dot(n[r], n[r]);
   }
-  float sum = fold8(v, lane);
-  if (!(lane & 3)) part[warp][mine * Partials + Mixes] = sum;
+  float sum = fold4(v, lane);
+  if (!(lane & 7)) part[warp][mine * Partials + Mixes] = sum;
 #pragma unroll 2
   for (int m = 0; m < Mixes; ++m) {
     float2 w[Streams];
@@ -106,8 +97,8 @@ __global__ void __launch_bounds__(Threads) fold(Fold a) {
     for (int s = 0; s < Streams; ++s) w[s] = __ldg(reinterpret_cast<const float2*>(fn + (m * Streams + s) * H + col));
 #pragma unroll
     for (int r = 0; r < Rows; ++r) v[r] = pair_dot(w, n[r]);
-    sum = fold8(v, lane);
-    if (!(lane & 3)) part[warp][mine * Partials + m] = sum;
+    sum = fold4(v, lane);
+    if (!(lane & 7)) part[warp][mine * Partials + m] = sum;
   }
   __syncthreads();
 #pragma unroll

@@ -104,6 +104,7 @@ fn line(time: SystemTime, thread: &thread::Thread, words: &str) -> String {
 }
 
 static FAREWELL: OnceLock<fn()> = OnceLock::new();
+static PROCESS_WATCHES: OnceLock<Vec<Watch>> = OnceLock::new();
 
 /// Once the report of a fault is out, `work` runs, and then the process is gone. It must come back soon.
 pub fn before_the_end(work: fn()) {
@@ -122,6 +123,30 @@ fn leave(exit: Exit) -> ! {
     }
     // SAFETY: it ends every thread, whatever that is in.
     unsafe { _exit(exit as i32) }
+}
+
+/// Ends the process cleanly with status 0 without running user-space `atexit` handlers (such as the
+/// driver's sequential page-by-page teardown of contexts and pinned host memory). Call only after
+/// every card queue has finished, every archive is synced, open answers are drained, and stdio is
+/// flushed; as in [`leave`], the kernel reclaims all cards and memory in bulk and no card reports an error.
+/// If any team's watch has already tripped a fault (or expired), parks so the fault guard finishes
+/// writing `HONEYPOT-FAULT` and exits with its fault code instead of 0.
+pub fn end_clean() -> ! {
+    if let Some(watches) = PROCESS_WATCHES.get() {
+        for w in watches {
+            if w.phase().is_err() {
+                park();
+            }
+        }
+        if watches[0].0.house.fault.swap(true, Ordering::AcqRel) {
+            park();
+        }
+    }
+    unsafe extern "C" {
+        fn _exit(status: std::ffi::c_int) -> !;
+    }
+    // SAFETY: caller has drained all orders, synchronized all card queues, flushed archives and stdio.
+    unsafe { _exit(0) }
 }
 
 impl Watch {
@@ -158,6 +183,7 @@ impl Watch {
         for _ in 0..2 * teams.get() {
             standing.recv().map_err(|_| io::Error::other("a thread of the watch did not come up"))?;
         }
+        let _ = PROCESS_WATCHES.set(all.clone());
         let hook = all.clone();
         std::panic::set_hook(Box::new(move |info| {
             let (team, card) = CARD.get().map_or((0, None), |(team, card)| (team, Some(card)));

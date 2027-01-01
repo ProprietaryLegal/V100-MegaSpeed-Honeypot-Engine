@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run as tests/host_board.py under board_handoff, with HONEYPOT_EXPERT_ROUTES.
+"""Run under group_handoff, with HONEYPOT_EXPERT_ROUTES.
 Verify the packed ticket and each reply slice against four direct products.
 """
 import ctypes as C
@@ -9,7 +9,7 @@ import sys
 
 import numpy as np
 
-from mapped import Card, Host, Kind, Room, equal
+from mapped import Card, Host, Kind, QUARTER, Room, equal, records
 from prefetch import keep_for_card
 
 
@@ -74,7 +74,7 @@ def main():
         x = states[np.arange(n) % len(states)]
         w = weights[np.arange(n) % len(weights)]
         selected = zeros(770, dtype=np.uint32)
-        tables = zeros(2, 640, dtype=np.int32)
+        tables = zeros(2, 2312, dtype=np.int32)
         scores = put(heat)
         places = put(directory(15))
         common = dict(status=status, rows=n, processor=device.value + 80, priority=prior,
@@ -98,26 +98,34 @@ def main():
         table[1, 1+staged] = np.arange(len(staged))
         tables.put(table)
         choices = put(ids)
+        active_table = tables.at + 2312*4
         doors.door("split_sweep", layer=15, ids=choices, places=places, history=scores,
-                   active=tables.at + 640*4, future_places=None, future_history=None, **common)()
+                   active=active_table, future_places=None, future_history=None, **common)()
         check()
         counts = np.bincount(ids.ravel(), minlength=384)
         mask = np.isin(np.arange(384), withheld) & (counts > 0) & (counts <= 64)
         assert 0 < counts[mask].sum() <= 4092
         equal("current choices", selected.get()[:384], mask.astype(np.uint32))
+        if full:
+            pool = zeros(100, QUARTER, dtype=np.uint8)
+            arrivals = zeros(770, dtype=np.int32)
+            bank = dict(status=status, layer=15, rows=n, ids=choices, slots=284, places=places,
+                        history=scores, width=100, table=active_table)
+
+            def bring():
+                doors.door("bank_bring", status=status, half=2, behind=0, source=panel.fields["up"],
+                           width=100, arrivals=arrivals, pool=pool)()
+
         if single_bank:
             # As served, the first choice precedes any routing. The
             # last one sees all but the last piece's expert IDs.
-            table = zeros(8460, dtype=np.int32)
-            pool = zeros(100, 4700160, dtype=np.uint8)
-            bank = dict(status=status, layer=15, rows=n, ids=choices, slots=284, places=places,
-                        history=scores, width=100, table=table)
+            table = zeros(2312, dtype=np.int32)
+            bank["table"] = table
             first = routed = 0
             for piece, size in enumerate(cuts(n)):
                 doors.door("bank_choose", piece=piece, first=first, routed=routed,
-                           quota=(24 * size + 4091) // 4092, **bank)()
-                doors.door("bank_bring", status=status, layer=15, piece=piece, source=panel.fields["up"],
-                           width=100, table=table, pool=pool)()
+                           quota=(24 * size + 4091) // 4092, arrivals=arrivals, **bank)()
+                bring()
                 first, routed = routed, routed + size
             check()
             locations = table.get()
@@ -143,25 +151,28 @@ def main():
         ticket = int(msg[0]) + 1
         doors.door("sweep_send", status=status, layer=15, rows=n, hidden=hidden,
                    ids=choices, gains=gains, mail=device.value, selected=selected, offsets=offsets)()
-        if single_bank:
-            assert full
-            cache = put(np.concatenate([a[directory(15) >= 0].ravel() for a in panel.views.values()]))
-            doors.door("bank_sweep", first=first, hidden=hidden, gains=gains, plan=zeros(5760, 4, dtype=np.uint32),
-                       order=zeros(n, 6, dtype=np.uint32), mid=zeros(n * 6, 576), band=zeros(n * 6, 256),
-                       cache=cache, source=panel.fields["up"], pool=pool, selected=selected, **bank)()
-        elif full:
-            cache = put(np.concatenate([a[directory(15) >= 0].ravel() for a in panel.views.values()]))
-            pool = zeros(2, 100, 4700160, dtype=np.uint8)
-            base = pool.at + pool.bytes // 2
-            for a in panel.views.values():
-                pool._up(base, a[staged])
-                base += a.shape[1] * 100
-            band = put(np.full((n * 6, 256), np.nan, np.float16))
-            doors.door("sweep", status=status, rows=n, hidden=hidden, ids=choices, gains=gains,
-                       plan=zeros(5760, 4, dtype=np.uint32), order=zeros(n, 6, dtype=np.uint32),
-                       mid=zeros(n * 6, 576), band=band, slots=284, places=places,
-                       cache=cache, history=scores, layer=15, source=panel.fields["up"], width=100,
-                       tables=tables, pool=pool, future_places=None, future=None, selected=selected)()
+        if full:
+            cache = put(records(panel, np.flatnonzero(directory(15) >= 0)))
+            if not single_bank:
+                # The forecast filled a plane at a time before the first routing.
+                first = 0
+                base = pool.at
+                for a in panel.views.values():
+                    pool._up(base, a[staged])
+                    base += a.shape[1] * 100
+            plan, order = zeros(5760, 4, dtype=np.uint32), zeros(n, 6, dtype=np.uint32)
+            tiles = dict(status=status, rows=n, plan=plan, order=order, mid=zeros(n * 6, 576),
+                         slots=284, cache=cache, width=100, pool=pool)
+            keep = dict(status=status, rows=n, ids=choices, slots=284, places=places, cache=cache,
+                        history=scores, width=100, table=bank["table"], pool=pool, selected=selected)
+            doors.door("bank_rest", first=first, arrivals=arrivals, selected=selected, plan=plan, order=order, **bank)()
+            doors.door("bank_gate", late=0, hidden=hidden, **tiles)()
+            bring()
+            doors.door("bank_gate", late=1, hidden=hidden, **tiles)()
+            doors.door("bank_keep", half=0, **keep)()
+            doors.door("bank_down", hidden=hidden, ids=choices, gains=gains, band=zeros(n * 6, 256),
+                       selected=selected, **tiles)()
+            doors.door("bank_keep", half=1, **keep)()
         shared = put(x)
         end = 0
         for length in cuts(n):
@@ -193,12 +204,12 @@ def main():
             begin = 0
             for length in cuts(n):
                 doors.door("flash_read", status=status, rows=length, hidden=source.at + begin*10240,
-                           ids=choices.at + begin*24, gate=panel.fields["up"], gate_scale=panel.fields["up_scale"],
-                           down=panel.fields["down"], down_scale=panel.fields["down_scale"],
+                           ids=choices.at + begin*24, gate=panel.resident["up"], gate_scale=panel.resident["up_scale"],
+                           down=panel.resident["down"], down_scale=panel.resident["down_scale"],
                            plan=zeros(1153, 4, dtype=np.uint32), order=zeros(length, 6, dtype=np.uint16),
                            mid=zeros(length*6, 576), output=product)()
                 doors.door("flash_join", rows=length, routes=product, gains=blocked.at+begin*24,
-                           shared=empty, output=joined)()
+                           shared=empty, output=joined, ids=None, places=None)()
                 check()
                 direct[begin:begin+length] = joined.get()[:length]
                 begin += length
@@ -233,16 +244,15 @@ def main():
     references = [np.zeros_like(x, np.float64) for x, *_ in tests]
     for rank in range(4):
         if rank:
-            with (panels / f"layer15.{rank}").open("rb") as f:
-                assert f.readinto(panel.raw) == panel.raw.nbytes
+            panel.read(panels / f"layer15.{rank}")
         for (x, ids, gains, _), ref in zip(tests, references):
             n = len(x)
             rooms = [Room(card, a) for a in [x, ids, np.zeros((1153, 4), np.uint32), np.zeros((n, 6), np.uint16),
                                              np.zeros((n*6, 576), np.float16), np.zeros((n*6, 5120), np.float16)]]
             hidden, choices, plan, order, mid, out = rooms
             doors.door("flash_read", status=status, rows=n, hidden=hidden, ids=choices,
-                       gate=panel.fields["up"], gate_scale=panel.fields["up_scale"],
-                       down=panel.fields["down"], down_scale=panel.fields["down_scale"],
+                       gate=panel.resident["up"], gate_scale=panel.resident["up_scale"],
+                       down=panel.resident["down"], down_scale=panel.resident["down_scale"],
                        plan=plan, order=order, mid=mid, output=out)()
             check()
             ref += np.einsum("ijk,ij->ik", out.get().reshape(n, 6, 5120), gains, dtype=np.float64)

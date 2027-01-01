@@ -31,7 +31,7 @@ Send UTF-8 JSON for POST. Use the model ID from the listing. You may omit
 | GET `/health` | 200 when ready, 503 while starting or on a fault. Before the weights are loaded a connection may wait for its answer |
 | GET `/v1/models` | Model IDs and maximum context lengths |
 | GET `/metrics` | Prometheus counts for requests, errors, answers and tokens |
-| POST `/tokenize` | Send `prompt` text or Chat messages. Returns `tokens`, `count`, `max_model_len` |
+| POST `/tokenize` | Send `prompt` text or Chat messages. Text is taken as it stands, with no word before it. Returns `tokens`, `count`, `max_model_len` |
 | POST `/detokenize` | Send `tokens`, one array of IDs. Returns `prompt` |
 | POST `/v1/completions` | One text prompt or one array of IDs. Default limit 16 new tokens |
 | POST `/v1/chat/completions` | System, developer, user, assistant and tool messages |
@@ -96,7 +96,8 @@ refuses them by name.
 
 Set `stream:true` for server-sent events. OpenAI streams finish with
 `[DONE]`. For usage, add `stream_options:{"include_usage":true}`. The usage
-chunk has no choices. Messages ends with `message_stop`. During long reads,
+chunk has no choices. With `"continuous_usage_stats":true` beside it every chunk
+tells the count so far, as in vLLM. Messages ends with `message_stop`. During long reads,
 expect a comment or Messages ping about every ten seconds. Buffered replies
 can wait silently. Treat an error event, premature EOF or missing final marker
 as failure, even after HTTP 200. Check `length`, `max_tokens` or Responses

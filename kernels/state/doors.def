@@ -373,6 +373,50 @@ door seed "Replicate B embedding to four streams and set pre to (1,0,0,0)"
   pre out f32 [rows][4]
   mix maybe out f32 [rows][20]         # no gains, and a transport that leaves the streams as they are
 
+door seed_stamp "state_seed fused with draft_spark_stamp (following=None) for the drafter's guesses"
+  rows i32 1..=6
+  ids in i32 [rows]
+  table in u8 [129280][5120][2]
+  meta in i32 [8]
+  wide out f32 [rows][4][5120]
+  pre out f32 [rows][4]
+  mix out f32 [rows][20]
+  kept out i32 [1]
+  positions out u64 [rows]
+  angles out f32 [rows][64]
+  clear out i32 [4162]
+
+door seed_stamp_many "Multi-chat state_seed_stamp (2..=4 chats, 5 guesses each) in one launch"
+  chats i32 2..=4
+  table in u8 [129280][5120][2]
+  ids0 in i32 [5]
+  ids1 in i32 [5]
+  ids2 maybe in i32 [5]
+  ids3 maybe in i32 [5]
+  meta0 in i32 [8]
+  meta1 in i32 [8]
+  meta2 maybe in i32 [8]
+  meta3 maybe in i32 [8]
+  wide out f32 [chats * 5][4][5120]
+  pre out f32 [chats * 5][4]
+  mix out f32 [chats * 5][20]
+  kept0 out i32 [1]
+  kept1 out i32 [1]
+  kept2 maybe out i32 [1]
+  kept3 maybe out i32 [1]
+  positions0 out u64 [5]
+  positions1 out u64 [5]
+  positions2 maybe out u64 [5]
+  positions3 maybe out u64 [5]
+  angles0 out f32 [5][64]
+  angles1 out f32 [5][64]
+  angles2 maybe out f32 [5][64]
+  angles3 maybe out f32 [5][64]
+  clear0 out i32 [4162]
+  clear1 out i32 [4162]
+  clear2 maybe out i32 [4162]
+  clear3 maybe out i32 [4162]
+
 door engram "Project 24 scaled rows then add the gated value to each stream"
   rows i32 1..=4092
   span i32 1..=200000000
@@ -393,6 +437,17 @@ door engram_gate "Every stream takes the value by as much as its key says"
   rows i32 1..=6
   vectors in half [rows][5][5120] @4   # four keys, then the value
   weight in f32 [4][5120] @8           # q times k
+  wide inout f32 [rows][4][5120] @8
+
+door engram_rows8 "The Engram's rows as FP16 for up to eight rows"
+  rows i32 1..=8
+  features in u8 [rows][24][264] @8
+  output out half [8][6144] @16
+
+door engram_gate8 "Every stream takes the value by as much as its key says, up to eight rows"
+  rows i32 1..=8
+  vectors in half [rows][5][5120] @4
+  weight in f32 [4][5120] @8
   wide inout f32 [rows][4][5120] @8
 
 door sinkhorn "Read with the old pre and compute gains, transport and next pre"

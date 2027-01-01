@@ -43,6 +43,10 @@ ggml's rounding to Q8_0 and Q5_K, llama.cpp @ 1acee6bf (crates/pack/src/ggml.rs)
 Copyright (c) 2023-2026 The ggml authors
 MIT License, with the same text as above
 
+ExLlamaV3 `mul1` codebook arithmetic (kernels/experts/crew_exl3.cuh, kernels/experts/exl3_read.cu and crates/pack/src/deepseek/exl3.rs)
+Copyright (c) 2025 Turboderp
+MIT License, with the same text as above
+
 Tokenizer samples in crates/text/tests/data (shortened vocabularies and merges, reassigned special token IDs)
 
 muse.json — Meta, meta-models/Muse-Glimmer-1.5-30B-NVFP4

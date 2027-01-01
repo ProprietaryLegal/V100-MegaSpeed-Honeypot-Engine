@@ -102,7 +102,7 @@ def main() -> None:
     routes = Room(card, np.resize(sample["hidden"], (n*6, 5120)))
     part = Room(card, np.resize(sample["hidden"][::-1], (n, 5120)))
     check("ffn sum", (n, 5120), lambda out: lambda: good(join(ptr(routes), ptr(gains), ptr(part), ptr(out), n, q)),
-          lambda out: e.door("flash_join", rows=n, routes=routes, gains=gains, shared=part, output=out))
+          lambda out: e.door("flash_join", rows=n, routes=routes, gains=gains, shared=part, output=out, ids=None, places=None))
 
 
 if __name__ == "__main__":

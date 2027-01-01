@@ -87,7 +87,7 @@ __global__ void seal(D d) {
     const auto* m = static_cast<const unsigned*>(d.meta);
     h->lo = m[2]; h->hi = m[3]; h->slot = m[6]; h->start = m[1];
     h->tag = d.tag; h->length = d.length; h->lane = d.peer % 4;
-    h->origin = d.peer ^ 8; h->crc = crc;
+    h->origin = d.rank; h->crc = crc;
     post(h, 1);
   } else if (__ldcg(&h->crc) != crc) {
     reject(d, 258);
@@ -103,8 +103,8 @@ static Kernels ready(check, carry<true>, carry<false>, fold, seal);
 int32_t links_shuttle(const links_shuttle_t* d, void* queue) {
   using namespace honeypot;
   using namespace rails::shuttle;
-  if ((d->peer & 4) || d->length % 4 || bool(d->input) != bool(d->send) || bool(d->output) == bool(d->send))
-    return refuse(__func__, "expected X or P and a whole number of words in one direction");
+  if (d->rank == d->peer || (d->rank % 4) != (d->peer % 4) || d->length % 4 || bool(d->input) != bool(d->send) || bool(d->output) == bool(d->send))
+    return refuse(__func__, "expected distinct paired ranks and a whole number of words in one direction");
   const unsigned tiles = (d->length + 4095) / 4096;
   if (int err = launch(__func__, check, 1, 1, *d, queue)) return err;
   if (int err = launch(__func__, d->send ? carry<true> : carry<false>, tiles, 256, *d, queue)) return err;

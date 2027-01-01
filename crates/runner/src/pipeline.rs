@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Check each Part before a letter touches a slot. Every runner sees the
 //! whole order. Works are FIFO on each edge, even after the client leaves.
-use desk::{Depth, Overlap, Start, Work};
+use desk::{Depth, Overlap, OverlapTwo, Start, Work};
 use units::{ChatNo, ChunkNo, Pos, Rows, SlotNo};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,6 +70,9 @@ impl Pipeline {
     pub fn advance(&mut self, work: &[Option<Work>]) -> Result<usize, String> {
         if let Ok(overlap) = <&[_; 5]>::try_from(work) {
             return self.overlap(overlap);
+        }
+        if let Ok(overlap) = <&[_; 4]>::try_from(work) {
+            return self.overlap_two(overlap);
         }
         if self.shared.iter().any(Option::is_some) {
             return Err("ordinary part before shared chunks left the first board".into());
@@ -186,6 +189,73 @@ impl Pipeline {
         }
         self.shared = now.map(|one| one.map(|(chunk, w)| (chunk, w.end)));
         if let Some((oldest, Overlap::PIECES)) = self.shared[2] {
+            self.shared[2] = None;
+            self.edges[0] = Some(oldest);
+            transfers += 1;
+        }
+        Ok(transfers)
+    }
+
+    /// Two-board shared pass: three chunks on X (21 pieces in thirds of 7), layer 20 on P.
+    fn overlap_two(&mut self, work: &[Option<Work>; 4]) -> Result<usize, String> {
+        let (first, behind) = work.split_at(3);
+        if self.boards.len() != 2 || self.boards[0].is_some() || work.iter().flatten().all(|w| w.first >= w.end) {
+            return Err("a two-board shared pass needs two stages, the first one without a chunk of its own, and something to do".into());
+        }
+        let sends = first[2].as_ref().is_some_and(|w| w.first < w.end && w.end == w.of);
+        let taken_in = behind[0].as_ref().is_some_and(|w| w.first == 0 && Some(Chunk::from(&w.chunk)) == self.edges[0]);
+        if sends && !taken_in && let Some(old) = self.edges[0] {
+            return Err(format!("stage 0 would overwrite {old:?}"));
+        }
+        let mut transfers = self.go_on(1, behind)?;
+
+        let mut now = [None; 3];
+        for (age, item) in first.iter().enumerate() {
+            let Some(w) = item else { continue };
+            let (p, (from, to, of)) = (&w.chunk, OverlapTwo::PARTS[age]);
+            let begins = p.start.map_or(p.from != Pos::ZERO, |start| start.at() == p.from && matches!(start, Start::Empty | Start::Slot { .. }));
+            if w.of != of || !(from <= w.first && w.first <= w.end && w.end <= to) || p.last.is_some() || !begins
+                || p.depth != (Depth::First { layers: 21 }) || p.rows != Rows(4092)
+                || !p.from.0.is_multiple_of(4) || p.from.0 as usize + 4092 + OverlapTwo::MIN_TAIL.0 as usize > p.words.len()
+                || ((p.from.0 + 4092) / 2).is_power_of_two()
+            {
+                return Err(format!("invalid two-board shared piece for age {age}"));
+            }
+            now[age] = Some((Chunk::from(p), w));
+        }
+        let over = self.shared.iter().zip(&OverlapTwo::PARTS[..3]).all(|(one, (_, to, _))| one.is_none_or(|(_, next)| next == *to));
+        let mut before = self.shared;
+        if over {
+            before = [None, before[0], before[1]];
+        }
+        let enters = over && before[0].is_none() && now[0].is_some();
+        for age in usize::from(enters)..3 {
+            if before[age] != now[age].map(|(chunk, w)| (chunk, w.first)) {
+                return Err(format!("lost, replaced or misplaced two-board shared chunk of age {age}: {:?}", before[age]));
+            }
+        }
+        if enters && let Some((new, w)) = now[0] {
+            let follows = |(prior, _): (Chunk, u8)| prior.chat == new.chat && prior.slot == new.slot && w.chunk.start.is_none()
+                && prior.from.plus(prior.rows) == new.from && prior.no.0.checked_add(1) == Some(new.no.0);
+            if w.first != 0 || !(before[1].is_some_and(follows) || before[1].is_none() && before[2].is_none()) {
+                return Err("two-board shared chunks are not contiguous".into());
+            }
+            let skips = |chunk: &Chunk| chunk.depth == Depth::First { layers: 21 };
+            if !self.boards.iter().flatten().map(|r| &r.chunk).chain(self.edges.iter().flatten()).all(skips) {
+                return Err("a two-board shared pass begins beside a chunk that goes through all layers".into());
+            }
+        }
+        let mut left = false;
+        for (age, piece) in OverlapTwo::TURN {
+            let Some((_, w)) = now[age] else { continue };
+            if piece >= w.end {
+                left = true;
+            } else if left {
+                return Err(format!("two-board shared turn skipped a piece before age {age} piece {piece}"));
+            }
+        }
+        self.shared = now.map(|one| one.map(|(chunk, w)| (chunk, w.end)));
+        if let Some((oldest, OverlapTwo::PIECES)) = self.shared[2] {
             self.shared[2] = None;
             self.edges[0] = Some(oldest);
             transfers += 1;

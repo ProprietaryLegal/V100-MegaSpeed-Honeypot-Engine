@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::family::Reading;
+use crate::family::{Fast, Multi, Reading};
 use crate::round::{Pass, bytes};
 use doors::attention;
 use model::{Spot, Step};
@@ -135,6 +135,446 @@ impl Pass<'_> {
         } else {
             out.push(read.into());
         }
+    }
+
+    /// Multi-chat attention for `chats` (`2..=4` chats, total `rows <= 8`): shared 8-row Q/KV & O projections,
+    /// per-chat KV compress, index search, and attention read on contiguous row slices.
+    pub(crate) fn attend_eight(&self, f: &Fast, multi: &Multi, chats: &[(usize, i32)], head_base: usize, i: usize, out: &mut Vec<Step>) {
+        let Self { m, r, v } = *self;
+        let rows = r.rows;
+        let rank = (m.rank.index() % 4) as i32;
+        let status = m.boxes[rank as usize].part(0, 4);
+        let w = |name: &str| m.span(&format!("{i}.{name}"));
+        let owner = match i {
+            2..20 => Some(2 + 6 * ((i - 2) / 6)),
+            20..40 => Some(20),
+            _ => None,
+        };
+        let indexed = owner.is_some();
+        let ratio = if (2..20).contains(&i) { 2 } else { 1 };
+        let groups = m.cap.div_ceil(ratio as u32) as i32;
+
+        // Shared Q/KV projection for all R <= 8 rows.
+        let latent_w = w("six.latent");
+        assert_eq!(latent_w.bytes, LATENT);
+        let (q_codes, q_high, q_scale) = q5(latent_w.from(K_NORM + 2048), 8192, 1280);
+        let [box0, box1, box2, box3] = multi.split;
+        out.push(
+            attention::EightSplit {
+                status,
+                rows,
+                rank,
+                hidden: m.hidden,
+                qa: latent_w.part(0, QA),
+                qa_scale: latent_w.part(QA, QA / 8),
+                kv: latent_w.part(KV_AT, KV),
+                kv_scale: latent_w.part(KV_AT + KV, KV / 8),
+                norm: latent_w.part(Q_NORM, 5120),
+                box0,
+                box1,
+                box2,
+                box3,
+                low: m.low,
+                raw: multi.window.part(0, 8 * 1024),
+            }
+            .into(),
+        );
+        out.push(
+            attention::EightQuery {
+                hidden: m.low,
+                codes0: q_codes,
+                high0: q_high,
+                scale0: q_scale,
+                output: multi.q.part(0, 8 * 16384),
+            }
+            .into(),
+        );
+
+        // Per-chat KV compress on compressor owner layers, then single-launch search and attention across all chats.
+        let norm = latent_w.part(K_NORM, 2048);
+        let same_slot = chats.len() == 2 && chats[0].0 == chats[1].0;
+        let out_w = w("six.out");
+        let sink = out_w.part(0, 64);
+        let mut counts = [0i32; 4];
+        let mut metas = [None; 4];
+        let mut rings = [None; 4];
+        let mut positions = [None; 4];
+        let mut valids = [None; 4];
+        let mut angles = [None; 4];
+        let mut caches = [None; 4];
+        let mut tails = [None; 4];
+        for (c, &(slot_idx, rc)) in chats.iter().enumerate() {
+            let slot = &m.slots[slot_idx];
+            let meta = m.chat_meta(head_base + c);
+            metas[c] = Some(meta);
+            if let Some(source) = owner {
+                caches[c] = Some(slot.cache[&source]);
+                if i == source {
+                    tails[c] = slot.tails.get(&i).copied();
+                }
+            }
+            let [p, val, ang] = multi.clock(c, indexed);
+            counts[c] = rc;
+            rings[c] = Some(slot.rings[&i]);
+            positions[c] = Some(p);
+            valids[c] = Some(val);
+            angles[c] = Some(ang);
+        }
+        if owner == Some(i) {
+            let matrix = w("six.compress");
+            if same_slot {
+                let comp = attention::Compress {
+                    rows,
+                    span: bytes(matrix),
+                    ratio,
+                    groups,
+                    meta: metas[0].expect("wide-single meta"),
+                    matrix,
+                    hidden: m.hidden.part(0, rows as u64 * 10240),
+                    temp: m.temp,
+                    tails: tails[0],
+                    cache: caches[0].expect("wide-single cache"),
+                };
+                out.extend(compress(comp, status).into_iter().map(Step::Run));
+            } else {
+                out.extend(
+                    compress_eight(
+                        rows,
+                        counts,
+                        ratio,
+                        groups,
+                        metas,
+                        matrix,
+                        m.hidden.part(0, rows as u64 * 10240),
+                        m.temp,
+                        tails,
+                        caches,
+                        status,
+                    )
+                    .into_iter()
+                    .map(Step::Run),
+                );
+            }
+        }
+
+        let r_u64 = rows as u64;
+        if let Some(source) = owner
+            && (i == source || (i > 20 && i.is_multiple_of(4)))
+        {
+            let level = match i.cmp(&20) {
+                std::cmp::Ordering::Less => 0,
+                std::cmp::Ordering::Equal => 1,
+                std::cmp::Ordering::Greater => 2,
+            };
+            let narrow = level == 2;
+            let search_groups = if narrow { groups.min(16384) } else { groups };
+            let pitch = (search_groups as u64).next_multiple_of(512);
+            let boxes = f.board.search.map(|b| b.part(0, 16 * pitch));
+            let mails = f.board.search.map(|b| b.part(b.bytes - 262400, 262272));
+            let [box0, box1, box2, box3] = boxes;
+            let [mail0, mail1, mail2, mail3] = mails;
+            let tables = m.boxes.map(|s| s.part(256, 4 * pitch));
+            let [table0, table1, table2, table3] = tables;
+            let s_pos = m.temp.part(0, 64);
+            let s_val = m.temp.part(256, 8);
+            let s_stats = m.temp.part(512, 32);
+            let s_query = m.temp.part(768, 8 * 8 * 128 * 2);
+            let s_weights = m.temp.part(17152, 8 * 8 * 2);
+            let s_counts = m.temp.part(17408, 16392 * 4);
+            let s_sums = m.temp.part(83200, 4 * pitch);
+            let index_w = w("six.index");
+            let blocks_narrow = narrow.then(|| v.blocks.part(0, r_u64 * 8192));
+            let chosen_out = v.chosen.part(0, r_u64 * 2048);
+
+            out.push(
+                attention::EightIndexAsk {
+                    rows,
+                    counts,
+                    narrow,
+                    meta0: metas[0].expect("first chat meta"),
+                    meta1: metas[1],
+                    meta2: metas[2],
+                    meta3: metas[3],
+                    low: m.low.part(0, r_u64 * 2560),
+                    matrix: index_w.part(0, 1024 * 1280 * 2),
+                    hidden: m.hidden.part(0, r_u64 * 10240),
+                    project: index_w.from(1024 * 1280 * 2),
+                    positions: s_pos,
+                    valid: s_val,
+                    stats: s_stats,
+                    query: s_query,
+                    weights: s_weights,
+                }
+                .into(),
+            );
+            out.push(
+                attention::EightSeekMixed {
+                    status,
+                    rank,
+                    rows,
+                    counts_chat: counts,
+                    groups: search_groups,
+                    ratio,
+                    positions: s_pos,
+                    valid: s_val,
+                    query: s_query,
+                    weights: s_weights,
+                    capacity: groups,
+                    cache0: caches[0].expect("first chat cache"),
+                    cache1: caches[1],
+                    cache2: caches[2],
+                    cache3: caches[3],
+                    blocks: blocks_narrow,
+                    box0,
+                    box1,
+                    box2,
+                    box3,
+                    stats: s_stats,
+                    counts: s_counts,
+                }
+                .into(),
+            );
+            out.push(
+                attention::EightContend {
+                    status,
+                    rank,
+                    rows,
+                    counts_chat: counts,
+                    groups: search_groups,
+                    ratio,
+                    positions: s_pos,
+                    valid: s_val,
+                    inbox: boxes[rank as usize],
+                    counts: s_counts,
+                    sums: s_sums,
+                    table0: (level == 1).then_some(table0),
+                    table1: (level == 1).then_some(table1),
+                    table2: (level == 1).then_some(table2),
+                    table3: (level == 1).then_some(table3),
+                    mail0,
+                    mail1,
+                    mail2,
+                    mail3,
+                }
+                .into(),
+            );
+            out.push(if search_groups <= 524800 {
+                attention::EightBest {
+                    status,
+                    rows,
+                    groups: search_groups,
+                    ratio,
+                    positions: s_pos,
+                    valid: s_val,
+                    blocks: blocks_narrow,
+                    mail: mails[rank as usize],
+                    chosen: chosen_out,
+                }
+                .into()
+            } else {
+                attention::EightWide {
+                    status,
+                    rows,
+                    groups: search_groups,
+                    ratio,
+                    positions: s_pos,
+                    valid: s_val,
+                    blocks: blocks_narrow,
+                    mail: mails[rank as usize],
+                    chosen: chosen_out,
+                }
+                .into()
+            });
+            if level == 1 {
+                out.push(
+                    attention::EightShort {
+                        rows,
+                        groups: search_groups,
+                        positions: s_pos,
+                        valid: s_val,
+                        fours: tables[rank as usize],
+                        blocks: v.blocks.part(0, r_u64 * 8192),
+                    }
+                    .into(),
+                );
+            }
+        }
+
+        // Wide-single (7..8 rows of one chat split as [6, rows - 6]) shares one ring across both slices,
+        // so slice 0 must publish ring[P..P+5] before slice 1 reads it: run LatentMixed/LatentNear per slice.
+        // Multi-chat (2..=4 distinct chats) has disjoint rings and runs in one EightMixed/EightNear launch.
+        if same_slot {
+            if owner.is_some() && rows < 12 {
+                let pad = (12 - r_u64) * 2048;
+                out.push(Step::Copy {
+                    to: v.chosen.part(r_u64 * 2048, pad),
+                    from: multi.nothing.part(0, pad),
+                });
+            }
+            let &Reading { scores, taken, made, .. } = &f.reading;
+            let mut slice_off = 0u64;
+            for (c, &(slot_idx, rc)) in chats.iter().enumerate() {
+                let slot = &m.slots[slot_idx];
+                let [pos, val, ang] = multi.clock(c, indexed);
+                let output = multi.seen.part(slice_off * 16384, 6 * 16384);
+                let query = multi.q.part(slice_off * 16384, 6 * 16384);
+                let raw = multi.window.part(slice_off * 1024, 6144);
+                let ring = slot.rings[&i];
+                out.push(if let Some(source) = owner {
+                    attention::LatentMixed {
+                        status,
+                        query,
+                        raw,
+                        norm,
+                        ring,
+                        positions: pos,
+                        valid: val,
+                        sink,
+                        angles: ang,
+                        groups,
+                        ratio,
+                        chosen: v.chosen.part(slice_off * 2048, 6 * 2048),
+                        cache: slot.cache[&source],
+                        scores,
+                        taken,
+                        made,
+                        output,
+                        late: 0,
+                        sums: None,
+                        half: None,
+                        pre: None,
+                        mix: None,
+                    }
+                    .into()
+                } else {
+                    attention::LatentNear {
+                        status,
+                        query,
+                        raw,
+                        norm,
+                        ring,
+                        positions: pos,
+                        valid: val,
+                        sink,
+                        angles: ang,
+                        output,
+                        late: 0,
+                        sums: None,
+                        half: None,
+                        pre: None,
+                        mix: None,
+                    }
+                    .into()
+                });
+                slice_off += rc as u64;
+            }
+        } else {
+            let query = multi.q.part(0, r_u64 * 16384);
+            let raw = multi.window.part(0, r_u64 * 1024);
+            let output = multi.seen.part(0, 8 * 16384);
+            out.push(if owner.is_some() {
+                attention::EightMixed {
+                    status,
+                    rows,
+                    counts,
+                    groups,
+                    ratio,
+                    query,
+                    raw,
+                    norm,
+                    sink,
+                    chosen: v.chosen.part(0, r_u64 * 2048),
+                    ring0: rings[0].expect("first chat ring"),
+                    ring1: rings[1],
+                    ring2: rings[2],
+                    ring3: rings[3],
+                    positions0: positions[0].expect("first chat positions"),
+                    positions1: positions[1],
+                    positions2: positions[2],
+                    positions3: positions[3],
+                    valid0: valids[0].expect("first chat valid"),
+                    valid1: valids[1],
+                    valid2: valids[2],
+                    valid3: valids[3],
+                    angles0: angles[0].expect("first chat angles"),
+                    angles1: angles[1],
+                    angles2: angles[2],
+                    angles3: angles[3],
+                    cache0: caches[0].expect("first chat cache"),
+                    cache1: caches[1],
+                    cache2: caches[2],
+                    cache3: caches[3],
+                    scores: multi.attn_scores,
+                    taken: multi.attn_taken,
+                    zero: multi.zero,
+                    output,
+                }
+                .into()
+            } else {
+                attention::EightNear {
+                    status,
+                    rows,
+                    counts,
+                    query,
+                    raw,
+                    norm,
+                    sink,
+                    ring0: rings[0].expect("first chat ring"),
+                    ring1: rings[1],
+                    ring2: rings[2],
+                    ring3: rings[3],
+                    positions0: positions[0].expect("first chat positions"),
+                    positions1: positions[1],
+                    positions2: positions[2],
+                    positions3: positions[3],
+                    valid0: valids[0].expect("first chat valid"),
+                    valid1: valids[1],
+                    valid2: valids[2],
+                    valid3: valids[3],
+                    angles0: angles[0].expect("first chat angles"),
+                    angles1: angles[1],
+                    angles2: angles[2],
+                    angles3: angles[3],
+                    output,
+                }
+                .into()
+            });
+        }
+
+        // Shared 8-row O-projection, with hyper-connection coefficients for all R rows riding on block 64
+        // (16 of 80 V100 SMs are otherwise idle during the 64-block groups launch; nothing reads pre/mix or
+        // writes sums/pre/mix until the settle behind EightBack).
+        let [(codes0, high0, scale0), (codes1, high1, scale1), (bc0, bh0, bs0)] = outputs(out_w);
+        let mid = m.temp.part(0, 8 * 2048 * 2);
+        out.push(
+            attention::EightGroups {
+                rows,
+                hidden: multi.seen.part(0, rows as u64 * 16384),
+                codes0,
+                high0,
+                scale0,
+                codes1,
+                high1,
+                scale1,
+                output: mid,
+                late: rows,
+                sums: Some(multi.sums),
+                half: Some(w("attn")),
+                pre: Some(v.pre),
+                mix: Some(m.mix),
+            }
+            .into(),
+        );
+        out.push(
+            attention::EightBack {
+                hidden: mid,
+                codes0: bc0,
+                high0: bh0,
+                scale0: bs0,
+                output: m.result,
+            }
+            .into(),
+        );
     }
 }
 
@@ -596,6 +1036,130 @@ pub fn plane_read(
 // The compressor's matrix carries Wkv (and Wgate for pairs), the two norms, then Wk.
 const KEY_EXTRA: u64 = (512 + 128 + 128 * 512) * 4;
 pub const KEYS: u64 = 2 * KV * 2 + KEY_EXTRA;
+#[allow(clippy::too_many_arguments)]
+fn compress_eight(
+    rows: i32,
+    counts: [i32; 4],
+    ratio: i32,
+    groups: i32,
+    metas: [Option<Spot>; 4],
+    matrix: Spot,
+    hidden: Spot,
+    temp: Spot,
+    tails: [Option<Spot>; 4],
+    caches: [Option<Spot>; 4],
+    status: Spot,
+) -> Vec<doors::Launch> {
+    use attention::*;
+    let pair = ratio == 2;
+    let split = if pair { 2 * KV * 2 } else { KV * 2 };
+    if matrix.bytes != split + KEY_EXTRA {
+        let mut out = Vec::new();
+        let mut off = 0u64;
+        for c in 0..4 {
+            let rc = counts[c];
+            if rc == 0 {
+                continue;
+            }
+            out.extend(compress(
+                Compress {
+                    rows: rc,
+                    span: bytes(matrix),
+                    ratio,
+                    groups,
+                    meta: metas[c].expect("chat meta"),
+                    matrix,
+                    hidden: hidden.from(off * 10240),
+                    temp,
+                    tails: tails[c],
+                    cache: caches[c].expect("chat cache"),
+                },
+                status,
+            ));
+            off += rc as u64;
+        }
+        return out;
+    }
+    let n = rows as u64;
+    let mut used = 0u64;
+    let mut take = |len: u64| {
+        let spot = temp.part(used, len);
+        used += len.next_multiple_of(256);
+        spot
+    };
+    let state = take(n.div_ceil(6) * 26144);
+    let positions = take(n * 8);
+    let valid = take(n);
+    let angles = take(4 * 9 * 64 * 4);
+    let partial = pair.then(|| take(4 * 2 * 512 * 4));
+    let compact = take(n * 1024);
+    let turned = take(n * 256);
+    let weights = matrix.part(0, split);
+    let norm = matrix.part(split, 2048);
+    let wk = matrix.part(split + 2048, 128 * 512 * 4);
+    let key_norm = matrix.from(split + 2048 + 128 * 512 * 4);
+    vec![if pair {
+        EightCompressPair {
+            status,
+            rows,
+            counts,
+            groups,
+            meta0: metas[0].expect("first chat meta"),
+            meta1: metas[1],
+            meta2: metas[2],
+            meta3: metas[3],
+            hidden,
+            matrix: weights,
+            norm,
+            key_norm,
+            wk,
+            tails0: tails[0].expect("first chat tails"),
+            tails1: tails[1],
+            tails2: tails[2],
+            tails3: tails[3],
+            cache0: caches[0].expect("first chat cache"),
+            cache1: caches[1],
+            cache2: caches[2],
+            cache3: caches[3],
+            state,
+            positions,
+            valid,
+            angles,
+            partial: partial.expect("paired partial"),
+            compact,
+            turned,
+        }
+        .into()
+    } else {
+        EightCompressSingle {
+            status,
+            rows,
+            counts,
+            groups,
+            meta0: metas[0].expect("first chat meta"),
+            meta1: metas[1],
+            meta2: metas[2],
+            meta3: metas[3],
+            hidden,
+            matrix: weights,
+            norm,
+            key_norm,
+            wk,
+            cache0: caches[0].expect("first chat cache"),
+            cache1: caches[1],
+            cache2: caches[2],
+            cache3: caches[3],
+            state,
+            positions,
+            valid,
+            angles,
+            compact,
+            turned,
+        }
+        .into()
+    }]
+}
+
 pub fn compress(d: attention::Compress, status: Spot) -> Vec<doors::Launch> {
     use attention::*;
     let pair = d.ratio == 2;
@@ -619,6 +1183,53 @@ pub fn compress(d: attention::Compress, status: Spot) -> Vec<doors::Launch> {
     let tails = d.tails;
     let hidden = d.hidden;
     let matrix = d.matrix.part(0, split);
+    let compact = take(n * 1024);
+    let turned = take(n * 256);
+    if rows <= 8 {
+        return vec![if pair {
+            LatentCompressPair {
+                status,
+                rows,
+                groups: d.groups,
+                meta: d.meta,
+                hidden,
+                matrix,
+                norm: d.matrix.part(split, 2048),
+                key_norm: d.matrix.from(split + 2048 + 128 * 512 * 4),
+                wk: d.matrix.part(split + 2048, 128 * 512 * 4),
+                tails: tails.expect("paired tails"),
+                cache: d.cache,
+                state,
+                positions,
+                valid,
+                angles,
+                partial: partial.expect("paired partial"),
+                compact,
+                turned,
+            }
+            .into()
+        } else {
+            LatentCompressSingle {
+                status,
+                rows,
+                groups: d.groups,
+                meta: d.meta,
+                hidden,
+                matrix,
+                norm: d.matrix.part(split, 2048),
+                key_norm: d.matrix.from(split + 2048 + 128 * 512 * 4),
+                wk: d.matrix.part(split + 2048, 128 * 512 * 4),
+                cache: d.cache,
+                state,
+                positions,
+                valid,
+                angles,
+                compact,
+                turned,
+            }
+            .into()
+        }];
+    }
     vec![
         LatentReset {
             status,
@@ -664,8 +1275,8 @@ pub fn compress(d: attention::Compress, status: Spot) -> Vec<doors::Launch> {
             partial,
             tails,
             cache: d.cache,
-            compact: take(n * 1024),
-            turned: take(n * 256),
+            compact,
+            turned,
         }
         .into(),
     ]
@@ -758,7 +1369,6 @@ fn search_four(
     let mail = mails[rank as usize];
     let positions = d.temp.part(0, 48);
     let valid = d.temp.part(256, 6);
-    let angles = d.temp.part(512, 1536);
     let stats = d.temp.part(2048, 32);
     let query = d.temp.part(2304, 12288);
     let weights = d.temp.part(14592, 96);
@@ -772,25 +1382,17 @@ fn search_four(
     let status = payload[rank as usize].part(0, 4);
     let chosen = d.chosen;
     let mut calls = vec![
-        LatentIndexClock {
-            query,
-            weights,
+        LatentRoundAsk {
             rows,
             narrow,
             meta: d.meta,
-            positions,
-            valid,
-            angles,
-            stats,
-        }
-        .into(),
-        LatentAsk {
-            rows,
             low: d.low,
             matrix: d.matrix.part(0, 1024 * 1280 * 2),
-            angles,
             hidden: d.hidden,
             project: d.matrix.from(1024 * 1280 * 2),
+            positions,
+            valid,
+            stats,
             query,
             weights,
         }
@@ -815,8 +1417,11 @@ fn search_four(
             counts,
         }
         .into(),
-        if d.level == 1 {
-            LatentShare {
+    ];
+    if !narrow {
+        let share = d.level == 1;
+        calls.push(
+            LatentContend {
                 status,
                 rank,
                 groups,
@@ -826,13 +1431,19 @@ fn search_four(
                 inbox: boxes[rank as usize],
                 counts,
                 sums,
-                table0,
-                table1,
-                table2,
-                table3,
+                mail0,
+                mail1,
+                mail2,
+                mail3,
+                table0: share.then_some(table0),
+                table1: share.then_some(table1),
+                table2: share.then_some(table2),
+                table3: share.then_some(table3),
             }
-            .into()
-        } else {
+            .into(),
+        );
+    } else {
+        calls.push(
             LatentOwn {
                 status,
                 rank,
@@ -844,24 +1455,41 @@ fn search_four(
                 counts,
                 sums,
             }
+            .into(),
+        );
+        calls.push(
+            LatentSend {
+                rank,
+                groups,
+                ratio,
+                told: false,
+                positions,
+                valid,
+                sums,
+                counts,
+                mail0,
+                mail1,
+                mail2,
+                mail3,
+            }
+            .into(),
+        );
+    }
+    calls.push(
+        if narrow {
+            LatentBestRemap {
+                status,
+                rows,
+                groups,
+                ratio,
+                positions,
+                valid,
+                mail,
+                blocks: d.blocks.expect("layer 20 blocks"),
+                chosen,
+            }
             .into()
-        },
-        LatentSend {
-            rank,
-            groups,
-            ratio,
-            told: d.level == 1,
-            positions,
-            valid,
-            sums,
-            counts,
-            mail0,
-            mail1,
-            mail2,
-            mail3,
-        }
-        .into(),
-        if groups <= 524800 {
+        } else if groups <= 524800 {
             LatentBest {
                 status,
                 groups,
@@ -884,7 +1512,7 @@ fn search_four(
             }
             .into()
         },
-    ];
+    );
     if d.level == 1 {
         calls.push(
             LatentShort {
@@ -894,16 +1522,6 @@ fn search_four(
                 valid,
                 fours: tables[rank as usize],
                 blocks: d.blocks.expect("layer 20 winners"),
-            }
-            .into(),
-        );
-    }
-    if narrow {
-        calls.push(
-            LatentRemap {
-                rows,
-                blocks: d.blocks.expect("layer 20 blocks"),
-                chosen,
             }
             .into(),
         );

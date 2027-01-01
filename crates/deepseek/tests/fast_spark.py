@@ -134,7 +134,8 @@ for guess in (False,True):
     print("minimum cosine",cos.min(),"maximum peak fraction",peak.max())
     assert cos.min() >= .9999 and peak.max() <= .02
     if guess:
-        np.testing.assert_array_equal(report.get()[9:],words[1:])
+        got_words = report.get()[9:] & 0x1ffff
+        np.testing.assert_array_equal(got_words, words[1:])
         expected = rows["draft"] @ conf[:5120] + data["embed"][words[:-1]].astype(np.float32) @ conf[5120:]
         np.testing.assert_allclose(confidence.get(),expected,atol=2**-13,rtol=2**-13)
     else:
@@ -145,10 +146,14 @@ for guess in (False,True):
             op("spark_logits", rows=width, columns=32320, input=x, matrix=quarter, output=output)()
             card.wait()
             np.testing.assert_array_equal(output.get(),actual[:width,:32320])
-    np.testing.assert_array_equal(report.get(),old_report.get())
     if guess:
-        # A row takes a part of a full round. As many guesses stay as bring the most words for the time, reckoned here from the
-        # chance the drafter gives each; -1 stands in place of the others, and that is no fault of the round.
+        np.testing.assert_array_equal(report.get()[:9], old_report.get()[:9])
+        np.testing.assert_array_equal(report.get()[9:] & 0x1ffff, old_report.get()[9:])
+    else:
+        np.testing.assert_array_equal(report.get(),old_report.get())
+    if guess:
+        # A row takes a part of a full round. All five guesses stay with bit 17 marking those kept by solo `worth`,
+        # and bits 18..30 carrying the 12-bit quantized sigmoid(confidence).
         words_so_far = 1+np.concatenate([[0],np.cumsum(np.cumprod(1/(1+np.exp(-expected.astype(np.float64)))))])
         counts = set()
         for cost in (0.,.03,.05,.08,.12,.19):
@@ -160,7 +165,11 @@ for guess in (False,True):
             card.wait()
             got = report.get()
             assert got[2] == 1
-            np.testing.assert_array_equal(got[9:],[*words[1:1+wanted],*[-1]*(5-wanted)])
+            packed = got[9:].view(np.uint32)
+            assert np.all((packed >> 30) == 1)
+            np.testing.assert_array_equal(packed & 0x1ffff, words[1:])
+            kept_bits = (packed >> 17) & 1
+            np.testing.assert_array_equal(kept_bits, [1] * wanted + [0] * (5 - wanted))
         print("guesses kept at six prices",sorted(counts))
         assert len(counts) > 1
     print(f"{n} rows native vs planes {median(times[old]):.2f} -> {median(times[fast]):.2f} us")

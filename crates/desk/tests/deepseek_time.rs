@@ -687,3 +687,241 @@ fn a_writer_beside_one_short_question_after_another() {
         assert!((4..=4 + 3).contains(&most), "{rows} words: {most} passes between two rounds");
     }
 }
+
+/// Exact per-board queue model matching `runner::AHEAD = 4` (`crates/runner/src/lib.rs:52` and `rails.rs:385-390`):
+/// on Board X, `Order::Part` leaves X's 4-deep line on local finish (`Tick::Back`), while `Order::Write` stays in X's
+/// line until Board P returns its receipt (`Tick::Write`).
+fn replay_beside_three_ahead(writer_order: [usize; 3], arrive_offset_us: u64) -> (f64, f64, f64) {
+    // Round-width histograms from `timetable()` (prose, code, legal).
+    const WIDTHS: [&[u32]; 3] = [
+        &[3, 3, 2, 3, 4, 3, 2, 3, 3, 4], // prose (~3.0 rows)
+        &[6, 6, 6, 5, 6, 6, 4, 6, 6, 6], // code (~5.7 rows)
+        &[4, 3, 4, 5, 3, 6, 4, 3, 4, 5], // legal (~4.1 rows)
+    ];
+    const KEEP: [&[usize]; 3] = [
+        &[2, 2, 1, 2, 2, 2, 1, 2, 2, 2],
+        &[5, 4, 5, 4, 5, 4, 3, 5, 4, 5],
+        &[3, 2, 3, 3, 2, 4, 3, 2, 3, 3],
+    ];
+    const AHEAD: usize = 4;
+
+    struct Pending {
+        order: Order,
+        /// When each board finishes this order (`None` until admitted to that board).
+        board_done: [Option<Time>; 3],
+        /// When Board X frees its `AHEAD` slot (`Tick::Back` for Part, `Tick::Write` on P for Write).
+        x_release: Option<Time>,
+        /// When the desk receives `done` for this order.
+        desk_done: Option<Time>,
+        notified: bool,
+    }
+
+    let mut desk = Desk::new(
+        DeepSeekV41::three_stages(),
+        Settings { slots: 8, longest: Pos(524_288), company_us: 60_000_000 },
+    );
+    let mut now = Time(0);
+    for (k, &kind) in writer_order.iter().enumerate() {
+        let prompt = (0..1024).map(|i| Word(1000 + (i * 7919 + kind as u32 * 104_729 + k as u32 * 31) % 90_000)).collect();
+        assert_eq!(ask(&mut desk, prompt, Rows(20_000), now), ChatNo(k as u64 + 1));
+    }
+
+    let mut x_free = Time(0);
+    let mut y_free = Time(0);
+    let mut p_free = Time(0);
+    let mut asked = Time(0);
+    let mut sent = std::collections::BTreeMap::<(ChunkNo, usize), Time>::new();
+    let mut x_live: Vec<Time> = Vec::new();
+    let mut queue: VecDeque<Pending> = VecDeque::new();
+    let mut admitted: Vec<Pending> = Vec::new();
+    let mut step = [0usize; 3];
+    let mut first_word = [None::<Time>; 3];
+    let mut events = [Vec::<(Time, usize)>::new(), Vec::new(), Vec::new()];
+    let mut arrived: Option<Time> = None;
+
+    loop {
+        while let Some(Command::Pass(order)) = desk.next_pipeline(now) {
+            queue.push_back(Pending {
+                order,
+                board_done: [None; 3],
+                x_release: None,
+                desk_done: None,
+                notified: false,
+            });
+        }
+        // Admit queued orders to Board X whenever X's AHEAD=3 line has room.
+        x_live.retain(|&t| t > now);
+        while x_live.len() < AHEAD
+            && let Some(mut p) = queue.pop_front()
+        {
+            match &p.order {
+                Order::Write { rounds, .. } => {
+                    let [tx, ty, tp] = write_time(rounds[0].rows);
+                    let dx = Time(now.max(x_free).0 + tx.0);
+                    let dy = Time(dx.max(y_free).0 + ty.0);
+                    let dp = Time(dy.max(p_free).0 + tp.0);
+                    (x_free, y_free, p_free) = (dx, dy, dp);
+                    p.board_done = [Some(dx), Some(dy), Some(dp)];
+                    // Write stays in Board X's AHEAD line until Board P returns its receipt.
+                    p.x_release = Some(dp);
+                    p.desk_done = Some(dp);
+                    x_live.push(dp);
+                }
+                Order::Read { chunks, .. } => {
+                    let [Chunk::Read(ch)] = chunks.as_slice() else { panic!("one read") };
+                    let [tx, ty, tp] = std::array::from_fn(|b| read_time(ch, b, 0, 1, 1));
+                    let dx = Time(now.max(x_free).0 + tx.0);
+                    let dy = Time(dx.max(y_free).0 + ty.0);
+                    let dp = Time(dy.max(p_free).0 + tp.0);
+                    (x_free, y_free, p_free) = (dx, dy, dp);
+                    p.board_done = [Some(dx), Some(dy), Some(dp)];
+                    p.x_release = Some(dp);
+                    p.desk_done = Some(dp);
+                    x_live.push(dp);
+                }
+                Order::Part { work, out, told_by, .. } => {
+                    let shared = Overlap::of(&p.order).map(|o| o.turns().count() as u64);
+                    let behind = if shared.is_some() { 3 } else { 1 };
+                    let mut parts = [(Time(0), None); 3];
+                    if let Some(pieces) = shared {
+                        let done = work[2].as_ref().filter(|w| w.first < w.end && w.end == w.of);
+                        parts[0] = (Time(pieces * HELPED), done.map(|w| w.chunk.no));
+                    }
+                    let own = work.iter().skip(if shared.is_some() { behind } else { 0 });
+                    let mut ready = [now; 3];
+                    for (b, w) in (if shared.is_some() { 1 } else { 0 }..).zip(own) {
+                        let Some(w) = w else { continue };
+                        if w.first == 0 && b != 0 {
+                            let arrived_at = sent.remove(&(w.chunk.no, b - 1)).expect("missing chunk");
+                            ready[b] = ready[b].max(arrived_at);
+                        }
+                        parts[b] = (read_time(&w.chunk, b, w.first, w.end, w.of), (w.end == w.of).then_some(w.chunk.no));
+                    }
+                    let dx = Time(ready[0].max(x_free).0 + parts[0].0.0);
+                    let dy = Time(ready[1].max(y_free).0 + parts[1].0.0);
+                    let mut dp = Time(ready[2].max(p_free).0 + parts[2].0.0);
+                    x_free = dx;
+                    y_free = dy;
+                    p_free = dp;
+                    if let Some(pieces @ 1..) = shared {
+                        let ask_t = if pieces == 1 { std::mem::replace(&mut asked, x_free) } else { x_free };
+                        dp = Time(ask_t.max(p_free).0 + ANSWER);
+                        p_free = dp;
+                    }
+                    for (b, (_, sent_id)) in parts[..2].iter().enumerate() {
+                        if let Some(id) = *sent_id {
+                            sent.insert((id, b), [dx, dy][b]);
+                        }
+                    }
+                    p.board_done = [Some(dx), Some(dy), Some(dp)];
+                    // Part leaves Board X's line on local finish (Tick::Back).
+                    p.x_release = Some(dx);
+                    p.desk_done = Some(if out.is_some() { dp } else { [dx, dy, dp][told_by.0 as usize] });
+                    x_live.push(dx);
+                }
+                Order::Guess { .. } | Order::See { .. } => panic!("unexpected order"),
+            }
+            admitted.push(p);
+        }
+
+        // Next event: earliest desk_done, earliest x_release (if queue is waiting), or 128K read arrival.
+        let next_desk = admitted.iter().filter(|p| !p.notified).filter_map(|p| p.desk_done).min();
+        let next_x = if queue.is_empty() { None } else { x_live.iter().copied().min() };
+        let due = if arrived.is_none() && first_word.iter().all(Option::is_some) {
+            Some(Time(first_word.iter().map(|t| t.unwrap().0).max().unwrap() + 1_000_000 + arrive_offset_us))
+        } else {
+            None
+        };
+        let next_t = [next_desk, next_x, due].into_iter().flatten().min().expect("desk stalled");
+        now = now.max(next_t);
+
+        if due == Some(next_t) && arrived.is_none() {
+            let prompt = (0..131_072).map(|i| Word(20_000 + (i * 7919) % 70_000)).collect();
+            assert_eq!(ask(&mut desk, prompt, Rows(8), now), ChatNo(4));
+            arrived = Some(now);
+            continue;
+        }
+
+        let mut ready_done = Vec::new();
+        for p in &mut admitted {
+            if !p.notified && p.desk_done.is_some_and(|t| t <= now) {
+                p.notified = true;
+                ready_done.push(p.order.clone());
+            }
+        }
+        admitted.retain(|p| !p.notified || p.x_release.is_some_and(|t| t > now));
+
+        for order in ready_done {
+            let replies = order
+                .answers()
+                .into_iter()
+                .map(|chat| {
+                    let idx = chat.0 as usize - 1;
+                    if idx < 3 {
+                        let kind = writer_order[idx];
+                        let s = step[idx];
+                        step[idx] += 1;
+                        let keep = if matches!(order, Order::Write { .. }) {
+                            KEEP[kind][(s - 1) % KEEP[kind].len()]
+                        } else {
+                            first_word[idx] = Some(now);
+                            1
+                        };
+                        events[idx].push((now, keep));
+                        let next_w = WIDTHS[kind][s % WIDTHS[kind].len()];
+                        Said { words: vec![Word(9); keep], logs: None, drafts: Rows(next_w - 1) }
+                    } else {
+                        Said { words: vec![Word(9)], logs: None, drafts: Rows(0) }
+                    }
+                })
+                .collect();
+            for got in desk.done(order.piece(), replies) {
+                if got.chat == ChatNo(4) {
+                    let start = arrived.unwrap();
+                    let seconds = (now.0 - start.0) as f64 / 1e6;
+                    let mut pause = 0u64;
+                    let mut total = 0usize;
+                    for ev in &events {
+                        let mut prev = start;
+                        for &(time, n) in ev.iter().filter(|(t, _)| *t > start) {
+                            total += n;
+                            pause = pause.max(time.0 - prev.0);
+                            prev = time;
+                        }
+                        pause = pause.max(now.0 - prev.0);
+                    }
+                    return (seconds, total as f64 / seconds, pause as f64 / 1000.0);
+                }
+            }
+        }
+    }
+}
+
+/// Beside three writers of different round widths (prose ~3, legal ~4, code ~6), a 131,072-word read
+/// must not bifurcate into a fast and a slow mode depending on arrival order or which writer happens
+/// to sit first in Board X's AHEAD=3 line behind each part.
+#[test]
+fn read_beside_three_writers_keeps_the_faster_speed_across_all_orders() {
+    let mut times = Vec::new();
+    for perm in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        for offset in [0, 4_000, 8_000, 12_000] {
+            let (secs, rate, gap_ms) = replay_beside_three_ahead(perm, offset);
+            eprintln!("ESTIMATE perm={perm:?} off={offset:5}us: read={secs:.3}s writers={rate:.1}/s gap={gap_ms:.1}ms");
+            times.push((secs, rate, gap_ms));
+        }
+    }
+    let min_s = times.iter().map(|t| t.0).fold(f64::INFINITY, f64::min);
+    let max_s = times.iter().map(|t| t.0).fold(0.0_f64, f64::max);
+    let min_rate = times.iter().map(|t| t.1).fold(f64::INFINITY, f64::min);
+    let max_gap = times.iter().map(|t| t.2).fold(0.0_f64, f64::max);
+    assert!(
+        max_s - min_s < 0.08,
+        "131,072w read beside 3 writers bifurcated: min={min_s:.3}s, max={max_s:.3}s (spread {:.0} ms)",
+        (max_s - min_s) * 1000.0,
+    );
+    // Before shortest-writer-first, 131,072w bifurcates by ~470 ms between ~17.3s (prose first) and ~17.8s (code first).
+    assert!(max_s <= 17.50, "131,072w read stayed on the slow speed: max={max_s:.3}s");
+    // KEEP mean is (18 + 45 + 29) / 30 = 3.07 words/round; 3 writers per ~34 ms cycle yields ~271-273/s on the fast speed vs ~265/s slow.
+    assert!(min_rate >= 270.0, "writer rate dropped: min={min_rate:.1}/s");
+    assert!(max_gap <= 60.0, "writer pause grew: max={max_gap:.1}ms");
+}

@@ -38,6 +38,9 @@
 #ifdef HONEYPOT_KEEP_SIX
 #include "host.cuh"
 #endif
+#ifdef HONEYPOT_CREW_SIX
+#include "crew_exl3.cuh"
+#endif
 #include <climits>
 #include <type_traits>
 
@@ -58,7 +61,7 @@ struct alignas(16) Job {
   int16_t expert;
   uint8_t first, rows;  // where its rows begin in `middle`, and how many they are
   uint32_t row, pick;   // four bits for each of them: which row of the round it is, and that row's which choice the expert was
-  int32_t jobs;         // how many the round has
+  int32_t jobs;         // how many the round has; where the processor helps, for each chosen expert: so many tiles of its gate are the cards'
   __device__ __forceinline__ int row_of(int i) const { return row >> 4 * min(i, rows - 1) & 15; }
   __device__ __forceinline__ int route_of(int i) const { return (row >> 4 * i & 15) * Picks + (pick >> 4 * i & 15); }
 };
@@ -98,9 +101,18 @@ struct Hall {
   };
   Job jobs[1 + Routes];
   int task;
+#ifdef HONEYPOT_CREW_SIX
+  int exl_jobs, exl_ups;
+#endif
 };
 
-__device__ __forceinline__ void store_once(void* to, float2 v) { __stcs(static_cast<unsigned*>(to), as_bits(__floats2half2_rn(v.x, v.y))); }
+__device__ __forceinline__ void store_once(void* to, float2 v) {
+#ifdef HONEYPOT_KEEP_SIX
+  __stcs(static_cast<unsigned*>(to), as_bits(__floats2half2_rn(v.x, v.y)));
+#else
+  *static_cast<unsigned*>(to) = as_bits(__floats2half2_rn(v.x, v.y));
+#endif
+}
 
 // Eight codes of E2M1 as the high bytes of eight halves, before their scale.
 __device__ __forceinline__ void eight(uint32_t codes, uint32_t* out) {
@@ -109,12 +121,7 @@ __device__ __forceinline__ void eight(uint32_t codes, uint32_t* out) {
   out[2] = __byte_perm(evens, 0, 0x3414), out[3] = __byte_perm(odds, 0, 0x3414);
 }
 
-// A scale of E8M0, 2^(b - 127), as a half and for what `eight` gives, which is too small by 2^14. From b = 99 to 128 it is exact, and
-// the packer refuses others.
-__device__ __forceinline__ half2 scale_of(uint32_t b) {
-  const half s = __ushort_as_half(static_cast<unsigned short>((b - 98u) << 10));
-  return __halves2half2(s, s);
-}
+using Scale = uint2;  // twenty in a word (placed.cuh)
 
 // Sixteen steps of the sum over the width: four times the tensor cores' four.
 __device__ __forceinline__ void sixteen(Tile& sum, uint4 a, uint4 b, uint2 codes, half2 scale) {
@@ -150,43 +157,75 @@ __device__ __forceinline__ int line_of(int lane) { return (lane & 3) + (lane >> 
 __device__ __forceinline__ Tile routed_up(const auto& a, const Job& job, int tile) {
   constexpr int Groups = Hidden / 16;
   const int t = self(), lane = t & 31, warp = t >> 5;
-  const uint2* codes = at<uint2>(a.up);
-  const uint8_t* scales = at<uint8_t>(a.up_scale);
-  int expert = job.expert;
-  uint8_t* save = nullptr;
-  if constexpr (std::is_same_v<decltype(a), const experts_placed_six_t&>) {
-    const int id = placed::slot(a, expert);
-    if (id >= 0) placed::planes<false>(a, codes, scales), expert = id;
-    else save = placed::carry(a, job.first);
-  }
 #ifdef HONEYPOT_KEEP_SIX
-  if constexpr (std::is_same_v<decltype(a), const experts_host_six_t&>) {
-    placed::planes<false>(a, codes, scales);
-    expert = placed::slot(a, expert);
+  const uint2* codes;
+  const Scale* scales;
+  uint8_t* save = nullptr;
+  int expert = job.expert;
+#ifdef HONEYPOT_CREW_SIX
+  if constexpr (std::is_same_v<decltype(a), const experts_crew_six_t&>) {
+    const int place = placed::slot(a, expert);
+    placed::planes<false>(a, place >= 0 ? place : 0, codes, scales), expert = 0;
+  } else
+#endif
+  {
+    codes = at<uint2>(a.up);
+    scales = at<Scale>(a.up_scale);
+    if constexpr (std::is_same_v<decltype(a), const experts_placed_six_t&>) {
+      const int place = placed::slot(a, expert);
+      if (place >= 0) placed::planes<false>(a, place, codes, scales), expert = 0;
+      else save = placed::carry(a, job.first);
+    }
+    if constexpr (std::is_same_v<decltype(a), const experts_host_six_t&>) {
+      const int place = placed::slot(a, expert);
+      if (place >= 0) placed::planes<false>(a, place, codes, scales), expert = 0;
+    }
   }
+#else
+  const uint2* codes = at<uint2>(a.up);
+  const Scale* scales = at<Scale>(a.up_scale);
+  int expert = job.expert;
 #endif
   const int n = expert * Ups + tile;
   codes += (n * Groups + warp * 40) * 32 + lane;
-  scales += (n * (Groups / 2) + warp * 20) * 32 + lane;
   const uint4* x = at<uint4>(a.hidden) + job.row_of(line_of(lane)) * (Hidden / 8) + warp * 80;
   Tile sum;
   sum.clear();
+  const uint2 word = __ldcs(scales + (n * placed::GateStretches + warp) * 32 + lane);
+  const placed::Scales twenty(word, 0);
+#ifdef HONEYPOT_KEEP_SIX
+  if (!save) {
+#endif
 #pragma unroll 4
-  for (int j = 0; j < 20; ++j) {
-    const uint8_t scale = __ldcs(scales + j * 32);
-    uint2 v[2];
-    uint4 in[4];
+    for (int j = 0; j < 20; ++j) {
+      uint2 v[2];
+      uint4 in[4];
 #pragma unroll
-    for (int i = 0; i < 2; ++i) v[i] = __ldcs(codes + j * 64 + i * 32);
-    if constexpr (std::is_same_v<decltype(a), const experts_placed_six_t&>) {
-      if (save) placed::retain<placed::Gate>(save, tile * Groups + warp * 40 + j * 2, lane, v, scale);
+      for (int i = 0; i < 2; ++i) v[i] = __ldcs(codes + j * 64 + i * 32);
+#pragma unroll
+      for (int i = 0; i < 4; ++i) in[i] = x[4 * j + i];
+      const half2 sc = as_halves(twenty[j]);
+      sixteen(sum, in[0], in[1], v[0], sc);
+      sixteen(sum, in[2], in[3], v[1], sc);
     }
+#ifdef HONEYPOT_KEEP_SIX
+  } else {
+    reinterpret_cast<uint2*>(save + placed::Gate)[(tile * placed::GateStretches + warp) * 32 + lane] = word;
+#pragma unroll 1
+    for (int j = 0; j < 20; ++j) {
+      uint2 v[2];
+      uint4 in[4];
 #pragma unroll
-    for (int i = 0; i < 4; ++i) in[i] = x[4 * j + i];
-    const half2 s = scale_of(scale);
+      for (int i = 0; i < 2; ++i) v[i] = __ldcs(codes + j * 64 + i * 32);
+      placed::retain(save, tile * Groups + warp * 40 + j * 2, lane, v);
 #pragma unroll
-    for (int i = 0; i < 2; ++i) sixteen(sum, in[2 * i], in[2 * i + 1], v[i], s);
+      for (int i = 0; i < 4; ++i) in[i] = x[4 * j + i];
+      const half2 sc = as_halves(twenty[j]);
+      sixteen(sum, in[0], in[1], v[0], sc);
+      sixteen(sum, in[2], in[3], v[1], sc);
+    }
   }
+#endif
   return sum;
 }
 
@@ -269,33 +308,38 @@ struct Inputs {
   }
 };
 
+// How many groups of sixteen inputs a third matrix has: all, or those that the cards compute of an expert that they share with the processor.
+struct AllGroups {
+  static constexpr int end = Middle / 16;
+};
+struct FirstGroups {
+  int end;
+};
+
 // A chosen expert's third matrix, a tile for a warp. The order: the steps in eight sums of five, the last with a single step,
 // then these one after the other. One text serves all eight. A sum's weights are asked for while the one before it is made.
-struct RoutedDown {
+template <bool Shares>
+struct RoutedDown : std::conditional_t<Shares, FirstGroups, AllGroups> {
   static constexpr int Groups = Middle / 16, Steps = 5;
   const uint2* codes;
-  const uint8_t* scales;
+  uint2 word;  // all of a column's scales
 #ifdef HONEYPOT_KEEP_SIX
   uint8_t* save;
   int base;
 #endif
   struct Five {
     uint2 code[Steps];
-    uint32_t scale[Steps / 2 + 1];  // each is two steps', and every other sum begins with the second of the two
   } held[2];
   __device__ __forceinline__ Five asked(int begin) const {
     Five f{};
     const uint2* from = codes + begin * 32;
-    const uint8_t* scale = scales + begin / 2 * 32;
-    f.code[0] = __ldcs(from), f.scale[0] = __ldcs(scale);
+    f.code[0] = __ldcs(from);
     if (begin + 1 < Groups) {
 #pragma unroll
       for (int i = 1; i < Steps; ++i) f.code[i] = __ldcs(from + i * 32);
-#pragma unroll
-      for (int i = 1; i <= Steps / 2; ++i) f.scale[i] = __ldcs(scale + i * 32);
     }
 #ifdef HONEYPOT_KEEP_SIX
-    if (save) placed::retain_down(save, base + begin, threadIdx.x & 31, f.code, f.scale, begin + 1 < Groups);
+    if (save) placed::retain_down(save, base + begin, threadIdx.x & 31, f.code, begin + 1 < Groups);
 #endif
     return f;
   }
@@ -304,32 +348,40 @@ struct RoutedDown {
 #else
   __device__ __forceinline__ void ask(const auto& a, int expert, int tile) {
 #endif
-    codes = at<uint2>(a.down);
-    scales = at<uint8_t>(a.down_scale);
-    if constexpr (std::is_same_v<decltype(a), const experts_placed_six_t&>) {
-      const int id = placed::slot(a, expert);
-      if (id >= 0) placed::planes<true>(a, codes, scales), expert = id;
+    const Scale* scales;
 #ifdef HONEYPOT_KEEP_SIX
-      else save = placed::carry(a, first) + placed::GateBytes, base = tile * Groups;
+#ifdef HONEYPOT_CREW_SIX
+    if constexpr (std::is_same_v<decltype(a), const experts_crew_six_t&>) {
+      const int place = placed::slot(a, expert);
+      placed::planes<true>(a, place >= 0 ? place : 0, codes, scales), expert = 0;
+    } else
 #endif
+    {
+      codes = at<uint2>(a.down);
+      scales = at<Scale>(a.down_scale);
+      const int place = placed::slot(a, expert);
+      if (place >= 0) placed::planes<true>(a, place, codes, scales), expert = 0;
+      else if constexpr (std::is_same_v<decltype(a), const experts_placed_six_t&>) save = placed::carry(a, first) + placed::GateBytes, base = tile * Groups;
     }
-#ifdef HONEYPOT_KEEP_SIX
-    if constexpr (std::is_same_v<decltype(a), const experts_host_six_t&>) {
-      placed::planes<true>(a, codes, scales);
-      expert = placed::slot(a, expert);
-    }
+#else
+    codes = at<uint2>(a.down);
+    scales = at<Scale>(a.down_scale);
 #endif
     const int lane = threadIdx.x & 31, n = expert * (Hidden / Panel) + tile;
     codes += n * Groups * 32 + lane;
-    scales += n * (Groups / 2) * 32 + lane;
+    word = __ldcs(scales + n * 32 + lane);
+#ifdef HONEYPOT_KEEP_SIX
+    if (save) reinterpret_cast<uint2*>(save + placed::Down)[tile * 32 + lane] = word;
+#endif
     held[0] = asked(0), held[1] = asked(Steps);
   }
   __device__ __forceinline__ Tile sum(const uint4* in) {
     Tile sum;
     sum.clear();
 #pragma unroll 1
-    for (int begin = 0; begin < Groups; begin += Steps) {
-      const half2 first = scale_of(held[0].scale[0]), second = scale_of(held[0].scale[1]), third = scale_of(held[0].scale[2]);
+    for (int begin = 0; begin < this->end; begin += Steps) {
+      const placed::Scales scale(word, begin / 2);
+      const half2 first = as_halves(scale[0]), second = as_halves(scale[1]), third = as_halves(scale[2]);
       const auto step = [&](Tile& t, int i, half2 scale) { sixteen(t, in[2 * (begin + i)], in[2 * (begin + i) + 1], held[0].code[i], scale); };
       const bool odd = begin % 2;
       Tile part;
@@ -338,7 +390,7 @@ struct RoutedDown {
       if (begin + 1 < Groups) step(part, 1, odd ? second : first), step(part, 2, second), step(part, 3, odd ? third : second), step(part, 4, third);
       sum.add(part);
       held[0] = held[1];
-      if (begin + 2 * Steps < Groups) held[1] = asked(begin + 2 * Steps);
+      if (begin + 2 * Steps < this->end) held[1] = asked(begin + 2 * Steps);
     }
     return sum;
   }
@@ -403,24 +455,34 @@ struct SharedDown {
 constexpr unsigned Fault = 21;  // of a wait that does not end
 
 constexpr int Fifths = 5, Set = 128, Sets = Threads / Set, Scored = Experts * Fifths / Crew, Line = Hidden / 8;  // Set: the threads of a fifth of an expert's places
-constexpr int Pair = 2, Choosers = Rows / Pair, Thirds = 3, Own = Experts / Thirds / 32;                          // a chooser's rows; a row's warps; a lane's experts
-constexpr int SharedUps = Crew, Choices = SharedUps + Ups, Late = Choices + Choosers, SharedDowns = Late + 1, Chosen = SharedDowns + Downs;
+constexpr int Thirds = 3, Own = Experts / Thirds / 32;
+constexpr int Choices = Crew;
 constexpr int Ahead = 2;  // so many experts' weights a thread has asked for and not used
-static_assert(Scored == 12 && Fifths * Set * 8 == Hidden && Warps >= Pair * Thirds && Warps >= Rows && Chosen == 220);
+static_assert(Scored == 12 && Fifths * Set * 8 == Hidden && Warps >= Thirds && Warps >= Rows);
 // The counts in `work`: the next task, the gates and ups of each job that are done, and then:
 enum { Ups0 = 1, Scores = 1 + 1 + Routes, Choice, Plan, Through, Counts };
 static_assert(Counts <= 64);
 
-// sqrt(softplus(g)) as the router's program makes it.
-__device__ __forceinline__ float score_of(float g) {
-  float s = g;
-  if (!(g > 20.f)) {
-    float ex;
-    asm("ex2.approx.f32 %0,%1;" : "=f"(ex) : "f"(__fmul_rn(fminf(g, 20.f), __uint_as_float(0x3fb8aa3bu))));
-    s = logf(__fadd_rn(1.f, ex));
+// Wait with a brief sleep between relaxed polls so 100 waiting blocks do not saturate one L2 slice.
+__device__ __forceinline__ void until_pause(const unsigned* count, unsigned wanted, void* status, unsigned fault) {
+  uint64_t end = 0;
+  for (unsigned looks = 1;; ++looks) {
+    unsigned there;
+    asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(there) : "l"(count) : "memory");
+    if (there >= wanted) {
+      asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(there) : "l"(count) : "memory");
+      return;
+    }
+    __nanosleep(32);
+    if (looks & 63) continue;
+    uint64_t now;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+    if (!end) end = now + Patience;
+    if (now > end) {
+      atomicCAS(static_cast<unsigned*>(status), 0u, fault);
+      return;
+    }
   }
-  asm("sqrt.approx.ftz.f32 %0,%1;" : "=f"(s) : "f"(s));
-  return s;
 }
 
 // Six rows of a warp's chains, joined 16 8 4 2 1 apart. Two rows at a time a lane keeps the one that its number names, so that eight
@@ -446,15 +508,20 @@ struct Found {
 union Before {
   float sums[Scored][Rows][Set / 32];
   struct {
-    float score[Pair][Experts];
-    Found list[Pair][Thirds][Picks];  // a warp's best six, the best first
-    float best[Pair][Picks];          // a row's
-    int expert[Pair][Picks];
+    float score[Experts];
+    Found list[Thirds][Picks];
+    float best[Picks];
+    int expert[Picks];
     bool last;
   } choosing;
   struct {
     int key[Routes], sorted[Routes];
   } plan;
+#ifdef HONEYPOT_KEEP_SIX
+  struct {
+    int key[Routes], sorted[Routes], tiles[Routes], leads[Warps][Routes], routes_left;
+  } host_plan;
+#endif
 };
 static_assert(sizeof(Before) <= sizeof(Parts));
 
@@ -502,27 +569,35 @@ __device__ __forceinline__ void score(const auto& a, float (&sums)[Scored][Rows]
   }
 }
 
-// The six best of 384 for two rows, and their weights; on a tie the lowest expert. A warp has a third of a row's experts, a lane four.
-__device__ __forceinline__ void choose(const auto& a, decltype(Before::choosing)& in, int from) {
-  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, row = warp / Thirds, third = warp % Thirds;
-  const int first = third * (Experts / Thirds) + lane * Own;
-  if (warp < Pair * Thirds) {
+// Branchless exact score_of for a single survivor. Same instructions and bits as score_of.
+__device__ __forceinline__ float score_of_exact(float g) {
+  float ex;
+  asm("ex2.approx.f32 %0,%1;" : "=f"(ex) : "f"(__fmul_rn(fminf(g, 20.f), __uint_as_float(0x3fb8aa3bu))));
+  float s = g > 20.f ? g : logf(__fadd_rn(1.f, ex));
+  asm("sqrt.approx.ftz.f32 %0,%1;" : "=f"(s) : "f"(s));
+  return s;
+}
+
+// One block chooses the exact six best experts for one row using 3 warps (4 experts/lane), same bits as base.
+__device__ __forceinline__ void choose_one(const auto& a, decltype(Before::choosing)& in, int row) {
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  const int first = warp * (Experts / Thirds) + lane * Own;
+  if (warp < Thirds) {
     const float4 bias = *reinterpret_cast<const float4*>(at<float>(a.bias) + first);
     float4 part[Fifths];
 #pragma unroll
-    for (int f = 0; f < Fifths; ++f) part[f] = *reinterpret_cast<const float4*>(at<float>(a.scores) + (f * Rows + from + row) * Experts + first);
+    for (int f = 0; f < Fifths; ++f) part[f] = *reinterpret_cast<const float4*>(at<float>(a.scores) + (f * Rows + row) * Experts + first);
     int order[Own], at_[Own];
 #pragma unroll
     for (int i = 0; i < Own; ++i) {
       float total = 0.f;
 #pragma unroll
       for (int f = 0; f < Fifths; ++f) total = __fadd_rn(total, reinterpret_cast<const float*>(&part[f])[i]);
-      const float s = score_of(total);
+      const float s = score_of_exact(total);
       const int o = __float_as_int(__fadd_rn(s, reinterpret_cast<const float*>(&bias)[i]));
       order[i] = o >= 0 ? o : o ^ INT_MAX, at_[i] = first + i;
-      in.score[row][first + i] = s;
+      in.score[first + i] = s;
     }
-    // A lane's four in line; only neighbours change places, and only for a larger one, so that of two alike the lower stays first.
 #pragma unroll
     for (int step = 0; step < Own; ++step)
 #pragma unroll
@@ -537,9 +612,9 @@ __device__ __forceinline__ void choose(const auto& a, decltype(Before::choosing)
       int most = order[0];
 #pragma unroll
       for (int d = 16; d; d /= 2) most = max(most, __shfl_xor_sync(~0u, most, d));
-      const int who = __ffs(__ballot_sync(~0u, order[0] == most)) - 1;  // the lowest lane has the lowest experts
+      const int who = __ffs(__ballot_sync(~0u, order[0] == most)) - 1;
       const int expert = __shfl_sync(~0u, at_[0], who);
-      if (!lane) in.list[row][third][j] = {most, expert};
+      if (!lane) in.list[warp][j] = {most, expert};
       const bool mine = lane == who;
 #pragma unroll
       for (int i = 0; i + 1 < Own; ++i) order[i] = mine ? order[i + 1] : order[i], at_[i] = mine ? at_[i + 1] : at_[i];
@@ -547,56 +622,239 @@ __device__ __forceinline__ void choose(const auto& a, decltype(Before::choosing)
     }
   }
   __syncthreads();
-  // A lane has one of its warp's six; its place in the row is its own place and those in the row's other two lists before it.
-  if (warp < Pair * Thirds && lane < Picks) {
-    const Found own = in.list[row][third][lane];
+  if (warp < Thirds && lane < Picks) {
+    const Found own = in.list[warp][lane];
     int place = lane;
 #pragma unroll
     for (int other = 1; other < Thirds; ++other) {
-      const int p = (third + other) % Thirds, tie = p < third;
+      const int p = (warp + other) % Thirds, tie = p < warp;
 #pragma unroll
       for (int j = 0; j < Picks; ++j) {
-        const int o = in.list[row][p][j].order;
+        const int o = in.list[p][j].order;
         place += o > own.order || (tie && o == own.order);
       }
     }
-    if (place < Picks) in.best[row][place] = in.score[row][own.expert], in.expert[row][place] = own.expert;
+    if (place < Picks) in.best[place] = in.score[own.expert], in.expert[place] = own.expert;
   }
   __syncthreads();
-  if (warp < Pair * Thirds && !third && lane < Picks) {
-    const float* c = in.best[row];
+  if (!warp && lane < Picks) {
+    const float* c = in.best;
     const float total = __fadd_rn(__fadd_rn(__fadd_rn(c[0], c[4]), c[2]), __fadd_rn(__fadd_rn(c[1], c[5]), c[3]));
     const float mine = c[lane], below = __fadd_rn(total, 1e-20f);
     float part;
     asm("div.full.f32 %0,%1,%2;" : "=f"(part) : "f"(mine), "f"(below));
-    if (from + row < a.rows) {
-      static_cast<float*>(a.weights)[(from + row) * Picks + lane] = __fmul_rn(part, 1.5f);
-      static_cast<int*>(a.ids)[(from + row) * Picks + lane] = in.expert[row][lane];
-    }
+    static_cast<float*>(a.weights)[row * Picks + lane] = __fmul_rn(part, 1.5f);
+    static_cast<int*>(a.ids)[row * Picks + lane] = in.expert[lane];
   }
   __syncthreads();
 }
 
-// Who has which rows: a stable sort of the routes by expert. A route's place is the number of smaller keys; those that a short round has
-// not got lie behind all others.
-__device__ __forceinline__ void plan(const auto& a, decltype(Before::plan)& in) {
+// Last chooser builds the sorted Job table, putting cold misses (placed_six) then multi-row jobs first while
+// preserving `job.first` (expert-id rank) for `keep.cu` / `carried`.
+__device__ __forceinline__ void plan_fast(const auto& a, decltype(Before::plan)& in) {
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
   int routes = a.rows * Picks;
-#ifdef HONEYPOT_KEEP_SIX
-  if constexpr (std::is_same_v<decltype(a), const experts_host_six_t&>) {
-    int id = t < routes ? static_cast<const volatile int*>(a.ids)[t] : Experts;
-    const bool miss = t < routes && host_experts::chosen(a, id);
-    if (t < Routes) in.key[t] = ((miss ? Experts : id) << 6) + t;
-    const int missing = __syncthreads_count(miss);
-    routes -= missing;
-    if (!t) static_cast<unsigned*>(a.selected)[Experts] = missing;
-    if (missing && a.mail) host_experts::send(a, a.weights, 0, a.rows);
+#ifdef HONEYPOT_CREW_SIX
+  if constexpr (std::is_same_v<decltype(a), const experts_crew_six_t&>) {
+    const int id = t < routes ? static_cast<const volatile int*>(a.ids)[t] : Experts;
+    const bool bad_id = t < routes && static_cast<unsigned>(id) >= static_cast<unsigned>(Experts);
+    if (bad_id) atomicCAS(static_cast<unsigned*>(a.status), 0u, crew_exl3::FaultBadExpert);
+    const bool skip = t < routes && (bad_id || placed::slot(a, id) < 0);
+    if (t < Routes) in.key[t] = ((t >= routes || skip ? Experts : id) << 6) + t;
+    routes -= __syncthreads_count(skip);
   } else
 #endif
   if (t < Routes) in.key[t] = ((t < routes ? static_cast<const volatile int*>(a.ids)[t] : Experts) << 6) + t;
   __syncthreads();
   const int k = in.key[lane], h = lane < Routes - 32 ? in.key[32 + lane] : INT_MAX;
-#pragma unroll
+#pragma unroll 1
+  for (int i = 0; i < Routes; i += Warps) {
+    const int v = in.key[min(i + warp, Routes - 1)];
+    const int place = __popc(__ballot_sync(~0u, k < v)) + __popc(__ballot_sync(~0u, h < v));
+    if (!lane) in.sorted[place] = v;
+  }
+  __syncthreads();
+  if (t < 64) {
+    const auto begins = [&](int p) { return p < routes && (!p || in.sorted[p - 1] >> 6 != in.sorted[p] >> 6); };
+    const unsigned low = __ballot_sync(~0u, begins(lane)), high = __ballot_sync(~0u, begins(lane + 32));
+    const uint64_t begin = uint64_t(high) << 32 | low;
+    const auto is_miss = [&](int p) {
+      if (!(begin >> p & 1)) return false;
+#ifdef HONEYPOT_KEEP_SIX
+      if constexpr (std::is_same_v<decltype(a), const experts_placed_six_t&>) {
+        return placed::slot(a, in.sorted[p] >> 6) < 0;
+      }
+#endif
+      return false;
+    };
+    const uint64_t miss = uint64_t(__ballot_sync(~0u, is_miss(lane + 32))) << 32 | __ballot_sync(~0u, is_miss(lane));
+    const uint64_t rest = begin & ~miss;
+    const auto is_multi = [&](int p) {
+      if (!(rest >> p & 1)) return false;
+      const uint64_t b = begin >> p >> 1;
+      return (b ? __ffsll(b) : routes - p) > 1;
+    };
+    const uint64_t multi = uint64_t(__ballot_sync(~0u, is_multi(lane + 32))) << 32 | __ballot_sync(~0u, is_multi(lane));
+    const uint64_t single = rest & ~multi;
+    const int n_miss = __popcll(miss), n_multi = __popcll(multi);
+    Job job{};
+    job.jobs = 1 + __popcll(begin);
+    if (begin >> t & 1) {
+      const uint64_t behind = begin >> t >> 1;
+      job.expert = in.sorted[t] >> 6, job.first = t, job.rows = behind ? __ffsll(behind) : routes - t;
+#pragma unroll 1
+      for (int i = 0; i < job.rows; ++i) {
+        const int route = in.sorted[t + i] & 63;
+        job.row |= route / Picks << 4 * i, job.pick |= route % Picks << 4 * i;
+      }
+      const uint64_t mask = (uint64_t(1) << t) - 1;
+      const int slot = (miss >> t & 1) ? (1 + __popcll(miss & mask))
+                     : (multi >> t & 1) ? (1 + n_miss + __popcll(multi & mask))
+                                        : (1 + n_miss + n_multi + __popcll(single & mask));
+      static_cast<Job*>(a.jobs)[slot] = job;
+    }
+    if (!t) job = {0, Routes, uint8_t(a.rows), 0x543210, 0, 1 + __popcll(begin)}, *static_cast<Job*>(a.jobs) = job;
+  }
+  __syncthreads();
+#ifdef HONEYPOT_CREW_SIX
+  if constexpr (std::is_same_v<decltype(a), const experts_crew_six_t&>) crew_exl3::plan_exl3(a, &in);
+#endif
+}
+
+#if defined(HONEYPOT_KEEP_SIX) && !defined(HONEYPOT_CREW_SIX)
+// Last chooser block divides misses, posts the host request, and builds the sorted Job table for experts_host_six_t.
+__device__ __forceinline__ void host_plan(const experts_host_six_t& a, decltype(Before::host_plan)& in) {
+  const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+  constexpr int Kind = 512;
+  const int routes0 = a.rows * Picks;
+  const int* const pl = at<int>(a.places);
+  const bool v0 = lane < routes0;
+  const int id0 = v0 ? static_cast<const volatile int*>(a.ids)[lane] : Experts;
+  const int raw0 = v0 ? pl[id0] : 0;
+  const bool bad0 = v0 && (raw0 < -1 || raw0 >= a.slots);
+  if (!warp && bad0) atomicCAS(static_cast<unsigned*>(a.status), 0u, placed::BadPlacement);
+  const bool miss0 = v0 && (bad0 || raw0 < 0);
+
+  const bool v1 = lane < 4 && (32 + lane) < routes0;
+  const int id1 = v1 ? static_cast<const volatile int*>(a.ids)[32 + lane] : Experts;
+  const int raw1 = v1 ? pl[id1] : 0;
+  const bool bad1 = v1 && (raw1 < -1 || raw1 >= a.slots);
+  if (!warp && bad1) atomicCAS(static_cast<unsigned*>(a.status), 0u, placed::BadPlacement);
+  const bool miss1 = v1 && (bad1 || raw1 < 0);
+
+  const unsigned miss_low = __ballot_sync(~0u, miss0);
+  const unsigned miss_hi = __ballot_sync(~0u, miss1);
+  int tiles0 = 0, tiles1 = 0;
+  bool leads0 = false, leads1 = false;
+  if (miss_low | miss_hi) {
+    const int n0 = miss0 ? id0 : -1 - lane;
+    const int n1 = miss1 ? id1 : -33 - lane;
+    const unsigned m0_low = __match_any_sync(~0u, n0);
+    int rows0 = __popc(m0_low);
+    const int first0 = __ffs(m0_low) - 1;
+    unsigned m1_low = 0;
+    int rows1 = 0, tail_first = 35;
+#pragma unroll 1
+    for (int j = 0; j < 4; ++j) {
+      const int nj = __shfl_sync(~0u, n1, j);
+      rows0 += n0 == nj;
+      const unsigned mj = __ballot_sync(~0u, n0 == nj);
+      if (lane == j) m1_low = mj;
+      if (n1 == nj) {
+        ++rows1;
+        if (32 + j < tail_first) tail_first = 32 + j;
+      }
+    }
+    leads0 = miss0 && first0 == lane;
+    const int lv0 = leads0 ? rows0 * 64 + (63 - lane) : 0;
+    const int first1 = m1_low ? __ffs(m1_low) - 1 : tail_first;
+    leads1 = miss1 && first1 == 32 + lane;
+    const int lv1 = leads1 ? rows1 * 64 + (31 - lane) : 0;
+
+    const unsigned lead_mask0 = __ballot_sync(~0u, leads0);
+    const unsigned lead_mask1 = __ballot_sync(~0u, leads1);
+    const int exp0 = __popc(lead_mask0);
+    const int experts = exp0 + __popc(lead_mask1);
+    const int total_routes = __popc(miss_low) + __popc(miss_hi);
+
+    int* const lv_buf = in.leads[warp];
+    if (leads0) lv_buf[__popc(lead_mask0 & ((1u << lane) - 1))] = lv0;
+    if (leads1) lv_buf[exp0 + __popc(lead_mask1 & ((1u << lane) - 1))] = lv1;
+    __syncwarp();
+
+    const int mine0 = __shfl_sync(~0u, lv0, first0);
+    const int lv_from_low = __shfl_sync(~0u, lv0, first1 & 31);
+    const int lv_from_hi = __shfl_sync(~0u, lv1, first1 & 3);
+    const int mine1 = first1 < 32 ? lv_from_low : lv_from_hi;
+
+    int before0 = 0, before1 = 0;
+#pragma unroll 1
+    for (int u = 0; u < experts; ++u) {
+      const int v = lv_buf[u];
+      before0 += v > mine0;
+      before1 += v > mine1;
+    }
+    const int share = at<unsigned char>(a.shares)[host_experts::kind_of(experts, total_routes)];
+    const int base = share * experts / 4;
+    auto calc_tiles = [&](int before) {
+      const int own = base - host_experts::Tiles * before;
+      return own >= host_experts::Tiles - 1 ? host_experts::Tiles : own < 3 ? 0 : (own + 2) / 5 * 5;
+    };
+    tiles0 = miss0 ? calc_tiles(before0) : 0;
+    tiles1 = miss1 ? calc_tiles(before1) : 0;
+  }
+
+  enum { Shared, Whole, Here, Left };
+  const bool asks0 = miss0 && tiles0 < host_experts::Tiles;
+  const bool asks1 = miss1 && tiles1 < host_experts::Tiles;
+  const int kind0 = !v0 || (miss0 && !tiles0) ? Left : !miss0 ? Here : asks0 ? Shared : Whole;
+  const int kind1 = !v1 || (miss1 && !tiles1) ? Left : !miss1 ? Here : asks1 ? Shared : Whole;
+
+  const unsigned ask0 = asks0 ? unsigned(id0) | unsigned(tiles0) << host_experts::Shift : host_experts::Nothing;
+  const unsigned ask1 = asks1 ? unsigned(id1) | unsigned(tiles1) << host_experts::Shift : host_experts::Nothing;
+  const unsigned without0 = __ballot_sync(~0u, asks0 && !tiles0);
+  const unsigned without1 = __ballot_sync(~0u, asks1 && !tiles1);
+  const unsigned sent0 = __ballot_sync(~0u, asks0);
+  const unsigned sent1 = __ballot_sync(~0u, asks1);
+  const int whole = (__popc(__ballot_sync(~0u, kind0 == Whole && leads0)) + __popc(__ballot_sync(~0u, kind1 == Whole && leads1))) |
+                    ((__popc(__ballot_sync(~0u, kind0 == Whole)) + __popc(__ballot_sync(~0u, kind1 == Whole))) << 8);
+  const int left_cnt = __popc(__ballot_sync(~0u, v0 && kind0 == Left)) + __popc(__ballot_sync(~0u, v1 && kind1 == Left));
+
+  if (!warp) {
+    const unsigned turn = *at<unsigned>(a.turn);
+    if (!a.rank && (sent0 | sent1)) {
+      auto* slots = reinterpret_cast<volatile uint64_t*>(static_cast<unsigned*>(a.mail) + host_experts::Asks);
+      const auto* wts = static_cast<const volatile unsigned*>(a.weights);
+      const uint64_t h0 = v0 ? wts[lane] : 0u;
+      slots[lane] = h0 << 32 | host_experts::There | ask0;
+      if (lane <= 4) {
+        const unsigned head_num = turn * 64u + unsigned(a.layer) + 1u;
+        const uint64_t h1 = lane < 4 ? (v1 ? wts[32 + lane] : 0u) : head_num;
+        const uint64_t lo1 = lane < 4 ? ask1 : (unsigned(a.layer) | unsigned(a.rows) << 6 | unsigned(whole) << 12);
+        slots[32 + lane] = h1 << 32 | host_experts::There | lo1;
+      }
+    }
+
+    if (!lane) *reinterpret_cast<uint4*>(a.asked) = make_uint4(without0, without1, sent0, sent1);
+    if (!a.rank) {
+      int* log = static_cast<int*>(a.mail) + host_experts::Log + (turn % 4 * 40 + a.layer) * Routes;
+      log[lane] = host_experts::logged(id0, turn);
+      if (lane < 4) log[32 + lane] = host_experts::logged(id1, turn);
+    }
+
+    in.key[lane] = ((kind0 * Kind + id0) << 6) + lane;
+    in.tiles[lane] = miss0 ? tiles0 : host_experts::Tiles;
+    if (lane < 4) {
+      in.key[32 + lane] = ((kind1 * Kind + id1) << 6) + (32 + lane);
+      in.tiles[32 + lane] = miss1 ? tiles1 : host_experts::Tiles;
+    }
+    if (!lane) in.routes_left = routes0 - left_cnt;
+  }
+  __syncthreads();
+
+  const int routes = in.routes_left;
+  const int k = in.key[lane], h = lane < Routes - 32 ? in.key[32 + lane] : INT_MAX;
+#pragma unroll 1
   for (int i = 0; i < Routes; i += Warps) {
     const int v = in.key[min(i + warp, Routes - 1)];
     const int place = __popc(__ballot_sync(~0u, k < v)) + __popc(__ballot_sync(~0u, h < v));
@@ -611,7 +869,8 @@ __device__ __forceinline__ void plan(const auto& a, decltype(Before::plan)& in) 
     job.jobs = 1 + __popcll(begin);
     if (begin >> t & 1) {
       const uint64_t behind = begin >> t >> 1;
-      job.expert = in.sorted[t] >> 6, job.first = t, job.rows = behind ? __ffsll(behind) : routes - t;
+      job.expert = (in.sorted[t] >> 6) & (Kind - 1), job.first = t, job.rows = behind ? __ffsll(behind) : routes - t;
+      job.jobs = in.tiles[in.sorted[t] & 63];
 #pragma unroll 1
       for (int i = 0; i < job.rows; ++i) {
         const int route = in.sorted[t + i] & 63;
@@ -619,10 +878,10 @@ __device__ __forceinline__ void plan(const auto& a, decltype(Before::plan)& in) 
       }
       static_cast<Job*>(a.jobs)[1 + __popcll(begin & ((uint64_t(1) << t) - 1))] = job;
     }
-    if (!t) job.expert = 0, job.first = Routes, job.rows = a.rows, job.row = 0x543210, job.pick = 0, *static_cast<Job*>(a.jobs) = job;
+    if (!t) job = {0, Routes, uint8_t(a.rows), 0x543210, 0, 1 + __popcll(begin)}, *static_cast<Job*>(a.jobs) = job;
   }
-  __syncthreads();
 }
+#endif
 
 template<class A>
 __global__ void __launch_bounds__(Threads, Crew / 80) moe(const __grid_constant__ A a) {
@@ -645,6 +904,20 @@ __global__ void __launch_bounds__(Threads, Crew / 80) moe(const __grid_constant_
     task = hall.task;
   };
   half2* const middle = static_cast<half2*>(a.middle);
+  // The processor helps: then the first of the chosen experts may be one that the cards share with it, with fewer tasks for its gate and up.
+#ifdef HONEYPOT_CREW_SIX
+  constexpr bool Shares = !std::is_same_v<A, experts_six_moe_t> && !std::is_same_v<A, experts_placed_six_t> && !std::is_same_v<A, experts_crew_six_t>;
+#else
+  constexpr bool Shares = !std::is_same_v<A, experts_six_moe_t> && !std::is_same_v<A, experts_placed_six_t>;
+#endif
+#ifdef HONEYPOT_KEEP_SIX
+  constexpr bool HostOne = std::is_same_v<A, experts_host_six_t>;
+#else
+  constexpr bool HostOne = false;
+#endif
+  constexpr int MyLate = Choices + Rows;
+  constexpr int MySharedUps = MyLate + 1;
+  constexpr int MyChosen = MySharedUps + Ups;
 
   take();
   score(a, before.sums, task);
@@ -653,22 +926,124 @@ __global__ void __launch_bounds__(Threads, Crew / 80) moe(const __grid_constant_
   // The shared expert's tasks and the chosen ones' go through the same text: a processor keeps 128 KB of it, and a layer's programs together
   // are not to take more.
   bool planned = false;
-  int ups = 0, all = 0;  // where the chosen experts' gates and ups end, and everything; known with the plan
+  int shdn = 0, ups = 0, all = 0;  // where SharedDown, the chosen experts' gates and ups end, and everything; known with the plan
+  int lacks = 0;                   // so many tasks fewer has the first of them
   for (;;) {
-    const bool routed = task >= Chosen;
+    const bool routed = task >= MyChosen;
     if (routed && !planned) {
-      if (!t) until(work + Plan, 1, a.status, Fault);
+      if (!t) {
+        if constexpr (HostOne) until(work + Plan, 1, a.status, Fault);
+        else until_pause(work + Plan, 1, a.status, Fault);
+      }
       __syncthreads();
       if (t <= Routes) hall.jobs[t] = at<Job>(a.jobs)[t];
+#ifdef HONEYPOT_CREW_SIX
+      if constexpr (std::is_same_v<A, experts_crew_six_t>) {
+        if (!t) {
+          const crew_exl3::Header* const hdr = crew_exl3::room_of(a).hdr;
+          hall.exl_jobs = hdr->jobs;
+          hall.exl_ups = hdr->up_tasks;
+        }
+      }
+#endif
       __syncthreads();
       const int jobs = hall.jobs[0].jobs - 1;
-      ups = Chosen + jobs * Ups, all = ups + jobs * Downs, planned = true;
+      if constexpr (Shares) lacks = jobs ? Ups - 2 * hall.jobs[1].jobs : 0;
+#ifdef HONEYPOT_CREW_SIX
+      if constexpr (std::is_same_v<A, experts_crew_six_t>) {
+        const int ej = hall.exl_jobs, eu = hall.exl_ups;
+        ups = MyChosen + ej * crew_exl3::PrePerJob + jobs * Ups + eu;
+        shdn = ups;
+        all = shdn + Downs + jobs * Downs + ej * crew_exl3::DownsPerJob;
+        planned = true;
+      } else
+#endif
+      {
+        const int ups_n = jobs * Ups - lacks;
+        shdn = MyChosen + ups_n;
+        ups = MyChosen + ups_n + Downs;
+        all = ups + jobs * Downs;
+        planned = true;
+      }
     }
     if (routed && task >= all) break;
     take();
+#ifdef HONEYPOT_CREW_SIX
+    int crew_k = 0;
+    bool crew_up = false, crew_shdn = false;
+    if constexpr (std::is_same_v<A, experts_crew_six_t>) {
+      if (routed) {
+        const crew_exl3::Room room = crew_exl3::room_of(a);
+        const int ej = hall.exl_jobs, eu = hall.exl_ups;
+        const int up_base = MyChosen + ej * crew_exl3::PrePerJob;
+        const int nat_up_base = up_base + eu;
+        const int down_base = shdn + Downs;
+        const int nat_down_base = down_base + ej * crew_exl3::DownsPerJob;
+        int exl_kind = 0, exl_job = 0, exl_m = 0;
+        if (task < up_base) {
+          const int p = task - MyChosen;
+          exl_kind = 1, exl_job = p / crew_exl3::PrePerJob, exl_m = p % crew_exl3::PrePerJob;
+        } else if (task < nat_up_base) {
+          exl_kind = 3;
+          crew_exl3::find_up_job(room.hdr->up_off, ej, task - up_base, exl_job, exl_m);
+        } else if (task < shdn) {
+          crew_up = true, crew_k = task - nat_up_base;
+        } else if (task < down_base) {
+          crew_shdn = true, crew_k = task - shdn;
+        } else if (task < nat_down_base) {
+          const int d = task - down_base;
+          exl_kind = 4, exl_job = d / crew_exl3::DownsPerJob, exl_m = d % crew_exl3::DownsPerJob;
+        } else {
+          crew_up = false, crew_k = task - nat_down_base;
+        }
+        if (exl_kind) {
+          if (exl_kind == 1) crew_exl3::run_pre(a, room, exl_job, exl_m);
+          else crew_exl3::run_product(a, room, exl_job, exl_m, exl_kind == 4, *reinterpret_cast<float (*)[2][6][128]>(&hall.parts));
+          turn(0);
+          continue;
+        }
+      }
+    }
+#endif
     int count = 0;
-    if (routed ? task < ups : task < Choices) {
-      const int k = task - (routed ? Chosen : SharedUps), number = routed ? 1 + k / Ups : 0, tile = k % Ups;
+    const bool is_shdn =
+#ifdef HONEYPOT_CREW_SIX
+        std::is_same_v<A, experts_crew_six_t> ? crew_shdn :
+#endif
+        (routed && task >= shdn && task < shdn + Downs);
+    if (task < MyLate) {
+      const int row = task - Choices;
+      if (row < a.rows) {
+        if (!t) until(work + Scores, Crew, a.status, Fault);
+        __syncthreads();
+        choose_one(a, before.choosing, row);
+        if (!t) before.choosing.last = count_up(work + Choice) == unsigned(a.rows - 1);
+        __syncthreads();
+        if (before.choosing.last) {
+#if defined(HONEYPOT_KEEP_SIX) && !defined(HONEYPOT_CREW_SIX)
+          if constexpr (HostOne) host_plan(a, before.host_plan);
+          else plan_fast(a, before.plan);
+#else
+          plan_fast(a, before.plan);
+#endif
+          count = Plan;
+        }
+      }
+    } else if (task == MyLate) {
+#ifdef HONEYPOT_KEEP_SIX
+      if constexpr (std::is_same_v<A, experts_host_six_t>) host_experts::rows_out(a);
+#endif
+      if (t < 32 * Rows) streams::coefficients(at<float>(a.sums), a.half, static_cast<float*>(a.pre), static_cast<float*>(a.mix), a.rows);
+#ifdef HONEYPOT_CREW_SIX
+    } else if (!routed || (!is_shdn && (std::is_same_v<A, experts_crew_six_t> ? crew_up : task < ups))) {
+      int k = routed ? (std::is_same_v<A, experts_crew_six_t> ? crew_k : task - MyChosen - (task >= shdn + Downs ? Downs : 0)) : task - MySharedUps;
+#else
+    } else if (!routed || (!is_shdn && task < ups)) {
+      int k = routed ? (task - MyChosen - (task >= shdn + Downs ? Downs : 0)) : (task - MySharedUps);
+#endif
+      if constexpr (Shares)
+        if (routed && k >= Ups / 2 - lacks / 2) k += k < Ups - lacks ? lacks / 2 : lacks;  // past the tiles that are the processor's
+      const int number = routed ? 1 + k / Ups : 0, tile = k % Ups;
       const Job job = hall.jobs[number];
       Halves sum{};
       if (routed) sum.lower = routed_up(a, job, tile);
@@ -687,51 +1062,57 @@ __global__ void __launch_bounds__(Threads, Crew / 80) moe(const __grid_constant_
       }
       if (row < job.rows) store_once(middle + (job.first + row) * Middle + tile * 16 + pair, v);
       count = Ups0 + number;
-    } else if (task < Late) {
-      if (!t) until(work + Scores, Crew, a.status, Fault);
-      __syncthreads();
-      choose(a, before.choosing, (task - Choices) * Pair);
-      if (!t) before.choosing.last = count_up(work + Choice) == Choosers - 1;
-      __syncthreads();
-      const bool last = before.choosing.last;
-      if (last) plan(a, before.plan), count = Plan;
-    } else if (task == Late) {
-      if (t < 32 * Rows) streams::coefficients(at<float>(a.sums), a.half, static_cast<float*>(a.pre), static_cast<float*>(a.mix), a.rows);
     } else {  // a third matrix, when all its gates and ups are there
-      const int k = task - (routed ? ups : SharedDowns), number = routed ? 1 + k / Downs : 0, tile = k % Downs * Warps + t / 32;
-      if (!t) until(work + Ups0 + number, Ups, a.status, Fault);
+      const bool do_routed = !is_shdn;
+#ifdef HONEYPOT_CREW_SIX
+      const int k = std::is_same_v<A, experts_crew_six_t> ? crew_k : (do_routed ? task - ups : task - shdn);
+#else
+      const int k = do_routed ? task - ups : task - shdn;
+#endif
+      const int number = do_routed ? 1 + k / Downs : 0, tile = k % Downs * Warps + t / 32;
+      if (!t) until(work + Ups0 + number, number == 1 ? Ups - lacks : Ups, a.status, Fault);
       __syncthreads();
       const Job job = hall.jobs[number];
       Inputs inputs;
       inputs.ask(middle + job.first * Middle, job.rows);
-      RoutedDown chosen{};
+      RoutedDown<Shares> chosen{};
+      if constexpr (Shares) chosen.end = 2 * job.jobs;
       SharedDown shared{};
 #ifdef HONEYPOT_KEEP_SIX
-      if (routed) chosen.ask(a, job.expert, tile, job.first);
+      if (do_routed) chosen.ask(a, job.expert, tile, job.first);
 #else
-      if (routed) chosen.ask(a, job.expert, tile);
+      if (do_routed) chosen.ask(a, job.expert, tile);
 #endif
       else shared.ask(a, tile);
       inputs.put(hall.in, job.rows);
       __syncthreads();
       const uint4* in = reinterpret_cast<const uint4*>(hall.in[min(line_of(lane), job.rows - 1)]);
-      const Tile sum = routed ? chosen.sum(in) : shared.sum(in);
+      const Tile sum = do_routed ? chosen.sum(in) : shared.sum(in);
       const float2 v[4] = {{sum.v0, sum.v1}, {sum.v2, sum.v3}, {sum.v4, sum.v5}, {sum.v6, sum.v7}};
 #pragma unroll
       for (int i = 0; i < 4; ++i) {
         const int row = (lane & 1) + 2 * (i & 1) + (lane >> 4) * 4, pair = (lane & 12) + (lane & 2) / 2 + (i >> 1) * 2;
-        half2* const to = routed ? static_cast<half2*>(a.routes) + job.route_of(row) * (Hidden / 2) : static_cast<half2*>(a.shared) + row * (Hidden / 2);
+        half2* const to = do_routed ? static_cast<half2*>(a.routes) + job.route_of(row) * (Hidden / 2) : static_cast<half2*>(a.shared) + row * (Hidden / 2);
         if (row < job.rows) store_once(to + tile * 16 + pair, v[i]);
       }
     }
     turn(count);
   }
-  if (!t && count_up(work + Through) == Crew - 1)  // the last one leaves the counts as they were
+  if (!t && count_up(work + Through) == Crew - 1) {  // the last one leaves the counts as they were
 #pragma unroll 1
     for (int i = 0; i < Counts; ++i) work[i] = 0;
+#ifdef HONEYPOT_KEEP_SIX
+    if constexpr (std::is_same_v<A, experts_host_six_t>)
+      if (at<unsigned>(a.asked)[2] | at<unsigned>(a.asked)[3])
+        static_cast<volatile unsigned*>(a.mail)[host_experts::Here + a.rank] = host_experts::number(a.turn, a.layer);
+#endif
+  }
 }
 
-#ifdef HONEYPOT_KEEP_SIX
+#ifdef HONEYPOT_CREW_SIX
+}  // namespace
+#include "crew_six.cuh"
+#elif defined(HONEYPOT_KEEP_SIX)
 }  // namespace
 #include "placed_six.cuh"
 #else

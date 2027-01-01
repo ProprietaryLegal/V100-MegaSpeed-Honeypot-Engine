@@ -132,7 +132,9 @@ fn weight_bytes(cards: usize, board: usize) -> u64 {
             + 2 * 129280 * 256 * 2
             + 5376 * 2;
     }
-    n.next_multiple_of(2 << 20)
+    // The pack file itself is padded to whole 2 MiB steps with the words' table included;
+    // on two boards the table (129,280 * 5,120 * 2 = 1,323,827,200 B) stays off the cards.
+    n.next_multiple_of(2 << 20) - if cards == 8 { table } else { 0 }
 }
 
 #[test]
@@ -302,15 +304,15 @@ fn native_stage_plans() {
             .map(|s| s.at + s.bytes)
             .max()
             .unwrap();
-        // Four mapped Y-P lanes. X-Y has four device lanes. Every lane has two host receipts.
-        let banks = 4 * (64u64 + 4092 * (20484 + 89 + 2048)).next_multiple_of(256);
-        let pinned = 4 * banks + (cards as u64 - 4) * 2 * 64;
+        // Four mapped Y-P lanes. X-Y has four device lanes. Every lane has four host receipts, two for rounds and two for passes.
+        let banks = 4 * (64u64 + 4092 * (20484 + 89 + 2048 + 512)).next_multiple_of(256);
+        let pinned = 4 * banks + (cards as u64 - 4) * 4 * 64;
         for (rank, part) in fit.parts.iter().enumerate() {
             let rails: Vec<_> = part
                 .plan()
                 .kept
                 .iter()
-                .filter(|s| s.bytes == 64 + 4092 * 22621)
+                .filter(|s| s.bytes == 64 + 4092 * 23133)
                 .collect();
             let device = |s: &&&model::Spot| s.on != model::On::Host;
             let xy = cards == 12 && rank < 8;
@@ -330,11 +332,19 @@ fn native_stage_plans() {
                 }
             }
         }
+        // Two boards have the table of 129,280 words behind rails+receipts (1,514,566,656 -> 1,514,569,728 + 1,323,827,200 = 2,838,396,928 B).
+        // On three boards the table stays on the cards.
+        let pinned = if cards == 12 { pinned } else { pinned.next_multiple_of(4096) + 129_280 * 5120 * 2 };
         assert_eq!(
             high, pinned,
             "reserve only the links crossing real board edges"
         );
         assert_eq!(family.host_bytes(), pinned);
+        for (rank, part) in fit.parts.iter().enumerate() {
+            let expected_range = (cards == 8 && rank == 0).then_some(0..pinned);
+            assert_eq!(part.host_range(), expected_range);
+            assert_eq!(part.host_alone(), None);
+        }
         for (i, part) in fit.parts.iter().enumerate() {
             let plan = part.plan();
             assert_eq!(plan.weights.bytes, weight_bytes(cards, i / 4));
@@ -414,7 +424,7 @@ fn native_stage_plans() {
                     .unwrap_or_else(|e| panic!("rank {i} {shape:?} {e}"));
             }
         }
-        let mut d: Desk<Policy> = Desk::new(fit.batching, fit.settings);
+        let mut d: Desk<Policy> = Desk::new(fit.batching.clone(), fit.settings);
         // The publisher's tokenizer encodes "We the People" into these ids.
         let ask = |n| Ask {
             question: Question {
@@ -519,7 +529,7 @@ fn native_stage_plans() {
 
         // A writer can interrupt *any* chunk, including the fourth.
         // A shared rail there would wait for a reader behind this writer.
-        let mut desk = Desk::new(Policy::new(cards).unwrap(), fit.settings);
+        let mut desk = Desk::new(fit.batching.clone(), fit.settings);
         desk.arrive(ask(6820), Time(0)).unwrap();
         let rails = |steps: Vec<model::Step>| {
             steps
@@ -687,16 +697,30 @@ fn planes() {
         ] {
             assert_eq!(count(&round, name), times, "{name} on rank {rank}");
         }
-        // Layers 0 and 1 have turns of their own.
-        assert_eq!(count(&round, "attention_latent_clock"), if rank < 4 { 2 } else { 1 }, "rank {rank}");
+        // Layers 0 and 1 have turns of their own (fused into one launch on board X).
+        assert_eq!(count(&round, "attention_latent_clock_both"), usize::from(rank < 4), "rank {rank}");
+        assert_eq!(count(&round, "attention_latent_clock"), usize::from(rank >= 4), "rank {rank}");
         // Two a layer; one where a board begins and one behind the Engram before layer 1.
-        assert_eq!(count(&round, "links_six_settle"), 2 * layers + 1 + usize::from(rank < 4), "rank {rank}");
+        // On board P, layers 36..39 fuse state_tap into links_six_settle_tap.
+        let taps = if rank >= 8 { 3 } else { 0 };
+        assert_eq!(count(&round, "links_six_settle_tap"), taps, "rank {rank}");
+        assert_eq!(count(&round, "links_six_settle"), 2 * layers + 1 + usize::from(rank < 4) - taps, "rank {rank}");
+        assert_eq!(count(&round, "state_tap"), 0, "rank {rank}");
         let guesses = if rank < 8 { 0 } else { 3 };
         for name in ["draft_spark_open", "draft_spark_up", "draft_spark_down"] {
             assert_eq!(count(&round, name), guesses, "{name} on rank {rank}");
         }
         let head = usize::from(rank >= 8);
-        for (name, times) in [("draft_spark_scan", 2 * head), ("draft_spark_sift", head), ("draft_spark_logits", 0)] {
+        for (name, times) in [
+            ("draft_spark_scan", 2 * head),
+            ("draft_spark_flat_head", 2 * head),
+            ("draft_spark_sift_confirm", head),
+            ("state_seed_stamp", head),
+            ("draft_spark_stamp", 0),
+            ("draft_spark_confirm", 0),
+            ("draft_spark_flat", 0),
+            ("draft_spark_logits", 0),
+        ] {
             assert_eq!(count(&round, name), times, "{name} on rank {rank}");
         }
         assert_eq!(part.begin().len(), head, "the head in five bits is made on board P, once");
@@ -711,7 +735,9 @@ fn planes() {
         let b = rank / 4;
         assert_eq!(count(&early, "experts_flash_read"), [14, 6, 0][b]);
         assert_eq!(count(&early, "attention_latent_publish"), [14, 7, 0][b]);
-        assert_eq!(count(&early, "attention_latent_append"), [2, 2, 0][b]);
+        assert_eq!(count(&early, "attention_latent_compress_pair"), [2, 1, 0][b]);
+        assert_eq!(count(&early, "attention_latent_compress_single"), [0, 1, 0][b]);
+        assert_eq!(count(&early, "attention_latent_append"), 0);
         assert_eq!(count(&early, "attention_latent_prompt_place"), [2, 1, 0][b]);
         assert_eq!(count(&early, "draft_spark_context"), 0);
         let full = names(part, &part.shape(&prompt));
@@ -881,4 +907,1388 @@ fn shared_read() {
     assert!(live.is_empty());
     // A question for every layer but the first, and once the rings as the run opens. There is no text yet whose keys have to go over.
     assert_eq!(sent, [30 * 13 + 1, 0, 30 * 13]);
+}
+
+#[test]
+fn balanced_cut_14_29_40() {
+    use pack::deepseek::{BALANCED_YP, DEFAULT_YP};
+    let source = checkpoint();
+    let sizes = pack::deepseek::Sizes::read(&source).unwrap();
+    let digest = include_str!("index.sha256").trim();
+    let heads: Vec<_> = (0..12)
+        .map(|index| {
+            let rank = pack::Rank::new(index, 12).unwrap();
+            let image = deepseek::Image::with_planes_cut(&sizes, rank, BALANCED_YP).unwrap();
+            image.reserved_head(source.clone(), digest).unwrap()
+        })
+        .collect();
+    // Board X (0..14) is byte-for-byte identical to 14/28/40: no stage_layers tag, so deepseek-recut symlinks rank0..3.hpk.
+    for h in &heads[..4] {
+        assert!(h.sizes.get("stage_layers").is_none());
+    }
+    assert_eq!(heads[4].sizes.get("stage_layers").unwrap().at("stage_layers").text().unwrap(), "14 29");
+    assert_eq!(heads[8].sizes.get("stage_layers").unwrap().at("stage_layers").text().unwrap(), "29 40");
+    // Mixing a 14/28/40 board Y with a 14/29/40 board P must fail cleanly.
+    let mut mixed = heads.clone();
+    for (r, head) in (4..8).zip(&mut mixed[4..8]) {
+        let img = deepseek::Image::with_planes_cut(&sizes, pack::Rank::new(r, 12).unwrap(), DEFAULT_YP).unwrap();
+        *head = img.reserved_head(source.clone(), digest).unwrap();
+    }
+    assert!(DeepSeek::read(&mixed.iter().collect::<Vec<_>>()).is_err());
+
+    let family = DeepSeek::read(&heads.iter().collect::<Vec<_>>()).unwrap();
+    let room = 31998u64 << 20;
+    let fit_3x1m = family
+        .fit(room, &Wishes { longest: Some(Pos(1_048_576)), chats: Some(3), ..Wishes::default() })
+        .unwrap();
+    let fit_4x512 = family
+        .fit(room, &Wishes { longest: Some(Pos(524_288)), chats: Some(4), ..Wishes::default() })
+        .unwrap();
+    let fit_8x512 = family
+        .fit(room, &Wishes { longest: Some(Pos(524_288)), chats: Some(8), ..Wishes::default() })
+        .unwrap();
+    for (label, fit) in [("3x1M", &fit_3x1m), ("4x512K", &fit_4x512), ("8x512K", &fit_8x512)] {
+        println!(
+            "14/29/40 {label}: X={} Y={} P={} (Y margin {} MiB)",
+            fit.parts[0].plan().here,
+            fit.parts[4].plan().here,
+            fit.parts[8].plan().here,
+            (room - fit.parts[4].plan().here) >> 20
+        );
+    }
+
+    // Verify layer counts, indexed searches, taps (37..40 stay on P), and full audit on every rank.
+    for (rank, part) in fit_4x512.parts.iter().enumerate() {
+        let layers = [14, 15, 11][rank / 4];
+        let names: Vec<_> = part
+            .steps(&part.recorded()[0])
+            .into_iter()
+            .filter_map(|s| match s {
+                model::Step::Run(d) => Some(d.name()),
+                _ => None,
+            })
+            .collect();
+        let count = |name| names.iter().filter(|&&n| n == name).count();
+        assert_eq!(count("experts_six_moe"), layers, "rank {rank}");
+        assert_eq!(count("attention_latent_round_ask"), [2, 4, 2][rank / 4], "rank {rank}");
+        assert_eq!(count("links_six_settle_tap"), if rank >= 8 { 3 } else { 0 }, "taps 37..40 stay on P");
+        assert_eq!(count("state_tap"), 0, "taps 37..40 are fused into settle");
+        assert_eq!(count("draft_spark_chain_four"), usize::from(rank >= 8));
+        assert_eq!(count("draft_spark_attend"), if rank >= 8 { 3 } else { 0 });
+    }
+}
+
+#[test]
+fn multi_chat_eight_row_rounds_on_twelve_cards() {
+    use desk::{Ask, Command, Desk, Drafts, Draw, Order, Question, Said};
+    use model::{Letter, Part};
+    use pack::deepseek::{BALANCED_YP, DEFAULT_YP};
+    use std::collections::VecDeque;
+    use units::{Time, Word};
+
+    let source = checkpoint();
+    let sizes = pack::deepseek::Sizes::read(&source).unwrap();
+    let digest = include_str!("index.sha256").trim();
+    let room = 31998u64 << 20;
+
+    for yp in [DEFAULT_YP, BALANCED_YP] {
+        let heads: Vec<_> = (0..12)
+            .map(|index| {
+                let rank = pack::Rank::new(index, 12).unwrap();
+                let image = deepseek::Image::with_planes_cut(&sizes, rank, yp).unwrap();
+                image.reserved_head(source.clone(), digest).unwrap()
+            })
+            .collect();
+        let family = DeepSeek::read(&heads.iter().collect::<Vec<_>>()).unwrap();
+        let mut fit = family
+            .fit(room, &Wishes { longest: Some(Pos(524_288)), chats: Some(8), ..Wishes::default() })
+            .unwrap();
+        // Verify Y still has > 1.1 GiB free even with 8x512K + 14/29/40 + multi-chat 8-row buffers.
+        assert!(room - fit.parts[4].plan().here > (1100 << 20), "yp={yp}: Y headroom shrank");
+
+        // Verify K == 1 recorded round uses ZERO multi-chat kernels (no 1-chat regression).
+        for part in &fit.parts {
+            let names: Vec<_> = part
+                .steps(&part.recorded()[0])
+                .into_iter()
+                .filter_map(|s| match s {
+                    model::Step::Run(d) => Some(d.name()),
+                    _ => None,
+                })
+                .collect();
+            assert!(!names.iter().any(|n| n.contains("eight") || n.contains("multi")), "K=1 touched multi-chat kernel: {names:?}");
+        }
+
+        // Drive 6 concurrent chats through Desk<Policy> and inspect multi-chat steps, letters, and receipts.
+        let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+        for k in 0..6u32 {
+            let prompt = (0..32u32).map(|i| Word(1000 + k * 100 + i)).collect();
+            desk.arrive(
+                Ask {
+                    question: Question { prompt, most: Rows(12), ends: [].into(), draw: Draw::Greedy, more: None },
+                    alone: false,
+                    every_row: false,
+                },
+                Time(0),
+            )
+            .unwrap();
+        }
+        let mut line = VecDeque::new();
+        let mut multi_order = None;
+        for step in 0..80u32 {
+            while let Some(Command::Pass(order)) = desk.next_pipeline(Time(0)) {
+                if let Order::Write { rounds, .. } = &order && rounds.len() >= 2 && multi_order.is_none() {
+                    multi_order = Some(order.clone());
+                }
+                line.push_back(order);
+            }
+            if multi_order.is_some() {
+                break;
+            }
+            let Some(order) = line.pop_front() else { break };
+            let said = order
+                .answers()
+                .iter()
+                .map(|_| Said {
+                    words: vec![Word(400 + step)],
+                    logs: None,
+                    drafts: Drafts { words: vec![Word(500), Word(501), Word(502)], parents: vec![], chances: vec![] },
+                })
+                .collect();
+            desk.done(order.piece(), said);
+        }
+        let order = multi_order.expect("6 concurrent writers on 12 cards must emit multi-chat rounds");
+        let Order::Write { piece, rounds } = &order else { unreachable!() };
+        assert!(rounds.len() >= 2);
+        let layers_per_board = [14, yp - 14, 40 - yp];
+        for (rank, part) in fit.parts.iter_mut().enumerate() {
+            let shape = part.shape(&order);
+            let steps = part.steps(&shape);
+            part.plan().audit(&steps).unwrap();
+            let names: Vec<_> = steps
+                .iter()
+                .filter_map(|s| match s {
+                    model::Step::Run(d) => Some(d.name()),
+                    _ => None,
+                })
+                .collect();
+            let count = |name| names.iter().filter(|&&n| n == name).count();
+            assert_eq!(count("experts_eight_moe"), layers_per_board[rank / 4], "yp={yp} rank={rank}");
+            assert_eq!(count("attention_eight_split"), layers_per_board[rank / 4]);
+            assert_eq!(count("attention_eight_query"), layers_per_board[rank / 4]);
+            assert_eq!(count("attention_eight_groups"), layers_per_board[rank / 4]);
+            assert_eq!(count("experts_eight_balance"), 0);
+            assert_eq!(count("attention_eight_back"), layers_per_board[rank / 4]);
+            assert_eq!(count("links_stage_eight"), [1, 2, 1][rank / 4]);
+            let copy_count = steps.iter().filter(|s| matches!(s, model::Step::Copy { .. })).count();
+            assert_eq!(copy_count, 0, "multi-chat round should emit zero Step::Copy launches (yp={yp} rank={rank})");
+            // Board P runs ONE fused SparkFlatHeadMulti + ONE shared SparkScan for the target rows,
+            // per-chat SparkSiftConfirm (with pre-stamped context) + StateSeedStamp + SparkFlatHead + SparkScan for drafter chain,
+            // and fuses state_tap into LinksEightSettleTap on layers 36..39.
+            if rank >= 8 {
+                assert_eq!(count("links_eight_settle_tap"), 3);
+                assert_eq!(count("state_tap"), 0);
+                assert_eq!(count("draft_spark_flat_head_multi"), 1);
+                assert_eq!(count("draft_spark_chain_head_multi"), 1);
+                assert_eq!(count("draft_spark_flat_head"), 0);
+                assert_eq!(count("draft_spark_scan"), 1);
+                assert_eq!(count("draft_spark_scan_many"), 1);
+                assert_eq!(count("draft_spark_attend_many"), 3);
+                assert_eq!(count("draft_spark_attend"), 0);
+                assert_eq!(count("draft_spark_settle_many"), 7);
+                assert_eq!(count("draft_spark_settle"), 0);
+                assert_eq!(count("draft_spark_open_many"), 3);
+                assert_eq!(count("draft_spark_open"), 0);
+                assert_eq!(count("draft_spark_up_many"), 3);
+                assert_eq!(count("draft_spark_up"), 0);
+                assert_eq!(count("draft_spark_down_many"), 3);
+                assert_eq!(count("draft_spark_down"), 0);
+                assert_eq!(count("draft_spark_sift_confirm_many"), 1);
+                assert_eq!(count("draft_spark_sift_confirm"), 0);
+                assert_eq!(count("draft_spark_context_many"), 1);
+                assert_eq!(count("draft_spark_context"), 0);
+                assert_eq!(count("state_seed_stamp_many"), 1);
+                assert_eq!(count("state_seed_stamp"), 0);
+                assert_eq!(count("draft_spark_chain_four_many"), 1);
+                assert_eq!(count("draft_spark_chain_four"), 0);
+                assert_eq!(count("draft_spark_note"), 0);
+                for eliminated in [
+                    "draft_spark_flat",
+                    "draft_spark_head",
+                    "draft_spark_sift",
+                    "draft_spark_confirm",
+                    "draft_spark_stamp",
+                ] {
+                    assert_eq!(count(eliminated), 0, "{eliminated} should be fused");
+                }
+            }
+            assert_eq!(count("attention_eight_clock"), 1);
+            assert_eq!(count("attention_latent_clock_both"), 0);
+            assert_eq!(count("attention_latent_clock"), 0);
+            assert!(
+                steps.iter().all(|s| !matches!(s, model::Step::Copy { .. })),
+                "multi-chat round must have zero Step::Copy on rank {rank}"
+            );
+            assert_eq!(count("attention_eight_compress_pair"), [2, 1, 0][rank / 4]);
+            assert_eq!(count("attention_eight_compress_single"), [0, 1, 0][rank / 4]);
+            assert_eq!(count("attention_latent_compress_pair") + count("attention_latent_compress_single"), 0);
+            assert_eq!(count("links_receipt_multi"), if rank < 8 { 1 } else { 2 });
+        }
+        // Verify Share::said decodes all K packed chat reports (with chances) independently and rejects stale pieces.
+        let lo = piece.0 as i32;
+        let hi = (piece.0 >> 32) as i32;
+        let mut raw = Vec::new();
+        for (c, r) in rounds.iter().enumerate() {
+            let mut fields = [-1i32; 14];
+            fields[0] = lo;
+            fields[1] = hi;
+            fields[2] = 1;
+            fields[3] = (2000 + c as i32) + usize::from(r.words[0] == Word(2000)) as i32;
+            for d in 0..5u32 {
+                let q = 3600 - d * 450;
+                let kept = u32::from(d < 2);
+                fields[9 + d as usize] = ((1u32 << 30) | (q << 18) | (kept << 17) | (3000 + c as u32 * 10 + d)) as i32;
+            }
+            raw.extend(fields.into_iter().flat_map(i32::to_le_bytes));
+        }
+        let said = fit.parts[0].said(&order, &raw).unwrap();
+        assert_eq!(said.len(), rounds.len());
+        for (c, s) in said.iter().enumerate() {
+            assert_eq!(s.words.len(), 1);
+            assert_eq!(s.drafts.words, (0..5u32).map(|d| Word(3000 + c as u32 * 10 + d)).collect::<Vec<_>>());
+            let mut all = 1.0f32;
+            let expected: Vec<desk::Chance> = (0..5u32)
+                .map(|d| {
+                    all *= (3600 - d * 450) as f32 / 4095.0;
+                    desk::Chance::of_worth(all, d < 2).unwrap()
+                })
+                .collect();
+            assert_eq!(s.drafts.chances, expected, "multi-chat round must decode all five packed draft chances");
+        }
+        // Exercise Share::letter on boards Y and P (multi-chat headers + token ids).
+        for rank in [4usize, 8] {
+            let part = &mut fit.parts[rank];
+            let mut room = vec![0u8; part.plan().letter as usize];
+            let mut letter = Letter::new(&mut room);
+            let shape = part.letter(&order, &mut letter);
+            assert_eq!(shape, part.shape(&order));
+            assert!(letter.parts().len() >= rounds.len(), "expected per-chat headers in multi-chat letter");
+        }
+        // Corrupt chat 1's piece number: must be rejected.
+        let mut bad = raw.clone();
+        bad[56] ^= 1;
+        assert!(fit.parts[0].said(&order, &bad).is_err());
+    }
+}
+
+/// Replacement for write 1 (main's `22621` rail width was intentionally superseded by the unified
+/// `RAIL = 64 + 4092 * 23133` geometry in commit 01403572; builds without 8-row multi-chat rounds
+/// keep the 6-row `FRAME_SIX = (64 + 6 * 23133 + 255) & !255` stride).
+/// Verifies 4-card packs emit no stage rails and 8-card write parities 0 and 1 stay 256-byte aligned,
+/// disjoint, and strictly inside bank zero with room for every 6-row write packet.
+#[test]
+fn write_1_eight_card_write_rails_fit_disjoint_parities_in_bank_zero() {
+    const RAIL: u64 = 64 + 4092 * 23133;
+    const BANK: u64 = (RAIL + 255) & !255;
+    const FRAME_SIX: u64 = (64 + 6 * 23133 + 255) & !255;
+    const MAX_SIX_PACKET: u64 = 64 + 6 * 23133;
+
+    let cfg = checkpoint();
+    let sizes = pack::deepseek::Sizes::read(&cfg).unwrap();
+    let digest = include_str!("index.sha256").trim();
+
+    // 4-card packs have a single board and must emit zero stage transfers.
+    let h4: Vec<_> = (0..4)
+        .map(|r| {
+            deepseek::Image::with_planes(&sizes, pack::Rank::new(r, 4).unwrap())
+                .unwrap()
+                .reserved_head(cfg.clone(), digest)
+                .unwrap()
+        })
+        .collect();
+    let f4 = DeepSeek::read(&h4.iter().collect::<Vec<_>>())
+        .unwrap()
+        .fit(33_775_157_248, &Wishes { longest: Some(Pos(65_536)), chats: Some(2), ..Wishes::default() })
+        .unwrap();
+    for part in &f4.parts {
+        for shape in part.recorded() {
+            for step in part.steps(&shape) {
+                assert!(!matches!(
+                    step,
+                    model::Step::Run(doors::Launch::LinksStage(_) | doors::Launch::LinksStageEight(_))
+                ));
+            }
+        }
+    }
+
+    // 8-card packs: every recorded write uses single-chat LinksStage with disjoint parities 0 and 1 inside bank 0.
+    let h8: Vec<_> = (0..8)
+        .map(|r| {
+            deepseek::Image::with_planes(&sizes, pack::Rank::new(r, 8).unwrap())
+                .unwrap()
+                .reserved_head(cfg.clone(), digest)
+                .unwrap()
+        })
+        .collect();
+    let f8 = DeepSeek::read(&h8.iter().collect::<Vec<_>>())
+        .unwrap()
+        .fit(33_775_157_248, &Wishes { longest: Some(Pos(65_536)), chats: Some(2), ..Wishes::default() })
+        .unwrap();
+    let mut parity0 = 0usize;
+    let mut parity1 = 0usize;
+    for part in &f8.parts {
+        for shape in part.recorded() {
+            for step in part.steps(&shape) {
+                assert!(!matches!(step, model::Step::Run(doors::Launch::LinksStageEight(_))));
+                if let model::Step::Run(doors::Launch::LinksStage(d)) = step && d.turn {
+                    assert!((1..=6).contains(&d.rows) && d.chosen.is_none());
+                    let bank_off = d.rail.at % BANK;
+                    assert_eq!(bank_off % 256, 0, "unaligned write frame offset {bank_off}");
+                    if bank_off == 0 {
+                        assert_eq!(d.rail.bytes, RAIL);
+                        const { assert!(FRAME_SIX >= MAX_SIX_PACKET); }
+                        parity0 += 1;
+                    } else {
+                        assert_eq!(bank_off, FRAME_SIX, "unexpected parity-1 offset {bank_off}");
+                        assert_eq!(d.rail.bytes, RAIL - FRAME_SIX);
+                        assert!(d.rail.bytes >= MAX_SIX_PACKET);
+                        assert!(bank_off + d.rail.bytes <= RAIL);
+                        parity1 += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(parity0 > 0 && parity0 == parity1, "parity counts mismatch: p0={parity0}, p1={parity1}");
+}
+
+/// DESIGN.md rule 2 and Runner::warm require every kernel to run once during warm-up before serving.
+/// On a 12-card fast pack with chats >= 2, Share::recorded() warms one two-chat multi-chat shape
+/// across both parities so all thirteen multi-chat doors are recorded and warmed at startup.
+#[test]
+fn write_4_multi_chat_doors_are_warmed_at_startup() {
+    let family = DeepSeek::with_planes(&checkpoint()).unwrap();
+    let fit = family
+        .fit(31_998 << 20, &Wishes { longest: Some(Pos(32_768)), chats: Some(4), ..Wishes::default() })
+        .unwrap();
+    let mut warmed = std::collections::BTreeSet::new();
+    let mut multi_rails = std::collections::BTreeSet::new();
+    for part in &fit.parts {
+        for shape in part.recorded().into_iter().chain(part.others()) {
+            for step in part.steps(&shape) {
+                if let model::Step::Run(d) = step {
+                    warmed.insert(d.name());
+                    if let doors::Launch::LinksStageEight(s) = d {
+                        multi_rails.insert((s.rail.on, s.rail.at));
+                    }
+                }
+            }
+        }
+    }
+    let required = [
+        "attention_eight_split",
+        "attention_eight_query",
+        "attention_eight_groups",
+        "attention_eight_back",
+        "attention_eight_engram",
+        "experts_eight_moe",
+        "links_eight_settle",
+        "links_eight_settle_tap",
+        "links_eight_gather",
+        "links_stage_eight",
+        "links_receipt_multi",
+        "draft_spark_flat_head_multi",
+        "draft_spark_chain_head_multi",
+        "draft_spark_scan_many",
+        "draft_spark_attend_many",
+        "draft_spark_settle_many",
+        "draft_spark_open_many",
+        "draft_spark_up_many",
+        "draft_spark_down_many",
+        "draft_spark_chain_four_many",
+        "draft_spark_context_many",
+        "draft_spark_sift_confirm_many",
+        "state_seed_stamp_many",
+        "state_engram_rows8",
+        "state_engram_gate8",
+    ];
+    let missing: Vec<_> = required.into_iter().filter(|d| !warmed.contains(d)).collect();
+    assert!(
+        missing.is_empty(),
+        "multi-chat doors have no warm-up shape in recorded()/others(): {missing:?}",
+    );
+    assert!(multi_rails.len() >= 2, "both parities of links_stage_eight must be warmed: {multi_rails:?}");
+}
+
+/// All 43 distinct sorted partitions of `2..=8` rows into `2..=4` chats (each `1..=6` rows)
+/// pass full memory-plan audit, letter construction, and packed-chance report decoding on all 12 ranks.
+#[test]
+fn all_multi_chat_layouts_from_two_to_eight_rows_audit_and_decode_cleanly() {
+    use desk::{Draw, Order, Round};
+    use model::Part;
+    use pack::deepseek::{BALANCED_YP, DEFAULT_YP};
+    use units::{ChatNo, PieceNo, RoundNo, SlotNo, Word};
+
+    let mut layouts = Vec::new();
+    for total in 2..=8usize {
+        for chats in 2..=4usize.min(total) {
+            fn parts(rem: usize, left: usize, max_part: usize, cur: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+                if left == 0 {
+                    if rem == 0 {
+                        out.push(cur.clone());
+                    }
+                    return;
+                }
+                let hi = max_part.min(rem - (left - 1));
+                let lo = rem.div_ceil(left);
+                for p in lo..=hi {
+                    cur.push(p);
+                    parts(rem - p, left - 1, p, cur, out);
+                    cur.pop();
+                }
+            }
+            parts(total, chats, 6, &mut Vec::new(), &mut layouts);
+        }
+    }
+    assert_eq!(layouts.len(), 43, "expected all 43 sorted partitions of 2..=8 into 2..=4 chats");
+
+    let source = checkpoint();
+    let room = 31_998u64 << 20;
+    for yp in [DEFAULT_YP, BALANCED_YP] {
+        let family = DeepSeek::with_planes_cut(&source, yp).unwrap();
+        let fit = family
+            .fit(room, &Wishes { longest: Some(Pos(32_768)), chats: Some(8), ..Wishes::default() })
+            .unwrap();
+        let mut pos = [64u32; 4];
+        for (idx, layout) in layouts.iter().enumerate() {
+            let piece = PieceNo(100 + idx as u64);
+            let rounds: Vec<Round> = layout
+                .iter()
+                .enumerate()
+                .map(|(c, &r)| {
+                    let from = Pos(pos[c]);
+                    pos[c] += 1;
+                    Round {
+                        words: (0..r).map(|j| Word(500 + (c as u32) * 20 + j as u32)).collect(),
+                        parents: vec![],
+                        no: RoundNo(1 + idx as u32),
+                        chat: ChatNo(1 + c as u64),
+                        slot: SlotNo(c as u8),
+                        from,
+                        rows: Rows(r as u32),
+                        draw: Draw::Greedy,
+                        scores: vec![],
+                        pages: Default::default(),
+                        beside_prompt: false,
+                        copies_on: false,
+                    }
+                })
+                .collect();
+            let order = Order::Write { piece, rounds: rounds.clone() };
+            for (rank, part) in fit.parts.iter().enumerate() {
+                let shape = part.shape(&order);
+                let steps = part.steps(&shape);
+                part.plan().audit(&steps).unwrap_or_else(|e| panic!("yp={yp} rank={rank} layout={layout:?}: {e}"));
+            }
+            // Build packed 56-byte reports for every chat in the layout and verify `said()` decodes all 5 drafts + chances.
+            let lo = piece.0 as i32;
+            let hi = (piece.0 >> 32) as i32;
+            let mut raw = Vec::with_capacity(layout.len() * 56);
+            for (c, r) in rounds.iter().enumerate() {
+                let mut fields = [-1i32; 14];
+                fields[0] = lo;
+                fields[1] = hi;
+                fields[2] = 1;
+                fields[3] = 2000 + c as i32 + i32::from(r.words[0] == Word(2000));
+                for d in 0..5u32 {
+                    let q = 3500 - d * 400;
+                    let kept = u32::from(d < 2);
+                    fields[9 + d as usize] = ((1u32 << 30) | (q << 18) | (kept << 17) | (3000 + c as u32 * 10 + d)) as i32;
+                }
+                raw.extend(fields.into_iter().flat_map(i32::to_le_bytes));
+            }
+            let said = fit.parts[0].said(&order, &raw).unwrap();
+            assert_eq!(said.len(), layout.len());
+            for s in &said {
+                assert_eq!(s.drafts.words.len(), 5);
+                assert_eq!(s.drafts.chances.len(), 5);
+            }
+        }
+    }
+
+    // Same 43 layouts on 8-card resident EXL3 (2 boards, crew_eight).
+    let exl3_specs = |rank: pack::Rank| -> std::collections::BTreeMap<usize, pack::deepseek::LayerExl3> {
+        pack::deepseek::Stage::of(rank)
+            .unwrap()
+            .layers()
+            .map(|i| (i, pack::deepseek::LayerExl3 { native: 180, held: 204, tr_words: 130_000_000 }))
+            .collect()
+    };
+    let exl3 = DeepSeek::with_exl3(&source, exl3_specs).unwrap();
+    let fit8 = exl3
+        .fit(32_290u64 << 20, &Wishes { longest: Some(Pos(32_768)), chats: Some(4), ..Wishes::default() })
+        .unwrap();
+    assert_eq!(desk::Model::write_times(&fit8.batching), Some(&desk::DeepSeekV41::TWO_BOARD_EXL3_TIMES));
+    let mut pos8 = [64u32; 4];
+    for (idx, layout) in layouts.iter().enumerate() {
+        let piece = PieceNo(500 + idx as u64);
+        let rounds: Vec<Round> = layout
+            .iter()
+            .enumerate()
+            .map(|(c, &r)| {
+                let from = Pos(pos8[c]);
+                pos8[c] += 1;
+                Round {
+                    words: (0..r).map(|j| Word(500 + (c as u32) * 20 + j as u32)).collect(),
+                    parents: vec![],
+                    no: RoundNo(1 + idx as u32),
+                    chat: ChatNo(1 + c as u64),
+                    slot: SlotNo(c as u8),
+                    from,
+                    rows: Rows(r as u32),
+                    draw: Draw::Greedy,
+                    scores: vec![],
+                    pages: Default::default(),
+                    beside_prompt: false,
+                    copies_on: false,
+                }
+            })
+            .collect();
+        let order = Order::Write { piece, rounds };
+        for (rank, part) in fit8.parts.iter().enumerate() {
+            let shape = part.shape(&order);
+            let steps = part.steps(&shape);
+            part.plan().audit(&steps).unwrap_or_else(|e| panic!("8-card EXL3 rank={rank} layout={layout:?}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn multi_chat_eight_row_rounds_on_eight_card_exl3() {
+    use desk::{Ask, Command, Desk, Drafts, Draw, Model, Order, Question, Said};
+    use model::{Letter, Part};
+    use pack::{Rank, deepseek::{LayerExl3, Stage}};
+    use std::collections::{BTreeMap, VecDeque};
+    use units::{Time, Word};
+
+    let source = checkpoint();
+    let specs_for = |rank: Rank| -> BTreeMap<usize, LayerExl3> {
+        Stage::of(rank)
+            .unwrap()
+            .layers()
+            .map(|i| (i, LayerExl3 { native: 180, held: 204, tr_words: 130_000_000 }))
+            .collect()
+    };
+    let family = DeepSeek::with_exl3(&source, specs_for).unwrap();
+    let room = 32_290u64 << 20;
+    let mut fit = family
+        .fit(room, &Wishes { longest: Some(Pos(524_288)), chats: Some(4), ..Wishes::default() })
+        .unwrap();
+    assert_eq!(fit.parts.len(), 8);
+    assert!(!fit.batching.guesses_on(), "8-card EXL3 keeps guesses_on=false");
+    assert_eq!(fit.batching.multi_write_rows(), 8, "8-card EXL3 enables 8-row multi-chat rounds");
+
+    // Verify K == 1 recorded round uses crew_six and ZERO multi-chat / eight-row kernels.
+    for (rank, part) in fit.parts.iter().enumerate() {
+        let names: Vec<_> = part
+            .steps(&part.recorded()[0])
+            .into_iter()
+            .filter_map(|s| match s {
+                model::Step::Run(d) => Some(d.name()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names.iter().filter(|&&n| n == "experts_crew_six").count(), 20, "rank {rank}");
+        assert!(!names.iter().any(|n| n.contains("eight") || n.contains("multi")), "K=1 touched multi-chat kernel: {names:?}");
+    }
+
+    // With 2 concurrent writers on 2 stages, Desk keeps solo rounds (K == 1, zero overhead).
+    {
+        let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+        for k in 0..2u32 {
+            let prompt = (0..32u32).map(|i| Word(1000 + k * 100 + i)).collect();
+            desk.arrive(
+                Ask {
+                    question: Question { prompt, most: Rows(10), ends: [].into(), draw: Draw::Greedy, more: None },
+                    alone: false,
+                    every_row: false,
+                },
+                Time(0),
+            )
+            .unwrap();
+        }
+        let mut line = VecDeque::new();
+        for step in 0..30u32 {
+            while let Some(Command::Pass(order)) = desk.next_pipeline(Time(0)) {
+                if let Order::Write { rounds, .. } = &order {
+                    assert_eq!(rounds.len(), 1, "2 writers on 2 stages must stay single-chat");
+                }
+                line.push_back(order);
+            }
+            let Some(order) = line.pop_front() else { break };
+            let said = order
+                .answers()
+                .iter()
+                .map(|_| Said {
+                    words: vec![Word(400 + step)],
+                    logs: None,
+                    drafts: Drafts { words: vec![Word(500), Word(501), Word(502)], parents: vec![], chances: vec![] },
+                })
+                .collect();
+            desk.done(order.piece(), said);
+        }
+    }
+
+    // With 3 and 4 concurrent writers on 8 cards, Desk emits multi-chat 8-row rounds across both boards.
+    for writers in [3u32, 4u32] {
+        let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+        for k in 0..writers {
+            let prompt = (0..32u32).map(|i| Word(2000 + k * 100 + i)).collect();
+            desk.arrive(
+                Ask {
+                    question: Question { prompt, most: Rows(12), ends: [].into(), draw: Draw::Greedy, more: None },
+                    alone: false,
+                    every_row: false,
+                },
+                Time(0),
+            )
+            .unwrap();
+        }
+        let mut line = VecDeque::new();
+        let mut multi_order = None;
+        for step in 0..80u32 {
+            while let Some(Command::Pass(order)) = desk.next_pipeline(Time(0)) {
+                if let Order::Write { rounds, .. } = &order && rounds.len() >= 2 && multi_order.is_none() {
+                    multi_order = Some(order.clone());
+                }
+                line.push_back(order);
+            }
+            if multi_order.is_some() {
+                break;
+            }
+            let Some(order) = line.pop_front() else { break };
+            let said = order
+                .answers()
+                .iter()
+                .map(|_| Said {
+                    words: vec![Word(400 + step)],
+                    logs: None,
+                    drafts: Drafts { words: vec![Word(500), Word(501), Word(502)], parents: vec![], chances: vec![] },
+                })
+                .collect();
+            desk.done(order.piece(), said);
+        }
+        let order = multi_order.unwrap_or_else(|| panic!("{writers} writers on 8-card EXL3 must emit multi-chat rounds"));
+        let Order::Write { piece, rounds } = &order else { unreachable!() };
+        assert!(rounds.len() >= 2);
+        let total_rows: u32 = rounds.iter().map(|r| r.rows.0).sum();
+        assert!(total_rows <= 8);
+
+        for (rank, part) in fit.parts.iter_mut().enumerate() {
+            let shape = part.shape(&order);
+            let steps = part.steps(&shape);
+            part.plan().audit(&steps).unwrap();
+            let names: Vec<_> = steps
+                .iter()
+                .filter_map(|s| match s {
+                    model::Step::Run(d) => Some(d.name()),
+                    _ => None,
+                })
+                .collect();
+            let count = |name| names.iter().filter(|&&n| n == name).count();
+            // Experts: 20 layers of crew_eight per board, zero eight_moe.
+            assert_eq!(count("experts_crew_eight"), 20, "writers={writers} rank={rank}");
+            assert_eq!(count("experts_eight_moe"), 0);
+            // Attention 8-row projections: 20 per board.
+            assert_eq!(count("attention_eight_split"), 20);
+            assert_eq!(count("attention_eight_query"), 20);
+            assert_eq!(count("attention_eight_groups"), 20);
+            assert_eq!(count("attention_eight_back"), 20);
+            assert_eq!(count("experts_eight_balance"), 0);
+            // Engram before layers 1 and 14 on Board 0 only (20/20 split, no trailing layer-14 on X).
+            assert_eq!(count("state_engram_rows8"), if rank < 4 { 2 } else { 0 });
+            assert_eq!(count("attention_eight_engram"), if rank < 4 { 2 } else { 0 });
+            assert_eq!(count("links_eight_gather"), if rank < 4 { 2 } else { 0 });
+            assert_eq!(count("state_engram_gate8"), if rank < 4 { 2 } else { 0 });
+            // Single-launch multi-chat attention & search across all K chats.
+            assert_eq!(count("attention_eight_near"), if rank < 4 { 2 } else { 0 });
+            assert_eq!(count("attention_eight_mixed"), if rank < 4 { 18 } else { 20 });
+            assert_eq!(count("attention_latent_near"), 0);
+            assert_eq!(count("attention_latent_mixed"), 0);
+            // Layer 20 index runs locally on Board 1 (P): fused EightContend + EightShort for the round.
+            assert_eq!(count("attention_eight_contend"), if rank < 4 { 3 } else { 5 });
+            assert_eq!(count("attention_eight_short"), if rank >= 4 { 1 } else { 0 });
+            assert_eq!(count("attention_latent_share"), 0);
+            assert_eq!(count("attention_latent_short"), 0);
+            assert_eq!(count("attention_eight_seek_mixed"), if rank < 4 { 3 } else { 5 });
+            assert_eq!(count("attention_latent_seek_mixed"), 0);
+            assert_eq!(count("attention_eight_clock"), 1);
+            assert_eq!(count("attention_latent_clock"), 0);
+            assert_eq!(count("attention_latent_clock_both"), 0);
+            // Stage transfer: 1 StageEight per board, no layer-20 mirror/blocks/chosen across 19->20 cut.
+            let stages: Vec<_> = steps
+                .iter()
+                .filter_map(|s| match s {
+                    model::Step::Run(doors::Launch::LinksStageEight(d)) => Some(*d),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(stages.len(), 1);
+            assert_eq!(stages[0].send, i32::from(rank < 4));
+            assert!(stages[0].mirror0.is_none() && stages[0].blocks.is_none() && stages[0].chosen.is_none());
+            // Board 1 drafter & vocabulary scan (batched across all chats in old-decode 8c291e88).
+            if rank >= 4 {
+                assert_eq!(count("links_eight_settle_tap"), 3);
+                assert_eq!(count("state_tap"), 0);
+                assert_eq!(count("draft_spark_flat_head_multi"), 1);
+                assert_eq!(count("draft_spark_scan"), 1);
+                assert_eq!(count("draft_spark_sift_confirm_many"), 1);
+                assert_eq!(count("draft_spark_context_many"), 1);
+                assert_eq!(count("state_seed_stamp_many"), 1);
+                assert_eq!(count("draft_spark_attend_many"), 3);
+                assert_eq!(count("draft_spark_open_many"), 3);
+                assert_eq!(count("draft_spark_up_many"), 3);
+                assert_eq!(count("draft_spark_down_many"), 3);
+                assert_eq!(count("draft_spark_settle_many"), 7);
+                assert_eq!(count("draft_spark_chain_head_multi"), 1);
+                assert_eq!(count("draft_spark_scan_many"), 1);
+                assert_eq!(count("draft_spark_chain_four_many"), 1);
+                assert_eq!(count("draft_spark_flat_head"), 0);
+                assert_eq!(count("draft_spark_sift_confirm"), 0);
+                assert_eq!(count("state_seed_stamp"), 0);
+                assert_eq!(count("draft_spark_chain_four"), 0);
+            }
+            assert_eq!(count("links_receipt_multi"), 1);
+        }
+
+        // Verify Share::said decodes all K packed chat reports (with chances) independently and rejects stale pieces.
+        let lo = piece.0 as i32;
+        let hi = (piece.0 >> 32) as i32;
+        let mut raw = Vec::new();
+        for (c, r) in rounds.iter().enumerate() {
+            let mut fields = [-1i32; 14];
+            fields[0] = lo;
+            fields[1] = hi;
+            fields[2] = 1;
+            fields[3] = (2000 + c as i32) + usize::from(r.words[0] == Word(2000)) as i32;
+            for d in 0..5u32 {
+                let q = 3600 - d * 450;
+                let kept = u32::from(d < 2);
+                fields[9 + d as usize] = ((1u32 << 30) | (q << 18) | (kept << 17) | (3000 + c as u32 * 10 + d)) as i32;
+            }
+            raw.extend(fields.into_iter().flat_map(i32::to_le_bytes));
+        }
+        let said = fit.parts[0].said(&order, &raw).unwrap();
+        assert_eq!(said.len(), rounds.len());
+        for (c, s) in said.iter().enumerate() {
+            assert_eq!(s.words.len(), 1);
+            assert_eq!(s.drafts.words, (0..5u32).map(|d| Word(3000 + c as u32 * 10 + d)).collect::<Vec<_>>());
+            let mut all = 1.0f32;
+            let expected: Vec<desk::Chance> = (0..5u32)
+                .map(|d| {
+                    all *= (3600 - d * 450) as f32 / 4095.0;
+                    desk::Chance::of_worth(all, d < 2).unwrap()
+                })
+                .collect();
+            assert_eq!(s.drafts.chances, expected, "multi-chat round must decode all five packed draft chances");
+        }
+        let mut bad = raw.clone();
+        bad[56] ^= 1;
+        assert!(fit.parts[0].said(&order, &bad).is_err());
+
+        // Exercise Share::letter on Board 1 (Board 0 needs bound Engram tables for gather).
+        let part = &mut fit.parts[4];
+        let mut buf = vec![0u8; part.plan().letter as usize];
+        let mut letter = Letter::new(&mut buf);
+        let shape = part.letter(&order, &mut letter);
+        assert_eq!(shape, part.shape(&order));
+        assert!(letter.parts().len() >= rounds.len(), "expected per-chat headers in 8-card multi-chat letter");
+    }
+}
+
+/// Rounds without guesses (1 row) beside a long prompt and inside multi-chat rounds
+/// must still store the chat's confirmed tap rows into its drafter ring (`SparkContext`)
+/// so the drafter's 256-row window stays continuous into the next drafting round.
+#[test]
+fn drafter_window_survives_guessless_rounds_beside_prompt_and_multi_chat() {
+    use desk::{ChatNo, Chunk, ChunkNo, Depth, Drafts, PieceNo, Prompt, Round, RoundNo, Said, SlotNo, Start, Tables};
+    use doors::Launch;
+    use model::Step;
+
+    let family = DeepSeek::with_planes(&checkpoint()).unwrap();
+    let fit = family
+        .fit(32 << 30, &Wishes { longest: Some(Pos(16_384)), chats: Some(6), ..Wishes::default() })
+        .unwrap();
+    let board_p = &fit.parts[8];
+
+    // Helper: extract (rows, ring_spot) of every DraftSparkContext on board P, verifying
+    // taps at layers 37..39 and SparkStamp(following=Some) precede it.
+    let context_updates = |order: &Order| -> Vec<(i32, Spot)> {
+        let shape = board_p.shape(order);
+        let steps = board_p.steps(&shape);
+        board_p.plan().audit(&steps).unwrap();
+        let taps = steps
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    Step::Run(
+                        Launch::StateTap(_)
+                            | Launch::StateFlashReadTap(_)
+                            | Launch::LinksSixSettleTap(_)
+                            | Launch::LinksEightSettleTap(_)
+                    )
+                )
+            })
+            .count();
+        assert_eq!(taps, 3, "expected 3 drafter taps (layers 37..39) on {order:?}");
+        let mut stamped_with_following = 0usize;
+        let mut out = Vec::new();
+        for step in &steps {
+            match step {
+                Step::Run(Launch::DraftSparkStamp(s)) if s.following.is_some() => stamped_with_following += 1,
+                Step::Run(Launch::DraftSparkSiftConfirm(s)) if s.ctx_kept.is_some() => stamped_with_following += 1,
+                Step::Run(Launch::DraftSparkSiftConfirmMany(s)) => stamped_with_following += s.chats as usize,
+                Step::Run(Launch::DraftSparkContext(c)) => out.push((c.rows, c.ring)),
+                Step::Run(Launch::DraftSparkContextMany(c)) => {
+                    out.push((c.rows0, c.ring0));
+                    out.push((c.rows1, c.ring1));
+                    if let Some(r) = c.ring2 {
+                        out.push((c.rows2, r));
+                    }
+                    if let Some(r) = c.ring3 {
+                        out.push((c.rows3, r));
+                    }
+                }
+                _ => (),
+            }
+        }
+        assert_eq!(stamped_with_following, out.len(), "each SparkContext must stamp kept from following");
+        out
+    };
+
+    // 1. Prompt end for chat 1 in slot 0 (64 words): seeds slot 0's drafter ring.
+    let prompt_order = Order::Read {
+        piece: PieceNo(1),
+        chunks: vec![Chunk::Read(Prompt {
+            pictures: Default::default(),
+            shown: vec![],
+            words: (100..164).map(Word).collect(),
+            no: ChunkNo(1),
+            chat: ChatNo(1),
+            slot: SlotNo(0),
+            start: Some(Start::Empty),
+            from: Pos(0),
+            rows: Rows(64),
+            last: Some(Draw::Greedy),
+            scores: None,
+            depth: Depth::All,
+            save: Some(desk::Save::Prompt),
+            pages: Tables::default(),
+        })],
+    };
+    let seeded = context_updates(&prompt_order);
+    assert_eq!(seeded.len(), 1);
+    let slot0_ring = seeded[0].1;
+
+    // 2. Guessless 1-row write for chat 1 in slot 0 beside a long prompt (`beside_prompt: true`).
+    let guessless_beside = Order::Write {
+        piece: PieceNo(2),
+        rounds: vec![Round {
+            chat: ChatNo(1),
+            slot: SlotNo(0),
+            no: RoundNo(1),
+            from: Pos(64),
+            rows: Rows(1),
+            draw: Draw::Greedy,
+            words: vec![Word(200)],
+            parents: vec![],
+            pages: Tables::default(),
+            scores: vec![],
+            beside_prompt: true,
+            copies_on: false,
+        }],
+    };
+    assert_eq!(context_updates(&guessless_beside), vec![(1, slot0_ring)]);
+
+    // 3. Multi-chat round mixing 1-row guessless chats (slots 0 and 2) with 3-row chats (slots 1 and 3).
+    let make_round = |chat: u64, slot: u8, from: u32, words: &[u32]| Round {
+        chat: ChatNo(chat),
+        slot: SlotNo(slot),
+        no: RoundNo(2),
+        from: Pos(from),
+        rows: Rows(words.len() as u32),
+        draw: Draw::Greedy,
+        words: words.iter().copied().map(Word).collect(),
+        parents: vec![],
+        pages: Tables::default(),
+        scores: vec![],
+        beside_prompt: false,
+        copies_on: false,
+    };
+    let multi_guessless = Order::Write {
+        piece: PieceNo(3),
+        rounds: vec![
+            make_round(1, 0, 65, &[201]),
+            make_round(2, 1, 32, &[301, 302, 303]),
+            make_round(3, 2, 48, &[401]),
+            make_round(4, 3, 24, &[501, 502, 503]),
+        ],
+    };
+    let multi_ctx = context_updates(&multi_guessless);
+    assert_eq!(multi_ctx.len(), 4);
+    assert_eq!(multi_ctx[0], (1, slot0_ring), "1-row chat in slot 0 must still update slot 0's drafter ring");
+    assert_eq!(multi_ctx[2].0, 1, "1-row chat in slot 2 must still update slot 2's drafter ring");
+    assert_ne!(multi_ctx[0].1, multi_ctx[1].1);
+    assert_ne!(multi_ctx[0].1, multi_ctx[2].1);
+
+    // 4. Next drafting round for chat 1 in slot 0: SparkAttend reads the exact same 3 rings.
+    let next_draft = Order::Write {
+        piece: PieceNo(4),
+        rounds: vec![make_round(1, 0, 66, &[202, 203, 204, 205, 206, 207])],
+    };
+    let shape = board_p.shape(&next_draft);
+    let steps = board_p.steps(&shape);
+    board_p.plan().audit(&steps).unwrap();
+    let attend_caches: Vec<Spot> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Run(Launch::DraftSparkAttend(a)) => Some(a.cache),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(attend_caches.len(), 3);
+    for (k, cache) in attend_caches.iter().enumerate() {
+        assert_eq!(*cache, slot0_ring.part(k as u64 * (slot0_ring.bytes / 3), slot0_ring.bytes / 3));
+    }
+
+    // Also drive a real Desk with a writer beside a 10,000-word prompt where the writer gets 0 drafts
+    // and verify the desk emits 1-row `beside_prompt: true` rounds that update the drafter ring.
+    let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+    let writer = desk
+        .arrive(
+            Ask {
+                question: Question { prompt: (10..42).map(Word).collect(), most: Rows(8), ends: [Word(1)].into(), draw: Draw::Greedy, more: None },
+                alone: false,
+                every_row: false,
+            },
+            Time(0),
+        )
+        .unwrap();
+    let Some(desk::Command::Pass(o)) = desk.next_pipeline(Time(1)) else { panic!("first read") };
+    desk.done(o.piece(), vec![Said { words: vec![Word(700)], logs: None, drafts: Drafts::default() }]);
+    let _long = desk
+        .arrive(
+            Ask {
+                question: Question { prompt: (1000..11000).map(Word).collect(), most: Rows(2), ends: [Word(1)].into(), draw: Draw::Greedy, more: None },
+                alone: false,
+                every_row: false,
+            },
+            Time(2),
+        )
+        .unwrap();
+    let mut saw_guessless_beside = false;
+    let mut line = std::collections::VecDeque::new();
+    for step in 0..40u32 {
+        while let Some(desk::Command::Pass(ord)) = desk.next_pipeline(Time(10 + step as u64 * 1000)) {
+            if let Order::Write { rounds, .. } = &ord
+                && rounds.len() == 1
+                && rounds[0].chat == writer
+                && rounds[0].rows == Rows(1)
+                && rounds[0].beside_prompt
+            {
+                assert_eq!(context_updates(&ord), vec![(1, slot0_ring)]);
+                saw_guessless_beside = true;
+            }
+            line.push_back(ord);
+        }
+        if saw_guessless_beside {
+            break;
+        }
+        let Some(ord) = line.pop_front() else { break };
+        let said = ord.answers().iter().map(|_| Said { words: vec![Word(701 + step)], logs: None, drafts: Drafts::default() }).collect();
+        desk.done(ord.piece(), said);
+    }
+    assert!(saw_guessless_beside, "desk must issue a 1-row guessless write beside a long prompt");
+}
+
+#[test]
+fn single_chat_eight_row_copy_round_on_twelve_cards() {
+    use desk::{ChatNo, Drafts, PieceNo, Round, RoundNo, Said, SlotNo, Tables};
+    use model::{Letter, Step};
+
+    let source = checkpoint();
+    for yp in [pack::deepseek::DEFAULT_YP, pack::deepseek::BALANCED_YP] {
+        let family = DeepSeek::with_planes_cut(&source, yp).unwrap();
+        let mut fit = family
+            .fit(32 << 30, &Wishes { longest: Some(Pos(4096)), chats: Some(2), ..Wishes::default() })
+            .unwrap();
+        assert_eq!(desk::Model::copy_write_rows(&fit.batching), Rows(8), "12-card fast pack must allow 8-row single-chat copies");
+        assert_eq!(desk::Model::copy_write_rows(&Policy::new(8).unwrap()), Rows(6));
+        assert_eq!(desk::Model::copy_write_rows(&Policy::new(4).unwrap()), Rows(6));
+
+        // 8-row single-chat copy rounds must be recorded on every rank.
+        for (rank, part) in fit.parts.iter().enumerate() {
+            let has_eight = part.recorded().iter().any(|s| {
+                let steps = part.steps(s);
+                steps.iter().any(|st| matches!(st, Step::Run(doors::Launch::ExpertsEightMoe(d)) if d.rows == 8))
+            });
+            assert!(has_eight, "yp={yp} rank={rank}: 8-row single-chat write must be in recorded()");
+        }
+
+        let words: Vec<Word> = (100..108).map(Word).collect();
+        let piece = PieceNo(42);
+        let order = Order::Write {
+            piece,
+            rounds: vec![Round {
+                chat: ChatNo(1),
+                slot: SlotNo(0),
+                no: RoundNo(1),
+                from: Pos(256),
+                rows: Rows(8),
+                draw: Draw::Greedy,
+                words: words.clone(),
+                parents: vec![],
+                pages: Tables::default(),
+                scores: vec![],
+                beside_prompt: false,
+                copies_on: false,
+            }],
+        };
+
+        let layers_per_board = [14, yp - 14, 40 - yp];
+        for (rank, part) in fit.parts.iter_mut().enumerate() {
+            let shape = part.shape(&order);
+            let steps = part.steps(&shape);
+            part.plan().audit(&steps).unwrap();
+            let names: Vec<_> = steps
+                .iter()
+                .filter_map(|s| match s {
+                    Step::Run(d) => Some(d.name()),
+                    _ => None,
+                })
+                .collect();
+            let count = |name| names.iter().filter(|&&n| n == name).count();
+            assert_eq!(count("experts_eight_moe"), layers_per_board[rank / 4], "yp={yp} rank={rank}");
+            assert_eq!(count("attention_eight_split"), layers_per_board[rank / 4]);
+            assert_eq!(count("attention_eight_query"), layers_per_board[rank / 4]);
+            assert_eq!(count("attention_eight_groups"), layers_per_board[rank / 4]);
+            assert_eq!(count("attention_eight_back"), layers_per_board[rank / 4]);
+            assert_eq!(count("links_stage_eight"), 0, "single-chat 8-row uses unified links_stage");
+            if yp == pack::deepseek::BALANCED_YP && rank >= 4 {
+                let with_chosen = steps
+                    .iter()
+                    .filter(|s| matches!(s, Step::Run(doors::Launch::LinksStage(d)) if d.chosen.is_some()))
+                    .count();
+                assert_eq!(with_chosen, 1);
+            }
+            assert_eq!(count("links_receipt_multi"), if rank < 8 { 1 } else { 2 });
+            if rank >= 8 {
+                assert_eq!(count("draft_spark_scan"), 2);
+                assert_eq!(count("draft_spark_sift"), 2);
+                assert_eq!(count("draft_spark_confirm_wide"), 1);
+                assert_eq!(count("draft_spark_context"), 1);
+                assert_eq!(count("draft_spark_attend"), 3);
+                assert_eq!(count("draft_spark_chain_four"), 1);
+                let seq: Vec<_> = names
+                    .iter()
+                    .copied()
+                    .filter(|&n| matches!(n, "draft_spark_confirm_wide" | "draft_spark_context" | "draft_spark_chain_four"))
+                    .collect();
+                assert_eq!(
+                    seq,
+                    ["draft_spark_confirm_wide", "draft_spark_context", "draft_spark_chain_four"]
+                );
+            }
+            // Exercise letter on Y and P (and blank on all).
+            if rank >= 4 {
+                let mut room = vec![0u8; part.plan().letter as usize];
+                let mut letter = Letter::new(&mut room);
+                assert_eq!(part.letter(&order, &mut letter), shape);
+            }
+        }
+
+        // Verify Share::said for all four break-off and match cases.
+        let lo = piece.0 as i32;
+        let hi = (piece.0 >> 32) as i32;
+        let pack_report = |targets: &[u32], draft0: Option<u32>| -> Vec<u8> {
+            let mut f = [-1i32; 14];
+            f[0] = lo;
+            f[1] = hi;
+            f[2] = targets.len() as i32;
+            for (i, &w) in targets.iter().enumerate() {
+                f[3 + i] = w as i32;
+            }
+            if let Some(d) = draft0 {
+                f[9] = d as i32;
+            }
+            f.into_iter().flat_map(i32::to_le_bytes).collect()
+        };
+        // Full 8-word match (words 101..108 + bonus 108) -> returns 8 words and the single drafter's draft in report0.
+        let raw_full = [pack_report(&[101, 102, 103, 104, 105, 106], Some(901)), pack_report(&[107, 108], None)].concat();
+        let got = fit.parts[0].said(&order, &raw_full).unwrap();
+        assert_eq!(got[0].words, (101..109).map(Word).collect::<Vec<_>>());
+        assert_eq!(got[0].drafts.words, vec![Word(901)]);
+
+        // 7-word match (slice 1 breaks at row 7 -> returns 7 words and report0's draft).
+        let raw_seven = [pack_report(&[101, 102, 103, 104, 105, 106], Some(902)), pack_report(&[777], None)].concat();
+        let got = fit.parts[0].said(&order, &raw_seven).unwrap();
+        assert_eq!(got[0].words, vec![Word(101), Word(102), Word(103), Word(104), Word(105), Word(106), Word(777)]);
+        assert_eq!(got[0].drafts.words, vec![Word(902)]);
+
+        // Seam break-off (keep0 == 6, bonus 777 != words[6] == 106) -> report1 has keep1 == 0, returns 6 words and report0's draft.
+        let raw_seam = [pack_report(&[101, 102, 103, 104, 105, 777], Some(903)), pack_report(&[], None)].concat();
+        let got = fit.parts[0].said(&order, &raw_seam).unwrap();
+        assert_eq!(got[0].words, vec![Word(101), Word(102), Word(103), Word(104), Word(105), Word(777)]);
+        assert_eq!(got[0].drafts.words, vec![Word(903)]);
+
+        // Early break-off inside slice 0 (keep0 == 3) -> report1 has keep1 == 0, returns 3 words and report0's draft.
+        let raw_early = [pack_report(&[101, 102, 777], Some(905)), pack_report(&[], None)].concat();
+        let got = fit.parts[0].said(&order, &raw_early).unwrap();
+        assert_eq!(got[0].words, vec![Word(101), Word(102), Word(777)]);
+        assert_eq!(got[0].drafts.words, vec![Word(905)]);
+
+        // Slice 1 report filled despite slice 0 break-off must be rejected.
+        let raw_leak = [pack_report(&[101, 102, 777], Some(905)), pack_report(&[107], None)].concat();
+        assert!(fit.parts[0].said(&order, &raw_leak).is_err());
+
+        // Corrupted piece in report 1 must be rejected even on early break-off.
+        let mut raw_bad = raw_early;
+        raw_bad[56] ^= 1;
+        assert!(fit.parts[0].said(&order, &raw_bad).is_err());
+
+        // Real Desk drives an 8-row copy flight on 12 cards (Watching -> OneAhead -> TwoAhead).
+        let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+        let phrase: Vec<Word> = (500..540).map(Word).collect();
+        let prompt: std::sync::Arc<[Word]> = [phrase.as_slice(), &phrase[..12]].concat().into();
+        let _chat = desk
+            .arrive(
+                Ask {
+                    question: Question { prompt, most: Rows(80), ends: [Word(1)].into(), draw: Draw::Greedy, more: None },
+                    alone: false,
+                    every_row: false,
+                },
+                Time(0),
+            )
+            .unwrap();
+        let Some(desk::Command::Pass(read @ Order::Read { .. })) = desk.next_pipeline(Time(1)) else { panic!("read") };
+        desk.done(read.piece(), vec![Said { words: vec![phrase[12]], logs: None, drafts: Drafts::default() }]);
+        let mut sent_rows = Vec::new();
+        while let Some(desk::Command::Pass(Order::Write { rounds, .. })) = desk.next_pipeline(Time(2)) {
+            assert_eq!(rounds.len(), 1);
+            sent_rows.push(rounds[0].rows);
+        }
+        assert_eq!(sent_rows, vec![Rows(8), Rows(8), Rows(8)], "12-card fast pack must pipeline three 8-row copy rounds");
+    }
+}
+
+#[test]
+fn copies_1_wide_single_breakoff_overwrites_drafter_ring_before_guess() {
+    use desk::{Ask, Command, Desk, Drafts, Draw, Order, Pos, Question, Rows, Said, Time, Word};
+    use model::{Family, Launch, Part, Step, Wishes};
+
+    let source = checkpoint();
+    let family = DeepSeek::with_planes(&source).unwrap();
+    let fit = family
+        .fit(32 << 30, &Wishes { longest: Some(Pos(4096)), chats: Some(2), ..Wishes::default() })
+        .unwrap();
+    let board_p = &fit.parts[8];
+
+    // 6-word match starts an 8-row copy round with no follower ahead (repeat() needs 8 words).
+    let base: Vec<Word> = (500..540).map(Word).collect();
+    let mut prompt = base.clone();
+    prompt.extend([Word(800), Word(801)]);
+    prompt.extend_from_slice(&base[10..15]);
+
+    for kept0 in 2..=6usize {
+        let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+        let q = Question {
+            prompt: prompt.clone().into(),
+            most: Rows(80),
+            ends: [Word(1)].into(),
+            draw: Draw::Greedy,
+            more: None,
+        };
+        desk.arrive(Ask { question: q, alone: false, every_row: false }, Time(0)).unwrap();
+        let Some(Command::Pass(read @ Order::Read { .. })) = desk.next_pipeline(Time(1)) else {
+            panic!("expected prompt read");
+        };
+        desk.done(
+            read.piece(),
+            vec![Said {
+                words: vec![base[15]],
+                logs: None,
+                drafts: Drafts { words: vec![Word(900), Word(901), Word(902), Word(903), Word(904)], ..Default::default() },
+            }],
+        );
+
+        let Some(Command::Pass(write_ord @ Order::Write { .. })) = desk.next_pipeline(Time(2)) else {
+            panic!("expected 8-row copy write");
+        };
+        let Order::Write { piece, rounds } = &write_ord else { unreachable!() };
+        assert_eq!(rounds[0].rows, Rows(8));
+        assert!(desk.next_pipeline(Time(2)).is_none(), "no follower ahead on 6-word match");
+
+        // Break off inside slice 0 at kept0 (rows 2..=6, including seam at kept0 == 6).
+        let mut returned = rounds[0].words[1..kept0].to_vec();
+        returned.push(Word(9999));
+        desk.done(
+            *piece,
+            vec![Said {
+                words: returned,
+                logs: None,
+                drafts: Drafts { words: vec![Word(7001), Word(7002), Word(7003), Word(7004), Word(7005)], ..Default::default() },
+            }],
+        );
+
+        let next = desk.next_pipeline(Time(3));
+        let Some(Command::Pass(guess_ord @ Order::Guess { .. })) = next else {
+            continue;
+        };
+
+        // Check whether slice 1 of the broken 8-row write overwrote slot 0's drafter rings
+        // at from+6.. after slice 0 wrote its 5 temporary guess keys at [from+kept0..from+kept0+4].
+        let write_steps = board_p.steps(&board_p.shape(&write_ord));
+        let guess_steps = board_p.steps(&board_p.shape(&guess_ord));
+        let guess_caches: Vec<_> = guess_steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Run(Launch::DraftSparkAttend(a)) => Some(a.cache),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(guess_caches.len(), 3, "Order::Guess reads all 3 drafter rings");
+
+        let mut slice0_attends = 0usize;
+        let mut slice1_ring_writes = 0usize;
+        for step in &write_steps {
+            match step {
+                Step::Run(Launch::DraftSparkAttend(a)) if guess_caches.contains(&a.cache) => {
+                    if slice0_attends < 3 {
+                        slice0_attends += 1;
+                    } else {
+                        slice1_ring_writes += 1;
+                    }
+                }
+                Step::Run(Launch::DraftSparkContext(c))
+                    if slice0_attends == 3 && guess_caches.iter().any(|g| c.ring.meets(*g)) =>
+                {
+                    slice1_ring_writes += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            slice1_ring_writes, 0,
+            "kept0={kept0}: Desk issued Order::Guess reading [from+{kept0}..from+{}] from slot 0 drafter rings, \
+             but slice 1 already overwrote [from+6..] in those exact rings ({slice1_ring_writes} writes)",
+            kept0 + 4
+        );
+    }
+}
+
+/// Eight-card EXL3 wide-copy path on the Desk: `copy_write_rows() == Rows(8)` and
+/// `multi_write_rows() == 8` while keeping `guesses_on() == false`.
+/// On a repeated prompt the 2-board desk issues 8-row `Order::Write` rounds and pipelines `OneAhead`
+/// across both boards, recovers cleanly from a break-off, and never issues `Order::Guess`.
+#[test]
+fn eight_card_exl3_wide_copy_desk_sends_eight_row_one_ahead_rounds() {
+    use desk::{Command, Drafts, Model, Said, Settings};
+    use pack::{Rank, deepseek::{LayerExl3, Stage}};
+    use std::collections::BTreeMap;
+    let source = checkpoint();
+    let specs_for = |rank: Rank| -> BTreeMap<usize, LayerExl3> {
+        Stage::of(rank)
+            .unwrap()
+            .layers()
+            .map(|i| (i, LayerExl3 { native: 180, held: 204, tr_words: 130_000_000 }))
+            .collect()
+    };
+    let family = DeepSeek::with_exl3(&source, specs_for).unwrap();
+    let fit = family
+        .fit(32_290u64 << 20, &Wishes { longest: Some(Pos(4096)), chats: Some(4), ..Wishes::default() })
+        .unwrap();
+    let policy = fit.batching;
+    assert_eq!(policy.copy_write_rows(), Rows(8));
+    assert!(!policy.guesses_on());
+    assert_eq!(policy.multi_write_rows(), 8);
+
+    let mut d = Desk::new(policy, Settings { slots: 4, longest: Pos(4096), company_us: 0 });
+    let prompt: Vec<Word> = (100..260).map(Word).collect();
+    // Answer copies prompt[10..110], breaks off for 12 fresh words, then copies prompt[120..155].
+    let mut answer: Vec<Word> = Vec::new();
+    answer.extend_from_slice(&prompt[10..110]);
+    answer.extend((5000..5012).map(Word));
+    answer.extend_from_slice(&prompt[120..155]);
+
+    d.arrive(
+        Ask {
+            question: Question {
+                more: None,
+                prompt: prompt.into(),
+                most: Rows(answer.len() as u32),
+                ends: Default::default(),
+                draw: Draw::Greedy,
+            },
+            alone: false,
+            every_row: false,
+        },
+        Time(0),
+    )
+    .unwrap();
+
+    let mut in_flight: std::collections::VecDeque<Order> = std::collections::VecDeque::new();
+    let mut delivered: Vec<Word> = Vec::new();
+    let mut eight_row_rounds = 0usize;
+    let mut saw_one_ahead_eight = false;
+
+    while !d.is_idle() {
+        while let Some(Command::Pass(order)) = d.next_pipeline(Time(0)) {
+            d.tidy();
+            match &order {
+                Order::Guess { .. } => panic!("8-card EXL3 must never issue Order::Guess"),
+                Order::Write { rounds, .. } => {
+                    assert_eq!(rounds.len(), 1, "8-card EXL3 must stay single-chat");
+                    if rounds[0].rows == Rows(8) {
+                        eight_row_rounds += 1;
+                    }
+                }
+                _ => {}
+            }
+            in_flight.push_back(order);
+            if in_flight.iter().filter(|o| matches!(o, Order::Write { rounds, .. } if rounds[0].rows == Rows(8))).count() >= 2 {
+                saw_one_ahead_eight = true;
+            }
+        }
+        let order = in_flight.pop_front().expect("desk not idle must have flight");
+        let replies = match &order {
+            Order::Read { .. } if order.answers().is_empty() => vec![],
+            Order::Read { .. } => {
+                let first = answer[0];
+                let d0 = Drafts { words: vec![Word(9999); 5], chances: vec![], parents: vec![] };
+                vec![Said { logs: None, words: vec![first], drafts: d0 }]
+            }
+            Order::Write { rounds, .. } => {
+                let r = &rounds[0];
+                let at = (r.from.0 as usize).saturating_sub(160);
+                // Void pipelined rounds may lie beyond `delivered.len()`; produce valid target words.
+                let words = if at < delivered.len() && at < answer.len() && r.words[0] == answer[at] {
+                    let take = 1 + r.words[1..].iter().zip(&answer[at + 1..]).take_while(|(a, b)| a == b).count();
+                    let end = (at + 1 + take).min(answer.len());
+                    answer[at + 1..end].to_vec()
+                } else {
+                    vec![Word(8888)]
+                };
+                let drafts = Drafts { words: vec![Word(9999); 5], chances: vec![], parents: vec![] };
+                vec![Said { logs: None, words, drafts }]
+            }
+            other => panic!("unexpected order {other:?}"),
+        };
+        for got in d.done(order.piece(), replies) {
+            delivered.extend(got.words);
+        }
+    }
+    assert_eq!(delivered, answer);
+    assert!(eight_row_rounds >= 10, "expected >=10 eight-row copy rounds, got {eight_row_rounds}");
+    assert!(saw_one_ahead_eight, "expected pipelined OneAhead 8-row copy rounds on 2 boards");
 }

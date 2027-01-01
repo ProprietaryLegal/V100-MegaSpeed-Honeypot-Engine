@@ -42,6 +42,7 @@ struct Take {
   half* hidden;
   float *flat, *sums;
   unsigned* told;
+  half* tap;
 };
 
 __device__ __forceinline__ void send(unsigned* to, unsigned value) { *const_cast<volatile unsigned*>(to) = value; }
@@ -154,16 +155,17 @@ template <class Way>
 using Streams = float2[Way::Rows][4][Pairs];
 
 // A row of the block's columns, two for each lane.
-template <class Way>
-__device__ __forceinline__ void row_of(const Take& a, const streams::Half& next, Streams<Way>& mixed, int row) {
+template <class Way, class T>
+__device__ __forceinline__ void row_of(const T& a, const streams::Half& next, Streams<Way>& mixed, int row) {
   const int lane = threadIdx.x & 31, strip = blockIdx.x, col = strip * Strip + 2 * lane, at = (row * (Hidden / 2) + strip * Pairs + lane) * Way::N;
   const Told told(a.told, row, strip);
   const bool there = row < a.rows;
   unsigned mine[Way::N] = {};
+  if constexpr (requires { Way::first(a); }) Way::first(a);
   if (there) Way::part(a, row, mine), tell<Way>(a, told.bank, at, mine);
   if constexpr (!Way::End) done<Sent, Threads<Way>>();
   if (!there) {
-    done<Mixed, Threads<Way>>();
+    if constexpr (!Way::End) done<Mixed, Threads<Way>>();
     if (!lane) told.tell(0.f);
     return;
   }
@@ -200,6 +202,10 @@ __device__ __forceinline__ void row_of(const Take& a, const streams::Half& next,
   } else {
 #pragma unroll
     for (int j = 0; j < 4; ++j) __stcs(wide + j * (Hidden / 2), n[j]);  // nothing reads them before the next half's exchange
+    if (a.tap)
+      reinterpret_cast<half2*>(a.tap + row * Hidden + col)[0] = __floats2half2_rn(
+          (((n[0].x + n[1].x) + n[2].x) + n[3].x) * 0x1p-8f,
+          (((n[0].y + n[1].y) + n[2].y) + n[3].y) * 0x1p-8f);
     const float squares[2] = {Way::squares(n), Way::square(c)};
     const float square = fold(squares);
     if (lane == 0) a.sums[(row * Strips + strip) * Sums + Products] = square;
@@ -233,9 +239,10 @@ __device__ __forceinline__ void products_of(const Take& a, const streams::Half& 
   }
 }
 
-// Way: Rows, Slot, N words a lane and their kind Word; End, with no next half; part, whole, linear, more, collapsed, squares, square, dot, length.
-template <class Way>
-__global__ void __launch_bounds__(Threads<Way>, 1) settle(const __grid_constant__ Take a) {
+// Way: Rows, Slot, N words a lane and their kind Word; End, with no next half; part, whole, linear, more, collapsed, squares, square, dot, length. And first, if all the
+// rows' warps have something to wait for before they send. `T`: `Take` and what the way needs beside it.
+template <class Way, class T = Take>
+__global__ void __launch_bounds__(Threads<Way>, 1) settle(const __grid_constant__ T a) {
   const streams::Half next(a.next);
   const int warp = threadIdx.x / 32;
   __shared__ Streams<Way> mixed;
@@ -244,6 +251,6 @@ __global__ void __launch_bounds__(Threads<Way>, 1) settle(const __grid_constant_
   else if constexpr (!Way::End)
     products_of<Way>(a, next, mixed, warp - Way::Rows);
 }
-template <class Way>
-int32_t run(const char* door, const Take& a, void* queue) { return launch_together(door, settle<Way>, Strips, Threads<Way>, a, queue); }
+template <class Way, class T = Take>
+int32_t run(const char* door, const T& a, void* queue) { return launch_together(door, settle<Way, T>, Strips, Threads<Way>, a, queue); }
 }  // namespace honeypot::settle

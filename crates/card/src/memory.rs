@@ -7,7 +7,7 @@
 
 use crate::driver::{Access, Context, Driver, Kind};
 use crate::fault::{At, Done, Fault, HERE, What};
-use crate::{Brand, Card};
+use crate::{Brand, Card, nodes};
 use std::collections::BTreeMap;
 use std::ffi::{c_int, c_void};
 use std::fs::File;
@@ -20,6 +20,9 @@ use std::thread::JoinHandle;
 unsafe extern "C" {
     fn mmap(at: *mut c_void, bytes: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
     fn madvise(at: *mut c_void, bytes: usize, what: c_int) -> c_int;
+    #[cfg(test)]
+    fn munmap(at: *mut c_void, bytes: usize) -> c_int;
+    fn syscall(number: i64, ...) -> i64;
 }
 
 /// Address space is reserved in whole steps of so many bytes.
@@ -211,20 +214,53 @@ pub(crate) fn shared_pages(bytes: u64) -> Done<u64> {
     Ok(host as u64)
 }
 
-/// All ranks address the same shared mapping, including the exchange boxes.
-pub(crate) fn pin_shared(driver: &Driver, at: u64, bytes: u64) -> Done {
-    pin(driver, at, bytes, Reach::EveryCard)
+const ON_THE_HOST: c_int = 2;
+
+/// Address space for so much of the host's memory, whole pages of 2 MiB. `make` puts the driver's memory into it.
+pub(crate) fn host_space(driver: &Driver, bytes: u64) -> Done<u64> {
+    let mut at = 0;
+    if bytes == 0 || !bytes.is_multiple_of(Sort::Card.page()) {
+        return Err(Fault::refused(format!("{bytes} bytes of host memory are not whole pages of the driver's")));
+    }
+    // SAFETY: writes one address.
+    unsafe { driver.reserve(&mut at, bytes as usize, Sort::Card.page() as usize, 0, 0) }.at(|| format!("address space for {bytes} bytes of the host's memory"))?;
+    Ok(at)
 }
 
-/// Which cards reach pinned memory. The driver lays its pages out for each of them, one after the other.
-#[derive(Clone, Copy)]
-enum Reach {
+/// Host memory of the driver's own at `at`, for the life of the program: this process sees it and the cards that are named, no others. What stands in it nobody knows. `node`: which
+/// of the host's memories it lies in, none: wherever the driver likes. Registered pages the driver lays out for EVERY card, whatever it is asked, and each card pays 8 bytes of
+/// its own memory for every 4,096: MEASURED, 2026-12-30, four V100s, 546 MiB of each for 289 GB of which it reads a quarter. These cost the cards that are named only, and come faster:
+/// 8 GiB in 2 s and not 5.5. Copies are as fast, and so is a processor that reads them.
+/// The driver has a word of its own for a memory with a number (CU_MEM_LOCATION_TYPE_HOST_NUMA) and says "invalid value" to every number but the first card's: MEASURED the same day. It
+/// takes its pages by the rule of the thread that asks.
+pub(crate) fn make(driver: &Driver, at: u64, bytes: u64, node: Option<u32>, cards: &[c_int]) -> Done {
+    let place = || format!("{bytes} bytes of the driver's host memory at {at:#x}, memory {node:?}");
+    let kind = Kind { sort: 1, handles: 0, place: ON_THE_HOST, id: 0, windows: ptr::null_mut(), extra: [0; 8] };
+    let on_the_host = Access { place: ON_THE_HOST, id: 0, allowed: READ_WRITE };
+    let who: Vec<_> = cards.iter().map(|&id| Access { place: ON_A_CARD, id, allowed: READ_WRITE }).chain([on_the_host]).collect();
+    let mut memory = 0;
+    // SAFETY: writes one handle. A size that is not whole pages is refused by the driver.
+    let mut create = || unsafe { driver.create(&mut memory, bytes as usize, &kind, 0) };
+    match node {
+        None => create(),
+        Some(node) => nodes::within(node, create).map_err(|why| Fault::refused(format!("{}: {why}", place())))?,
+    }.at(place)?;
+    // SAFETY: the range is the caller's own part of `host_space`, and all of it is mapped when it is opened.
+    unsafe {
+        driver.map(at, bytes as usize, 0, memory, 0).at(place)?;
+        driver.allow(at, bytes as usize, who.as_ptr(), who.len()).at(place)
+    }
+}
+
+/// Which cards registered memory is for. The driver lays its pages out for each of them, one after the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
     ThisCard = 2,
     EveryCard = 3,
 }
 
 /// Makes the host's pages at `at` pinned and seen by the cards at the same address.
-fn pin(driver: &Driver, at: u64, bytes: u64, reach: Reach) -> Done {
+pub(crate) fn pin(driver: &Driver, at: u64, bytes: u64, reach: Reach) -> Done {
     let (host, mut seen) = (at as *mut c_void, 0);
     // SAFETY: pages of our own.
     unsafe {
@@ -256,7 +292,7 @@ fn by_many(bytes: usize, work: impl Fn(Range<usize>) -> std::io::Result<()> + Sy
 /// The pages of a big fresh block are there before the driver asks for them: it would take them one after the other, with one thread. MEASURED, 2026-12-30, 12 GiB:
 /// 6.8 s by the driver alone, 2.4 s with this. Large pages come and go faster where the system has free ones. Where it first had to move other pages together, a start with 24 GB
 /// took 15 to 18 s and not 9 to 14, though a fifth of the memory was free.
-fn take_pages(host: *mut c_void, bytes: usize) -> Done {
+pub(crate) fn take_pages(host: *mut c_void, bytes: usize) -> Done {
     let first = host as usize;
     by_many(bytes, |part| {
         // SAFETY: pages of a mapping of our own that nobody else knows yet. They hold zeros and get one.
@@ -426,23 +462,37 @@ fn pinned(driver: &Driver, bytes: usize, node: Option<u32>, reach: Reach) -> Don
     if host as isize == -1 {
         return Err(Fault::refused(format!("no {bytes} bytes of host memory: {}", std::io::Error::last_os_error())));
     }
-    if let Some(node) = node {
-        // Linux x86-64, the same ABI as the driver bindings.
-        const MBIND: i64 = 237;
-        const MPOL_BIND: i32 = 2;
-        unsafe extern "C" { fn syscall(number: i64, ...) -> i64; }
-        let mask = 1u64.checked_shl(node).ok_or_else(|| Fault::refused("NUMA node exceeds one mask"))?;
-        // SAFETY: anonymous mapping above, whole pages and one readable
-        // 64-bit nodemask. No access to this memory before binding.
-        if unsafe { syscall(MBIND, host, bytes, MPOL_BIND, &mask, 64u64, 0u32) } != 0 {
-            return Err(Fault::refused(format!("bind {bytes} bytes to NUMA {node}: {}", std::io::Error::last_os_error())));
-        }
-    }
+    settle(host as u64, bytes as u64, node.as_slice())?;
     if bytes >= BIG {
         take_pages(host, bytes)?;
     }
     pin(driver, host as u64, bytes as u64, reach)?;
     Ok((host as u64, bytes as u64))
+}
+
+/// Before the system gives these pages: in which of the host's memories they are to lie, by turns if there are several. None: wherever it puts them.
+pub(crate) fn settle(at: u64, bytes: u64, nodes: &[u32]) -> Done {
+    #[cfg(target_arch = "x86_64")]
+    const MBIND: i64 = 237;
+    #[cfg(target_arch = "aarch64")]
+    const MBIND: i64 = 235;
+    // MPOL_BIND and MPOL_INTERLEAVE of linux/mempolicy.h.
+    let how: c_int = match nodes {
+        [] => return Ok(()),
+        [_] => 2,
+        _ => 3,
+    };
+    let mask = nodes.iter().try_fold(0u64, |mask, &node| Some(mask | 1u64.checked_shl(node)?)).ok_or_else(|| Fault::refused(format!("a memory with a number over 63 in {nodes:?}")))?;
+    // Whole pages: one that another range has a part of goes with that.
+    let (from, to) = (at.next_multiple_of(PAGE as u64), at + bytes);
+    if from >= to {
+        return Ok(());
+    }
+    // SAFETY: changes where these pages will lie, and nothing that stands in them. It reads one word of nodes; the system counts one bit more than it reads.
+    match unsafe { syscall(MBIND, from, (to - from) / PAGE as u64 * PAGE as u64, how, &raw const mask, 65u64, 0u32) } {
+        0 => Ok(()),
+        _ => Err(Fault::refused(format!("{bytes} bytes of host memory in the memories {nodes:?}: {}", std::io::Error::last_os_error()))),
+    }
 }
 
 /// What this process has at a place it cannot get, in the system's own words.
@@ -487,6 +537,41 @@ mod tests {
         // SAFETY: nobody uses it.
         unsafe { return_pages(host, bytes) }.unwrap();
         assert_eq!(there(), 0);
+    }
+
+    /// Whether the system gives no page of this memory while another one has some: it has fewer than it wants to keep, because files fill it.
+    fn is_short(node: u32) -> bool {
+        let zones = std::fs::read_to_string("/proc/zoneinfo").unwrap();
+        let zone = zones.split("Node ").find(|zone| zone.starts_with(&format!("{node}, zone   Normal"))).expect("the zone that programs get their pages from");
+        let of = |name: &str| zone.lines().find_map(|line| line.trim().strip_prefix(name)).expect(name).trim().parse::<u64>().unwrap();
+        of("pages free") <= of("high")
+    }
+
+    /// The system says itself where the pages lie.
+    #[test]
+    fn pages_lie_where_they_are_told_to() {
+        let _alone = crate::nodes::ACCOUNT.lock().unwrap();
+        let there = std::fs::read_to_string("/sys/devices/system/node/has_memory").unwrap();
+        let nodes: Vec<u32> = there.trim().split([',', '-']).map(|node| node.parse().unwrap()).collect();
+        let bytes = 32 << 20;
+        for told in [&nodes[..1], &nodes[..]] {
+            let short = nodes.iter().any(|&node| is_short(node));
+            // SAFETY: a fresh mapping.
+            let host = unsafe { mmap(ptr::null_mut(), bytes, READ_WRITE, PRIVATE_EMPTY, -1, 0) };
+            assert_ne!(host as isize, -1);
+            settle(host as u64, bytes as u64, told).unwrap();
+            take_pages(host, bytes).unwrap();
+            let maps = std::fs::read_to_string("/proc/self/numa_maps").unwrap();
+            let line = maps.lines().find(|line| line.starts_with(&format!("{:x} ", host as usize))).expect("a range of its own");
+            assert!(line.contains(if told.len() == 1 { "bind:" } else { "interleave:" }), "{line}");
+            let each = 8192 / told.len();
+            // By turns is a wish: the pages of a memory that is short come from the others.
+            let equal = told.iter().all(|node| line.contains(&format!(" N{node}={each}")));
+            assert!(equal || told.len() > 1 && (short || nodes.iter().any(|&node| is_short(node))), "{line}");
+            // SAFETY: nobody has it any more.
+            assert_eq!(unsafe { munmap(host, bytes) }, 0);
+        }
+        assert!(settle(4096, 4096, &[64]).unwrap_err().to_string().contains("over 63"));
     }
 
     // Addresses of a real PyTorch process on an RTX 3090, 2026-12-25: a card piece of 33 MiB ends in the step in which pinned memory begins.

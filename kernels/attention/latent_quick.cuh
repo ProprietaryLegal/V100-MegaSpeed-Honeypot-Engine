@@ -178,24 +178,31 @@ __device__ __forceinline__ T* in(uint8_t* shared, int at) { return reinterpret_c
 // Where sixteen bytes of a scored key lie, in sixteens: eight neighbouring pieces of a key, or a piece of eight neighbouring keys, in eight different places of 128 bytes.
 __device__ __forceinline__ int slot(int piece, int key) { return piece * Slice + (key & ~7) + ((key + piece) & 7); }
 
+template <bool Multi = false>
+__device__ __forceinline__ const half* zero_key(const Args& a) {
+  if constexpr (Multi) return a.made;
+  return a.made + Rows * Dim;
+}
+
 // What a row sees of the window: its key k has position first + k; those from the round's first position on are the round's own.
 struct Window {
   int first, start;
   unsigned earlier, all;
-  __device__ __forceinline__ Window(const Args& a, int row) {
+  __device__ __forceinline__ Window(const Args& a, int row, int chat_rows = Rows) {
     const int64_t base = a.positions[0], here = a.positions[row];
     const bool good = uint64_t(base) < 1048576 && uint64_t(here) < 1048576 && here == base + row;
     if (a.valid[row] && !good && !threadIdx.x) atomicCAS(a.status, 0u, 14u);
     first = good ? int(here) - (Near - 1) : -Near;
     start = good ? int(base) : 0;
     const bool valid = a.valid[row] && good;
-    earlier = valid ? max(start, 0) : 0, all = valid ? max(start + Rows, 0) : 0;
+    earlier = valid ? max(start, 0) : 0, all = valid ? max(start + chat_rows, 0) : 0;
   }
   __device__ __forceinline__ bool sees(int k) const { return unsigned(first + k) < all; }
   __device__ __forceinline__ bool old(int k) const { return unsigned(first + k) < earlier; }
   __device__ __forceinline__ bool own(int k) const { return sees(k) && !old(k); }
   // Where an earlier key lies; zeros for one that the row does not see, or that is not in memory yet.
-  __device__ __forceinline__ const half* key(const Args& a, int k) const { return old(k) ? a.ring + ((first + k) & 255) * Dim : a.made + Rows * Dim; }
+  template <bool Multi = false>
+  __device__ __forceinline__ const half* key(const Args& a, int k) const { return old(k) ? a.ring + ((first + k) & 255) * Dim : zero_key<Multi>(a); }
 };
 
 // The rows' own window keys, a warp a row. A lane has four neighbouring values of every quarter, beginning with quarter `from`.
@@ -243,6 +250,7 @@ struct Own {
   }
 };
 // For a block that sums values its own 128 columns; for the one that scores them all. A row's own also goes to the ring, whose place held position - 256, which no row of this round sees.
+template <bool Multi = false>
 __device__ __forceinline__ void own_keys(const Args& a, Own& own, const Window& w, int row, bool far, uint8_t* shared) {
   const int j = threadIdx.x >> 5, lane = threadIdx.x & 31, key = w.start + j - w.first - (Near - Slice);
   const float root = own.root();
@@ -254,7 +262,8 @@ __device__ __forceinline__ void own_keys(const Args& a, Own& own, const Window& 
       in<uint2>(shared, OwnAt)[threadIdx.x] = made;
       continue;
     }
-    if (!row) reinterpret_cast<uint2*>(a.made)[j * (Dim / 4) + at] = made;
+    if constexpr (!Multi)
+      if (!row) reinterpret_cast<uint2*>(a.made)[j * (Dim / 4) + at] = made;
     if (w.all && key < Slice) in<uint2>(shared, NearAt)[slot(at >> 1, key) * 2 + (at & 1)] = made;
     if (j == row && a.insert && w.sees(Near - 1)) reinterpret_cast<uint2*>(a.ring + ((w.first + Near - 1) & 255) * Dim)[at] = made;
   }
@@ -286,7 +295,7 @@ struct Queries {
 };
 
 // Where the chosen keys lie. `kept`: which of the 64 to score the row sees.
-template <int Stride>
+template <int Stride, bool Multi = false>
 __device__ __forceinline__ void find(const Args& a, int row, int slice, uint8_t* shared, bool* kept) {
   const int t = threadIdx.x;
   int r[2];
@@ -298,7 +307,7 @@ __device__ __forceinline__ void find(const Args& a, int row, int slice, uint8_t*
     const bool inside = unsigned(r[i]) < unsigned(a.rows);
     if (a.valid[row] && !inside && r[i] != -1) atomicCAS(a.status, 0u, 16u);
     const bool sees = inside && r[i] < seen;
-    in<const uint8_t*>(shared, PlaceAt)[i * Threads + t] = sees ? a.hot + size_t(r[i]) * Stride : reinterpret_cast<const uint8_t*>(a.made + Rows * Dim);
+    in<const uint8_t*>(shared, PlaceAt)[i * Threads + t] = sees ? a.hot + size_t(r[i]) * Stride : reinterpret_cast<const uint8_t*>(zero_key<Multi>(a));
     if ((i * Threads + t) / Slice == slice) kept[t % Slice] = sees;
   }
 }
@@ -340,11 +349,12 @@ struct Scored {
       in<uint32_t>(shared, ScaleAt)[piece * Slice + k] = scales(__byte_perm(v[4 + i].x, 0, 0x4140));
     }
   }
+  template <bool Multi = false>
   __device__ __forceinline__ void ask_near(const Args& a, const Window& w, int from) {
     const int t = threadIdx.x;
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
-      const uint4* key = reinterpret_cast<const uint4*>(w.key(a, from + h * 32 + (t >> 3))) + (t & 7);
+      const uint4* key = reinterpret_cast<const uint4*>(w.key<Multi>(a, from + h * 32 + (t >> 3))) + (t & 7);
 #pragma unroll
       for (int i = 0; i < 8; ++i) v[h * 8 + i] = __ldg(key + i * 8);
     }
@@ -394,11 +404,12 @@ __device__ __forceinline__ void bring_stage(int part, uint8_t* shared) {
 // The window's columns for the second product, [warp][32 steps][4 keys][32 columns], eight as (0 4 1 5 2 6 3 7).
 struct Columns {
   uint4 v[8];
+  template <bool Multi = false>
   __device__ __forceinline__ void ask(const Args& a, const Window& w, int part) {
     const int t = threadIdx.x;
 #pragma unroll
     for (int h = 0; h < 4; ++h) {
-      const uint4* key = reinterpret_cast<const uint4*>(w.key(a, h * 32 + (t >> 3))) + part * (Out / 8) + (t & 7);
+      const uint4* key = reinterpret_cast<const uint4*>(w.key<Multi>(a, h * 32 + (t >> 3))) + part * (Out / 8) + (t & 7);
 #pragma unroll
       for (int i = 0; i < 2; ++i) v[h * 2 + i] = __ldg(key + i * 8);
     }
@@ -571,32 +582,31 @@ __device__ __forceinline__ void values(const uint4* prob, const uint2* window, c
 // One of the 60 blocks, with its own shared memory: SharedBytes, and a flag for each key that it scores. `meet` is the barrier of its 256
 // threads. A launch that does more than read is told where the reading leaves something free: `asked`, by all of them, when the block has
 // all it needs of the card's memory; `idle`, by its last four warps, when they have nothing more to do before the outputs are written.
-template <int Stride, class Meet, class Asked, class Idle>
-__device__ __forceinline__ void read_row(const Args& a, uint8_t* shared, bool* kept, Meet&& meet, Asked&& asked, Idle&& idle) {
+template <int Stride, bool Multi = false, class Meet, class Asked, class Idle>
+__device__ __forceinline__ void read_row_of(const Args& a, int row, int slice, int chat_rows, uint8_t* shared, bool* kept, Meet&& meet, Asked&& asked, Idle&& idle) {
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
-  const int row = blockIdx.x / Slices, slice = blockIdx.x % Slices;
   const int part = slice & 3, head0 = (slice >> 2) * Half;  // of the first eight blocks
   const bool far = slice < Outs, chain = warp < Chains;
   const int from = far ? slice * Slice : (slice - Outs) * Slice;  // the first key to score, among the chosen or in the window
 
-  const Window w(a, row);
+  const Window w(a, row, chat_rows);
   {
     Queries queries;
     Own own;
     Scored scored;
-    const bool makes = warp < Rows && (far || slice == Slices - 1);
+    const bool makes = warp < chat_rows && (far || slice == Slices - 1);
     queries.ask(a, row);
     if (makes) own.ask(a, far ? part : 0);
     if (far) {
-      find<Stride>(a, row, slice, shared, kept);
+      find<Stride, Multi>(a, row, slice, shared, kept);
       meet();
       scored.ask_far<Stride>(slice, shared);
     } else {
       if (t < Slice) kept[t] = w.sees(from + t);
-      scored.ask_near(a, w, from);
+      scored.ask_near<Multi>(a, w, from);
     }
     queries.keep(in<uint4>(shared, far ? QueryAt : NearQueryAt));
-    if (makes) own_keys(a, own, w, row, far, shared);
+    if (makes) own_keys<Multi>(a, own, w, row, far, shared);
     if (far)
       scored.keep_far(shared);
     else
@@ -634,7 +644,7 @@ __device__ __forceinline__ void read_row(const Args& a, uint8_t* shared, bool* k
     Columns columns;
     Scores scores;
     // Nothing behind the scores waits for memory: the sink and the last turn's angles are asked for with the columns.
-    columns.ask(a, w, part);
+    columns.ask<Multi>(a, w, part);
     const float sink = __ldg(a.sink + head0 + warp);
     if (turns) {
       const float2* angle = reinterpret_cast<const float2*>(a.angles + row * Turn) + lane - (32 - Turn / 4);
@@ -665,6 +675,11 @@ __device__ __forceinline__ void read_row(const Args& a, uint8_t* shared, bool* k
   if (turns)  // 0 - s, as the server writes it: at position 0 the sine stays +0.
     x = turned(x, cosine.x, __fsub_rn(0.f, sine.x)), y = turned(y, cosine.y, __fsub_rn(0.f, sine.y));
   reinterpret_cast<uint2*>(a.out + (size_t(row) * Heads + head0) * Dim + warp * Dim + part * Out)[lane] = tripped(x, y);
+}
+
+template <int Stride, class Meet, class Asked, class Idle>
+__device__ __forceinline__ void read_row(const Args& a, uint8_t* shared, bool* kept, Meet&& meet, Asked&& asked, Idle&& idle) {
+  read_row_of<Stride, false>(a, blockIdx.x / Slices, blockIdx.x % Slices, Rows, shared, kept, static_cast<Meet&&>(meet), static_cast<Asked&&>(asked), static_cast<Idle&&>(idle));
 }
 
 // What a door says of all this but the output. A text: why it is refused.

@@ -14,8 +14,8 @@ pub(super) enum Order {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ticks {
-    pub issued: u32,
-    pub passed: u32,
+    pub issued: u64,
+    pub passed: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -211,7 +211,7 @@ impl Round {
         })
     }
 
-    pub(super) fn ticks(&self, id: CardNo, issued: u32, passed: u32) -> Done<Duration> {
+    pub(super) fn ticks(&self, id: CardNo, issued: u64, passed: u64) -> Done<Duration> {
         self.watch.edit(|b, now| {
             let row = b.row.at();
             let (_, s) = self.pending(b, id)?;

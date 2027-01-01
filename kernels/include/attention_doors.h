@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from attention_doors(): the engine refuses one that was built for other doors. */
-#define ATTENTION_DOORS 0x3760ec0b561bde10ull
+#define ATTENTION_DOORS 0x78440fd391f54fc4ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -477,6 +477,25 @@ DOORS_CHECK(sizeof(attention_latent_ask_t) == 64, "layout");
 DOORS_CHECK(offsetof(attention_latent_ask_t, weights) == 56, "layout");
 int32_t attention_latent_ask(const attention_latent_ask_t* d, void* queue);
 
+/* Index clock, eight local index heads and their weights in one launch (six rows) */
+typedef struct attention_latent_round_ask_t {
+  int32_t rows; /* 1..=6 */
+  int32_t narrow;
+  const void* meta; /* read: i32 [8], at a multiple of 4 */
+  const void* low; /* read: half [rows][1280], at a multiple of 16 */
+  const void* matrix; /* read: half [1024][1280], at a multiple of 16 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* project; /* read: half [8][5120], at a multiple of 16 */
+  void* positions; /* written: u64 [6], at a multiple of 8 */
+  void* valid; /* written: u8 [6], at a multiple of 16 */
+  void* stats; /* written: u64 [4], at a multiple of 8 */
+  void* query; /* written: half [6][8][128], at a multiple of 16 */
+  void* weights; /* written: half [6][8], at a multiple of 16 */
+} attention_latent_round_ask_t;
+DOORS_CHECK(sizeof(attention_latent_round_ask_t) == 88, "layout");
+DOORS_CHECK(offsetof(attention_latent_round_ask_t, weights) == 80, "layout");
+int32_t attention_latent_round_ask(const attention_latent_round_ask_t* d, void* queue);
+
 /* Four 320-column query products, turn and MX4, forty weight splits */
 typedef struct attention_latent_prompt_ask_t {
   int32_t rows; /* 7..=4092 */
@@ -591,6 +610,103 @@ typedef struct attention_latent_engram_t {
 DOORS_CHECK(sizeof(attention_latent_engram_t) == 40, "layout");
 DOORS_CHECK(offsetof(attention_latent_engram_t, output) == 32, "layout");
 int32_t attention_latent_engram(const attention_latent_engram_t* d, void* queue);
+
+/* Quarter Q8 split projection and norm for up to eight rows */
+typedef struct attention_eight_split_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  int32_t rank; /* 0..=3 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* qa; /* read: u8 [1280][5120], at a multiple of 16 */
+  const void* qa_scale; /* read: half [1280][160][2], at a multiple of 16 */
+  const void* kv; /* read: u8 [512][5120], at a multiple of 16 */
+  const void* kv_scale; /* read: half [512][160][2], at a multiple of 16 */
+  const void* norm; /* read: f32 [1280], at a multiple of 4 */
+  void* box0; /* read and written: u16 [8][1792], at a multiple of 16 */
+  void* box1; /* read and written: u16 [8][1792], at a multiple of 16 */
+  void* box2; /* read and written: u16 [8][1792], at a multiple of 16 */
+  void* box3; /* read and written: u16 [8][1792], at a multiple of 16 */
+  void* low; /* written: half [8][1280], at a multiple of 16 */
+  void* raw; /* written: half [8][512], at a multiple of 16 */
+} attention_eight_split_t;
+DOORS_CHECK(sizeof(attention_eight_split_t) == 112, "layout");
+DOORS_CHECK(offsetof(attention_eight_split_t, raw) == 104, "layout");
+int32_t attention_eight_split(const attention_eight_split_t* d, void* queue);
+
+/* All Q8 split tiles on one rank for up to eight rows, using a local box */
+typedef struct attention_eight_solo_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* qa; /* read: u8 [1280][5120], at a multiple of 16 */
+  const void* qa_scale; /* read: half [1280][160][2], at a multiple of 16 */
+  const void* kv; /* read: u8 [512][5120], at a multiple of 16 */
+  const void* kv_scale; /* read: half [512][160][2], at a multiple of 16 */
+  const void* norm; /* read: f32 [1280], at a multiple of 4 */
+  void* work; /* work space: u16 [8][1792], at a multiple of 16 */
+  void* low; /* written: half [8][1280], at a multiple of 16 */
+  void* raw; /* written: half [8][512], at a multiple of 16 */
+} attention_eight_solo_t;
+DOORS_CHECK(sizeof(attention_eight_solo_t) == 88, "layout");
+DOORS_CHECK(offsetof(attention_eight_solo_t, raw) == 80, "layout");
+int32_t attention_eight_solo(const attention_eight_solo_t* d, void* queue);
+
+/* Eight rows to 16 local heads */
+typedef struct attention_eight_query_t {
+  const void* hidden; /* read: half [8][1280], at a multiple of 16 */
+  const void* codes0; /* read: u8 [8192][640], at a multiple of 16 */
+  const void* high0; /* read: u32 [8192][40], at a multiple of 4 */
+  const void* scale0; /* read: half [8192][40][2], at a multiple of 16 */
+  void* output; /* written: half [8][8192], at a multiple of 16 */
+} attention_eight_query_t;
+DOORS_CHECK(sizeof(attention_eight_query_t) == 40, "layout");
+DOORS_CHECK(offsetof(attention_eight_query_t, output) == 32, "layout");
+int32_t attention_eight_query(const attention_eight_query_t* d, void* queue);
+
+/* Two groups of eight heads in one launch, up to eight rows, with optional late hyper-connection coefficients on block 64 */
+typedef struct attention_eight_groups_t {
+  int32_t rows; /* 1..=8 */
+  const void* hidden; /* read: half [rows][8192], at a multiple of 16 */
+  const void* codes0; /* read: u8 [1024][2048], at a multiple of 16 */
+  const void* high0; /* read: u32 [1024][128], at a multiple of 4 */
+  const void* scale0; /* read: half [1024][128][2], at a multiple of 16 */
+  const void* codes1; /* read: u8 [1024][2048], at a multiple of 16 */
+  const void* high1; /* read: u32 [1024][128], at a multiple of 4 */
+  const void* scale1; /* read: half [1024][128][2], at a multiple of 16 */
+  void* output; /* written: half [8][2048], at a multiple of 16 */
+  int32_t late; /* 0..=8 */
+  const void* sums; /* read: f32 [8][80][32], at a multiple of 16; may be missing */
+  const void* half; /* read: u8 [1976832], at a multiple of 256; may be missing */
+  void* pre; /* written: f32 [late][4], at a multiple of 16; may be missing */
+  void* mix; /* written: f32 [late][20], at a multiple of 16; may be missing */
+} attention_eight_groups_t;
+DOORS_CHECK(sizeof(attention_eight_groups_t) == 112, "layout");
+DOORS_CHECK(offsetof(attention_eight_groups_t, mix) == 104, "layout");
+int32_t attention_eight_groups(const attention_eight_groups_t* d, void* queue);
+
+/* Eight partial rows before the board sum */
+typedef struct attention_eight_back_t {
+  const void* hidden; /* read: half [8][2048], at a multiple of 16 */
+  const void* codes0; /* read: u8 [5120][1024], at a multiple of 16 */
+  const void* high0; /* read: u32 [5120][64], at a multiple of 4 */
+  const void* scale0; /* read: half [5120][64][2], at a multiple of 16 */
+  void* output; /* written: half [8][5120], at a multiple of 16 */
+} attention_eight_back_t;
+DOORS_CHECK(sizeof(attention_eight_back_t) == 40, "layout");
+DOORS_CHECK(offsetof(attention_eight_back_t, output) == 32, "layout");
+int32_t attention_eight_back(const attention_eight_back_t* d, void* queue);
+
+/* This card's quarter of the four keys and the value of eight rows' Engram */
+typedef struct attention_eight_engram_t {
+  const void* hidden; /* read: half [8][6144], at a multiple of 16 */
+  const void* codes0; /* read: u8 [6400][3072], at a multiple of 16 */
+  const void* high0; /* read: u32 [6400][192], at a multiple of 4 */
+  const void* scale0; /* read: half [6400][192][2], at a multiple of 16 */
+  void* output; /* written: half [8][6400], at a multiple of 16 */
+} attention_eight_engram_t;
+DOORS_CHECK(sizeof(attention_eight_engram_t) == 40, "layout");
+DOORS_CHECK(offsetof(attention_eight_engram_t, output) == 32, "layout");
+int32_t attention_eight_engram(const attention_eight_engram_t* d, void* queue);
 
 /* Paired compressor of keys, six-row tiles */
 typedef struct attention_latent_pair_t {
@@ -764,6 +880,30 @@ DOORS_CHECK(sizeof(attention_latent_send_t) == 80, "layout");
 DOORS_CHECK(offsetof(attention_latent_send_t, mail3) == 72, "layout");
 int32_t attention_latent_send(const attention_latent_send_t* d, void* queue);
 
+/* Sum the four ranks, optionally share tables, and send at most 1024 local contenders per row, six rows, in one launch */
+typedef struct attention_latent_contend_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rank; /* 0..=3 */
+  int32_t groups; /* 1..=1048576 */
+  int32_t ratio; /* 1..=2 */
+  const void* positions; /* read: u64 [6], at a multiple of 8 */
+  const void* valid; /* read: u8 [6], at a multiple of 16 */
+  void* inbox; /* read and written: u16 [6][up(groups, 512)], at a multiple of 16 */
+  void* counts; /* read and written: i32 [12294], at a multiple of 4 */
+  void* sums; /* work space: u16 [6][up(groups, 512) / 4], at a multiple of 16 */
+  void* mail0; /* read and written: u8 [196704], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [196704], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [196704], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [196704], at a multiple of 16 */
+  void* table0; /* written: u16 [6][up(groups, 512) / 4], at a multiple of 16; may be missing */
+  void* table1; /* written: u16 [6][up(groups, 512) / 4], at a multiple of 16; may be missing */
+  void* table2; /* written: u16 [6][up(groups, 512) / 4], at a multiple of 16; may be missing */
+  void* table3; /* written: u16 [6][up(groups, 512) / 4], at a multiple of 16; may be missing */
+} attention_latent_contend_t;
+DOORS_CHECK(sizeof(attention_latent_contend_t) == 128, "layout");
+DOORS_CHECK(offsetof(attention_latent_contend_t, table3) == 120, "layout");
+int32_t attention_latent_contend(const attention_latent_contend_t* d, void* queue);
+
 /* Select 512 by score then lower id and return in position order */
 typedef struct attention_latent_best_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
@@ -777,6 +917,22 @@ typedef struct attention_latent_best_t {
 DOORS_CHECK(sizeof(attention_latent_best_t) == 48, "layout");
 DOORS_CHECK(offsetof(attention_latent_best_t, chosen) == 40, "layout");
 int32_t attention_latent_best(const attention_latent_best_t* d, void* queue);
+
+/* Select 512 by score then lower id, return in position order, and remap through layer 20 blocks */
+typedef struct attention_latent_best_remap_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=6 */
+  int32_t groups; /* 1..=16384 */
+  int32_t ratio; /* 1..=2 */
+  const void* positions; /* read: u64 [6], at a multiple of 8 */
+  const void* valid; /* read: u8 [6], at a multiple of 16 */
+  void* mail; /* read and written: u8 [196704], at a multiple of 16 */
+  const void* blocks; /* read: i32 [rows][2048], at a multiple of 4 */
+  void* chosen; /* written: i32 [6][512], at a multiple of 4 */
+} attention_latent_best_remap_t;
+DOORS_CHECK(sizeof(attention_latent_best_remap_t) == 64, "layout");
+DOORS_CHECK(offsetof(attention_latent_best_remap_t, chosen) == 56, "layout");
+int32_t attention_latent_best_remap(const attention_latent_best_remap_t* d, void* queue);
 
 /* Six rows beyond the bitmap of latent_best, four radix digits then sort 512 */
 typedef struct attention_latent_wide_t {
@@ -1335,6 +1491,78 @@ DOORS_CHECK(sizeof(attention_latent_mixed_t) == 168, "layout");
 DOORS_CHECK(offsetof(attention_latent_mixed_t, mix) == 160, "layout");
 int32_t attention_latent_mixed(const attention_latent_mixed_t* d, void* queue);
 
+/* Interleaved index, window and compressed keys, up to eight rows of up to four chats in one launch */
+typedef struct attention_eight_mixed_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  int32_t counts[4]; /* 0..=6 */
+  int32_t groups; /* 1..=1048576 */
+  int32_t ratio; /* 1..=2 */
+  const void* query; /* read: half [rows][16][512], at a multiple of 16 */
+  const void* raw; /* read: half [rows][512], at a multiple of 16 */
+  const void* norm; /* read: f32 [512], at a multiple of 16 */
+  const void* sink; /* read: f32 [16], at a multiple of 4 */
+  const void* chosen; /* read: i32 [rows][512], at a multiple of 4 */
+  void* ring0; /* read and written: half [256][512], at a multiple of 16 */
+  void* ring1; /* read and written: half [256][512], at a multiple of 16; may be missing */
+  void* ring2; /* read and written: half [256][512], at a multiple of 16; may be missing */
+  void* ring3; /* read and written: half [256][512], at a multiple of 16; may be missing */
+  const void* positions0; /* read: u64 [6], at a multiple of 8 */
+  const void* positions1; /* read: u64 [6], at a multiple of 8; may be missing */
+  const void* positions2; /* read: u64 [6], at a multiple of 8; may be missing */
+  const void* positions3; /* read: u64 [6], at a multiple of 8; may be missing */
+  const void* valid0; /* read: u8 [6], at a multiple of 16 */
+  const void* valid1; /* read: u8 [6], at a multiple of 16; may be missing */
+  const void* valid2; /* read: u8 [6], at a multiple of 16; may be missing */
+  const void* valid3; /* read: u8 [6], at a multiple of 16; may be missing */
+  const void* angles0; /* read: f32 [6][64], at a multiple of 16 */
+  const void* angles1; /* read: f32 [6][64], at a multiple of 16; may be missing */
+  const void* angles2; /* read: f32 [6][64], at a multiple of 16; may be missing */
+  const void* angles3; /* read: f32 [6][64], at a multiple of 16; may be missing */
+  const void* cache0; /* read: u8 [groups][356], at a multiple of 4 */
+  const void* cache1; /* read: u8 [groups][356], at a multiple of 4; may be missing */
+  const void* cache2; /* read: u8 [groups][356], at a multiple of 4; may be missing */
+  const void* cache3; /* read: u8 [groups][356], at a multiple of 4; may be missing */
+  void* scores; /* read and written: u32 [8][16][640], at a multiple of 16 */
+  void* taken; /* read and written: u32 [8][2][4], at a multiple of 4 */
+  const void* zero; /* read: half [512], at a multiple of 16 */
+  void* output; /* written: half [8][16][512], at a multiple of 16 */
+} attention_eight_mixed_t;
+DOORS_CHECK(sizeof(attention_eight_mixed_t) == 272, "layout");
+DOORS_CHECK(offsetof(attention_eight_mixed_t, output) == 264, "layout");
+int32_t attention_eight_mixed(const attention_eight_mixed_t* d, void* queue);
+
+/* Window keys of layers 0 and 1, up to eight rows of up to four chats in one launch */
+typedef struct attention_eight_near_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  int32_t counts[4]; /* 0..=6 */
+  const void* query; /* read: half [rows][16][512], at a multiple of 16 */
+  const void* raw; /* read: half [rows][512], at a multiple of 16 */
+  const void* norm; /* read: f32 [512], at a multiple of 16 */
+  const void* sink; /* read: f32 [16], at a multiple of 4 */
+  void* ring0; /* read and written: half [256][512], at a multiple of 16 */
+  void* ring1; /* read and written: half [256][512], at a multiple of 16; may be missing */
+  void* ring2; /* read and written: half [256][512], at a multiple of 16; may be missing */
+  void* ring3; /* read and written: half [256][512], at a multiple of 16; may be missing */
+  const void* positions0; /* read: u64 [6], at a multiple of 8 */
+  const void* positions1; /* read: u64 [6], at a multiple of 8; may be missing */
+  const void* positions2; /* read: u64 [6], at a multiple of 8; may be missing */
+  const void* positions3; /* read: u64 [6], at a multiple of 8; may be missing */
+  const void* valid0; /* read: u8 [6], at a multiple of 16 */
+  const void* valid1; /* read: u8 [6], at a multiple of 16; may be missing */
+  const void* valid2; /* read: u8 [6], at a multiple of 16; may be missing */
+  const void* valid3; /* read: u8 [6], at a multiple of 16; may be missing */
+  const void* angles0; /* read: f32 [6][64], at a multiple of 16 */
+  const void* angles1; /* read: f32 [6][64], at a multiple of 16; may be missing */
+  const void* angles2; /* read: f32 [6][64], at a multiple of 16; may be missing */
+  const void* angles3; /* read: f32 [6][64], at a multiple of 16; may be missing */
+  void* output; /* written: half [8][16][512], at a multiple of 16 */
+} attention_eight_near_t;
+DOORS_CHECK(sizeof(attention_eight_near_t) == 200, "layout");
+DOORS_CHECK(offsetof(attention_eight_near_t, output) == 192, "layout");
+int32_t attention_eight_near(const attention_eight_near_t* d, void* queue);
+
 /* In one launch latent_mixed and both output products behind it, whose weights come while it reads */
 typedef struct attention_latent_attend_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
@@ -1407,6 +1635,43 @@ typedef struct attention_latent_clock_t {
 DOORS_CHECK(sizeof(attention_latent_clock_t) == 72, "layout");
 DOORS_CHECK(offsetof(attention_latent_clock_t, made) == 64, "layout");
 int32_t attention_latent_clock(const attention_latent_clock_t* d, void* queue);
+
+/* Absolute row positions and turns for up to four chats in one launch (indexed, and optionally non-indexed) */
+typedef struct attention_eight_clock_t {
+  int32_t counts[4]; /* 0..=6 */
+  int32_t both;
+  const void* meta0; /* read: i32 [8], at a multiple of 4 */
+  const void* meta1; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta2; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta3; /* read: i32 [8], at a multiple of 4; may be missing */
+  void* positions0; /* written: u64 [6], at a multiple of 8 */
+  void* positions1; /* written: u64 [6], at a multiple of 8; may be missing */
+  void* positions2; /* written: u64 [6], at a multiple of 8; may be missing */
+  void* positions3; /* written: u64 [6], at a multiple of 8; may be missing */
+  void* valid0; /* written: u8 [6], at a multiple of 16 */
+  void* valid1; /* written: u8 [6], at a multiple of 16; may be missing */
+  void* valid2; /* written: u8 [6], at a multiple of 16; may be missing */
+  void* valid3; /* written: u8 [6], at a multiple of 16; may be missing */
+  void* angles0; /* written: f32 [6][64], at a multiple of 16 */
+  void* angles1; /* written: f32 [6][64], at a multiple of 16; may be missing */
+  void* angles2; /* written: f32 [6][64], at a multiple of 16; may be missing */
+  void* angles3; /* written: f32 [6][64], at a multiple of 16; may be missing */
+  void* near_positions0; /* written: u64 [6], at a multiple of 8; may be missing */
+  void* near_positions1; /* written: u64 [6], at a multiple of 8; may be missing */
+  void* near_positions2; /* written: u64 [6], at a multiple of 8; may be missing */
+  void* near_positions3; /* written: u64 [6], at a multiple of 8; may be missing */
+  void* near_valid0; /* written: u8 [6], at a multiple of 16; may be missing */
+  void* near_valid1; /* written: u8 [6], at a multiple of 16; may be missing */
+  void* near_valid2; /* written: u8 [6], at a multiple of 16; may be missing */
+  void* near_valid3; /* written: u8 [6], at a multiple of 16; may be missing */
+  void* near_angles0; /* written: f32 [6][64], at a multiple of 16; may be missing */
+  void* near_angles1; /* written: f32 [6][64], at a multiple of 16; may be missing */
+  void* near_angles2; /* written: f32 [6][64], at a multiple of 16; may be missing */
+  void* near_angles3; /* written: f32 [6][64], at a multiple of 16; may be missing */
+} attention_eight_clock_t;
+DOORS_CHECK(sizeof(attention_eight_clock_t) == 248, "layout");
+DOORS_CHECK(offsetof(attention_eight_clock_t, near_angles3) == 240, "layout");
+int32_t attention_eight_clock(const attention_eight_clock_t* d, void* queue);
 
 /* Native grouped and back projections of the six-row read */
 typedef struct attention_latent_finish_t {
@@ -1518,6 +1783,29 @@ DOORS_CHECK(sizeof(attention_latent_index_clock_t) == 64, "layout");
 DOORS_CHECK(offsetof(attention_latent_index_clock_t, weights) == 56, "layout");
 int32_t attention_latent_index_clock(const attention_latent_index_clock_t* d, void* queue);
 
+/* Index clock, queries, and head weights for up to eight rows of up to four chats in one launch */
+typedef struct attention_eight_index_ask_t {
+  int32_t rows; /* 1..=8 */
+  int32_t counts[4]; /* 0..=6 */
+  int32_t narrow;
+  const void* meta0; /* read: i32 [8], at a multiple of 4 */
+  const void* meta1; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta2; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta3; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* low; /* read: half [rows][1280], at a multiple of 16 */
+  const void* matrix; /* read: half [1024][1280], at a multiple of 16 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* project; /* read: half [8][5120], at a multiple of 16 */
+  void* positions; /* written: u64 [8], at a multiple of 8 */
+  void* valid; /* written: u8 [8], at a multiple of 16 */
+  void* stats; /* written: u64 [4], at a multiple of 8 */
+  void* query; /* written: half [8][8][128], at a multiple of 16 */
+  void* weights; /* written: half [8][8], at a multiple of 16 */
+} attention_eight_index_ask_t;
+DOORS_CHECK(sizeof(attention_eight_index_ask_t) == 128, "layout");
+DOORS_CHECK(offsetof(attention_eight_index_ask_t, weights) == 120, "layout");
+int32_t attention_eight_index_ask(const attention_eight_index_ask_t* d, void* queue);
+
 /* Layer 20 OWN6 tells all four cards the largest of each four neighbouring sums, as the block search orders them */
 typedef struct attention_latent_share_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
@@ -1550,6 +1838,295 @@ typedef struct attention_latent_short_t {
 DOORS_CHECK(sizeof(attention_latent_short_t) == 40, "layout");
 DOORS_CHECK(offsetof(attention_latent_short_t, blocks) == 32, "layout");
 int32_t attention_latent_short(const attention_latent_short_t* d, void* queue);
+
+/* Score eight heads and post striped partials for up to four chats and eight rows, proportional to each chat's length */
+typedef struct attention_eight_seek_mixed_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=8 */
+  int32_t counts_chat[4]; /* 0..=6 */
+  int32_t groups; /* 1..=1048576 */
+  int32_t ratio; /* 1..=2 */
+  const void* positions; /* read: u64 [8], at a multiple of 8 */
+  const void* valid; /* read: u8 [8], at a multiple of 16 */
+  const void* query; /* read: half [8][8][128], at a multiple of 16 */
+  const void* weights; /* read: half [8][8], at a multiple of 16 */
+  int32_t capacity; /* 1..=1048576 */
+  const void* cache0; /* read: u8 [capacity][356], at a multiple of 16 */
+  const void* cache1; /* read: u8 [capacity][356], at a multiple of 16; may be missing */
+  const void* cache2; /* read: u8 [capacity][356], at a multiple of 16; may be missing */
+  const void* cache3; /* read: u8 [capacity][356], at a multiple of 16; may be missing */
+  const void* blocks; /* read: i32 [rows][2048], at a multiple of 4; may be missing */
+  void* box0; /* read and written: u16 [8][up(groups, 512)], at a multiple of 16 */
+  void* box1; /* read and written: u16 [8][up(groups, 512)], at a multiple of 16 */
+  void* box2; /* read and written: u16 [8][up(groups, 512)], at a multiple of 16 */
+  void* box3; /* read and written: u16 [8][up(groups, 512)], at a multiple of 16 */
+  void* stats; /* read and written: u64 [4], at a multiple of 8 */
+  void* counts; /* written: i32 [16392], at a multiple of 4 */
+} attention_eight_seek_mixed_t;
+DOORS_CHECK(sizeof(attention_eight_seek_mixed_t) == 168, "layout");
+DOORS_CHECK(offsetof(attention_eight_seek_mixed_t, counts) == 160, "layout");
+int32_t attention_eight_seek_mixed(const attention_eight_seek_mixed_t* d, void* queue);
+
+/* Sum four cards' striped partials for this rank's quarter, up to eight rows of up to four chats */
+typedef struct attention_eight_own_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=8 */
+  int32_t counts_chat[4]; /* 0..=6 */
+  int32_t groups; /* 1..=1048576 */
+  int32_t ratio; /* 1..=2 */
+  const void* positions; /* read: u64 [8], at a multiple of 8 */
+  const void* valid; /* read: u8 [8], at a multiple of 16 */
+  void* inbox; /* read and written: u16 [8][up(groups, 512)], at a multiple of 16 */
+  void* counts; /* read and written: i32 [16392], at a multiple of 4 */
+  void* sums; /* written: u16 [8][up(groups, 512) / 4], at a multiple of 16 */
+} attention_eight_own_t;
+DOORS_CHECK(sizeof(attention_eight_own_t) == 80, "layout");
+DOORS_CHECK(offsetof(attention_eight_own_t, sums) == 72, "layout");
+int32_t attention_eight_own(const attention_eight_own_t* d, void* queue);
+
+/* Layer 20 eight_own plus four-neighbour score maxima to all four cards, up to eight rows */
+typedef struct attention_eight_share_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=8 */
+  int32_t counts_chat[4]; /* 0..=6 */
+  int32_t groups; /* 1..=1048576 */
+  int32_t ratio; /* 1..=2 */
+  const void* positions; /* read: u64 [8], at a multiple of 8 */
+  const void* valid; /* read: u8 [8], at a multiple of 16 */
+  void* inbox; /* read and written: u16 [8][up(groups, 512)], at a multiple of 16 */
+  void* counts; /* read and written: i32 [16392], at a multiple of 4 */
+  void* sums; /* written: u16 [8][up(groups, 512) / 4], at a multiple of 16 */
+  void* table0; /* read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16 */
+  void* table1; /* read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16 */
+  void* table2; /* read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16 */
+  void* table3; /* read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16 */
+} attention_eight_share_t;
+DOORS_CHECK(sizeof(attention_eight_share_t) == 112, "layout");
+DOORS_CHECK(offsetof(attention_eight_share_t, table3) == 104, "layout");
+int32_t attention_eight_share(const attention_eight_share_t* d, void* queue);
+
+/* Post this rank's top-512 candidates into all four cards' 8-row mailboxes */
+typedef struct attention_eight_send_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=8 */
+  int32_t groups; /* 1..=1048576 */
+  int32_t ratio; /* 1..=2 */
+  int32_t told;
+  const void* positions; /* read: u64 [8], at a multiple of 8 */
+  const void* valid; /* read: u8 [8], at a multiple of 16 */
+  const void* sums; /* read: u16 [8][up(groups, 512) / 4], at a multiple of 16 */
+  void* counts; /* read and written: i32 [16392], at a multiple of 4 */
+  void* mail0; /* read and written: u8 [262272], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [262272], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [262272], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [262272], at a multiple of 16 */
+} attention_eight_send_t;
+DOORS_CHECK(sizeof(attention_eight_send_t) == 88, "layout");
+DOORS_CHECK(offsetof(attention_eight_send_t, mail3) == 80, "layout");
+int32_t attention_eight_send(const attention_eight_send_t* d, void* queue);
+
+/* Fused eight_own/share + eight_send in one 80-block cooperative launch, up to eight rows of up to four chats */
+typedef struct attention_eight_contend_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=8 */
+  int32_t counts_chat[4]; /* 0..=6 */
+  int32_t groups; /* 1..=1048576 */
+  int32_t ratio; /* 1..=2 */
+  const void* positions; /* read: u64 [8], at a multiple of 8 */
+  const void* valid; /* read: u8 [8], at a multiple of 16 */
+  void* inbox; /* read and written: u16 [8][up(groups, 512)], at a multiple of 16 */
+  void* counts; /* read and written: i32 [16392], at a multiple of 4 */
+  void* sums; /* work space: u16 [8][up(groups, 512) / 4], at a multiple of 16 */
+  void* table0; /* read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16; may be missing */
+  void* table1; /* read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16; may be missing */
+  void* table2; /* read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16; may be missing */
+  void* table3; /* read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16; may be missing */
+  void* mail0; /* read and written: u8 [262272], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [262272], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [262272], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [262272], at a multiple of 16 */
+} attention_eight_contend_t;
+DOORS_CHECK(sizeof(attention_eight_contend_t) == 144, "layout");
+DOORS_CHECK(offsetof(attention_eight_contend_t, mail3) == 136, "layout");
+int32_t attention_eight_contend(const attention_eight_contend_t* d, void* queue);
+
+/* Select ascending top-512 places from 8-row mailbox (<= 524800 groups), with optional block remap */
+typedef struct attention_eight_best_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  int32_t groups; /* 1..=524800 */
+  int32_t ratio; /* 1..=2 */
+  const void* positions; /* read: u64 [8], at a multiple of 8 */
+  const void* valid; /* read: u8 [8], at a multiple of 16 */
+  const void* blocks; /* read: i32 [rows][2048], at a multiple of 4; may be missing */
+  void* mail; /* read and written: u8 [262272], at a multiple of 16 */
+  void* chosen; /* written: i32 [rows][512], at a multiple of 4 */
+} attention_eight_best_t;
+DOORS_CHECK(sizeof(attention_eight_best_t) == 64, "layout");
+DOORS_CHECK(offsetof(attention_eight_best_t, chosen) == 56, "layout");
+int32_t attention_eight_best(const attention_eight_best_t* d, void* queue);
+
+/* Select ascending top-512 places from 8-row mailbox (> 524800 groups), with optional block remap */
+typedef struct attention_eight_wide_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  int32_t groups; /* 524801..=1048576 */
+  int32_t ratio; /* 1..=2 */
+  const void* positions; /* read: u64 [8], at a multiple of 8 */
+  const void* valid; /* read: u8 [8], at a multiple of 16 */
+  const void* blocks; /* read: i32 [rows][2048], at a multiple of 4; may be missing */
+  void* mail; /* read and written: u8 [262272], at a multiple of 16 */
+  void* chosen; /* written: i32 [rows][512], at a multiple of 4 */
+} attention_eight_wide_t;
+DOORS_CHECK(sizeof(attention_eight_wide_t) == 64, "layout");
+DOORS_CHECK(offsetof(attention_eight_wide_t, chosen) == 56, "layout");
+int32_t attention_eight_wide(const attention_eight_wide_t* d, void* queue);
+
+/* Layer 20 top-2048 block shortlist from eight_share tables, up to eight rows */
+typedef struct attention_eight_short_t {
+  int32_t rows; /* 1..=8 */
+  int32_t groups; /* 1..=1048576 */
+  const void* positions; /* read: u64 [8], at a multiple of 8 */
+  const void* valid; /* read: u8 [8], at a multiple of 16 */
+  const void* fours; /* read: u16 [8][up(groups, 512) / 4], at a multiple of 4 */
+  void* blocks; /* written: i32 [rows][2048], at a multiple of 4 */
+} attention_eight_short_t;
+DOORS_CHECK(sizeof(attention_eight_short_t) == 40, "layout");
+DOORS_CHECK(offsetof(attention_eight_short_t, blocks) == 32, "layout");
+int32_t attention_eight_short(const attention_eight_short_t* d, void* queue);
+
+/* Both near (indexed=false) and indexed (indexed=true) clocks in one launch */
+typedef struct attention_latent_clock_both_t {
+  int32_t rows; /* 1..=6 */
+  int32_t first; /* 0..=4091 */
+  const void* meta; /* read: i32 [8], at a multiple of 4 */
+  void* positions0; /* written: u64 [6], at a multiple of 8 */
+  void* valid0; /* written: u8 [6], at a multiple of 16 */
+  void* angles0; /* written: f32 [6][64], at a multiple of 4 */
+  void* positions1; /* written: u64 [6], at a multiple of 8 */
+  void* valid1; /* written: u8 [6], at a multiple of 16 */
+  void* angles1; /* written: f32 [6][64], at a multiple of 4 */
+} attention_latent_clock_both_t;
+DOORS_CHECK(sizeof(attention_latent_clock_both_t) == 64, "layout");
+DOORS_CHECK(offsetof(attention_latent_clock_both_t, angles1) == 56, "layout");
+int32_t attention_latent_clock_both(const attention_latent_clock_both_t* d, void* queue);
+
+/* Paired round key compressor: latent_reset + latent_pair + latent_append in one launch */
+typedef struct attention_latent_compress_pair_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  int32_t groups; /* 1..=1048576 */
+  const void* meta; /* read: i32 [8], at a multiple of 4 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* matrix; /* read: u16 [64][2][8][2][320][8], at a multiple of 16 */
+  const void* norm; /* read: f32 [512], at a multiple of 16 */
+  const void* key_norm; /* read: f32 [128], at a multiple of 16 */
+  const void* wk; /* read: f32 [8][4][16][32][4], at a multiple of 16 */
+  void* tails; /* read and written: f32 [256][2][512], at a multiple of 16 */
+  void* cache; /* read and written: u8 [groups][356], at a multiple of 16 */
+  void* state; /* work space: u8 [up(rows, 6) / 6][26144], at a multiple of 16 */
+  void* positions; /* work space: u64 [rows], at a multiple of 8 */
+  void* valid; /* work space: u8 [rows], at a multiple of 16 */
+  void* angles; /* work space: f32 [rows + 1][64], at a multiple of 4 */
+  void* partial; /* work space: f32 [2][512], at a multiple of 16 */
+  void* compact; /* written: half [rows][512], at a multiple of 16 */
+  void* turned; /* written: half [rows][128], at a multiple of 16 */
+} attention_latent_compress_pair_t;
+DOORS_CHECK(sizeof(attention_latent_compress_pair_t) == 136, "layout");
+DOORS_CHECK(offsetof(attention_latent_compress_pair_t, turned) == 128, "layout");
+int32_t attention_latent_compress_pair(const attention_latent_compress_pair_t* d, void* queue);
+
+/* Single round key compressor: latent_reset + latent_single + latent_append in one launch */
+typedef struct attention_latent_compress_single_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  int32_t groups; /* 1..=1048576 */
+  const void* meta; /* read: i32 [8], at a multiple of 4 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* matrix; /* read: half [512][5120], at a multiple of 16 */
+  const void* norm; /* read: f32 [512], at a multiple of 16 */
+  const void* key_norm; /* read: f32 [128], at a multiple of 16 */
+  const void* wk; /* read: f32 [8][4][16][32][4], at a multiple of 16 */
+  void* cache; /* read and written: u8 [groups][356], at a multiple of 16 */
+  void* state; /* work space: u8 [up(rows, 6) / 6][26144], at a multiple of 16 */
+  void* positions; /* work space: u64 [rows], at a multiple of 8 */
+  void* valid; /* work space: u8 [rows], at a multiple of 16 */
+  void* angles; /* work space: f32 [rows + 1][64], at a multiple of 4 */
+  void* compact; /* written: half [rows][512], at a multiple of 16 */
+  void* turned; /* written: half [rows][128], at a multiple of 16 */
+} attention_latent_compress_single_t;
+DOORS_CHECK(sizeof(attention_latent_compress_single_t) == 120, "layout");
+DOORS_CHECK(offsetof(attention_latent_compress_single_t, turned) == 112, "layout");
+int32_t attention_latent_compress_single(const attention_latent_compress_single_t* d, void* queue);
+
+/* Multi-chat paired round key compressor (1..=4 chats, 1..=8 rows) in one launch */
+typedef struct attention_eight_compress_pair_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  int32_t counts[4]; /* 0..=8 */
+  int32_t groups; /* 1..=1048576 */
+  const void* meta0; /* read: i32 [8], at a multiple of 4 */
+  const void* meta1; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta2; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta3; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* matrix; /* read: u16 [64][2][8][2][320][8], at a multiple of 16 */
+  const void* norm; /* read: f32 [512], at a multiple of 16 */
+  const void* key_norm; /* read: f32 [128], at a multiple of 16 */
+  const void* wk; /* read: f32 [8][4][16][32][4], at a multiple of 16 */
+  void* tails0; /* read and written: f32 [256][2][512], at a multiple of 16 */
+  void* tails1; /* read and written: f32 [256][2][512], at a multiple of 16; may be missing */
+  void* tails2; /* read and written: f32 [256][2][512], at a multiple of 16; may be missing */
+  void* tails3; /* read and written: f32 [256][2][512], at a multiple of 16; may be missing */
+  void* cache0; /* read and written: u8 [groups][356], at a multiple of 16 */
+  void* cache1; /* read and written: u8 [groups][356], at a multiple of 16; may be missing */
+  void* cache2; /* read and written: u8 [groups][356], at a multiple of 16; may be missing */
+  void* cache3; /* read and written: u8 [groups][356], at a multiple of 16; may be missing */
+  void* state; /* work space: u8 [up(rows, 6) / 6][26144], at a multiple of 16 */
+  void* positions; /* work space: u64 [rows], at a multiple of 8 */
+  void* valid; /* work space: u8 [rows], at a multiple of 16 */
+  void* angles; /* work space: f32 [4][9][64], at a multiple of 4 */
+  void* partial; /* work space: f32 [4][2][512], at a multiple of 16 */
+  void* compact; /* written: half [rows][512], at a multiple of 16 */
+  void* turned; /* written: half [rows][128], at a multiple of 16 */
+} attention_eight_compress_pair_t;
+DOORS_CHECK(sizeof(attention_eight_compress_pair_t) == 224, "layout");
+DOORS_CHECK(offsetof(attention_eight_compress_pair_t, turned) == 216, "layout");
+int32_t attention_eight_compress_pair(const attention_eight_compress_pair_t* d, void* queue);
+
+/* Multi-chat single round key compressor (1..=4 chats, 1..=8 rows) in one launch */
+typedef struct attention_eight_compress_single_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  int32_t counts[4]; /* 0..=8 */
+  int32_t groups; /* 1..=1048576 */
+  const void* meta0; /* read: i32 [8], at a multiple of 4 */
+  const void* meta1; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta2; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta3; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* matrix; /* read: half [512][5120], at a multiple of 16 */
+  const void* norm; /* read: f32 [512], at a multiple of 16 */
+  const void* key_norm; /* read: f32 [128], at a multiple of 16 */
+  const void* wk; /* read: f32 [8][4][16][32][4], at a multiple of 16 */
+  void* cache0; /* read and written: u8 [groups][356], at a multiple of 16 */
+  void* cache1; /* read and written: u8 [groups][356], at a multiple of 16; may be missing */
+  void* cache2; /* read and written: u8 [groups][356], at a multiple of 16; may be missing */
+  void* cache3; /* read and written: u8 [groups][356], at a multiple of 16; may be missing */
+  void* state; /* work space: u8 [up(rows, 6) / 6][26144], at a multiple of 16 */
+  void* positions; /* work space: u64 [rows], at a multiple of 8 */
+  void* valid; /* work space: u8 [rows], at a multiple of 16 */
+  void* angles; /* work space: f32 [4][9][64], at a multiple of 4 */
+  void* compact; /* written: half [rows][512], at a multiple of 16 */
+  void* turned; /* written: half [rows][128], at a multiple of 16 */
+} attention_eight_compress_single_t;
+DOORS_CHECK(sizeof(attention_eight_compress_single_t) == 184, "layout");
+DOORS_CHECK(offsetof(attention_eight_compress_single_t, turned) == 176, "layout");
+int32_t attention_eight_compress_single(const attention_eight_compress_single_t* d, void* queue);
 
 /* Eight-bit codes to halves for the joined query and window projection */
 typedef struct attention_latent_prompt8_t {

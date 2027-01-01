@@ -1,6 +1,6 @@
 # DeepSeek n-gram tables
 
-Keep `--engram memory` (the default) when the machine has enough RAM and lockable memory: it gives the fastest replies. If the 203.07 GB of tables will not fit, keep the two unchanged shard files on NVMe and pass `--engram drive`, or pass `--engram auto` to let the engine pick. Every option works on four, eight and twelve V100 cards, with `check`, `words` and `serve`.
+Keep `--engram memory` (the default) when the machine has enough RAM and lockable memory: it gives the fastest replies. If the 203.07 GB of tables will not fit, keep the two unchanged shard files on NVMe and pass `--engram drive`, or pass `--engram auto` to let the engine pick. Every option works on four, eight (host-expert or EXL3) and twelve V100 cards, with `check`, `words` and `serve`.
 
 ```sh
 out/release/honeypot check PACK --engram auto
@@ -11,15 +11,16 @@ The folder holds `model-00047-of-00048.safetensors` and `model-00048-of-00048.sa
 
 ## What you need
 
-**Host memory** (**ESTIMATE** from the 1214 pack headers and buffer sizes, in decimal GB for one team at `scripts/deepseek.sh`'s default chat counts). The reserve is `2 GiB + 320 MiB * cards + 1.25 MiB * cards * recorded_rounds_per_card + 1 GiB margin` (12 recorded rounds per chat per card on four and eight cards; 13 on twelve cards with planes). `check` and startup print the exact same totals.
+**Host memory** (**ESTIMATE** from the 1214 pack headers and buffer sizes, in decimal GB for one team at `scripts/deepseek.sh`'s default chat counts). The reserve is `2 GiB + 320 MiB * cards + 1.25 MiB * cards * recorded_rounds_per_card + 1 GiB margin` (12 recorded rounds per chat per card on four and eight host-expert cards; 16 per chat on eight EXL3 cards and 17 per chat on twelve cards with planes, plus 2 multi-chat rounds when two or more chats are requested). `check` and startup print the exact same totals.
 
 | Build | Chats | Experts | Stage buffers | Reserve | Memory total | Drive total |
 |---|---:|---:|---:|---:|---:|---:|
-| 4 V100s (host experts) | 1 | 288.78 | 0.00 | 4.63 | 496.48 | 299.83 |
-| 8 V100s (host experts) | 3 | 288.78 | 1.66 | 6.28 | 499.79 | 303.14 |
-| 12 V100s | 8 | 0 | 1.73 | 8.88 | 213.69 | 17.04 |
+| 4 V100s (host experts) | 1 | 288.78 | 1.41 | 4.63 | 497.89 | 301.24 |
+| 8 V100s (host experts) | 3 | 288.78 | 3.02 | 6.28 | 501.15 | 304.50 |
+| 8 V100s (EXL3) | 3 | 0 | 3.09 | 6.43 | 212.59 | 15.94 |
+| 12 V100s | 8 | 0 | 1.77 | 9.42 | 214.26 | 17.61 |
 
-With `--processor off` on eight cards, the two 84 MiB processor buffers drop (499.62 / 302.97 GB; four cards never start the processor team by default). On twelve cards, `--chats 1` needs 15.61 GB from a drive (7.45 GB reserve) and `--chats 4` needs 16.22 GB (8.07 GB reserve).
+With `--processor off`, host-expert totals drop by 84 MiB per board (4 cards: 497.80 / 301.15 GB; 8 cards: 500.97 / 304.32 GB). On twelve cards, `--chats 1` needs 15.71 GB from a drive (7.52 GB reserve) and `--chats 4` needs 16.54 GB (8.35 GB reserve).
 
 - **For `--engram memory`:** lockable memory (`Max locked memory`) of at least 203.07 GB. When the hard limit is the usual 8 MiB default, set `memlock unlimited` in `/etc/security/limits.d` (and log in again), `LimitMEMLOCK=infinity` in systemd, or `--ulimit memlock=-1` in Docker. If only the soft limit is low, run `ulimit -S -l "$(ulimit -H -l)"`.
 - **For `--engram drive`:** Linux x86-64 (5.1+) with `io_uring` allowed and a filesystem that supports `O_DIRECT` (decided by trying one aligned direct read on each shard, never by filesystem name).

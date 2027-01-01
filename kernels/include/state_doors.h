@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from state_doors(): the engine refuses one that was built for other doors. */
-#define STATE_DOORS 0x4532798d5ad702bfull
+#define STATE_DOORS 0x66200ec6012fc95full
 
 #ifdef __cplusplus
 extern "C" {
@@ -463,6 +463,60 @@ DOORS_CHECK(sizeof(state_seed_t) == 48, "layout");
 DOORS_CHECK(offsetof(state_seed_t, mix) == 40, "layout");
 int32_t state_seed(const state_seed_t* d, void* queue);
 
+/* state_seed fused with draft_spark_stamp (following=None) for the drafter's guesses */
+typedef struct state_seed_stamp_t {
+  int32_t rows; /* 1..=6 */
+  const void* ids; /* read: i32 [rows], at a multiple of 4 */
+  const void* table; /* read: u8 [129280][5120][2], at a multiple of 16 */
+  const void* meta; /* read: i32 [8], at a multiple of 4 */
+  void* wide; /* written: f32 [rows][4][5120], at a multiple of 4 */
+  void* pre; /* written: f32 [rows][4], at a multiple of 4 */
+  void* mix; /* written: f32 [rows][20], at a multiple of 4 */
+  void* kept; /* written: i32 [1], at a multiple of 4 */
+  void* positions; /* written: u64 [rows], at a multiple of 8 */
+  void* angles; /* written: f32 [rows][64], at a multiple of 4 */
+  void* clear; /* written: i32 [4162], at a multiple of 4 */
+} state_seed_stamp_t;
+DOORS_CHECK(sizeof(state_seed_stamp_t) == 88, "layout");
+DOORS_CHECK(offsetof(state_seed_stamp_t, clear) == 80, "layout");
+int32_t state_seed_stamp(const state_seed_stamp_t* d, void* queue);
+
+/* Multi-chat state_seed_stamp (2..=4 chats, 5 guesses each) in one launch */
+typedef struct state_seed_stamp_many_t {
+  int32_t chats; /* 2..=4 */
+  const void* table; /* read: u8 [129280][5120][2], at a multiple of 16 */
+  const void* ids0; /* read: i32 [5], at a multiple of 4 */
+  const void* ids1; /* read: i32 [5], at a multiple of 4 */
+  const void* ids2; /* read: i32 [5], at a multiple of 4; may be missing */
+  const void* ids3; /* read: i32 [5], at a multiple of 4; may be missing */
+  const void* meta0; /* read: i32 [8], at a multiple of 4 */
+  const void* meta1; /* read: i32 [8], at a multiple of 4 */
+  const void* meta2; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta3; /* read: i32 [8], at a multiple of 4; may be missing */
+  void* wide; /* written: f32 [chats * 5][4][5120], at a multiple of 4 */
+  void* pre; /* written: f32 [chats * 5][4], at a multiple of 4 */
+  void* mix; /* written: f32 [chats * 5][20], at a multiple of 4 */
+  void* kept0; /* written: i32 [1], at a multiple of 4 */
+  void* kept1; /* written: i32 [1], at a multiple of 4 */
+  void* kept2; /* written: i32 [1], at a multiple of 4; may be missing */
+  void* kept3; /* written: i32 [1], at a multiple of 4; may be missing */
+  void* positions0; /* written: u64 [5], at a multiple of 8 */
+  void* positions1; /* written: u64 [5], at a multiple of 8 */
+  void* positions2; /* written: u64 [5], at a multiple of 8; may be missing */
+  void* positions3; /* written: u64 [5], at a multiple of 8; may be missing */
+  void* angles0; /* written: f32 [5][64], at a multiple of 4 */
+  void* angles1; /* written: f32 [5][64], at a multiple of 4 */
+  void* angles2; /* written: f32 [5][64], at a multiple of 4; may be missing */
+  void* angles3; /* written: f32 [5][64], at a multiple of 4; may be missing */
+  void* clear0; /* written: i32 [4162], at a multiple of 4 */
+  void* clear1; /* written: i32 [4162], at a multiple of 4 */
+  void* clear2; /* written: i32 [4162], at a multiple of 4; may be missing */
+  void* clear3; /* written: i32 [4162], at a multiple of 4; may be missing */
+} state_seed_stamp_many_t;
+DOORS_CHECK(sizeof(state_seed_stamp_many_t) == 232, "layout");
+DOORS_CHECK(offsetof(state_seed_stamp_many_t, clear3) == 224, "layout");
+int32_t state_seed_stamp_many(const state_seed_stamp_many_t* d, void* queue);
+
 /* Project 24 scaled rows then add the gated value to each stream */
 typedef struct state_engram_t {
   int32_t rows; /* 1..=4092 */
@@ -496,6 +550,27 @@ typedef struct state_engram_gate_t {
 DOORS_CHECK(sizeof(state_engram_gate_t) == 32, "layout");
 DOORS_CHECK(offsetof(state_engram_gate_t, wide) == 24, "layout");
 int32_t state_engram_gate(const state_engram_gate_t* d, void* queue);
+
+/* The Engram's rows as FP16 for up to eight rows */
+typedef struct state_engram_rows8_t {
+  int32_t rows; /* 1..=8 */
+  const void* features; /* read: u8 [rows][24][264], at a multiple of 8 */
+  void* output; /* written: half [8][6144], at a multiple of 16 */
+} state_engram_rows8_t;
+DOORS_CHECK(sizeof(state_engram_rows8_t) == 24, "layout");
+DOORS_CHECK(offsetof(state_engram_rows8_t, output) == 16, "layout");
+int32_t state_engram_rows8(const state_engram_rows8_t* d, void* queue);
+
+/* Every stream takes the value by as much as its key says, up to eight rows */
+typedef struct state_engram_gate8_t {
+  int32_t rows; /* 1..=8 */
+  const void* vectors; /* read: half [rows][5][5120], at a multiple of 4 */
+  const void* weight; /* read: f32 [4][5120], at a multiple of 8 */
+  void* wide; /* read and written: f32 [rows][4][5120], at a multiple of 8 */
+} state_engram_gate8_t;
+DOORS_CHECK(sizeof(state_engram_gate8_t) == 32, "layout");
+DOORS_CHECK(offsetof(state_engram_gate8_t, wide) == 24, "layout");
+int32_t state_engram_gate8(const state_engram_gate8_t* d, void* queue);
 
 /* Read with the old pre and compute gains, transport and next pre */
 typedef struct state_sinkhorn_t {

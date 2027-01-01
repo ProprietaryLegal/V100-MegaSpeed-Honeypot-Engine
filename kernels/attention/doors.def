@@ -389,6 +389,20 @@ door latent_ask "Eight local index heads and their weights in one launch"
   query out half [rows][8][128]  # MX4 rounded, expanded to half
   weights out half [rows][8]    # includes the factor 1/64
 
+door latent_round_ask "Index clock, eight local index heads and their weights in one launch (six rows)"
+  rows i32 1..=6
+  narrow bool
+  meta in i32 [8]
+  low in half [rows][1280]
+  matrix in half [1024][1280]
+  hidden in half [rows][5120]
+  project in half [8][5120]
+  positions out u64 [6]
+  valid out u8 [6]
+  stats out u64 [4]
+  query out half [6][8][128]
+  weights out half [6][8]
+
 door latent_prompt_ask "Four 320-column query products, turn and MX4, forty weight splits"
   rows i32 7..=4092
   low in half [rows][1280]
@@ -476,6 +490,73 @@ door latent_engram "This card's quarter of the four keys and the value of six ro
   high0 in u32 [6400][192]
   scale0 in half [6400][192][2]
   output out half [6][6400]
+
+door eight_split "Quarter Q8 split projection and norm for up to eight rows"
+  status inout u32 [1]
+  rows i32 1..=8
+  rank i32 0..=3
+  hidden in half [rows][5120]
+  qa in u8 [1280][5120]
+  qa_scale in half [1280][160][2]
+  kv in u8 [512][5120]
+  kv_scale in half [512][160][2]
+  norm in f32 [1280]
+  box0 inout u16 [8][1792]
+  box1 inout u16 [8][1792]
+  box2 inout u16 [8][1792]
+  box3 inout u16 [8][1792]
+  low out half [8][1280]
+  raw out half [8][512]
+
+door eight_solo "All Q8 split tiles on one rank for up to eight rows, using a local box"
+  status inout u32 [1]
+  rows i32 1..=8
+  hidden in half [rows][5120]
+  qa in u8 [1280][5120]
+  qa_scale in half [1280][160][2]
+  kv in u8 [512][5120]
+  kv_scale in half [512][160][2]
+  norm in f32 [1280]
+  work work u16 [8][1792]
+  low out half [8][1280]
+  raw out half [8][512]
+
+door eight_query "Eight rows to 16 local heads"
+  hidden in half [8][1280]
+  codes0 in u8 [8192][640]
+  high0 in u32 [8192][40]
+  scale0 in half [8192][40][2]
+  output out half [8][8192]
+
+door eight_groups "Two groups of eight heads in one launch, up to eight rows, with optional late hyper-connection coefficients on block 64"
+  rows i32 1..=8
+  hidden in half [rows][8192]
+  codes0 in u8 [1024][2048]
+  high0 in u32 [1024][128]
+  scale0 in half [1024][128][2]
+  codes1 in u8 [1024][2048]
+  high1 in u32 [1024][128]
+  scale1 in half [1024][128][2]
+  output out half [8][2048]
+  late i32 0..=8
+  sums maybe in f32 [8][80][32] @16
+  half maybe in u8 [1976832] @256
+  pre maybe out f32 [late][4] @16
+  mix maybe out f32 [late][20] @16
+
+door eight_back "Eight partial rows before the board sum"
+  hidden in half [8][2048]
+  codes0 in u8 [5120][1024]
+  high0 in u32 [5120][64]
+  scale0 in half [5120][64][2]
+  output out half [8][5120]
+
+door eight_engram "This card's quarter of the four keys and the value of eight rows' Engram"
+  hidden in half [8][6144]
+  codes0 in u8 [6400][3072]
+  high0 in u32 [6400][192]
+  scale0 in half [6400][192][2]
+  output out half [8][6400]
 
 # State is 26144 bytes per six-row tile aligned to 16, zero on first use. One queue owns
 # it until store returns the six completion counters to zero. For a pair,
@@ -613,6 +694,25 @@ door latent_send "Send at most 1024 local contenders per row, six rows"
   mail2 inout u8 [196704]
   mail3 inout u8 [196704]
 
+door latent_contend "Sum the four ranks, optionally share tables, and send at most 1024 local contenders per row, six rows, in one launch"
+  status inout u32 [1]
+  rank i32 0..=3
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  inbox inout u16 [6][up(groups,512)]
+  counts inout i32 [12294]
+  sums work u16 [6][up(groups,512)/4]
+  mail0 inout u8 [196704]
+  mail1 inout u8 [196704]
+  mail2 inout u8 [196704]
+  mail3 inout u8 [196704]
+  table0 maybe out u16 [6][up(groups,512)/4]
+  table1 maybe out u16 [6][up(groups,512)/4]
+  table2 maybe out u16 [6][up(groups,512)/4]
+  table3 maybe out u16 [6][up(groups,512)/4]
+
 door latent_best "Select 512 by score then lower id and return in position order"
   status inout u32 [1] # first fault in this rank's exchange header
   groups i32 1..=524800
@@ -620,6 +720,17 @@ door latent_best "Select 512 by score then lower id and return in position order
   positions in u64 [6]
   valid in u8 [6]
   mail inout u8 [196704]
+  chosen out i32 [6][512]
+
+door latent_best_remap "Select 512 by score then lower id, return in position order, and remap through layer 20 blocks"
+  status inout u32 [1]
+  rows i32 1..=6
+  groups i32 1..=16384
+  ratio i32 1..=2
+  positions in u64 [6]
+  valid in u8 [6]
+  mail inout u8 [196704]
+  blocks in i32 [rows][2048]
   chosen out i32 [6][512]
 
 door latent_wide "Six rows beyond the bitmap of latent_best, four radix digits then sort 512"
@@ -1075,6 +1186,68 @@ door latent_mixed "Interleaved index, window and compressed keys, six rows throu
   pre maybe out f32 [late][4] @16
   mix maybe out f32 [late][20] @16
 
+door eight_mixed "Interleaved index, window and compressed keys, up to eight rows of up to four chats in one launch"
+  status inout u32 [1]
+  rows i32 1..=8
+  counts i32 x4 0..=6
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  query in half [rows][16][512] @16
+  raw in half [rows][512] @16
+  norm in f32 [512] @16
+  sink in f32 [16]
+  chosen in i32 [rows][512]
+  ring0 inout half [256][512] @16
+  ring1 maybe inout half [256][512] @16
+  ring2 maybe inout half [256][512] @16
+  ring3 maybe inout half [256][512] @16
+  positions0 in u64 [6]
+  positions1 maybe in u64 [6]
+  positions2 maybe in u64 [6]
+  positions3 maybe in u64 [6]
+  valid0 in u8 [6]
+  valid1 maybe in u8 [6]
+  valid2 maybe in u8 [6]
+  valid3 maybe in u8 [6]
+  angles0 in f32 [6][64] @16
+  angles1 maybe in f32 [6][64] @16
+  angles2 maybe in f32 [6][64] @16
+  angles3 maybe in f32 [6][64] @16
+  cache0 in u8 [groups][356] @4
+  cache1 maybe in u8 [groups][356] @4
+  cache2 maybe in u8 [groups][356] @4
+  cache3 maybe in u8 [groups][356] @4
+  scores inout u32 [8][16][640] @16
+  taken inout u32 [8][2][4]
+  zero in half [512] @16
+  output out half [8][16][512] @16
+
+door eight_near "Window keys of layers 0 and 1, up to eight rows of up to four chats in one launch"
+  status inout u32 [1]
+  rows i32 1..=8
+  counts i32 x4 0..=6
+  query in half [rows][16][512] @16
+  raw in half [rows][512] @16
+  norm in f32 [512] @16
+  sink in f32 [16]
+  ring0 inout half [256][512] @16
+  ring1 maybe inout half [256][512] @16
+  ring2 maybe inout half [256][512] @16
+  ring3 maybe inout half [256][512] @16
+  positions0 in u64 [6]
+  positions1 maybe in u64 [6]
+  positions2 maybe in u64 [6]
+  positions3 maybe in u64 [6]
+  valid0 in u8 [6]
+  valid1 maybe in u8 [6]
+  valid2 maybe in u8 [6]
+  valid3 maybe in u8 [6]
+  angles0 in f32 [6][64] @16
+  angles1 maybe in f32 [6][64] @16
+  angles2 maybe in f32 [6][64] @16
+  angles3 maybe in f32 [6][64] @16
+  output out half [8][16][512] @16
+
 door latent_attend "In one launch latent_mixed and both output products behind it, whose weights come while it reads"
   status inout u32 [1] # first fault in this rank's exchange header
   query in half [6][16][512] @16
@@ -1136,6 +1309,38 @@ door latent_clock "Absolute row positions and turns, slower ones when indexed"
   scores maybe out u32 [6][16][640]
   taken maybe out u32 [6][2][4]
   made maybe out half [7][512]
+
+door eight_clock "Absolute row positions and turns for up to four chats in one launch (indexed, and optionally non-indexed)"
+  counts i32 x4 0..=6
+  both bool
+  meta0 in i32 [8]
+  meta1 maybe in i32 [8]
+  meta2 maybe in i32 [8]
+  meta3 maybe in i32 [8]
+  positions0 out u64 [6]
+  positions1 maybe out u64 [6]
+  positions2 maybe out u64 [6]
+  positions3 maybe out u64 [6]
+  valid0 out u8 [6]
+  valid1 maybe out u8 [6]
+  valid2 maybe out u8 [6]
+  valid3 maybe out u8 [6]
+  angles0 out f32 [6][64] @16
+  angles1 maybe out f32 [6][64] @16
+  angles2 maybe out f32 [6][64] @16
+  angles3 maybe out f32 [6][64] @16
+  near_positions0 maybe out u64 [6]
+  near_positions1 maybe out u64 [6]
+  near_positions2 maybe out u64 [6]
+  near_positions3 maybe out u64 [6]
+  near_valid0 maybe out u8 [6]
+  near_valid1 maybe out u8 [6]
+  near_valid2 maybe out u8 [6]
+  near_valid3 maybe out u8 [6]
+  near_angles0 maybe out f32 [6][64] @16
+  near_angles1 maybe out f32 [6][64] @16
+  near_angles2 maybe out f32 [6][64] @16
+  near_angles3 maybe out f32 [6][64] @16
 
 door latent_finish "Native grouped and back projections of the six-row read"
   rows i32 1..=6
@@ -1219,6 +1424,24 @@ door latent_index_clock "Angles of the index questions and visible positions in 
   query out half [6][8][128] # clear padded rows before ASK
   weights out half [6][8]
 
+door eight_index_ask "Index clock, queries, and head weights for up to eight rows of up to four chats in one launch"
+  rows i32 1..=8
+  counts i32 x4 0..=6
+  narrow bool
+  meta0 in i32 [8]
+  meta1 maybe in i32 [8]
+  meta2 maybe in i32 [8]
+  meta3 maybe in i32 [8]
+  low in half [rows][1280] @16
+  matrix in half [1024][1280] @16
+  hidden in half [rows][5120] @16
+  project in half [8][5120] @16
+  positions out u64 [8]
+  valid out u8 [8]
+  stats out u64 [4]
+  query out half [8][8][128] @16
+  weights out half [8][8] @16
+
 door latent_share "Layer 20 OWN6 tells all four cards the largest of each four neighbouring sums, as the block search orders them"
   status inout u32 [1] # first fault in this rank's exchange header
   rank i32 0..=3
@@ -1241,6 +1464,230 @@ door latent_short "Layer 20, latent_blocks for a round, from the tables of laten
   valid in u8 [rows]
   fours in u16 [rows][up(groups,512)/4] @4
   blocks out i32 [rows][2048]
+
+door eight_seek_mixed "Score eight heads and post striped partials for up to four chats and eight rows, proportional to each chat's length"
+  status inout u32 [1]
+  rank i32 0..=3
+  rows i32 1..=8
+  counts_chat i32 x4 0..=6
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [8]
+  valid in u8 [8]
+  query in half [8][8][128]
+  weights in half [8][8]
+  capacity i32 1..=1048576
+  cache0 in u8 [capacity][356]
+  cache1 maybe in u8 [capacity][356]
+  cache2 maybe in u8 [capacity][356]
+  cache3 maybe in u8 [capacity][356]
+  blocks maybe in i32 [rows][2048]
+  box0 inout u16 [8][up(groups,512)]
+  box1 inout u16 [8][up(groups,512)]
+  box2 inout u16 [8][up(groups,512)]
+  box3 inout u16 [8][up(groups,512)]
+  stats inout u64 [4]
+  counts out i32 [16392]
+
+door eight_own "Sum four cards' striped partials for this rank's quarter, up to eight rows of up to four chats"
+  status inout u32 [1]
+  rank i32 0..=3
+  rows i32 1..=8
+  counts_chat i32 x4 0..=6
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [8]
+  valid in u8 [8]
+  inbox inout u16 [8][up(groups,512)]
+  counts inout i32 [16392]
+  sums out u16 [8][up(groups,512)/4]
+
+door eight_share "Layer 20 eight_own plus four-neighbour score maxima to all four cards, up to eight rows"
+  status inout u32 [1]
+  rank i32 0..=3
+  rows i32 1..=8
+  counts_chat i32 x4 0..=6
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [8]
+  valid in u8 [8]
+  inbox inout u16 [8][up(groups,512)]
+  counts inout i32 [16392]
+  sums out u16 [8][up(groups,512)/4]
+  table0 inout u16 [8][up(groups,512)/4]
+  table1 inout u16 [8][up(groups,512)/4]
+  table2 inout u16 [8][up(groups,512)/4]
+  table3 inout u16 [8][up(groups,512)/4]
+
+door eight_send "Post this rank's top-512 candidates into all four cards' 8-row mailboxes"
+  rank i32 0..=3
+  rows i32 1..=8
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  told bool
+  positions in u64 [8]
+  valid in u8 [8]
+  sums in u16 [8][up(groups,512)/4]
+  counts inout i32 [16392]
+  mail0 inout u8 [262272]
+  mail1 inout u8 [262272]
+  mail2 inout u8 [262272]
+  mail3 inout u8 [262272]
+
+door eight_contend "Fused eight_own/share + eight_send in one 80-block cooperative launch, up to eight rows of up to four chats"
+  status inout u32 [1]
+  rank i32 0..=3
+  rows i32 1..=8
+  counts_chat i32 x4 0..=6
+  groups i32 1..=1048576
+  ratio i32 1..=2
+  positions in u64 [8]
+  valid in u8 [8]
+  inbox inout u16 [8][up(groups,512)]
+  counts inout i32 [16392]
+  sums work u16 [8][up(groups,512)/4]
+  table0 maybe inout u16 [8][up(groups,512)/4]
+  table1 maybe inout u16 [8][up(groups,512)/4]
+  table2 maybe inout u16 [8][up(groups,512)/4]
+  table3 maybe inout u16 [8][up(groups,512)/4]
+  mail0 inout u8 [262272]
+  mail1 inout u8 [262272]
+  mail2 inout u8 [262272]
+  mail3 inout u8 [262272]
+
+door eight_best "Select ascending top-512 places from 8-row mailbox (<= 524800 groups), with optional block remap"
+  status inout u32 [1]
+  rows i32 1..=8
+  groups i32 1..=524800
+  ratio i32 1..=2
+  positions in u64 [8]
+  valid in u8 [8]
+  blocks maybe in i32 [rows][2048]
+  mail inout u8 [262272]
+  chosen out i32 [rows][512]
+
+door eight_wide "Select ascending top-512 places from 8-row mailbox (> 524800 groups), with optional block remap"
+  status inout u32 [1]
+  rows i32 1..=8
+  groups i32 524801..=1048576
+  ratio i32 1..=2
+  positions in u64 [8]
+  valid in u8 [8]
+  blocks maybe in i32 [rows][2048]
+  mail inout u8 [262272]
+  chosen out i32 [rows][512]
+
+door eight_short "Layer 20 top-2048 block shortlist from eight_share tables, up to eight rows"
+  rows i32 1..=8
+  groups i32 1..=1048576
+  positions in u64 [8]
+  valid in u8 [8]
+  fours in u16 [8][up(groups,512)/4] @4
+  blocks out i32 [rows][2048]
+
+door latent_clock_both "Both near (indexed=false) and indexed (indexed=true) clocks in one launch"
+  rows i32 1..=6
+  first i32 0..=4091
+  meta in i32 [8]
+  positions0 out u64 [6]
+  valid0 out u8 [6]
+  angles0 out f32 [6][64]
+  positions1 out u64 [6]
+  valid1 out u8 [6]
+  angles1 out f32 [6][64]
+
+door latent_compress_pair "Paired round key compressor: latent_reset + latent_pair + latent_append in one launch"
+  status inout u32 [1]
+  rows i32 1..=8
+  groups i32 1..=1048576
+  meta in i32 [8]
+  hidden in half [rows][5120] @16
+  matrix in u16 [64][2][8][2][320][8] @16
+  norm in f32 [512] @16
+  key_norm in f32 [128] @16
+  wk in f32 [8][4][16][32][4] @16
+  tails inout f32 [256][2][512] @16
+  cache inout u8 [groups][356]
+  state work u8 [up(rows,6)/6][26144] @16
+  positions work u64 [rows]
+  valid work u8 [rows]
+  angles work f32 [rows+1][64]
+  partial work f32 [2][512] @16
+  compact out half [rows][512] @16
+  turned out half [rows][128] @16
+
+door latent_compress_single "Single round key compressor: latent_reset + latent_single + latent_append in one launch"
+  status inout u32 [1]
+  rows i32 1..=8
+  groups i32 1..=1048576
+  meta in i32 [8]
+  hidden in half [rows][5120] @16
+  matrix in half [512][5120] @16
+  norm in f32 [512] @16
+  key_norm in f32 [128] @16
+  wk in f32 [8][4][16][32][4] @16
+  cache inout u8 [groups][356]
+  state work u8 [up(rows,6)/6][26144] @16
+  positions work u64 [rows]
+  valid work u8 [rows]
+  angles work f32 [rows+1][64]
+  compact out half [rows][512] @16
+  turned out half [rows][128] @16
+
+door eight_compress_pair "Multi-chat paired round key compressor (1..=4 chats, 1..=8 rows) in one launch"
+  status inout u32 [1]
+  rows i32 1..=8
+  counts i32 x4 0..=8
+  groups i32 1..=1048576
+  meta0 in i32 [8]
+  meta1 maybe in i32 [8]
+  meta2 maybe in i32 [8]
+  meta3 maybe in i32 [8]
+  hidden in half [rows][5120] @16
+  matrix in u16 [64][2][8][2][320][8] @16
+  norm in f32 [512] @16
+  key_norm in f32 [128] @16
+  wk in f32 [8][4][16][32][4] @16
+  tails0 inout f32 [256][2][512] @16
+  tails1 maybe inout f32 [256][2][512] @16
+  tails2 maybe inout f32 [256][2][512] @16
+  tails3 maybe inout f32 [256][2][512] @16
+  cache0 inout u8 [groups][356]
+  cache1 maybe inout u8 [groups][356]
+  cache2 maybe inout u8 [groups][356]
+  cache3 maybe inout u8 [groups][356]
+  state work u8 [up(rows,6)/6][26144] @16
+  positions work u64 [rows]
+  valid work u8 [rows]
+  angles work f32 [4][9][64]
+  partial work f32 [4][2][512] @16
+  compact out half [rows][512] @16
+  turned out half [rows][128] @16
+
+door eight_compress_single "Multi-chat single round key compressor (1..=4 chats, 1..=8 rows) in one launch"
+  status inout u32 [1]
+  rows i32 1..=8
+  counts i32 x4 0..=8
+  groups i32 1..=1048576
+  meta0 in i32 [8]
+  meta1 maybe in i32 [8]
+  meta2 maybe in i32 [8]
+  meta3 maybe in i32 [8]
+  hidden in half [rows][5120] @16
+  matrix in half [512][5120] @16
+  norm in f32 [512] @16
+  key_norm in f32 [128] @16
+  wk in f32 [8][4][16][32][4] @16
+  cache0 inout u8 [groups][356]
+  cache1 maybe inout u8 [groups][356]
+  cache2 maybe inout u8 [groups][356]
+  cache3 maybe inout u8 [groups][356]
+  state work u8 [up(rows,6)/6][26144] @16
+  positions work u64 [rows]
+  valid work u8 [rows]
+  angles work f32 [4][9][64]
+  compact out half [rows][512] @16
+  turned out half [rows][128] @16
 
 # Resident planes of latent_split, latent_query, latent_groups, latent_back,
 # latent_engram, or gate and up of experts.six_moe's shared one. Restore input-major columns for latent_cut.

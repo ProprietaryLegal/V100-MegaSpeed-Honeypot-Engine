@@ -27,6 +27,16 @@ use text::Form;
 
 type Check = fn(&talk::Question) -> std::result::Result<(), String>;
 
+/// Pre-built vocabulary tries for structured output (`grammar::Words`), built during startup
+/// so the first constrained request does not pay the build cost.
+pub struct Words(grammar::Words);
+
+impl Words {
+    pub fn build(form: &dyn Form) -> Option<Self> {
+        form.tokenizer().map(|tok| Self(grammar::Words::new(tok)))
+    }
+}
+
 pub struct Model {
     check: Option<Check>,
     deepseek: bool,
@@ -68,6 +78,12 @@ impl Model {
 
     pub fn with_pictures(mut self, hash: fn(&[u8]) -> [u8; 32], generate: bool) -> Self {
         self.pictures = Some(pictures::Support::new(hash, generate));
+        self
+    }
+
+    /// Attach vocabulary tries pre-built during startup.
+    pub fn with_words(self, words: Words) -> Self {
+        let _ = self.words.set(words.0);
         self
     }
 

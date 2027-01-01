@@ -8,20 +8,20 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Writer {
-    chat: u32,
-    piece: u64,
-    door: &'static str,
-    field: &'static str,
-    rows: u32,
+pub(crate) struct Writer {
+    pub chat: u32,
+    pub piece: u64,
+    pub door: &'static str,
+    pub field: &'static str,
+    pub rows: u32,
 }
 
 /// Of one card's memory: who wrote each byte last.
 #[derive(Default)]
-struct Who(BTreeMap<u64, (u64, Writer)>);
+pub(crate) struct Who(BTreeMap<u64, (u64, Writer)>);
 
 impl Who {
-    fn write(&mut self, at: u64, end: u64, by: Writer) {
+    pub(crate) fn write(&mut self, at: u64, end: u64, by: Writer) {
         let cut: Vec<_> = self.0.range(..end).rev().take_while(|(_, (e, _))| *e > at).map(|(&a, &(e, w))| (a, e, w)).collect();
         for (a, e, w) in cut {
             self.0.remove(&a);
@@ -30,7 +30,7 @@ impl Who {
         }
         self.0.insert(at, (end, by));
     }
-    fn read(&self, at: u64, end: u64) -> impl Iterator<Item = (u64, u64, Writer)> {
+    pub(crate) fn read(&self, at: u64, end: u64) -> impl Iterator<Item = (u64, u64, Writer)> {
         self.0.range(..end).rev().take_while(move |(_, (e, _))| *e > at).map(move |(&a, &(e, w))| (a.max(at), e.min(end), w))
     }
 }
@@ -38,15 +38,21 @@ impl Who {
 /// Whoever shows a picture, the tower looks at it for all: its steps are no chat's.
 const TOWER: u32 = 1 << 20;
 
-fn chat_of(order: &Order, board: usize) -> Option<(u32, u32)> {
+fn chat_of(order: &Order, board: usize, boards: usize) -> Option<(u32, u32)> {
     match order {
         Order::See { picture, .. } => (board == 0).then_some((TOWER, picture.picture.cells() as u32)),
         Order::Write { rounds, .. } => Some((rounds[0].chat.0 as u32, rounds[0].rows.0)),
         Order::Read { chunks, .. } => Some((chunks[0].chat().0 as u32, chunks[0].rows().0)),
-        Order::Guess { chat, .. } => (board == 2).then_some((chat.0 as u32, 5)),
+        Order::Guess { chat, .. } => (board + 1 == boards).then_some((chat.0 as u32, 5)),
         // The last board answers for the first one's chunks beside its own.
         Order::Part { work, .. } if work.len() == 5 => {
             let mut chats = work[..3].iter().filter(|_| board != 1).chain([&work[board + 2]]).flatten().filter(|w| w.first < w.end).map(|w| (w.chunk.chat.0 as u32, w.chunk.rows.0));
+            let one = chats.next();
+            assert!(chats.all(|other| Some(other) == one), "two chats on one board in one order");
+            one
+        }
+        Order::Part { work, .. } if work.len() == 4 => {
+            let mut chats = work[..3].iter().chain(if board == 1 { Some(&work[3]) } else { None }).flatten().filter(|w| w.first < w.end).map(|w| (w.chunk.chat.0 as u32, w.chunk.rows.0));
             let one = chats.next();
             assert!(chats.all(|other| Some(other) == one), "two chats on one board in one order");
             one
@@ -55,7 +61,7 @@ fn chat_of(order: &Order, board: usize) -> Option<(u32, u32)> {
     }
 }
 
-pub(super) fn touches(step: &Step) -> (&'static str, Vec<(Use, &'static str, Spot)>) {
+pub(crate) fn touches(step: &Step) -> (&'static str, Vec<(Use, &'static str, Spot)>) {
     match step {
         Step::Run(launch) => {
             let mut all = launch.touches();
@@ -64,8 +70,8 @@ pub(super) fn touches(step: &Step) -> (&'static str, Vec<(Use, &'static str, Spo
             // (kernels/experts/host.cuh). Track both sides of that gap.
             use doors::Launch;
             if matches!(launch, Launch::ExpertsHostPost(_) | Launch::ExpertsHostSum(_)
-                | Launch::ExpertsHostSix(_) | Launch::ExpertsSweepSend(_))
-                && let Some(i) = all.iter().position(|(_, field, _)| *field == "mail")
+                | Launch::ExpertsHostSix(_) | Launch::LinksHostSettle(_) | Launch::LinksHostSettleTap(_) | Launch::ExpertsSweepSend(_))
+                && let Some(i) = all.iter().position(|(_, field, _)| matches!(*field, "mail" | "reply"))
             {
                 let (how, field, mail) = all[i];
                 all[i].2 = mail.part(0, 20 * 4);
@@ -74,24 +80,80 @@ pub(super) fn touches(step: &Step) -> (&'static str, Vec<(Use, &'static str, Spo
             // Frame::field reads this rank's byte quarter. The receiver
             // writes it and gathers the other three. Neither side touches
             // the unused end of the ordinary pass buffer.
-            if let doors::Launch::LinksStage(d) = launch {
+            if let Some((rows, rank, send)) = match launch {
+                doors::Launch::LinksStage(d) => Some((d.rows, d.rank, d.send)),
+                doors::Launch::LinksStageEight(d) => Some((d.rows, d.rank, d.send)),
+                _ => None,
+            } {
                 for (how, field, spot) in &mut all {
-                    let stripe = d.rows as u64 * match *field {
+                    let stripe = rows as u64 * match *field {
                         "wide" => 20480,
                         "pre" => 4,
                         _ => continue,
                     };
-                    (*how, *spot) = match d.send {
-                        1 => (Use::In, spot.part(d.rank as u64 * stripe, stripe)),
+                    (*how, *spot) = match send {
+                        1 => (Use::In, spot.part(rank as u64 * stripe, stripe)),
                         0 => (Use::Out, spot.part(0, 4 * stripe)),
                         _ => panic!("invalid stage direction"),
                     };
                 }
             }
+            if let doors::Launch::ExpertsBankChoose(d) = launch && d.first == d.routed {
+                all.retain(|(_, field, _)| *field != "ids");
+            }
             (launch.name(), all)
         }
         Step::Copy { to, from } => ("copy", vec![(Use::In, "from", *from), (Use::Out, "to", *to)]),
     }
+}
+
+/// As `touches`, with the experts in the places that only they have. The pool's span goes over the arrays of prompts, too: what lies there between two prompts comes by the
+/// host's copies, and keeper/tests.rs follows those.
+pub(super) fn touches_on(part: &Share, step: &Step) -> (&'static str, Vec<(Use, &'static str, Spot)>) {
+    let (door, mut all) = touches(step);
+    if let Some([whole, own]) = part.m.pool.map(crate::places::Pool::records) {
+        all.iter_mut().filter(|(_, _, spot)| *spot == whole).for_each(|(_, _, spot)| *spot = own);
+    }
+    (door, all)
+}
+
+/// On two boards, a group handing off to board 1 (`Turn::Send` or `Turn::First { send: Some(..) }`)
+/// runs its send steps on board 0 ahead of `work[0]`'s own chat. Returns `(older_chat_and_rows,
+/// per_rank_send_steps, aligned_send_steps)` so `strangers()` attributes each rank's exact handoff
+/// prefix to `work[1]` after `abreast` alignment (including when `rows % 4 != 0` adds extra
+/// `stage_edges` copies on ranks 1..=2).
+fn handoff_prefix(parts: &[Share], board: usize, order: &Order) -> Option<((u32, u32), [usize; 4], usize)> {
+    if board != 0 {
+        return None;
+    }
+    let Order::Part { work, .. } = order else {
+        return None;
+    };
+    let [_, Some(w1)] = &work[..] else {
+        return None;
+    };
+    let older = (w1.chunk.chat.0 as u32, w1.chunk.rows.0);
+    let turn0 = crate::read::sweep::Turn::of(&parts[0].m, order);
+    let (g, trim) = match turn0 {
+        crate::read::sweep::Turn::Send(g) => (g, 0usize),
+        crate::read::sweep::Turn::First { send: Some(g), .. } => (g, 1usize),
+        _ => return None,
+    };
+    let all_ranks_send: Vec<Vec<Step>> = (0..4)
+        .map(|r| {
+            let mut tmp = vec![];
+            crate::read::sweep::Turn::Send(g).steps(&parts[r], crate::read::Traffic::Cards, &mut tmp);
+            tmp
+        })
+        .collect();
+    let per_rank = [
+        all_ranks_send[0].len() - trim,
+        all_ranks_send[1].len() - trim,
+        all_ranks_send[2].len() - trim,
+        all_ranks_send[3].len() - trim,
+    ];
+    let aligned = abreast(all_ranks_send)[0].len() - trim;
+    Some((older, per_rank, aligned))
 }
 
 /// Who takes in what of whom, how often, and of the first time the piece, the place and how much. What a step both reads and writes (boxes, mails, counters) is not
@@ -101,34 +163,84 @@ pub(crate) fn strangers(parts: &[Share], orders: &[Order], asks: impl Fn(u32) ->
     let mut found: BTreeMap<(usize, String, String), (u64, String)> = BTreeMap::new();
     for order in orders {
         for board in 0..parts.len() / 4 {
-            let Some((chat, rows)) = chat_of(order, board) else { continue };
+            let Some((chat, rows)) = chat_of(order, board, parts.len() / 4) else { continue };
             // The four ranks of a board meet after every exchange: their steps go side by side.
             let ranks = 4 * board..4 * board + 4;
             // Every letter begins with the numbers of its own order.
-            for rank in ranks.clone() {
-                let head = parts[rank].m.head;
-                cards.entry((rank, true)).or_default().write(head.at, head.end(), Writer { chat, piece: order.piece().0, door: "letter", field: "head", rows });
+            if let Order::Write { rounds, .. } = order && rounds.len() >= 2 {
+                for rank in ranks.clone() {
+                    for (c, r) in rounds.iter().enumerate() {
+                        let head = parts[rank].m.chat_head(c);
+                        cards.entry((rank, true)).or_default().write(head.at, head.end(), Writer { chat: r.chat.0 as u32, piece: order.piece().0, door: "letter", field: "head", rows: r.rows.0 });
+                    }
+                }
+            } else {
+                for rank in ranks.clone() {
+                    let head = parts[rank].m.head;
+                    cards.entry((rank, true)).or_default().write(head.at, head.end(), Writer { chat, piece: order.piece().0, door: "letter", field: "head", rows });
+                    if let Order::Write { rounds, .. } = order && rounds.len() == 1 && rounds[0].rows.0 > 6 {
+                        for c in 1..=2 {
+                            let h = parts[rank].m.chat_head(c);
+                            cards.entry((rank, true)).or_default().write(h.at, h.end(), Writer { chat, piece: order.piece().0, door: "letter", field: "head", rows });
+                        }
+                    }
+                }
             }
             let steps: Vec<Vec<Step>> = ranks.clone().map(|r| parts[r].steps(&parts[r].shape(order))).collect();
+            let handoff = handoff_prefix(parts, board, order);
+            let mut seen = [0usize; 4];
             // Between two meetings one rank may have more to do than another: up to a meeting the shorter list waits.
             let steps = abreast(steps);
             for n in 0..steps[0].len() {
-                let now: Vec<_> = ranks.clone().zip(&steps).filter_map(|(rank, s)| s[n].as_ref().map(|s| (rank, touches(s)))).collect();
+                let now: Vec<_> = ranks
+                    .clone()
+                    .enumerate()
+                    .zip(&steps)
+                    .filter_map(|((local, rank), s)| {
+                        let step = s[n].as_ref()?;
+                        let idx = seen[local];
+                        seen[local] += 1;
+                        let (step_chat, step_rows) = match handoff {
+                            Some((older, per_rank, _)) if idx < per_rank[local] => older,
+                            _ => (chat, rows),
+                        };
+                        Some((rank, step_chat, step_rows, touches_on(&parts[rank], step)))
+                    })
+                    .collect();
                 let place = |rank: usize, s: &Spot| match s.on {
                     On::Here => (rank, true),
                     On::Peer(p) => (p as usize, true),
                     On::Host => (rank, false),
                 };
-                for (rank, (door, all)) in &now {
+                let owner_of = |rank: usize, s: &Spot, fallback: u32| -> u32 {
+                    if let Order::Write { rounds, .. } = order && rounds.len() >= 2 {
+                        let m = &parts[rank].m;
+                        for (c, r) in rounds.iter().enumerate() {
+                            let head = m.chat_head(c);
+                            if s.on == head.on && s.at >= head.at && s.end() <= head.end() {
+                                return r.chat.0 as u32;
+                            }
+                            let slot = &m.slots[r.slot.0 as usize];
+                            let in_slot = slot.rings.values().chain(slot.cache.values()).chain(slot.tails.values()).chain([&slot.history, &slot.saved])
+                                .any(|spot| s.on == spot.on && s.at >= spot.at && s.end() <= spot.end());
+                            if in_slot {
+                                return r.chat.0 as u32;
+                            }
+                        }
+                    }
+                    fallback
+                };
+                for &(rank, step_chat, step_rows, (door, ref all)) in &now {
                     for (how, field, s) in all {
                         let takes = matches!(how, Use::In) || matches!(how, Use::InOut) && *field == "wide";
-                        if takes && s.bytes > 0 && asks(chat)
-                            && let Some(who) = cards.get(&place(*rank, s))
+                        let reader_chat = owner_of(rank, s, step_chat);
+                        if takes && s.bytes > 0 && asks(reader_chat)
+                            && let Some(who) = cards.get(&place(rank, s))
                         {
                             for (a, e, w) in who.read(s.at, s.end()) {
-                                if w.chat != chat && w.piece != order.piece().0 {
+                                if w.chat != reader_chat && w.piece != order.piece().0 {
                                     let key = (board, format!("{door}.{field}"), format!("{}.{}", w.door, w.field));
-                                    let one = found.entry(key).or_insert_with(|| (0, format!("piece {} rank {rank} step {n}, {rows} rows, chat {chat}: bytes {}..{} of {} at {:?} {}, of piece {} with {} rows, chat {}",
+                                    let one = found.entry(key).or_insert_with(|| (0, format!("piece {} rank {rank} step {n}, {step_rows} rows, chat {reader_chat}: bytes {}..{} of {} at {:?} {}, of piece {} with {} rows, chat {}",
                                         order.piece().0, a - s.at, e - s.at, s.bytes, s.on, s.at, w.piece, w.rows, w.chat)));
                                     one.0 += 1;
                                 }
@@ -136,11 +248,12 @@ pub(crate) fn strangers(parts: &[Share], orders: &[Order], asks: impl Fn(u32) ->
                         }
                     }
                 }
-                for (rank, (door, all)) in now {
+                for (rank, step_chat, step_rows, (door, all)) in now {
                     for (how, field, s) in all {
                         // Of a round's step between the boards the boxes hold only what the four ranks of a board tell each other.
-                        if !matches!(how, Use::In) && s.bytes > 0 && !(door == "links_stage" && field.starts_with("box")) {
-                            cards.entry(place(rank, &s)).or_default().write(s.at, s.end(), Writer { chat, piece: order.piece().0, door, field, rows });
+                        if !matches!(how, Use::In) && s.bytes > 0 && !(matches!(door, "links_stage" | "links_stage_eight") && field.starts_with("box")) {
+                            let writer_chat = owner_of(rank, &s, step_chat);
+                            cards.entry(place(rank, &s)).or_default().write(s.at, s.end(), Writer { chat: writer_chat, piece: order.piece().0, door, field, rows: step_rows });
                         }
                     }
                 }
@@ -202,10 +315,14 @@ fn carried_out(parts: &[Share], orders: &[Order], plans: &mut Plans) -> usize {
                     match step {
                         Step::Run(LinksShuttle(d)) => Some(hand(d.send, d.peer, (d.rail.at, d.tag, u64::from(d.length as u32)))),
                         Step::Run(LinksStage(d)) => {
-                            let width = 20484 * u64::from(d.wide.is_some()) + 89 * u64::from(d.mirror.is_some()) + 2048 * u64::from(d.blocks.is_some());
+                            let width = 20484 * u64::from(d.wide.is_some()) + 89 * u64::from(d.mirror.is_some()) + 2048 * u64::from(d.blocks.is_some()) + 512 * u64::from(d.chosen.is_some());
                             Some(hand(d.send == 1, d.peer, (d.rail.at, -1, d.rows as u64 * width)))
                         }
-                        Step::Run(LinksReceipt(_)) if !std::mem::replace(&mut met, true) => Some(Hand::Meet),
+                        Step::Run(LinksStageEight(d)) => {
+                            let width = 20484 + 89 * u64::from(d.mirror0.is_some()) + 2048 * u64::from(d.blocks.is_some()) + 512 * u64::from(d.chosen.is_some());
+                            Some(hand(d.send == 1, d.peer, (d.rail.at, -1, d.rows as u64 * width)))
+                        }
+                        Step::Run(LinksReceipt(_) | LinksReceiptMulti(_)) if !std::mem::replace(&mut met, true) => Some(Hand::Meet),
                         _ => None,
                     }
                 }).collect()
@@ -356,8 +473,9 @@ fn every_shared_tail_drains() {
             let mut turns = orders.iter().enumerate().filter(|(_, o)| desk::Overlap::of(o).is_some()).map(|(n, _)| n);
             let first = turns.next().unwrap();
             let second = turns.next().unwrap();
-            assert_eq!(second - first - 1, writers);
             assert!(orders[first + 1..second].iter().all(|o| matches!(o, Order::Write { .. })));
+            let served: usize = orders[first + 1..second].iter().map(|o| o.answers().len()).sum();
+            assert_eq!(served, writers);
         }
         let mut pipeline = runner::pipeline::Pipeline::new(3).unwrap();
         for order in &orders {
@@ -400,6 +518,9 @@ fn every_shared_tail_drains() {
 pub(crate) const KNOWN: &[(&str, &str)] = &[
     // The search of six rows reads six; what a shorter round has not got is thrown away.
     ("attention_latent_seek_mixed.blocks", "links_stage.blocks"),
+    ("attention_latent_seek_mixed.blocks", "links_stage_eight.blocks"),
+    ("attention_latent_seek_mixed.blocks", "attention_latent_short.blocks"),
+    ("attention_latent_seek_mixed.blocks", "attention_eight_short.blocks"),
     // The door names all the rows of a pass. Its program takes the last 128, and the last 256 are what the ranks have shared.
     ("draft_spark_context.tap0", "copy.to"),
     ("draft_spark_context.tap1", "copy.to"),
@@ -498,8 +619,13 @@ fn a_round_begun_early_leaves_nothing_behind() {
         println!("board {} {takes} <- {wrote}  {times} times, first: {first}", ["X", "Y", "P"][*board]);
     }
     // The tails are kept by position, 256 of them, and a round looks at the one before its first row. A round begun early has no row before that.
-    let tails = ("attention_latent_reset.tails", "attention_latent_append.tails");
-    let wrong: Vec<_> = found.keys().map(|(_, takes, wrote)| (takes.as_str(), wrote.as_str())).filter(|pair| *pair != tails && !KNOWN.contains(pair)).collect();
+    let tails = [
+        ("attention_latent_reset.tails", "attention_latent_append.tails"),
+        ("attention_latent_reset.tails", "attention_latent_compress_pair.tails"),
+        ("attention_latent_compress_pair.tails", "attention_latent_append.tails"),
+        ("attention_latent_compress_pair.tails", "attention_latent_compress_pair.tails"),
+    ];
+    let wrong: Vec<_> = found.keys().map(|(_, takes, wrote)| (takes.as_str(), wrote.as_str())).filter(|pair| !tails.contains(pair) && !KNOWN.contains(pair)).collect();
     assert!(wrong.is_empty(), "a round takes in what a wrong one has left: {wrong:?}");
 }
 
@@ -641,4 +767,572 @@ fn beside(words: u32) -> Vec<Order> {
     let wrong: Vec<_> = found.keys().filter(|(_, takes, wrote)| !KNOWN.contains(&(takes, wrote))).collect();
     assert!(wrong.is_empty(), "a chat's words would hang on another chat: {wrong:?}");
     orders
+}
+
+/// On 8 cards with all experts on the cards (`Choices::mia`, `m.fast == None`), the plan must use
+/// `Ending::Exact` (so prompts of 768+ words never skip layers 21..40 before an isolated tail),
+/// and the published path must refuse any `Depth::Alone` shape or order.
+#[test]
+fn finding_1_eight_card_resident_reads_previous_chat_rings() {
+    let root = json::parse(include_bytes!("../tests/1214.json")).unwrap();
+    let family = crate::DeepSeek::with_choices(root.at("config").object().unwrap(), 8, &pack::deepseek::Choices::mia()).unwrap();
+    let fit = family.fit(44 << 30, &Wishes { longest: Some(Pos(16_384)), chats: Some(1), ..Wishes::default() }).unwrap();
+    let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+    let ask = |salt: u32| Ask {
+        question: Question {
+            prompt: (0..1000u32).map(|i| Word(1000 + salt * 2000 + i)).collect(),
+            most: Rows(1),
+            ends: [].into(),
+            draw: Draw::Greedy,
+            more: None,
+        },
+        alone: false,
+        every_row: false,
+    };
+    let mut run_chat = |salt: u32| -> Vec<Order> {
+        desk.arrive(ask(salt), Time(0)).unwrap();
+        let mut line = VecDeque::new();
+        let mut orders = vec![];
+        let mut turn = 0;
+        loop {
+            while let Some(Command::Pass(order)) = desk.next_pipeline(Time(0)) {
+                orders.push(order.clone());
+                line.push_back(order);
+            }
+            let Some(order) = line.pop_front() else { break };
+            desk.done(order.piece(), answer(&order, &mut turn));
+        }
+        orders
+    };
+    let _chat1 = run_chat(1);
+    let chat2 = run_chat(2);
+    let last_board = &fit.parts[4];
+    assert!(last_board.m.fast.is_none(), "resident published path has no served planes");
+    let mut chat2_written = std::collections::BTreeSet::new();
+    let mut leaked_layers = vec![];
+    for order in &chat2 {
+        let shape = last_board.shape(order);
+        let Some(run) = &shape.run else { continue };
+        let from = crate::share::prompt(order, 1).map_or(0, |(p, ..)| p.from.0);
+        if from > 0 {
+            for step in last_board.steps(&shape) {
+                if let model::Step::Run(doors::Launch::AttentionAttend(d)) = step {
+                    for (&layer, &ring) in &last_board.m.slots[run.slot].rings {
+                        if (21..40).contains(&layer) && d.ring == ring && !chat2_written.contains(&layer) {
+                            leaked_layers.push(layer);
+                        }
+                    }
+                }
+            }
+        }
+        chat2_written.extend(run.layers.clone());
+    }
+    assert!(
+        leaked_layers.is_empty(),
+        "8-card resident path runs AttentionAttend (which ignores r.alone) on layers {leaked_layers:?} \
+         whose slot.rings[21..40] were skipped on chat 2's prefix and still hold chat 1's keys",
+    );
+    // And the published path refuses any Depth::Alone order directly rather than ignoring it.
+    let alone_order = Order::Read {
+        piece: units::PieceNo(999),
+        chunks: vec![desk::Chunk::Read(desk::Prompt {
+            words: (0..1000u32).map(Word).collect(),
+            no: units::ChunkNo(1),
+            chat: units::ChatNo(9),
+            slot: units::SlotNo(0),
+            start: None,
+            from: Pos(488),
+            rows: Rows(512),
+            depth: desk::Depth::Alone { from: 20 },
+            last: Some(Draw::Greedy),
+            scores: None,
+            save: Some(desk::Save::Prompt),
+            pages: Default::default(),
+            pictures: vec![].into(),
+            shown: vec![],
+        })],
+    };
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| last_board.shape(&alone_order))).is_err(),
+        "published arrays must refuse Depth::Alone",
+    );
+    let mut bad_shape = last_board.shape(&chat2[0]);
+    bad_shape.run.as_mut().unwrap().alone = true;
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| last_board.audit(&bad_shape))).is_err()
+            || last_board.audit(&bad_shape).is_err(),
+        "published arrays must reject r.alone during audit",
+    );
+}
+
+/// Regression test for write 3: multi-chat rounds must never read stale rows of `multi.seen`
+/// or `v.chosen` written by another chat.
+#[test]
+fn write_3_multi_chat_rounds_read_stranger_bytes() {
+    let root = json::parse(include_bytes!("../tests/1214.json")).unwrap();
+    for yp in [pack::deepseek::DEFAULT_YP, pack::deepseek::BALANCED_YP] {
+        let family = crate::DeepSeek::with_planes_cut(root.at("config").object().unwrap(), yp).unwrap();
+        let fit = family
+            .fit(31_998 << 20, &Wishes { longest: Some(Pos(32_768)), chats: Some(8), ..Wishes::default() })
+            .unwrap();
+        let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+        let ask = |salt: u32| Ask {
+            question: Question {
+                prompt: (0..64u32).map(|i| Word(1000 + salt * 313 + i * 7)).collect(),
+                most: Rows(30),
+                ends: [].into(),
+                draw: Draw::Greedy,
+                more: None,
+            },
+            alone: false,
+            every_row: false,
+        };
+        for k in 0..6u32 {
+            desk.arrive(ask(k + 1), Time(0)).unwrap();
+        }
+        let mut line = VecDeque::new();
+        let mut orders = Vec::new();
+        let mut turn = 0u32;
+        while orders.len() < 40 {
+            while let Some(Command::Pass(o)) = desk.next_pipeline(Time(0)) {
+                orders.push(o.clone());
+                line.push_back(o);
+            }
+            let Some(o) = line.pop_front() else { break };
+            turn += 1;
+            let ndrafts = if turn % 3 == 0 { 0 } else { 5 };
+            let said: Vec<Said> = o
+                .answers()
+                .iter()
+                .map(|_| Said {
+                    words: vec![Word(5000 + turn)],
+                    drafts: Drafts {
+                        words: (0..ndrafts).map(|j| Word(6000 + turn * 10 + j)).collect(),
+                        ..Default::default()
+                    },
+                    logs: None,
+                })
+                .collect();
+            desk.done(o.piece(), said);
+        }
+        assert!(packets(&fit.parts, &orders) > 0);
+        let found = strangers(&fit.parts, &orders, |_| true);
+        let wrong: Vec<_> = found
+            .keys()
+            .filter(|(_, takes, wrote)| !KNOWN.contains(&(takes, wrote)))
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "yp={yp}: multi-chat round reads another chat's bytes: {wrong:?}",
+        );
+    }
+}
+
+/// On two boards, `strangers()` computes the board-0 handoff prefix across all four ranks after
+/// `abreast` (and per-rank step ownership) so when the handing-off group's ending has `rows % 4 != 0`,
+/// `Pass::stage_edges` and the older chat's final `LinksStage(send=1)` step on every rank stay
+/// attributed to `work[1]` rather than `work[0]`.
+#[test]
+fn serving_4_strangers_handoff_prefix_matches_abreast_when_rows_not_multiple_of_four() {
+    let fit = crate::one_board_tests::fit(8, 4, 131_072);
+    let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+    let ask = |rows: u32, salt: u32, most: u32| Ask {
+        question: Question {
+            prompt: (0..rows)
+                .map(|i| Word(1000 + (i.wrapping_mul(7919).wrapping_add(salt.wrapping_mul(997))) % 90_000))
+                .collect(),
+            most: Rows(most),
+            ends: [].into(),
+            draw: Draw::Greedy,
+            more: None,
+        },
+        alone: false,
+        every_row: false,
+    };
+    let mut flight = VecDeque::new();
+    let mut orders = Vec::new();
+    let mut turn = 0u32;
+    let mut now = Time(0);
+    desk.arrive(ask(65_537, 1, 2), now).unwrap();
+    let mut added = false;
+    loop {
+        while let Some(Command::Pass(o)) = desk.next_pipeline(now) {
+            orders.push(o.clone());
+            flight.push_back(o);
+        }
+        let Some(o) = flight.pop_front() else { break };
+        now.0 += 30_000;
+        desk.done(o.piece(), answer(&o, &mut turn));
+        if !added && orders.len() >= 100 {
+            added = true;
+            desk.arrive(ask(45, 2, 4), now).unwrap();
+            desk.arrive(ask(1_594, 3, 4), now).unwrap();
+        }
+    }
+    assert!(desk.is_idle());
+
+    let mut checked = 0usize;
+    for order in &orders {
+        let Order::Part { work, .. } = order else { continue };
+        let [_, Some(_)] = &work[..] else { continue };
+        let turn0 = crate::read::sweep::Turn::of(&fit.parts[0].m, order);
+        let Some((g, trim)) = (match turn0 {
+            crate::read::sweep::Turn::Send(g) => Some((g, 0usize)),
+            crate::read::sweep::Turn::First { send: Some(g), .. } => Some((g, 1usize)),
+            _ => None,
+        }) else {
+            continue;
+        };
+        checked += 1;
+        let (_, per_rank, strangers_send_steps) =
+            handoff_prefix(&fit.parts, 0, order).expect("expected board-0 handoff");
+
+        let all_ranks_send: Vec<Vec<Step>> = (0..4)
+            .map(|r| {
+                let mut tmp = vec![];
+                crate::read::sweep::Turn::Send(g).steps(&fit.parts[r], crate::read::Traffic::Cards, &mut tmp);
+                tmp
+            })
+            .collect();
+        let aligned_send_steps = abreast(all_ranks_send)[0].len() - trim;
+
+        let raw_steps: Vec<Vec<Step>> = (0..4).map(|r| fit.parts[r].steps(&fit.parts[r].shape(order))).collect();
+        let order_steps = abreast(raw_steps.clone());
+        let last_send_stage = order_steps[0]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(n, s)| {
+                matches!(s, Some(Step::Run(doors::Launch::LinksStage(d))) if d.send == 1).then_some(n)
+            });
+        assert_eq!(
+            strangers_send_steps, aligned_send_steps,
+            "piece {:?}: strangers() send_steps={strangers_send_steps} != abreast send_steps={aligned_send_steps} \
+             (older chat's LinksStage(send=1) sits at step {last_send_stage:?})",
+            order.piece(),
+        );
+        for (r, rank_steps) in raw_steps.iter().enumerate() {
+            let last_raw_send = rank_steps
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(n, s)| matches!(s, Step::Run(doors::Launch::LinksStage(d)) if d.send == 1).then_some(n));
+            if let Some(idx) = last_raw_send {
+                assert!(
+                    idx < per_rank[r],
+                    "piece {:?} rank {r}: LinksStage(send=1) at raw step {idx} >= per_rank[r]={}",
+                    order.piece(),
+                    per_rank[r],
+                );
+            }
+        }
+    }
+    assert!(checked > 0, "expected at least one board-0 grouped handoff");
+
+    // Also run strangers() end-to-end on this rows % 4 != 0 schedule and verify zero unexpected taint.
+    let benign = |takes: &str, wrote: &str| {
+        let experts = |f: &str| f.starts_with("experts_") && [".cache", ".places", ".history"].iter().any(|s| f.ends_with(s));
+        let times = |f: &str| f.starts_with("experts_split_") && [".processor", ".links"].iter().any(|s| f.ends_with(s));
+        let left = takes == "copy.from" && !wrote.ends_with(".cache");
+        (experts(takes) || left) && experts(wrote)
+            || times(takes) && wrote.starts_with("experts_") && wrote.ends_with(".mail")
+            || KNOWN.contains(&(takes, wrote))
+            || (takes, wrote) == ("attention_latent_seek_mixed.blocks", "attention_latent_short.blocks")
+    };
+    let bad: Vec<_> = strangers(&fit.parts, &orders, |_| true)
+        .into_iter()
+        .filter(|((_, t, w), _)| !benign(t, w))
+        .collect();
+    assert!(bad.is_empty(), "65,537-row grouped handoff cross-chat taint: {bad:?}");
+}
+
+/// Every sorted layout of `2..=4` chats summing to `2..=8` rows (all 43 layouts) isolates each
+/// chat's words, rings, keys, and receipts from every neighbour on both 12-card cuts.
+#[test]
+fn all_multi_chat_layouts_from_two_to_eight_rows_isolate_every_chat() {
+    use desk::Round;
+    use units::{ChatNo, PieceNo, RoundNo, SlotNo};
+
+    let mut layouts = Vec::new();
+    for total in 2..=8usize {
+        for chats in 2..=4usize.min(total) {
+            fn parts(rem: usize, left: usize, max_part: usize, cur: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+                if left == 0 {
+                    if rem == 0 {
+                        out.push(cur.clone());
+                    }
+                    return;
+                }
+                let hi = max_part.min(rem - (left - 1));
+                let lo = rem.div_ceil(left);
+                for p in lo..=hi {
+                    cur.push(p);
+                    parts(rem - p, left - 1, p, cur, out);
+                    cur.pop();
+                }
+            }
+            parts(total, chats, 6, &mut Vec::new(), &mut layouts);
+        }
+    }
+    assert_eq!(layouts.len(), 43);
+
+    let root = json::parse(include_bytes!("../tests/1214.json")).unwrap();
+    for yp in [pack::deepseek::DEFAULT_YP, pack::deepseek::BALANCED_YP] {
+        let family = crate::DeepSeek::with_planes_cut(root.at("config").object().unwrap(), yp).unwrap();
+        let fit = family
+            .fit(31_998 << 20, &Wishes { longest: Some(Pos(32_768)), chats: Some(8), ..Wishes::default() })
+            .unwrap();
+        // Seed 4 chats with a 64-row prompt each, then replay all 43 multi-chat layouts on those 4 chats.
+        let mut orders = Vec::new();
+        let mut piece = 1u64;
+        for c in 0..4u32 {
+            let prompt: std::sync::Arc<[Word]> = (0..64u32).map(|i| Word(1000 + c * 200 + i)).collect();
+            orders.push(Order::Read {
+                piece: PieceNo(piece),
+                chunks: vec![desk::Chunk::Read(desk::Prompt {
+                    pictures: Default::default(),
+                    shown: vec![],
+                    words: prompt,
+                    no: units::ChunkNo(piece),
+                    chat: ChatNo(1 + u64::from(c)),
+                    slot: SlotNo(c as u8),
+                    start: Some(desk::Start::Empty),
+                    pages: Default::default(),
+                    from: Pos::ZERO,
+                    rows: Rows(64),
+                    depth: desk::Depth::All,
+                    last: Some(Draw::Greedy),
+                    scores: None,
+                    save: Some(desk::Save::Prompt),
+                })],
+            });
+            piece += 1;
+        }
+        let mut pos = [64u32; 4];
+        for (idx, layout) in layouts.iter().enumerate() {
+            let rounds: Vec<Round> = layout
+                .iter()
+                .enumerate()
+                .map(|(c, &r)| {
+                    let from = Pos(pos[c]);
+                    pos[c] += 1;
+                    Round {
+                        words: (0..r).map(|j| Word(500 + (c as u32) * 20 + j as u32)).collect(),
+                        parents: vec![],
+                        no: RoundNo(1 + idx as u32),
+                        chat: ChatNo(1 + c as u64),
+                        slot: SlotNo(c as u8),
+                        from,
+                        rows: Rows(r as u32),
+                        draw: Draw::Greedy,
+                        scores: vec![],
+                        pages: Default::default(),
+                        beside_prompt: false,
+                        copies_on: false,
+                    }
+                })
+                .collect();
+            orders.push(Order::Write { piece: PieceNo(piece), rounds });
+            piece += 1;
+        }
+        assert!(packets(&fit.parts, &orders) >= 43);
+        let found = strangers(&fit.parts, &orders, |_| true);
+        let wrong: Vec<_> = found
+            .keys()
+            .filter(|(_, takes, wrote)| !KNOWN.contains(&(takes, wrote)))
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "yp={yp}: layout among all 43 read another chat's bytes: {wrong:?}",
+        );
+    }
+
+    // Same 43 layouts on 8-card resident EXL3 (2 boards, crew_eight).
+    let specs_for = |rank: pack::Rank| -> BTreeMap<usize, pack::deepseek::LayerExl3> {
+        pack::deepseek::Stage::of(rank)
+            .unwrap()
+            .layers()
+            .map(|i| (i, pack::deepseek::LayerExl3 { native: 180, held: 204, tr_words: 130_000_000 }))
+            .collect()
+    };
+    let exl3 = crate::DeepSeek::with_exl3(root.at("config").object().unwrap(), specs_for).unwrap();
+    let fit8 = exl3
+        .fit(32_290u64 << 20, &Wishes { longest: Some(Pos(32_768)), chats: Some(4), ..Wishes::default() })
+        .unwrap();
+    let mut orders = Vec::new();
+    let mut piece = 1u64;
+    for c in 0..4u32 {
+        let prompt: std::sync::Arc<[Word]> = (0..64u32).map(|i| Word(1000 + c * 200 + i)).collect();
+        orders.push(Order::Read {
+            piece: PieceNo(piece),
+            chunks: vec![desk::Chunk::Read(desk::Prompt {
+                pictures: Default::default(),
+                shown: vec![],
+                words: prompt,
+                no: units::ChunkNo(piece),
+                chat: ChatNo(1 + u64::from(c)),
+                slot: SlotNo(c as u8),
+                start: Some(desk::Start::Empty),
+                pages: Default::default(),
+                from: Pos::ZERO,
+                rows: Rows(64),
+                depth: desk::Depth::All,
+                last: Some(Draw::Greedy),
+                scores: None,
+                save: Some(desk::Save::Prompt),
+            })],
+        });
+        piece += 1;
+    }
+    let mut pos8 = [64u32; 4];
+    for (idx, layout) in layouts.iter().enumerate() {
+        let rounds: Vec<Round> = layout
+            .iter()
+            .enumerate()
+            .map(|(c, &r)| {
+                let from = Pos(pos8[c]);
+                pos8[c] += 1;
+                Round {
+                    words: (0..r).map(|j| Word(500 + (c as u32) * 20 + j as u32)).collect(),
+                    parents: vec![],
+                    no: RoundNo(1 + idx as u32),
+                    chat: ChatNo(1 + c as u64),
+                    slot: SlotNo(c as u8),
+                    from,
+                    rows: Rows(r as u32),
+                    draw: Draw::Greedy,
+                    scores: vec![],
+                    pages: Default::default(),
+                    beside_prompt: false,
+                    copies_on: false,
+                }
+            })
+            .collect();
+        orders.push(Order::Write { piece: PieceNo(piece), rounds });
+        piece += 1;
+    }
+    assert!(packets(&fit8.parts, &orders) >= 43);
+    let found8 = strangers(&fit8.parts, &orders, |_| true);
+    let wrong8: Vec<_> = found8
+        .keys()
+        .filter(|(_, takes, wrote)| !KNOWN.contains(&(takes, wrote)))
+        .collect();
+    assert!(wrong8.is_empty(), "8-card EXL3: layout among all 43 read another chat's bytes: {wrong8:?}");
+}
+
+/// Multi-chat rounds interleaved between parts of a long prompt (`beside_parts` packing) must
+/// never read a neighbour writer's or the reader's live bytes on 12-card plans.
+#[test]
+fn multi_chat_rounds_beside_long_prompt_isolate_every_chat() {
+    let root = json::parse(include_bytes!("../tests/1214.json")).unwrap();
+    let family = crate::DeepSeek::with_planes_cut(root.at("config").object().unwrap(), pack::deepseek::BALANCED_YP).unwrap();
+    let fit = family
+        .fit(31_998 << 20, &Wishes { longest: Some(Pos(32_768)), chats: Some(8), ..Wishes::default() })
+        .unwrap();
+    let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+    let ask = |len: u32, salt: u32, most: u32| Ask {
+        question: Question {
+            prompt: (0..len).map(|i| Word(1000 + salt * 313 + i * 7)).collect(),
+            most: Rows(most),
+            ends: [].into(),
+            draw: Draw::Greedy,
+            more: None,
+        },
+        alone: false,
+        every_row: false,
+    };
+    let prose_drafts = || {
+        let mut all = 1.0f32;
+        let chances = (0..5)
+            .map(|i| {
+                all *= 0.55;
+                desk::Chance::of_worth(all, i < 3).unwrap()
+            })
+            .collect();
+        Drafts { words: (0..5).map(|j| Word(6000 + j)).collect(), parents: vec![], chances }
+    };
+    for k in 0..4u32 {
+        desk.arrive(ask(64, k + 1, 60), Time(0)).unwrap();
+    }
+    let mut line = VecDeque::new();
+    let mut orders = Vec::new();
+    let mut added_reader = false;
+    let mut saw_packed_beside = false;
+    for step in 0..60u32 {
+        while let Some(Command::Pass(o)) = desk.next_pipeline(Time(u64::from(step) * 1000)) {
+            if let Order::Write { rounds, .. } = &o && rounds.len() >= 2 && rounds[0].beside_prompt {
+                saw_packed_beside = true;
+            }
+            orders.push(o.clone());
+            line.push_back(o);
+        }
+        let Some(o) = line.pop_front() else { break };
+        if !added_reader && step == 10 {
+            desk.arrive(ask(12_288, 99, 8), Time(10_000)).unwrap();
+            added_reader = true;
+        }
+        let said: Vec<Said> = o
+            .answers()
+            .iter()
+            .map(|_| Said { words: vec![Word(5000 + step)], drafts: prose_drafts(), logs: None })
+            .collect();
+        desk.done(o.piece(), said);
+    }
+    assert!(saw_packed_beside, "expected packed multi-chat rounds beside long prompt");
+    let found = strangers(&fit.parts, &orders, |_| true);
+    let wrong: Vec<_> = found
+        .keys()
+        .filter(|(_, takes, wrote)| !KNOWN.contains(&(takes, wrote)))
+        .collect();
+    assert!(wrong.is_empty(), "packed beside_parts read stranger bytes: {wrong:?}");
+}
+
+/// Eight-card resident EXL3 with four concurrent writers emits multi-chat 8-row rounds across both boards;
+/// every stage/receipt packet matches in order and no chat reads another chat's bytes.
+#[test]
+fn multi_chat_eight_card_exl3_drains_and_leaves_no_strangers() {
+    use pack::{Rank, deepseek::{LayerExl3, Stage}};
+    let root = json::parse(include_bytes!("../tests/1214.json")).unwrap();
+    let specs_for = |rank: Rank| -> BTreeMap<usize, LayerExl3> {
+        Stage::of(rank)
+            .unwrap()
+            .layers()
+            .map(|i| (i, LayerExl3 { native: 180, held: 204, tr_words: 130_000_000 }))
+            .collect()
+    };
+    let family = crate::DeepSeek::with_exl3(root.at("config").object().unwrap(), specs_for).unwrap();
+    let fit = family
+        .fit(32_290u64 << 20, &Wishes { longest: Some(Pos(4096)), chats: Some(4), ..Wishes::default() })
+        .unwrap();
+    let mut desk = Desk::new(fit.batching.clone(), fit.settings);
+    for k in 0..4u32 {
+        let prompt: Arc<[Word]> = (0..32u32).map(|i| Word(1000 + k * 200 + i)).collect();
+        desk.arrive(
+            Ask {
+                question: Question { prompt, most: Rows(120), ends: [].into(), draw: Draw::Greedy, more: None },
+                alone: false,
+                every_row: false,
+            },
+            Time(0),
+        )
+        .unwrap();
+    }
+    let (mut line, mut orders, mut turn) = (VecDeque::new(), Vec::new(), 0u32);
+    for _ in 0..80 {
+        while let Some(Command::Pass(order)) = desk.next_pipeline(Time(0)) {
+            orders.push(order.clone());
+            line.push_back(order);
+        }
+        let Some(order) = line.pop_front() else { break };
+        desk.done(order.piece(), answer(&order, &mut turn));
+    }
+    let multi = orders.iter().filter(|o| matches!(o, Order::Write { rounds, .. } if rounds.len() >= 2)).count();
+    assert!(multi >= 8, "expected multi-chat rounds on 8-card EXL3, got {multi}");
+    assert!(carried_out(&fit.parts, &orders, &mut Plans::new()) > 0);
+    let found = strangers(&fit.parts, &orders, |_| true);
+    let wrong: Vec<_> = found
+        .keys()
+        .filter(|(_, takes, wrote)| !KNOWN.contains(&(takes, wrote)))
+        .collect();
+    assert!(wrong.is_empty(), "8-card EXL3 multi-chat leaked bytes across chats: {wrong:?}");
 }

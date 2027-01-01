@@ -6,8 +6,8 @@ pub(crate) mod assist;
 #[path = "sweep.rs"]
 pub(crate) mod sweep;
 use crate::Stage;
-use crate::family::{Live, STRIDE};
-use crate::round::{Arrays, Pass, bytes, panels};
+use crate::family::{Exl3Layer, Live, STRIDE};
+use crate::round::{Arrays, Pass, bytes};
 use crate::share::{Job, Run};
 use crate::sight::Choice;
 use assist::Where;
@@ -79,13 +79,14 @@ fn last_rows(layer: usize, rows: i32, after: i32) -> i32 {
 }
 
 impl Run {
-    pub(crate) fn mirror_only(&self) -> bool {
-        self.job == Job::Read && self.rows > 6 && last_rows(27, self.rows, self.after) == 0
+    pub(crate) fn mirror_only(&self, yp_cut: usize) -> bool {
+        self.job == Job::Read && self.rows > 6 && last_rows(yp_cut - 1, self.rows, self.after) == 0
     }
 }
 
 enum Mix {
     Attention,
+    Layer20Quarter,
     FirstQuestion(Spot),
     NextQuestion(state::FlashReadWrite, Spot),
     Experts(Option<state::FlashReadWrite>),
@@ -355,7 +356,7 @@ impl Pass<'_> {
     fn stage_edges(&self, out: &mut Vec<Step>) {
         let Self { m, r, v } = *self;
         let rank = m.rank.index() % 4;
-        let (mut fence, _) = self.read_board(m.stage.layers().end);
+        let (mut fence, _) = self.read_board(m.layers.end);
         if matches!(m.stage, Stage::Y | Stage::First) {
             out.push(fence());
         }
@@ -381,29 +382,85 @@ impl Pass<'_> {
     }
 
     fn append_keys(&self, c: attention::Compress, out: &mut Vec<Step>) {
+        self.append_keys_at(20, c, out);
+    }
+
+    fn append_keys_at(&self, i: usize, c: attention::Compress, out: &mut Vec<Step>) {
         use attention::{LatentPromptPair, LatentPromptSingle};
         use doors::Launch;
         let rows = c.rows;
-        let status = self.m.boxes[self.m.rank.index() % 4].part(0, 4);
+        let rank = self.m.rank.index() % 4;
+        let status = self.m.boxes[rank].part(0, 4);
         for step in crate::compress(c, status) {
-            let launch = match step {
-                Launch::AttentionLatentSingle(x) if rows >= 256 => LatentPromptSingle {
-                    rows,
-                    hidden: x.hidden,
-                    matrix: x.matrix,
-                    state: x.state,
+            match step {
+                Launch::AttentionLatentSingle(x) if rows >= 256 => {
+                    out.push(
+                        LatentPromptSingle {
+                            rows,
+                            hidden: x.hidden,
+                            matrix: x.matrix,
+                            state: x.state,
+                        }
+                        .into(),
+                    );
                 }
-                .into(),
-                Launch::AttentionLatentPair(x) if rows >= 256 => LatentPromptPair {
-                    rows,
-                    hidden: x.hidden,
-                    matrix: x.matrix,
-                    state: x.state,
+                Launch::AttentionLatentPair(x) if self.m.rank.count() == 8 && rows >= 256 && self.stream_rows().1 != rows => {
+                    // Each rank projects its own contiguous quarter of 6-row Work groups (26,144 B
+                    // each) and gathers the 17.8 MB state over NVLink, cutting FP32 FMA time 4x
+                    // with bitwise-identical output.
+                    let groups = (rows as u64).div_ceil(6);
+                    let per = groups.div_ceil(4);
+                    let span = |r: usize| {
+                        let g0 = (r as u64 * per).min(groups);
+                        let g1 = ((r as u64 + 1) * per).min(groups);
+                        (g0, g1)
+                    };
+                    let (g0, g1) = span(rank);
+                    let r0 = (g0 * 6).min(rows as u64);
+                    let r1 = (g1 * 6).min(rows as u64);
+                    let my_rows = (r1 - r0) as i32;
+                    let mine = x.state.part(g0 * 26144, (g1 - g0) * 26144);
+                    out.push(
+                        LatentPromptPair {
+                            rows: my_rows,
+                            hidden: x.hidden.part(r0 * 5120 * 2, my_rows as u64 * 5120 * 2),
+                            matrix: x.matrix,
+                            state: mine,
+                        }
+                        .into(),
+                    );
+                    let (mut fence, spread) = self.read_board(i);
+                    out.push(fence());
+                    out.push(spread(mine, 256 + g0 * 26144));
+                    out.push(fence());
+                    for peer in 0..4 {
+                        if peer == rank {
+                            continue;
+                        }
+                        let (p0, p1) = span(peer);
+                        if p1 > p0 {
+                            let len = (p1 - p0) * 26144;
+                            out.push(Step::Copy {
+                                from: self.m.boxes[rank].part(256 + p0 * 26144, len),
+                                to: x.state.part(p0 * 26144, len),
+                            });
+                        }
+                    }
+                    out.push(fence());
                 }
-                .into(),
-                other => other,
-            };
-            out.push(Step::Run(launch));
+                Launch::AttentionLatentPair(x) if rows >= 256 => {
+                    out.push(
+                        LatentPromptPair {
+                            rows,
+                            hidden: x.hidden,
+                            matrix: x.matrix,
+                            state: x.state,
+                        }
+                        .into(),
+                    );
+                }
+                other => out.push(Step::Run(other)),
+            }
         }
     }
 
@@ -542,7 +599,7 @@ impl Pass<'_> {
                     tails: slot.tails.get(&i).copied(),
                     cache,
                 };
-                self.append_keys(c, out);
+                self.append_keys_at(i, c, out);
             }
         }
         if let Where::Ask(chunk, _) = place {
@@ -1117,7 +1174,7 @@ impl Pass<'_> {
         out.push(fence());
     }
 
-    fn stream_rows(&self) -> (u64, i32) {
+    pub(crate) fn stream_rows(&self) -> (u64, i32) {
         let rows = self.r.rows;
         if rows >= 8 {
             owned(rows, self.m.rank.index() % 4)
@@ -1129,7 +1186,7 @@ impl Pass<'_> {
     fn read_mix(&self, i: usize, kind: Mix, out: &mut Vec<Step>) -> Spot {
         let Self { m, r, v } = *self;
         let (name, previous, mix) = match kind {
-            Mix::Attention => ("attn", None, m.mix),
+            Mix::Attention | Mix::Layer20Quarter => ("attn", None, m.mix),
             Mix::FirstQuestion(bank) => ("attn", None, bank),
             Mix::NextQuestion(write, bank) => ("attn", Some(write), bank),
             Mix::Experts(write) => ("ffn", write, m.mix),
@@ -1166,8 +1223,8 @@ impl Pass<'_> {
         }
         // An assisted question takes just this rank's QA and window.
         // The two compressors still read the full input on every rank.
-        let local =
-            matches!(kind, Mix::FirstQuestion(_) | Mix::NextQuestion(..)) && !assist::source(i);
+        let local = matches!(kind, Mix::Layer20Quarter)
+            || matches!(kind, Mix::FirstQuestion(_) | Mix::NextQuestion(..)) && !assist::source(i);
         if rows == r.rows || local {
             out.push(
                 state::FlashReadMix {
@@ -1188,7 +1245,7 @@ impl Pass<'_> {
         // The expert join always meets in the six lower slots before
         // another stage can receive a strip. X also owns the question
         // input until its last reader. Y may stop after the mirror.
-        let direct = m.stage == Stage::X || matches!(kind, Mix::Experts(_));
+        let direct = m.stage == Stage::X || matches!(kind, Mix::Experts(_) | Mix::FirstQuestion(_) | Mix::NextQuestion(..));
         let base = if direct { INPUT } else { 256 };
         let [dst0, dst1, dst2, dst3] = m
             .boxes
@@ -1204,7 +1261,7 @@ impl Pass<'_> {
                     dots,
                     squares,
                     pre,
-                    mix: if m.stage == Stage::X {
+                    mix: if m.stage == Stage::X || matches!(kind, Mix::FirstQuestion(_) | Mix::NextQuestion(..)) {
                         mix
                     } else {
                         mix.from(at * 80)
@@ -1307,7 +1364,7 @@ impl Pass<'_> {
         let m = self.m;
         let layer = self.r.layers.start;
         let (mut fence, _) = self.read_board(layer);
-        let bytes = 16 * pack::deepseek::QUARTER as u64;
+        let bytes = 16 * pack::deepseek::words::QUARTER as u64;
         out.push(fence());
         out.push(experts::TimeRead {
             rank: (m.rank.index() % 4) as i32,
@@ -1422,63 +1479,120 @@ impl Pass<'_> {
         );
     }
 
+    /// Four-part EXL3 routed experts for a read of 7..=4,092 rows, writing or adding weighted partial sums.
+    pub(crate) fn exl3_read(
+        &self,
+        hidden: Spot,
+        ids: Spot,
+        gains: Spot,
+        exl3: &Exl3Layer,
+        output: Spot,
+        add: i32,
+    ) -> Step {
+        let Self { m, r, .. } = *self;
+        let avail = m.temp.bytes.saturating_sub(524_288) / 21_760;
+        let slots = if avail >= 24_552 { 24_552 } else { (avail & !63).clamp(8_448, 24_552) } as i32;
+        experts::Exl3Read {
+            status: m.boxes[m.rank.index() % 4].part(0, 4),
+            rows: r.rows,
+            held: exl3.held,
+            words: exl3.words,
+            add,
+            slots,
+            hidden,
+            ids,
+            gains,
+            local: exl3.local,
+            blocks: exl3.blocks,
+            bits: exl3.bits,
+            off: exl3.off,
+            scales: exl3.scales,
+            tr: exl3.tr,
+            scratch: m.temp,
+            output,
+        }
+        .into()
+    }
+
     fn products(&self, i: usize, route: Routed, traffic: Traffic, out: &mut Vec<Step>) {
         let Routed { hidden, gains, ids } = route;
         let m = self.m;
         let rows = self.r.rows;
-        let w = |name: &str| m.span(&format!("{i}.{name}"));
         let [_, _, plan, order] = m.route;
         let status = m.boxes[m.rank.index() % 4].part(0, 4);
-        let selected = match m.caches.get(&i).and_then(|c| c.misses()) {
-            Some(places) if traffic != Traffic::Cards => {
-                let prices = m.prices.expect("processor and board times");
-                // The plan holds 1,153 records. Its unused tail outlives both multiplies.
-                let flags = plan.part(1153 * 16, 386 * 4);
-                out.push(experts::SplitRead {
-                    status, rows, ids, places, selected: flags,
-                    processor: prices.part(0, 16),
-                    links: prices.part(if traffic == Traffic::Together { 32 } else { 16 }, 16),
-                }.into());
-                if let Some(mail) = m.processor_mail {
-                    out.push(experts::HostPost {
-                        status, rows, layer: i as i32, mail, selected: flags, hidden, ids, gains,
-                    }.into());
+        if let Some(exl3) = m.exl3.get(&i) {
+            self.shared_product(i, hidden, out);
+            // Add weighted EXL3 sums directly into `m.result` (shared) using `m.temp` as scratch,
+            // then compute resident native routes into `m.temp` (zeroing EXL3 routes) for FlashJoin / FlashJoinPost.
+            out.push(self.exl3_read(hidden, ids, gains, exl3, m.result, 1));
+            out.push(
+                experts::MixedRead {
+                    status,
+                    rows,
+                    hidden,
+                    ids,
+                    plan,
+                    order,
+                    mid: m.q,
+                    output: m.temp,
+                    slots: exl3.native_count,
+                    places: exl3.native_local,
+                    cache: exl3.native_cache,
                 }
-                // The other three ranks must not start fetching before the rows go out.
-                let (mut fence, _) = self.read_board(i);
-                out.push(fence());
-                Some(flags)
+                .into(),
+            );
+        } else {
+            let selected = match m.caches.get(&i).and_then(|c| c.misses()) {
+                Some(places) if traffic != Traffic::Cards => {
+                    let prices = m.prices.expect("processor and board times");
+                    // The plan holds 1,153 records. Its unused tail outlives both multiplies.
+                    let flags = plan.part(1153 * 16, 386 * 4);
+                    out.push(experts::SplitRead {
+                        status, rows, ids, places, selected: flags,
+                        processor: prices.part(0, 16),
+                        links: prices.part(if traffic == Traffic::Together { 32 } else { 16 }, 16),
+                    }.into());
+                    if let Some(mail) = m.processor_mail {
+                        out.push(experts::HostPost {
+                            status, rows, layer: i as i32, mail, selected: flags, hidden, ids, gains,
+                        }.into());
+                    }
+                    // The other three ranks must not start fetching before the rows go out.
+                    let (mut fence, _) = self.read_board(i);
+                    out.push(fence());
+                    Some(flags)
+                }
+                _ => None,
+            };
+            self.shared_product(i, hidden, out);
+            // Both projection buffers are dead. The 251,412,480 bytes at full
+            // size belong to this rank alone. A peer can already be posting its sum.
+            let ((gate, gate_scale), (down, down_scale)) = crate::round::expert_panels(m, i);
+            let read = experts::FlashRead {
+                status,
+                rows,
+                hidden,
+                ids,
+                gate,
+                gate_scale,
+                down,
+                down_scale,
+                plan: if selected.is_some() { plan.part(0, 1153 * 16) } else { plan },
+                order,
+                mid: m.q,
+                output: m.temp,
+            };
+            match m.caches.get(&i) {
+                Some(cache) => cache.read(read, selected, out),
+                None => out.push(read.into()),
             }
-            _ => None,
-        };
-        self.shared_product(i, hidden, out);
-        // Both projection buffers are dead. The 251,412,480 bytes at full
-        // size belong to this rank alone. A peer can already be posting its sum.
-        let (gate, gate_scale) = panels(w("up"), 384, 1152 * 2560);
-        let (down, down_scale) = panels(w("down"), 384, 5120 * 288);
-        let read = experts::FlashRead {
-            status,
-            rows,
-            hidden,
-            ids,
-            gate,
-            gate_scale,
-            down,
-            down_scale,
-            plan: if selected.is_some() { plan.part(0, 1153 * 16) } else { plan },
-            order,
-            mid: m.q,
-            output: m.temp,
-        };
-        match m.caches.get(&i) {
-            Some(cache) => cache.read(read, selected, out),
-            None => out.push(read.into()),
+            if let (Some(selected), Some(mail)) = (selected, m.processor_mail) {
+                out.push(experts::HostSum {
+                    status, rows, mail, selected, ids, add: 1, sum: m.result,
+                }.into());
+            }
         }
-        if let (Some(selected), Some(mail)) = (selected, m.processor_mail) {
-            out.push(experts::HostSum {
-                status, rows, mail, selected, ids, add: 1, sum: m.result,
-            }.into());
-        }
+        let exl3_places = m.exl3.get(&i).map(|e| e.native_local);
         out.push(if self.stream_rows().1 != rows {
             let d = self.posted(m.hidden, rows);
             experts::FlashJoinPost {
@@ -1494,6 +1608,8 @@ impl Pass<'_> {
                 gains,
                 shared: m.result,
                 output: d.hidden,
+                ids: exl3_places.map(|_| ids),
+                places: exl3_places,
             }
             .into()
         } else {
@@ -1503,6 +1619,8 @@ impl Pass<'_> {
                 gains,
                 shared: m.result,
                 output: m.hidden,
+                ids: exl3_places.map(|_| ids),
+                places: exl3_places,
             }
             .into()
         });

@@ -5,8 +5,9 @@
 use crate::{PAGE, PageNo, Word, pictures, shared};
 use std::borrow::Borrow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::{Bound, Deref, Index};
 
 pub(super) const ROOT: usize = 0;
@@ -110,32 +111,60 @@ struct Row {
     live: usize,
 }
 
+#[derive(Default)]
+struct RowHash(u64);
+
+impl Hasher for RowHash {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.0 = (v as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type Rows = HashMap<usize, Box<Row>, BuildHasherDefault<RowHash>>;
+
 #[derive(Clone)]
 pub(super) struct Tree {
     root: Node,
-    /// The nodes from number `ROW * gone` on; none where all of a row are gone.
-    rows: VecDeque<Option<Box<Row>>>,
-    gone: usize,
+    rows: Rows,
+    spare: Option<Box<Row>>,
     last: usize,
 }
 
 impl Tree {
     pub(super) fn new() -> Self {
-        Self { root: Node { words: Block::of(&[]), parent: ROOT, children: Children::None, pages: [None; 2], pictures: None, tips: 0, asked: 0 }, rows: VecDeque::new(), gone: 0, last: ROOT }
+        Self {
+            root: Node { words: Block::of(&[]), parent: ROOT, children: Children::None, pages: [None; 2], pictures: None, tips: 0, asked: 0 },
+            rows: Rows::default(),
+            spare: None,
+            last: ROOT,
+        }
     }
 
     pub(super) fn get(&self, id: &usize) -> Option<&Node> {
         if *id == ROOT {
             return Some(&self.root);
         }
-        self.rows.get((id / ROW).checked_sub(self.gone)?)?.as_ref()?.nodes[id % ROW].as_ref()
+        self.rows.get(&(id / ROW))?.nodes[id % ROW].as_ref()
     }
 
     pub(super) fn get_mut(&mut self, id: &usize) -> Option<&mut Node> {
         if *id == ROOT {
             return Some(&mut self.root);
         }
-        self.rows.get_mut((id / ROW).checked_sub(self.gone)?)?.as_mut()?.nodes[id % ROW].as_mut()
+        self.rows.get_mut(&(id / ROW))?.nodes[id % ROW].as_mut()
     }
 
     pub(super) fn contains_key(&self, id: &usize) -> bool {
@@ -189,13 +218,10 @@ impl Tree {
             Children::One(_) => *siblings = Children::Many(first.into_iter().chain([(words, id)]).collect()),
             Children::Many(all) => assert!(all.insert(words, id).is_none()),
         }
-        if self.rows.is_empty() {
-            self.gone = id / ROW;
-        }
-        while self.rows.len() <= id / ROW - self.gone {
-            self.rows.push_back(None);
-        }
-        let row = self.rows[id / ROW - self.gone].get_or_insert_with(|| Box::new(Row { nodes: [const { None }; ROW], live: 0 }));
+        let spare = &mut self.spare;
+        let row = self.rows.entry(id / ROW).or_insert_with(|| {
+            spare.take().unwrap_or_else(|| Box::new(Row { nodes: [const { None }; ROW], live: 0 }))
+        });
         row.nodes[id % ROW] = Some(Node { words, parent, children: Children::None, pages: [None; 2], pictures, tips: 0, asked });
         row.live += 1;
         Ok(id)
@@ -240,15 +266,18 @@ impl Tree {
     /// Takes away a page that has none behind it. The one before it.
     pub(super) fn cut(&mut self, id: usize) -> usize {
         assert_ne!(id, ROOT);
-        let slot = self.rows[id / ROW - self.gone].as_mut().expect("a node's row");
+        let row_no = id / ROW;
+        let slot = self.rows.get_mut(&row_no).expect("a node's row");
         let old = slot.nodes[id % ROW].take().expect("a node that is there");
         slot.live -= 1;
         assert!(old.is_leaf(), "a page with others behind it is cut");
         if slot.live == 0 {
-            self.rows[id / ROW - self.gone] = None;
-            while self.rows.front().is_some_and(Option::is_none) {
-                self.rows.pop_front();
-                self.gone += 1;
+            let empty = self.rows.remove(&row_no).expect("just found");
+            if self.spare.is_none() {
+                self.spare = Some(empty);
+            }
+            if self.rows.capacity() > 32 && self.rows.len() * 8 < self.rows.capacity() {
+                self.rows.shrink_to(self.rows.len() * 2);
             }
         }
         let siblings = &mut self.get_mut(&old.parent).expect("a parent outlives its children").children;
@@ -278,8 +307,11 @@ impl Index<&usize> for Tree {
 impl Tree {
     /// All nodes and their numbers, the lowest first.
     fn iter(&self) -> impl Iterator<Item = (usize, &Node)> {
-        let nodes = self.rows.iter().enumerate().filter_map(|(k, row)| Some((k, row.as_ref()?)));
-        let nodes = nodes.flat_map(move |(k, row)| row.nodes.iter().enumerate().filter_map(move |(i, node)| Some(((self.gone + k) * ROW + i, node.as_ref()?))));
+        let mut rows: Vec<(usize, &Row)> = self.rows.iter().map(|(&k, r)| (k, &**r)).collect();
+        rows.sort_unstable_by_key(|&(k, _)| k);
+        let nodes = rows.into_iter().flat_map(|(k, row)| {
+            row.nodes.iter().enumerate().filter_map(move |(i, node)| Some((k * ROW + i, node.as_ref()?)))
+        });
         std::iter::once((ROOT, &self.root)).chain(nodes)
     }
 }
@@ -293,7 +325,7 @@ impl fmt::Debug for Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::hash::{Hash, Hasher};
+    use std::hash::Hash;
 
     impl Hash for Block {
         fn hash<H: Hasher>(&self, state: &mut H) {
@@ -311,7 +343,7 @@ mod tests {
             self.iter()
         }
         pub(in crate::pages) fn all_mut(&mut self) -> impl Iterator<Item = &mut Node> {
-            std::iter::once(&mut self.root).chain(self.rows.iter_mut().flatten().flat_map(|row| row.nodes.iter_mut().flatten()))
+            std::iter::once(&mut self.root).chain(self.rows.values_mut().flat_map(|row| row.nodes.iter_mut().flatten()))
         }
     }
 
@@ -378,7 +410,7 @@ mod tests {
             }
         }
         assert!(most > 3 * ROW, "at most {most} pages at a time");
-        assert!(tree.rows.len() < 40 && tree.gone > 100, "rows whose pages are gone are given back: {} of {}", tree.rows.len(), tree.gone);
+        assert!(tree.rows.len() < 40 && tree.rows.capacity() <= 128 && tree.last / ROW > 100, "rows whose pages are gone are given back: {} live, {} capacity, last row {}", tree.rows.len(), tree.rows.capacity(), tree.last / ROW);
     }
     /// Every page of a few hundred texts, asked what the texts themselves say.
     #[test]
@@ -422,5 +454,47 @@ mod tests {
             }
         }
         assert!(on.into_iter().chain(parted).all(|n| n > 100), "{on:?}, {parted:?}");
+    }
+
+    /// A shared system-prompt page in row 0 stays live for the lifetime of a server.
+    /// Five million transient pages behind it must keep row storage O(live) and complete well under 10 seconds.
+    #[test]
+    fn finding_5_tree_rows_grow_forever_behind_shared_prefix() {
+        use std::time::Instant;
+        let start = Instant::now();
+        let mut tree = Tree::new();
+        let system_prompt = [Word(42); PAGE as usize];
+        let shared_root = tree.grow(ROOT, &system_prompt, PAGE as usize, &[] as &[pictures::Number]).unwrap();
+        for chat in 0..5_000_000u32 {
+            let mut page = [Word(0); PAGE as usize];
+            page[0] = Word(1000 + chat);
+            let leaf = tree.grow(shared_root, &page, PAGE as usize, &[] as &[pictures::Number]).unwrap();
+            tree.cut(leaf);
+        }
+        let elapsed = start.elapsed();
+        let live_nodes = tree.iter().count() - 1;
+        assert_eq!(live_nodes, 1, "only the shared system-prompt page remains live");
+        assert_eq!(tree.rows.len(), 1, "only row 0 should remain live");
+        assert!(
+            tree.rows.capacity() <= 32,
+            "tree.rows capacity grew to {} with only {live_nodes} live page behind a shared system prompt",
+            tree.rows.capacity(),
+        );
+        assert!(elapsed.as_secs_f64() < 10.0, "5,000,000 pages behind a shared prefix took {elapsed:?} (limit 10 s)");
+        // A transient burst of 500 concurrent rows must also shrink back once cut.
+        let mut burst = Vec::with_capacity(500 * ROW);
+        let mut cur = shared_root;
+        for i in 0..(500 * ROW) as u32 {
+            let mut page = [Word(0); PAGE as usize];
+            page[0] = Word(10_000_000 + i);
+            cur = tree.grow(cur, &page, PAGE as usize, &[] as &[pictures::Number]).unwrap();
+            burst.push(cur);
+        }
+        assert!(tree.rows.len() >= 500);
+        for leaf in burst.into_iter().rev() {
+            tree.cut(leaf);
+        }
+        assert_eq!(tree.rows.len(), 1);
+        assert!(tree.rows.capacity() <= 32, "capacity did not shrink after burst: {}", tree.rows.capacity());
     }
 }

@@ -12,9 +12,9 @@ const ROOM: u32 = 4 * WIDTH.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Line {
     Idle,
-    Watching(Repeat),
-    OneAhead(Repeat),
-    TwoAhead(Repeat),
+    Watching(Repeat, Rows),
+    OneAhead(Repeat, Rows),
+    TwoAhead(Repeat, Rows),
     Broken,
     /// All five guesses of the round that comes next are worth their rows, and no copy goes on behind them. So the last stage guesses on, in this order.
     Asked(PieceNo),
@@ -58,7 +58,6 @@ pub(super) enum Action {
 #[cfg_attr(test, derive(Hash))]
 pub(super) struct Writer {
     chat: ChatNo,
-    index: Copies,
     /// Answer length at the last proposal. Only confirmed words score it.
     before: usize,
     line: Line,
@@ -69,9 +68,9 @@ impl Writer {
         self.chat == chat && self.line != Line::Idle
     }
 
-    fn confirm(&mut self, text: Text<'_>) {
-        self.index.observe(text.1.len() - self.before - 1);
-        self.index.learn(text);
+    fn confirm(&mut self, index: &mut Copies, text: Text<'_>) {
+        index.observe(text.1.len() - self.before - 1);
+        index.learn(text);
         self.before = text.1.len();
     }
 }
@@ -95,11 +94,32 @@ fn plain(r: &Running) -> bool {
 }
 
 impl<M: Model> Desk<M> {
+    /// Learn a chat's prompt into its persistent staged word index while the cards finish reading it.
+    pub(crate) fn tidy_staged_copies(&mut self) {
+        if !(1..=3).contains(&self.stages()) {
+            return;
+        }
+        let longest = self.settings.longest;
+        for r in self.running.iter().filter(|r| r.doing == Doing::FirstWord && plain(r)) {
+            let q = &r.chat.ask.question;
+            let end = limit(q, longest);
+            self.lanes.copies.entry(r.chat.no).or_insert_with(|| {
+                let mut index = Copies::new(q.prompt.len(), end as usize, 127);
+                index.learn(Text(&q.prompt, &[]));
+                index
+            });
+        }
+    }
+
     /// What the next round of a lone writer has to check. Before a round whose guesses are all worth their rows goes an order for the last stage: behind the round it
     /// would have to wait until that has come through the other stages.
     pub(super) fn prepare_writer(&mut self) -> Option<Order> {
+        let stages = self.stages();
+        let in_line = self.in_line();
+        let copy_width = self.model.copy_write_rows();
+        debug_assert!(copy_width >= WIDTH);
         let r = match self.running.as_mut_slice() {
-            [r] if self.waiting.is_empty() && plain(r) => r,
+            [r] if self.waiting.is_empty() && self.lanes.is_empty() && self.leaving.is_empty() && plain(r) => r,
             _ => {
                 self.lanes.writer = None;
                 return None;
@@ -108,13 +128,16 @@ impl<M: Model> Desk<M> {
         let q = &r.chat.ask.question;
         let prompt = &q.prompt;
         let end = limit(q, self.settings.longest);
-        // Build while the prompt is on the boards. A second chat can
-        // interrupt the run. Its text must never join this index.
-        let writer = &mut self.lanes.writer;
-        if writer.as_ref().is_none_or(|w| w.chat != r.chat.no) {
+        // The word index belongs to the chat and survives interruptions; only the writer's line resets.
+        let index = self.lanes.copies.entry(r.chat.no).or_insert_with(|| {
             let mut index = Copies::new(prompt.len(), end as usize, 127);
             index.learn(Text(prompt, &[]));
-            *writer = Some(Box::new(Writer { chat: r.chat.no, index, before: 0, line: Line::Idle }));
+            index
+        });
+        let writer = &mut self.lanes.writer;
+        if writer.as_ref().is_none_or(|w| w.chat != r.chat.no) {
+            index.reset_run();
+            *writer = Some(Box::new(Writer { chat: r.chat.no, before: 0, line: Line::Idle }));
         }
         let Doing::Writing { answer, next: Next::Ready { drafts: Proposed::Here(drafts) }, .. } = &mut r.doing else {
             return None;
@@ -122,35 +145,40 @@ impl<M: Model> Desk<M> {
         let w = writer.as_mut().unwrap();
         // Its order for the last stage has gone out already, and the round itself is next.
         let asked = matches!(w.line, Line::Asked(_) | Line::Found(_));
-        // An early round that came to nothing may still be under way. Nobody waits for it: the right one goes in behind it.
-        if asked || !self.flight.iter().all(Flight::is_void) || !drafts.parents.is_empty() {
+        // An early round that came to nothing may still be under way. Nobody waits for it: the right one goes in behind it,
+        // as long as the pipeline has room so `next_command` will actually issue this round.
+        if asked || !self.flight.iter().all(Flight::is_void) || in_line >= stages || !drafts.parents.is_empty() {
             return None;
         }
         let text = Text(prompt, answer);
         // The last stage guesses on from the keys of these five guesses. A void round behind the last one has written over those from the seventh place on, so they are
         // whole only if no such round went out or the last one kept a single word. (By the pieces given out: the void round's answer may be back already.)
         let whole = r.last.0 == self.given.pieces || w.before != 0 && answer.len() == w.before + 1;
-        w.confirm(text);
-        let room = Rows(end - r.done.0 - 1).min(WIDTH);
+        w.confirm(index, text);
+        let room = Rows(end - r.done.0 - 1).min(copy_width);
         // Behind a miss the oldest receipt still owns the next drafts.
         let offered = match w.line {
             Line::Broken => None,
-            Line::Idle => w.index.propose(text, room, true),
+            Line::Idle => index.propose(text, room, true),
             _ => unreachable!("the oldest write is still under way"),
         };
-        let chosen = offered.filter(|p| w.index.pays(*p, drafts.words.len(), true));
+        let solo = drafts.solo_count();
+        let chosen = offered.filter(|p| index.pays(*p, solo, true));
         if let Some(pick) = chosen {
             *drafts = pick.drafts(text);
         }
-        w.index.issue(chosen, offered.filter(|_| chosen.is_none()), Rows(1 + drafts.words.len() as u32));
+        let solo = drafts.solo_count();
+        let sent = Rows(1 + solo as u32);
+        index.issue(chosen, offered.filter(|_| chosen.is_none()), sent);
         w.line = Line::Idle;
-        if room == WIDTH && !stops(q, &drafts.words)
-            && let Some(source) = w.index.repeat(text, &drafts.words)
+        if stages >= 2 && (sent == copy_width || sent == WIDTH) && room >= sent && !stops(q, &drafts.words[..solo])
+            && let Some(source) = index.repeat(text, &drafts.words[..solo])
         {
-            w.line = Line::Watching(source);
-        } else if room == WIDTH && chosen.is_none() && whole && self.model.guesses_on() && !stops(q, &drafts.words)
+            w.line = Line::Watching(source, sent);
+        } else if stages >= 2 && room >= WIDTH && chosen.is_none() && whole && self.model.guesses_on() && !stops(q, &drafts.words[..solo])
             // One guess at a time: with the three rounds in line that is all a stage ever has before it.
             && self.flight.iter().all(|f| f.kind != Kind::Guess)
+            && solo == 5
             && let [a, b, c, d, e] = drafts.words[..]
         {
             let (piece, word) = (PieceNo(self.given.pieces + 1), *answer.last().expect("a writer has a word"));
@@ -187,8 +215,9 @@ impl<M: Model> Desk<M> {
                 w.line = Line::Idle;
                 let ahead = self.flight.iter_mut().find(|f| f.kind == Kind::Round && f.answers == [w.chat]).expect("the early round is under way");
                 if answer.len() - w.before == WIDTH.0 as usize && answer.last() == Some(&early.words[0]) {
-                    w.confirm(Text(&q.prompt, answer));
-                    w.index.issue(None, None, early.rows);
+                    let index = self.lanes.copies.get_mut(&w.chat).expect("writer has a word index");
+                    w.confirm(index, Text(&q.prompt, answer));
+                    index.issue(None, None, early.rows);
                     r.last = ahead.piece;
                     r.done = r.done.plus(early.rows);
                     *next = Next::UnderWay { rows: early.rows };
@@ -202,7 +231,9 @@ impl<M: Model> Desk<M> {
             Line::Found(_) if !sent && !through => Action::Ordinary,
             Line::Found(early) if sent && self.waiting.is_empty() && limit(q, self.settings.longest) - r.done.0 >= ROOM && !stops(q, early.words()) => {
                 // As with copies the slot remembers the furthest place that may be written over.
-                self.model.ordered(&mut self.slots[r.slot.0 as usize].memory, r.done.plus(early.rows), &q.prompt);
+                let slot = &mut self.slots[r.slot.0 as usize];
+                self.model.ordered(&mut slot.memory, r.done.plus(early.rows), &q.prompt);
+                slot.cache.version = self.cache_clock.next();
                 *round = RoundNo(round.0 + 1);
                 w.line = Line::Ahead(early);
                 let order = Round {
@@ -227,7 +258,7 @@ impl<M: Model> Desk<M> {
         match w.line {
             Line::Idle => return Action::Ordinary,
             Line::Asked(_) | Line::Found(_) | Line::Ahead(_) => return self.go_early(),
-            Line::Watching(_) | Line::OneAhead(_) | Line::TwoAhead(_) | Line::Broken => (),
+            Line::Watching(..) | Line::OneAhead(..) | Line::TwoAhead(..) | Line::Broken => (),
         }
         let Some(r) = self.running.iter_mut().find(|r| r.chat.no == w.chat) else {
             // End, length, disconnect or stop text. Desk::done already
@@ -246,19 +277,19 @@ impl<M: Model> Desk<M> {
         let text = Text(&q.prompt, answer);
         if matches!(next, Next::Ready { .. }) {
             assert!(self.flight.iter().all(|f| f.piece != r.last), "writing receipts must arrive in order");
-            let (source, shorter) = match w.line {
-                Line::Watching(_) => {
+            let (source, width, shorter) = match w.line {
+                Line::Watching(..) => {
                     assert!(self.flight.iter().all(Flight::is_void));
                     w.line = Line::Idle;
                     return Action::Ordinary;
                 }
-                Line::OneAhead(s) => (s, Line::Watching(s)),
-                Line::TwoAhead(s) => (s, Line::OneAhead(s)),
+                Line::OneAhead(s, width) => (s, width, Line::Watching(s, width)),
+                Line::TwoAhead(s, width) => (s, width, Line::OneAhead(s, width)),
                 _ => unreachable!(),
             };
             let before = Text(&q.prompt, &answer[..w.before]);
-            if answer[w.before..] != source.six(before, 0) {
-                // The five guesses alone do not prove the next anchor.
+            if answer[w.before..] != source.take(before, 0, width.0 as usize) {
+                // The guesses alone do not prove the next anchor.
                 // Keep the receipt count, retire only the delivery address.
                 for flight in self.flight.iter_mut().filter(|f| !f.is_void()) {
                     assert_eq!(flight.answers, [w.chat]);
@@ -267,17 +298,18 @@ impl<M: Model> Desk<M> {
                 w.line = Line::Broken;
                 return Action::Wait;
             }
-            w.confirm(text);
-            w.index.issue(Some(source.pick(text)), None, WIDTH);
+            let index = self.lanes.copies.get_mut(&w.chat).expect("writer has a word index");
+            w.confirm(index, text);
+            index.issue(Some(source.pick_wide(text, width)), None, width);
             w.line = shorter;
             r.last = self.flight.iter().find(|f| !f.is_void()).expect("the passage goes on").piece;
-            r.done = r.done.plus(WIDTH);
-            *next = Next::UnderWay { rows: WIDTH };
+            r.done = r.done.plus(width);
+            *next = Next::UnderWay { rows: width };
         }
-        let (count, source, longer) = match w.line {
-            Line::Watching(s) => (1, s, Line::OneAhead(s)),
-            Line::OneAhead(s) => (2, s, Line::TwoAhead(s)),
-            Line::TwoAhead(_) => return Action::Wait,
+        let (count, source, width, longer) = match w.line {
+            Line::Watching(s, width) => (1, s, width, Line::OneAhead(s, width)),
+            Line::OneAhead(s, width) => (2, s, width, Line::TwoAhead(s, width)),
+            Line::TwoAhead(..) => return Action::Wait,
             _ => unreachable!(),
         };
         // A round begun early that came to nothing may still stand before these.
@@ -287,23 +319,127 @@ impl<M: Model> Desk<M> {
         if full || !self.waiting.is_empty() {
             return Action::Wait;
         }
-        let from = r.done.plus(Rows((count as u32 - 1) * WIDTH.0));
-        if limit(q, self.settings.longest) - from.0 < ROOM {
+        let from = r.done.plus(Rows((count as u32 - 1) * width.0));
+        if limit(q, self.settings.longest) - from.0 < 4 * width.0 {
             return Action::Wait;
         }
-        let words = source.six(text, count * WIDTH.0 as usize - 1);
+        let words = source.take(text, count * width.0 as usize - 1, width.0 as usize);
         if stops(q, &words) {
             return Action::Wait;
         }
         // Record the furthest possible ring overwrite now. The chat's
         // logical position still belongs to the oldest outstanding write.
-        self.model.ordered(&mut self.slots[r.slot.0 as usize].memory, from.plus(WIDTH), &q.prompt);
+        let slot = &mut self.slots[r.slot.0 as usize];
+        self.model.ordered(&mut slot.memory, from.plus(width), &q.prompt);
+        slot.cache.version = self.cache_clock.next();
         *round = RoundNo(round.0 + 1);
         w.line = longer;
         let order = Round {
-            chat: w.chat, slot: r.slot, no: *round, from, rows: WIDTH, draw: q.draw, words: words.to_vec(),
+            chat: w.chat, slot: r.slot, no: *round, from, rows: width, draw: q.draw, words,
             parents: vec![], pages: Default::default(), scores: vec![], beside_prompt: false, copies_on: false,
         };
         Action::Send(Order::Write { piece: PieceNo(self.given.pieces + 1), rounds: vec![order] })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Ask, Command, DeepSeekV41, Desk, Draw, Order, Pos, Question, Rows, Said, Settings, Time, Word};
+    use std::collections::VecDeque;
+    use std::time::Instant;
+
+    /// The `Copies` index belongs to the chat and survives interruptions; only the writer's line
+    /// resets, resuming in microseconds rather than rebuilding 500,000 words, and freeing the index
+    /// when the chat leaves.
+    #[test]
+    fn finding_7_prepare_writer_rebuilds_500k_index_on_every_interruption() {
+        let mut desk = Desk::new(
+            DeepSeekV41::three_stages(),
+            Settings { slots: 8, longest: Pos(524_288), company_us: 60_000_000 },
+        );
+        let ask = |n: u32, salt: u32, most: u32| Ask {
+            question: Question {
+                prompt: (0..n).map(|i| Word(100 + ((i + salt * 131) % 50_000))).collect(),
+                most: Rows(most),
+                ends: [Word(1)].into(),
+                draw: Draw::Greedy,
+                more: None,
+            },
+            alone: false,
+            every_row: false,
+        };
+        let mut now = Time(1_000);
+        let long = desk.arrive(ask(500_000, 1, 50), now).unwrap();
+        let mut line = VecDeque::new();
+        let finish_one = |desk: &mut Desk<DeepSeekV41>, line: &mut VecDeque<Order>, now: &mut Time| -> Order {
+            let o = line.pop_front().expect("desk must have an order in flight");
+            now.0 += 15_000;
+            let said = if o.answers().is_empty() {
+                vec![]
+            } else {
+                vec![Said { words: vec![Word(200)], logs: None, drafts: Rows(0) }]
+            };
+            desk.done(o.piece(), said);
+            o
+        };
+        // Drive Chat 1 until it completes one writing round alone and holds its Copies index.
+        loop {
+            while let Some(Command::Pass(o)) = desk.next_pipeline(now) {
+                line.push_back(o);
+            }
+            let o = finish_one(&mut desk, &mut line, &mut now);
+            if matches!(o, Order::Write { .. }) {
+                break;
+            }
+        }
+        assert!(desk.lanes.writer.as_ref().is_some_and(|w| w.chat == long));
+        assert!(desk.lanes.copies.contains_key(&long));
+        // A 10-word chat arrives and finishes.
+        let short = desk.arrive(ask(10, 2, 1), now).unwrap();
+        let mut short_done = false;
+        while !short_done {
+            while let Some(Command::Pass(o)) = desk.next_pipeline(now) {
+                line.push_back(o);
+            }
+            let o = line.pop_front().expect("desk must not stall");
+            now.0 += 15_000;
+            let said = if o.answers().is_empty() {
+                vec![]
+            } else {
+                vec![Said { words: vec![Word(200)], logs: None, drafts: Rows(0) }]
+            };
+            for got in desk.done(o.piece(), said) {
+                if got.chat == short && got.finish.is_some() {
+                    short_done = true;
+                }
+            }
+        }
+        // Drain any remaining in-flight write of `long` without calling next_pipeline yet.
+        while let Some(o) = line.pop_front() {
+            now.0 += 15_000;
+            let said = if o.answers().is_empty() {
+                vec![]
+            } else {
+                vec![Said { words: vec![Word(200)], logs: None, drafts: Rows(0) }]
+            };
+            desk.done(o.piece(), said);
+        }
+        assert!(desk.lanes.writer.is_none(), "interruption resets only the writer's line");
+        let retained = desk.lanes.copies.contains_key(&long);
+        let t0 = Instant::now();
+        let cmd = desk.next_pipeline(now);
+        let resume_time = t0.elapsed();
+        assert!(matches!(cmd, Some(Command::Pass(Order::Write { .. }))));
+        assert!(
+            retained,
+            "500,000-word Copies index was dropped on a 10-word interruption (resume took {resume_time:?})",
+        );
+        assert!(
+            resume_time < std::time::Duration::from_millis(2),
+            "resuming after interruption took {resume_time:?}, expected no 500k index rebuild",
+        );
+        // Leaving returns the chat's word index memory.
+        assert!(desk.leave(long));
+        assert!(!desk.lanes.copies.contains_key(&long), "chat's Copies index must be freed on leave");
     }
 }

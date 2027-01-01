@@ -1,0 +1,9 @@
+{
+ "build": ["bash", "{dir}/test/one.sh", "build", "experts", "{src}", "{out}"],
+ "code": ["bash", "{dir}/test/one.sh", "code", "{out}"],
+ "faults": [
+  {"name": "forget-own", "file": "../keep.cu", "what": "the first of the experts' own places is lent, too", "where": "card", "old": "directory[i] < a.own", "new": "directory[i] <= a.own"},
+  {"name": "forget-last", "file": "../keep.cu", "what": "the last expert is not looked at", "where": "card", "old": "i < a.count; i += blockDim.x)\n    if (directory[i] < a.own)", "new": "i < a.count - 1; i += blockDim.x)\n    if (directory[i] < a.own)"},
+  {"name": "forget-zero", "file": "../keep.cu", "what": "whoever is nowhere lies in the first place", "where": "card", "old": "directory[i] < a.own) directory[i] = -1;", "new": "directory[i] < a.own) directory[i] = 0;"}
+ ]
+}

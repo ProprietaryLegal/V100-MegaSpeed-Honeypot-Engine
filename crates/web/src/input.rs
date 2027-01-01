@@ -29,7 +29,17 @@ pub(crate) enum Format {
 
 pub(crate) enum Delivery {
     Whole,
-    Events { usage: bool },
+    Events { usage: Usage },
+}
+
+/// Where a stream says how many words were read and written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Usage {
+    Nowhere,
+    /// In a last chunk of its own.
+    AtTheEnd,
+    /// There, and in every chunk the count so far.
+    Everywhere,
 }
 
 pub(crate) struct Turn {
@@ -131,7 +141,11 @@ fn words(model: &Model, input: &At<'_>) -> Result<Vec<Word>> {
 
 fn tokens(model: &Model, root: &At<'_>) -> Result<Work> {
     let prompt = if let Some(prompt) = root.may("prompt")? {
-        fields(root, &[&["prompt"]])?;
+        fields(root, &[&["prompt", "add_special_tokens"]])?;
+        // The words of the text as it stands: whoever asks for that by name gets it, whoever wants a word before them has to write it.
+        if flag(root, "add_special_tokens", false)? {
+            return Err(root.field("add_special_tokens")?.wrong("must be false: a prompt is taken as it stands").into());
+        }
         model.form.plain(prompt.text()?)
     } else {
         fields(root, &[CHAT])?;
@@ -166,13 +180,18 @@ fn detokenize(model: &Model, root: &At<'_>) -> Result<Work> {
 
 fn delivery(root: &At<'_>) -> Result<Delivery> {
     let stream = flag(root, "stream", false)?;
-    let mut usage = false;
+    let mut usage = Usage::Nowhere;
     if let Some(opts) = root.may("stream_options")? {
         if !stream {
             return Err(opts.wrong("requires stream=true").into());
         }
-        only(&opts, &["include_usage"])?;
-        usage = flag(&opts, "include_usage", false)?;
+        only(&opts, &["include_usage", "continuous_usage_stats"])?;
+        // Without the first one the second one does nothing, as in vLLM.
+        usage = match (flag(&opts, "include_usage", false)?, flag(&opts, "continuous_usage_stats", false)?) {
+            (false, _) => Usage::Nowhere,
+            (true, false) => Usage::AtTheEnd,
+            (true, true) => Usage::Everywhere,
+        };
     }
     Ok(if stream { Delivery::Events { usage } } else { Delivery::Whole })
 }

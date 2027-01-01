@@ -3,8 +3,55 @@
 //! the whole question, reduces its answer and returns each lane's rows.
 use super::*;
 use crate::family::{Memory, PASS, RING, Slot};
-use desk::{Order, Overlap};
+use desk::{Order, Overlap, OverlapTwo};
 use model::{Lay, On};
+
+struct Layout {
+    last_layer: usize,
+    sources: &'static [usize],
+    rings_tag: i32,
+    min_read: u32,
+    min_tail: u32,
+    pieces: u8,
+    asks: fn(u8) -> bool,
+    two: bool,
+}
+
+const THREE: Layout = Layout {
+    last_layer: 13,
+    sources: &[2, 8],
+    rings_tag: 16,
+    min_read: Overlap::MIN_READ.0,
+    min_tail: Overlap::MIN_TAIL.0,
+    pieces: Overlap::PIECES,
+    asks: Overlap::asks,
+    two: false,
+};
+
+const TWO: Layout = Layout {
+    last_layer: 19,
+    sources: &[2, 8, 14],
+    rings_tag: 24,
+    min_read: OverlapTwo::MIN_READ.0,
+    min_tail: OverlapTwo::MIN_TAIL.0,
+    pieces: OverlapTwo::PIECES,
+    asks: OverlapTwo::asks,
+    two: true,
+};
+
+impl Layout {
+    fn of(stage: Stage) -> &'static Self {
+        match stage {
+            Stage::X | Stage::P => &THREE,
+            Stage::First | Stage::Last => &TWO,
+            _ => unreachable!("stage {stage:?} does not assist"),
+        }
+    }
+}
+
+fn is_helper(stage: Stage) -> bool {
+    matches!(stage, Stage::P | Stage::Last)
+}
 
 const QUARTER: u64 = PASS / 4;
 const LOW: u64 = QUARTER * 2560;
@@ -34,15 +81,16 @@ impl Space {
     ) -> Self {
         // P serves only one reader at a time. This mirror never enters a
         // chat snapshot. Every opening imports the prefix from X again.
-        if stage == Stage::P {
-            for i in 1..=13 {
+        if is_helper(stage) {
+            let layout = Layout::of(stage);
+            for i in 1..=layout.last_layer {
                 let ring = lay.take(RING);
                 kept.push(ring);
                 for slot in &mut *slots {
                     assert!(slot.rings.insert(i, ring).is_none());
                 }
             }
-            for i in [2, 8] {
+            for &i in layout.sources {
                 let cache = lay.take(u64::from(cap.div_ceil(2)) * 356);
                 kept.push(cache);
                 for slot in &mut *slots {
@@ -57,12 +105,12 @@ impl Space {
         };
         let meta = std::array::from_fn(|_| reserve(32));
         let rows = std::array::from_fn(|bank| match stage {
-            Stage::P => Live {
+            Stage::P | Stage::Last => Live {
                 chosen: read.taps[bank].part(0, PASS * 2048),
                 ..read
             },
-            Stage::X if bank == 0 => read,
-            Stage::X => Live {
+            Stage::X | Stage::First if bank == 0 => read,
+            Stage::X | Stage::First => Live {
                 wide: reserve(PASS * 81920),
                 pre: reserve(PASS * 16),
                 kinds: reserve(read.kinds.bytes),
@@ -102,26 +150,27 @@ impl Tick {
     /// have used everything that is not kept. Board P has nothing to do in
     /// an order whose piece asks nothing, but for the opening of a run.
     pub fn check(cap: u32, stage: Stage, slot: usize, seen: bool) -> impl Iterator<Item = Self> {
+        let layout = Layout::of(stage);
         (0..3)
-            .filter(move |_| cap >= Overlap::MIN_READ.0)
+            .filter(move |_| cap >= layout.min_read)
             .flat_map(move |bank| {
                 let chunk = Chunk {
-                    at: (cap - PASS as u32 - Overlap::MIN_TAIL.0) & !3,
+                    at: (cap - PASS as u32 - layout.min_tail) & !3,
                     slot,
                     bank,
                     seen,
                 };
                 let of = move |pieces: std::ops::Range<u8>| Self {
                     open: (pieces.start == 0).then_some(chunk),
-                    pieces: pieces.filter(|&piece| stage == Stage::X || Overlap::asks(piece)).map(|piece| (chunk, piece)).collect(),
+                    pieces: pieces.filter(|&piece| !is_helper(stage) || (layout.asks)(piece)).map(|piece| (chunk, piece)).collect(),
                 };
-                std::iter::once(of(0..Overlap::PIECES)).chain((0..Overlap::PIECES).map(move |piece| of(piece..piece + 1)))
+                std::iter::once(of(0..layout.pieces)).chain((0..layout.pieces).map(move |piece| of(piece..piece + 1)))
             })
     }
 
     /// What board X does in this order, or what board P answers in it.
     pub(crate) fn of(order: &Order, stage: Stage) -> Option<Self> {
-        let step = Overlap::of(order)?;
+        let layout = Layout::of(stage);
         let piece = |(p, piece): (&desk::Prompt, u8)| {
             let chunk = Chunk {
                 at: p.from.0,
@@ -131,11 +180,19 @@ impl Tick {
             };
             (chunk, piece)
         };
+        if layout.two {
+            let step = OverlapTwo::of(order)?;
+            let alone = step.0[1].is_none() && step.0[2].is_none();
+            let open = step.turns().map(piece).next().filter(|&(_, piece)| alone && piece == 0).map(|(chunk, _)| chunk);
+            let pieces = if is_helper(stage) { step.replies().map(piece).collect() } else { step.turns().map(piece).collect() };
+            return Some(Self { open, pieces });
+        }
+        let step = Overlap::of(order)?;
         // The run begins with the first piece of a chunk that is alone. Before that board P knows nothing of the rows before it. It takes them in this order, also when
         // it has no question to answer in it yet: board X cannot put its first question where they lie, and the next order comes only when this one is under way.
         let alone = step.0[1].is_none() && step.0[2].is_none();
         let open = step.turns().map(piece).next().filter(|&(_, piece)| alone && piece == 0).map(|(chunk, _)| chunk);
-        Some(Self { open, pieces: if stage == Stage::P { step.replies().map(piece).collect() } else { step.turns().map(piece).collect() } })
+        Some(Self { open, pieces: if is_helper(stage) { step.replies().map(piece).collect() } else { step.turns().map(piece).collect() } })
     }
 
     pub fn steps(&self, m: &Memory, out: &mut Vec<Step>) {
@@ -169,12 +226,19 @@ impl Tick {
                 from: space.meta[chunk.bank],
                 to: m.meta,
             });
+            let layout = Layout::of(m.stage);
             match piece {
                 None => pass.open_prefix(chunk, out),
-                Some(piece) if m.stage == Stage::X => pass.piece(chunk, piece as usize, out),
+                Some(piece) if !is_helper(m.stage) => {
+                    if layout.two {
+                        pass.piece_two(chunk, piece as usize, out);
+                    } else {
+                        pass.piece(chunk, piece as usize, out);
+                    }
+                }
                 // The question of piece k is that of layer k.
                 Some(piece) => {
-                    assert!(Overlap::asks(piece), "an answer for piece {piece}");
+                    assert!((layout.asks)(piece), "an answer for piece {piece}");
                     pass.answer(chunk, piece as usize, out);
                 }
             }
@@ -200,7 +264,7 @@ pub(super) enum Where {
 }
 
 pub(super) fn source(i: usize) -> bool {
-    matches!(i, 2 | 8)
+    matches!(i, 2 | 8 | 14)
 }
 
 fn copy(out: &mut Vec<Step>, to: Spot, from: Spot) {
@@ -213,12 +277,14 @@ impl Pass<'_> {
         let m = self.m;
         let lane = m.rank.index() % 4;
         let offset = ((lane * 3 + chunk.bank) * 2 + usize::from(reply)) as u64 * BANK;
-        let send = (m.stage == Stage::P) == reply;
+        let send = is_helper(m.stage) == reply;
+        let peer = units::shuttle_peer(m.rank.count(), m.rank.index()).expect("shuttle partner") as i32;
         assert!(data.bytes <= REPLY);
         out.push(
             links::Shuttle {
                 send,
-                peer: (m.rank.index() ^ 8) as i32,
+                rank: m.rank.index() as i32,
+                peer,
                 tag,
                 length: bytes(data),
                 meta: m.meta,
@@ -238,19 +304,68 @@ impl Pass<'_> {
 
     fn open_prefix(&self, c: Chunk, out: &mut Vec<Step>) {
         let slot = &self.m.slots[c.slot];
+        let layout = Layout::of(self.m.stage);
         let rings = Spot {
-            bytes: 13 * RING,
+            bytes: layout.last_layer as u64 * RING,
             ..slot.rings[&1]
         };
-        assert_eq!(rings.end(), slot.rings[&13].end());
-        self.shuttle(c, 16, false, rings, out);
-        for i in [2, 8] {
+        assert_eq!(rings.end(), slot.rings[&layout.last_layer].end());
+        self.shuttle(c, layout.rings_tag, false, rings, out);
+        for &i in layout.sources {
             let bytes = u64::from(c.at / 2) * 356;
             for start in (0..bytes).step_by(REPLY as usize) {
                 let part = slot.cache[&i].part(start, (bytes - start).min(REPLY));
                 self.shuttle(c, 32 * i as i32 + (start / REPLY) as i32, false, part, out);
             }
         }
+    }
+
+    /// Two-board pieces (`OverlapTwo::PIECES = 21`): layer 0 local on X, Engram 1 before L1,
+    /// Engram 14 before L14, P answers L1..=19, piece 20 finishes L19 experts and folds L20's quarter on X.
+    fn piece_two(&self, c: Chunk, piece: usize, out: &mut Vec<Step>) {
+        let Self { m, r, v } = *self;
+        let rank = m.rank.index() % 4;
+        let mix = m.assist.as_ref().unwrap().mix[c.bank];
+        let question = match piece {
+            0 => {
+                self.seed(out);
+                self.pictures(out);
+                return self.read_layers([false; 2], out);
+            }
+            1 => {
+                self.read_engram(1, out);
+                Mix::FirstQuestion(mix)
+            }
+            2..=20 => {
+                let i = piece - 1;
+                self.shuttle(c, i as i32, true, m.result.part(0, REPLY), out);
+                let write = state::FlashReadWrite {
+                    rows: QUARTER as i32,
+                    mix,
+                    result: m.result,
+                    wide: v.wide.from(rank as u64 * QUARTER * 81920),
+                };
+                let hidden = self.read_mix(i, Mix::Experts(Some(write)), out);
+                self.read_bank(i, hidden, out);
+                let write = self.read_sum(m.hidden, m.mix, out).expect("full 4092-row pass");
+                if piece == 14 {
+                    out.push(write.into());
+                    self.read_engram(14, out);
+                    Mix::FirstQuestion(mix)
+                } else if piece == 20 {
+                    out.push(write.into());
+                    // Fold layer 20's owned quarter on X (~0.3 ms) and shuttle 10.48 MB instead of 83.82 MB `links_stage`.
+                    let hidden = self.read_mix(20, Mix::Layer20Quarter, out);
+                    self.shuttle(c, 20, false, hidden.part(rank as u64 * REPLY, REPLY), out);
+                    return;
+                } else {
+                    Mix::NextQuestion(write, mix)
+                }
+            }
+            _ => unreachable!("invalid two-board piece {piece}"),
+        };
+        let hidden = self.read_mix(piece, question, out);
+        self.attention_at(piece, r.rows, Where::Ask(c, hidden), out);
     }
 
     // `Overlap::PIECES` says what each one is. The first computes layer zero
@@ -263,17 +378,7 @@ impl Pass<'_> {
         let mix = m.assist.as_ref().unwrap().mix[c.bank];
         let question = match piece {
             0 => {
-                out.push(
-                    state::Seed {
-                        rows: r.rows,
-                        ids: m.ids,
-                        table: m.span("embed"),
-                        wide: v.wide,
-                        pre: v.pre,
-                        mix: None,
-                    }
-                    .into(),
-                );
+                self.seed(out);
                 self.pictures(out);
                 return self.read_layers([false; 2], out);
             }
@@ -321,6 +426,7 @@ impl Pass<'_> {
                         pre: Some(v.pre),
                         mirror: None,
                         blocks: None,
+                        chosen: None,
                     }
                     .into(),
                 );
@@ -329,6 +435,25 @@ impl Pass<'_> {
         };
         let hidden = self.read_mix(piece, question, out);
         self.attention_at(piece, r.rows, Where::Ask(c, hidden), out);
+    }
+
+    /// Two-board assist: receive layer 20's folded 1,023-row quarter hidden (10.48 MB) via
+    /// `links_shuttle` tag 20, gather all four quarters over NVLink, and run layer 20 attention.
+    pub(crate) fn receive_layer20(&self, out: &mut Vec<Step>) {
+        let Self { m, r, .. } = *self;
+        assert!(r.begin && r.finish && r.job == Job::Short && r.layers == (20..21) && r.rows == PASS as i32);
+        let c = Chunk { at: 0, slot: r.slot, bank: r.bank - 1, seen: r.seen };
+        let part = m.result.part(0, REPLY);
+        self.shuttle(c, 20, false, part, out);
+        let rank = (m.rank.index() % 4) as u64;
+        let (mut fence, spread) = self.read_board(20);
+        out.push(fence());
+        out.push(spread(part, 256 + rank * REPLY));
+        out.push(fence());
+        let local = m.boxes[rank as usize];
+        copy(out, m.hidden, local.part(256, 4 * REPLY));
+        out.push(fence());
+        self.attention_at(20, 0, Where::Here(m.hidden), out);
     }
 
     fn answer(&self, c: Chunk, i: usize, out: &mut Vec<Step>) {
@@ -377,7 +502,7 @@ impl Pass<'_> {
         let rank = (m.rank.index() % 4) as u64;
         let low = data.part(0, LOW);
         let window = data.part(LOW, WINDOW);
-        if m.stage == Stage::P {
+        if is_helper(m.stage) {
             self.shuttle(c, i as i32, false, data, out);
             let (mut fence, spread) = self.read_board(i);
             out.push(fence());
@@ -393,7 +518,7 @@ impl Pass<'_> {
             let weights = data.part(LOW + WINDOW, SCALE);
             let update = data.part(LOW + WINDOW + SCALE, UPDATE);
             let rows = m.slots[c.slot].cache[&i].part(u64::from(c.at / 2) * 356, UPDATE);
-            if m.stage == Stage::P {
+            if is_helper(m.stage) {
                 copy(out, hidden.part(0, SCALE), weights);
                 copy(out, rows, update);
             } else {
@@ -409,7 +534,7 @@ impl Pass<'_> {
                 copy(out, update, rows);
             }
         }
-        if m.stage == Stage::X {
+        if !is_helper(m.stage) {
             self.shuttle(c, i as i32, false, data, out);
         }
     }
@@ -466,7 +591,7 @@ fn final_passes_keep_their_own_slots_on_all_twelve_ranks() {
             seen: false,
             alone: false,
         }));
-        assert_eq!(shape.receipt, Some(last.piece().0 as usize % 2));
+        assert_eq!(shape.receipt, Some(crate::family::Mailbox::Pass(last.piece().0 as usize % 2)));
         let steps = part.steps(&shape);
         part.plan().audit(&steps).unwrap();
         let mut stages = 0;

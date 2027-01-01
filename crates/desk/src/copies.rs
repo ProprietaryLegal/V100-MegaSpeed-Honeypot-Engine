@@ -118,6 +118,7 @@ pub(crate) struct Pick {
     at: usize,
     width: usize,
     leading: bool,
+    matched: usize,
 }
 
 impl Pick {
@@ -143,14 +144,23 @@ impl Pick {
 pub(crate) struct Repeat(std::num::NonZeroUsize);
 
 impl Repeat {
-    pub(crate) fn six(self, text: Text<'_>, skip: usize) -> [Word; 6] {
+    pub(crate) fn word(self, text: Text<'_>, offset: usize) -> Word {
         let distance = self.0.get();
-        std::array::from_fn(|i| text.word(text.len() - distance + (skip + i) % distance))
+        text.word(text.len() - distance + offset % distance)
     }
 
-    pub(crate) fn pick(self, text: Text<'_>) -> Pick {
+    pub(crate) fn take(self, text: Text<'_>, skip: usize, rows: usize) -> Vec<Word> {
+        (0..rows).map(|i| self.word(text, skip + i)).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn six(self, text: Text<'_>, skip: usize) -> [Word; 6] {
+        std::array::from_fn(|i| self.word(text, skip + i))
+    }
+
+    pub(crate) fn pick_wide(self, text: Text<'_>, width: Rows) -> Pick {
         let at = text.len();
-        Pick { at, from: at - self.0.get(), width: 5, leading: true }
+        Pick { at, from: at - self.0.get(), width: width.0 as usize - 1, leading: true, matched: 8 }
     }
 }
 
@@ -181,19 +191,30 @@ pub(crate) struct Copies {
 impl Copies {
     /// Follow the most recent exact match of eight confirmed words
     /// and the actual five proposals, including a short repetition.
+    /// Bounded in steps alone so false `KEY`-word matches in code or tables do not hide
+    /// an earlier source while repetitive prompts stay bounded per round.
     pub(crate) fn repeat(&self, text: Text<'_>, guesses: &[Word]) -> Option<Repeat> {
         const MATCH: usize = 8;
+        const STEPS: usize = 4096;
         let at = text.len();
-        if guesses.len() != 5 || at <= MATCH {
+        let g = guesses.len();
+        if !(5..=7).contains(&g) || at <= MATCH {
             return None;
         }
+        let tail: [Word; MATCH] = std::array::from_fn(|i| text.word(at - MATCH + i));
         let mut from = self.older[at - KEY] as usize;
-        while from >= MATCH {
+        let mut steps = 0;
+        while from >= MATCH && steps < STEPS {
+            steps += 1;
             let distance = std::num::NonZeroUsize::new(at - from).expect("earlier ending");
             let source = Repeat(distance);
-            if (1..=MATCH).all(|i| text.word(at - i) == text.word(from - i))
-                && source.six(text, 0)[..5] == *guesses
-            {
+            let matched = if from + g <= text.0.len() {
+                text.0[from..from + g] == *guesses && text.0[from - MATCH..from] == tail
+            } else {
+                (0..MATCH).all(|i| text.word(from - MATCH + i) == tail[i])
+                    && (0..g).all(|i| source.word(text, i) == guesses[i])
+            };
+            if matched {
                 return Some(source);
             }
             from = self.older[from - KEY] as usize;
@@ -215,6 +236,17 @@ impl Copies {
             declined: None,
             checking: None,
         }
+    }
+
+    /// Reset per-run scoring and in-flight proposal state after an interruption
+    /// while keeping the learned word index (`heads`, `older`).
+    pub(crate) fn reset_run(&mut self) {
+        self.copied = Scores::default();
+        self.card = Scores::default();
+        self.cautious = 0;
+        self.resume = None;
+        self.declined = None;
+        self.checking = None;
     }
 
     /// Called only on committed text, never on a proposed suffix.
@@ -280,11 +312,20 @@ impl Copies {
                 };
                 if same >= need {
                     best = same;
-                    pick = Some(Pick { from, at, width, leading });
+                    pick = Some(Pick { from, at, width, leading, matched: same });
                     if same == LONGEST {
-                        return pick;
+                        break;
                     }
                 }
+            }
+            if best == LONGEST {
+                break;
+            }
+        }
+        if let Some(p) = &mut pick {
+            let cap = p.from.min(1024);
+            while p.matched < cap && text.word(p.from - 1 - p.matched) == text.word(p.at - 1 - p.matched) {
+                p.matched += 1;
             }
         }
         pick
@@ -302,16 +343,43 @@ impl Copies {
         {
             return Some(pick);
         }
-        self.find(text, room.min(ORDINARY))
+        let mut pick = self.find(text, room.min(ORDINARY))?;
+        let misses = self.copied.recent.iter().filter(|r| r.right < r.offered).count();
+        // Without prior misses, a long unbroken match (>= 30 words) widens immediately.
+        // Once misses have occurred, only proven copy history (`copied.wide()`) widens to 16 rows.
+        if solo
+            && room >= WIDE
+            && misses == 0
+            && pick.matched >= 2 * WIDE
+            && pick.at >= self.cautious
+            && pick.from + WIDE <= pick.at
+            && !(pick.from + pick.width..pick.from + WIDE).any(|i| talk::pictures::is_cell(text.word(i)))
+        {
+            pick.width = WIDE;
+        }
+        Some(pick)
     }
 
-    /// How likely each word of a copy is taken, after what became of the last ones: every word that was right is a success, every copy that broke off a failure.
-    /// It starts with one good copy of the ordinary width and half a failure.
-    pub(crate) fn chances(&self, p: Pick) -> Vec<Chance> {
+    /// Per-word survival probability combining the last eight copies with the consecutive match
+    /// length `n` (`1 - 1.2 / n`, UPSTREAM TensorFold #151) as one Beta posterior: history contributes
+    /// `(right + ORDINARY, misses + 0.5)` and match length contributes `0.25 * (n - 1.2, 1.2)`.
+    /// Both signals always have a say: a 20-word shared prefix cannot erase repeated misses,
+    /// while a genuinely long verbatim passage smoothly raises confidence.
+    fn each_chance(&self, p: Pick) -> f32 {
         let (_, right) = self.copied.totals();
         let misses = self.copied.recent.iter().filter(|r| r.right < r.offered).count();
-        let good = (right + ORDINARY) as f32;
-        let each = good / (good + misses as f32 + 0.5);
+        let n = p.matched as f32;
+        let len_good = (n - 1.2).max(0.0);
+        let len_bad = n - len_good;
+        let w = if p.at >= self.cautious { 0.25 } else { 0.0 };
+        let good = (right + ORDINARY) as f32 + w * len_good;
+        let bad = misses as f32 + 0.5 + w * len_bad;
+        (good / (good + bad)).clamp(0.0, 1.0)
+    }
+
+    /// How likely each word of a copy is taken, combining history and consecutive match length.
+    pub(crate) fn chances(&self, p: Pick) -> Vec<Chance> {
+        let each = self.each_chance(p);
         (1..=p.width as i32).map(|i| Chance::of(each.powi(i)).expect("a part of one")).collect()
     }
 
@@ -329,9 +397,12 @@ impl Copies {
         let (n, hits) = self.card.totals();
         let (c, kept) = self.copied.totals();
         // Start with one successful copy and half of a card proposal.
-        // Compare predicted output per round at the ordinary width.
+        // Compare predicted output per round at the ordinary width, combining history and match length.
         let k = p.width.min(ORDINARY) as f64;
-        let copy = 1.0 + k * (kept as f64 + k) / (c as f64 + k);
+        let hist_copy = 1.0 + k * (kept as f64 + k) / (c as f64 + k);
+        let each = self.each_chance(p) as f64;
+        let by_posterior = 1.0 + (1..=p.width.min(ORDINARY) as i32).map(|i| each.powi(i)).sum::<f64>();
+        let copy = 0.5 * (hist_copy + by_posterior);
         let rate = if n == 0 { 0.5 } else { hits as f64 / n as f64 };
         let card = 1.0 + rate * neural as f64;
         copy >= card * if all_copy { 0.9 } else { 1.0 }

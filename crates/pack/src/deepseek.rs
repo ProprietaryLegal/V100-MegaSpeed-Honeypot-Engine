@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use std::io::Result;
 use std::ops::Range;
 
+pub mod exl3;
 pub mod recut;
+pub mod words;
 
 pub const FAMILY: &str = "deepseek_v41";
 pub const TABLES: [usize; 2] = [384006168, 384016682];
@@ -22,7 +24,7 @@ const I: usize = 2304;
 const OWNERS: [usize; 4] = [2, 8, 14, 20];
 const INDEX: [usize; 8] = [2, 8, 14, 20, 24, 28, 32, 36];
 
-/// One TP4 lane, with one scale per 32 columns. Two matrices go up and one down.
+/// One TP4 lane as the pack has it, with one scale per 32 columns. Two matrices go up and one down. In memory: words.rs.
 pub const QUARTER: usize = 3 * H * (I / 4) * 17 / 32;
 pub const ROUTED: usize = 40 * 384 * 4 * QUARTER;
 
@@ -399,6 +401,82 @@ impl ExpertLine {
     }
 }
 
+/// Maximum trellis words accepted by `experts.exl3_read` and `experts.crew_six` (`kernels/experts/doors.def`).
+pub const MAX_EXL3_WORDS: usize = 536_870_912;
+
+/// Per-layer resident expert counts and trellis length on one card of an eight-card EXL3 pack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerExl3 {
+    pub native: usize,
+    pub held: usize,
+    pub tr_words: usize,
+}
+
+impl LayerExl3 {
+    pub fn check(self) -> Result<()> {
+        if self.native + self.held != exl3::EXPERTS {
+            return Err(invalid(format!(
+                "EXL3 layer counts {} native + {} held != {}",
+                self.native,
+                self.held,
+                exl3::EXPERTS
+            )));
+        }
+        if self.native == 0 {
+            return Err(invalid(format!(
+                "EXL3 layer has 0 native experts; 1..={} is wanted",
+                exl3::EXPERTS - 1
+            )));
+        }
+        if self.held == 0 {
+            return Err(invalid(format!(
+                "EXL3 layer has 0 held EXL3 experts; 1..={} is wanted",
+                exl3::EXPERTS - 1
+            )));
+        }
+        if !(1..=MAX_EXL3_WORDS).contains(&self.tr_words) {
+            return Err(invalid(format!(
+                "EXL3 layer has {} trellis words; 1..={MAX_EXL3_WORDS} is wanted",
+                self.tr_words
+            )));
+        }
+        exl3::NativeSpans::new(self.native)?;
+        exl3::BankSpans::new(self.held, self.tr_words)?;
+        Ok(())
+    }
+
+    fn parse_head(head: &Head, stage: Stage) -> Result<BTreeMap<usize, Self>> {
+        let text = head
+            .sizes
+            .get("exl3_layers")
+            .ok_or_else(|| invalid("missing exl3_layers table"))?
+            .at("exl3_layers")
+            .text()
+            .map_err(wrong)?;
+        let mut out = BTreeMap::new();
+        for (n, line) in text.lines().enumerate() {
+            let mut fields = line.split_ascii_whitespace();
+            let bad = || invalid(format!("invalid exl3_layers line {}: {line}", n + 1));
+            let mut num = || fields.next().ok_or_else(bad)?.parse::<usize>().map_err(|_| bad());
+            let (layer, native, held, tr_words) = (num()?, num()?, num()?, num()?);
+            if fields.next().is_some() || !stage.layers().contains(&layer) {
+                return Err(bad());
+            }
+            let spec = Self { native, held, tr_words };
+            spec.check()?;
+            if out.insert(layer, spec).is_some() {
+                return Err(invalid(format!("duplicate exl3_layers entry for layer {layer}")));
+            }
+        }
+        for i in stage.layers() {
+            if !out.contains_key(&i) {
+                return Err(invalid(format!("missing exl3_layers entry for layer {i}")));
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// In which form a rank's file has the weights that are no routed expert's: as published, for the programs that every faster one is
 /// compared with, or as the fast round reads them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,6 +484,8 @@ pub enum Arrays {
     Published,
     Both,
     Fast,
+    /// Eight-card resident mixed native (`words.rs`) + four-part EXL3 (`exl3-8r-v3`), zero host experts.
+    Exl3,
 }
 
 impl Arrays {
@@ -413,6 +493,7 @@ impl Arrays {
         let Some(number) = head.sizes.get("planes") else { return Ok(Self::Published) };
         match number.at("planes").whole::<u32>().map_err(wrong)? {
             1 => Ok(Self::Both),
+            2 if head.sizes.get("exl3_layers").is_some() => Ok(Self::Exl3),
             2 => Ok(Self::Fast),
             other => Err(invalid(format!("this pack has its arrays in form {other}, this program knows 1 and 2"))),
         }
@@ -421,7 +502,7 @@ impl Arrays {
         match self {
             Self::Published => {}
             Self::Both => config.set("planes", 1),
-            Self::Fast => config.set("planes", 2),
+            Self::Fast | Self::Exl3 => config.set("planes", 2),
         }
     }
 }
@@ -447,6 +528,27 @@ pub enum Stage {
     Last,
 }
 
+pub const DEFAULT_YP: usize = 28;
+pub const BALANCED_YP: usize = 29;
+
+fn parse_yp(head: &Head, stage: Stage) -> Result<usize> {
+    let Some(value) = head.sizes.get("stage_layers") else {
+        return Ok(DEFAULT_YP);
+    };
+    let text = value.at("stage_layers").text().map_err(wrong)?;
+    let mut parts = text.split_ascii_whitespace();
+    let bad = || invalid(format!("invalid stage_layers {text:?} on rank {}", head.rank.index()));
+    let start: usize = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+    let end: usize = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+    if parts.next().is_some() {
+        return Err(bad());
+    }
+    if head.rank.count() == 12 && stage.layers_at(BALANCED_YP) == (start..end) && (start..end) != stage.layers() {
+        return Ok(BALANCED_YP);
+    }
+    Err(bad())
+}
+
 impl Stage {
     pub fn of(rank: Rank) -> Result<Self> {
         match (rank.count(), rank.index() / 4) {
@@ -460,11 +562,14 @@ impl Stage {
         }
     }
     pub fn layers(self) -> Range<usize> {
+        self.layers_at(DEFAULT_YP)
+    }
+    pub fn layers_at(self, yp: usize) -> Range<usize> {
         match self {
             Self::Only => 0..40,
             Self::X => 0..14,
-            Self::Y => 14..28,
-            Self::P => 28..40,
+            Self::Y => 14..yp,
+            Self::P => yp..40,
             Self::First => 0..20,
             Self::Last => 20..40,
         }
@@ -488,6 +593,8 @@ pub enum Source {
     /// An expert's codes or scales, 32 outputs to a panel (layout.rs).
     Panel { codes: bool },
     Made(Bundle),
+    /// Packed resident native (`words.rs`) or four-part EXL3 (`exl3-8r-v3`) layer bank.
+    Exl3,
 }
 #[derive(Debug, Clone)]
 pub struct Stripe {
@@ -518,7 +625,7 @@ impl Stripe {
     ) -> Result<Tensor<'a>> {
         let src = match self.source {
             Source::Original | Source::NvScales | Source::Panel { .. } => original,
-            Source::Made(_) => return Err(invalid(format!("{} is made of several tensors", self.name))),
+            Source::Made(_) | Source::Exl3 => return Err(invalid(format!("{} is made of several tensors", self.name))),
             Source::Mia => {
                 mia.ok_or_else(|| invalid("selected EXL3 expert needs the Mia v3 checkpoint"))?
             }
@@ -631,9 +738,11 @@ use Dtype::{BF16, E4M3, E8M0, F32, I8};
 pub struct Image {
     pub rank: Rank,
     pub stage: Stage,
+    pub layers: Range<usize>,
     pub stripes: Vec<Stripe>,
     pub spans: BTreeMap<String, Range<usize>>,
     pub banks: BTreeMap<usize, Vec<ExpertLine>>,
+    pub exl3: BTreeMap<usize, LayerExl3>,
     pub arrays: Arrays,
     lookup: BTreeMap<String, usize>,
 }
@@ -643,9 +752,9 @@ impl Image {
         self.arrays != Arrays::Published
     }
 
-    /// One or two boards with planes keep the target panels in host memory.
+    /// One or two boards with planes keep the target panels in host memory, except resident EXL3 packs.
     pub fn offloaded(&self) -> bool {
-        self.planes() && matches!(self.rank.count(), 4 | 8)
+        self.planes() && self.arrays != Arrays::Exl3 && matches!(self.rank.count(), 4 | 8)
     }
 
     fn end(&self) -> usize {
@@ -672,7 +781,7 @@ impl Image {
         Ok(())
     }
     fn check_headers(&self, original: &Checkpoint, mia: Option<&Checkpoint>) -> Result<()> {
-        for s in self.stripes.iter().filter(|s| !matches!(s.source, Source::Made(_) | Source::Panel { .. })) {
+        for s in self.stripes.iter().filter(|s| !matches!(s.source, Source::Made(_) | Source::Panel { .. } | Source::Exl3)) {
             s.tensor(original, mia)?;
         }
         for (i, n) in [1, 14].into_iter().zip(TABLES) {
@@ -702,15 +811,31 @@ impl Image {
         }
         self.arrays.describe(config);
         config.set("expert_lines", lines);
+        if self.arrays == Arrays::Exl3 {
+            let mut exl3_lines = String::new();
+            for (&i, spec) in &self.exl3 {
+                writeln!(exl3_lines, "{i} {} {} {}", spec.native, spec.held, spec.tr_words).unwrap();
+            }
+            config.set("exl3_layers", exl3_lines);
+        }
         let mut tables = host_tables();
         if self.offloaded() {
             tables.set("routed", ROUTED);
         }
         config.set("host_tables", tables);
+        if self.layers != self.stage.layers() {
+            config.set("stage_layers", format!("{} {}", self.layers.start, self.layers.end));
+        }
     }
     pub fn verify(&self, head: &Head) -> Result<()> {
         let mut expected = head.sizes.clone();
         self.describe_head(&mut expected);
+        if self.layers == self.stage.layers() && head.sizes.get("stage_layers").is_some() {
+            return Err(invalid(format!(
+                "unexpected stage_layers on default-cut rank {}",
+                self.rank.index()
+            )));
+        }
         if expected != head.sizes {
             return Err(invalid(format!(
                 "wrong expert placement or host tables on rank {}",
@@ -816,7 +941,7 @@ impl Image {
                 s.add(&format!("{p}.{part}_norm.weight"), BF16, &[H], Whole);
             });
         }
-        let published = self.arrays != Arrays::Fast;
+        let published = matches!(self.arrays, Arrays::Published | Arrays::Both);
         if published {
             self.published_attention(i, &p, kind);
         }
@@ -837,7 +962,17 @@ impl Image {
         if !self.planes() {
             return;
         }
-        if i >= 40 || !self.offloaded() {
+        if i < 40 && self.arrays == Arrays::Exl3 {
+            let spec = self.exl3[&i];
+            let native_bytes = exl3::NativeSpans::new(spec.native).expect("checked native span").total;
+            let exl3_bytes = exl3::BankSpans::new(spec.held, spec.tr_words).expect("checked EXL3 span").total;
+            self.group(&format!("{i}.native"), |s| {
+                s.array(format!("{i}.native"), Dtype::U8, &[1, native_bytes], Whole, Source::Exl3)
+            });
+            self.group(&format!("{i}.exl3"), |s| {
+                s.array(format!("{i}.exl3"), Dtype::U8, &[1, exl3_bytes], Whole, Source::Exl3)
+            });
+        } else if i >= 40 || !self.offloaded() {
             self.panels(&format!("{i}.up"), &p, experts, &matrices[..2]);
             self.panels(&format!("{i}.down"), &p, experts, &matrices[2..]);
         }
@@ -972,28 +1107,86 @@ impl Image {
     /// The twelve-card layout or the resident part of a smaller cut. That part has the arrays of the fast round alone: what
     /// they leave free on a card holds experts.
     pub fn with_planes(sizes: &Sizes, rank: Rank) -> Result<Self> {
+        Self::with_planes_cut(sizes, rank, DEFAULT_YP)
+    }
+
+    /// As a pack with the fast round's arrays describes itself, with an explicit Y/P cut (28 or 29 on twelve cards).
+    pub fn with_planes_cut(sizes: &Sizes, rank: Rank, yp: usize) -> Result<Self> {
         let arrays = if rank.count() == 12 { Arrays::Both } else { Arrays::Fast };
-        Self::describe(sizes, rank, &Choices::published(), arrays)
+        Self::describe_cut(sizes, rank, yp, &Choices::published(), arrays, BTreeMap::new())
+    }
+
+    /// Eight-card resident mixed native (`words.rs`) + four-part EXL3 (`exl3-8r-v3`), with no experts in host memory.
+    pub fn with_exl3(sizes: &Sizes, rank: Rank, layers: BTreeMap<usize, LayerExl3>) -> Result<Self> {
+        if rank.count() != 8 {
+            return Err(invalid("resident EXL3 1214 placement requires eight cards"));
+        }
+        let stage = Stage::of(rank)?;
+        if layers.len() != stage.layers().len() {
+            return Err(invalid(format!(
+                "rank {} expects {} EXL3 layer specs, got {}",
+                rank.index(),
+                stage.layers().len(),
+                layers.len()
+            )));
+        }
+        for i in stage.layers() {
+            let spec = layers
+                .get(&i)
+                .ok_or_else(|| invalid(format!("rank {} missing EXL3 spec for layer {i}", rank.index())))?;
+            spec.check()?;
+        }
+        Self::describe(sizes, rank, &Choices::published(), Arrays::Exl3, layers)
     }
 
     pub fn with_choices(sizes: &Sizes, rank: Rank, choices: &Choices) -> Result<Self> {
-        Self::describe(sizes, rank, choices, Arrays::Published)
+        Self::describe(sizes, rank, choices, Arrays::Published, BTreeMap::new())
     }
 
-    /// As a pack is written now: with the arrays of the fast round wherever its programs can use them.
+    /// As a pack is written now: with the arrays of the fast round wherever its programs can use them, and then cut so that
+    /// the three boards take equally long (14 / 29 / 40).
     pub fn written(sizes: &Sizes, rank: Rank, choices: &Choices) -> Result<Self> {
         let planes = rank.count() == 12 && *choices == Choices::published();
-        Self::describe(sizes, rank, choices, if planes { Arrays::Both } else { Arrays::Published })
+        let (arrays, yp) = if planes { (Arrays::Both, BALANCED_YP) } else { (Arrays::Published, DEFAULT_YP) };
+        Self::describe_cut(sizes, rank, yp, choices, arrays, BTreeMap::new())
     }
 
     /// As this head's pack was written.
     pub fn of_head(sizes: &Sizes, head: &Head, choices: &Choices) -> Result<Self> {
-        Self::describe(sizes, head.rank, choices, Arrays::of(head)?)
+        let arrays = Arrays::of(head)?;
+        let stage = Stage::of(head.rank)?;
+        let yp = parse_yp(head, stage)?;
+        if arrays == Arrays::Exl3 {
+            let layers = LayerExl3::parse_head(head, stage)?;
+            return Self::with_exl3(sizes, head.rank, layers);
+        }
+        Self::describe_cut(sizes, head.rank, yp, choices, arrays, BTreeMap::new())
     }
 
-    fn describe(sizes: &Sizes, rank: Rank, choices: &Choices, arrays: Arrays) -> Result<Self> {
+    fn describe(
+        sizes: &Sizes,
+        rank: Rank,
+        choices: &Choices,
+        arrays: Arrays,
+        exl3: BTreeMap<usize, LayerExl3>,
+    ) -> Result<Self> {
+        Self::describe_cut(sizes, rank, DEFAULT_YP, choices, arrays, exl3)
+    }
+
+    pub(crate) fn describe_cut(
+        sizes: &Sizes,
+        rank: Rank,
+        yp: usize,
+        choices: &Choices,
+        arrays: Arrays,
+        exl3: BTreeMap<usize, LayerExl3>,
+    ) -> Result<Self> {
         let stage = Stage::of(rank)?;
-        let (published, planes) = (arrays != Arrays::Fast, arrays != Arrays::Published);
+        if yp != DEFAULT_YP && !(rank.count() == 12 && yp == BALANCED_YP) {
+            return Err(invalid(format!("unsupported 1214 Y/P cut {yp} for {} cards", rank.count())));
+        }
+        let layers = stage.layers_at(yp);
+        let (published, planes) = (matches!(arrays, Arrays::Published | Arrays::Both), arrays != Arrays::Published);
         if planes && *choices != Choices::published() {
             return Err(invalid("panels hold the published experts"));
         }
@@ -1003,16 +1196,18 @@ impl Image {
         let mut s = Self {
             rank,
             stage,
+            layers: layers.clone(),
             stripes: vec![],
             lookup: BTreeMap::new(),
             spans: BTreeMap::new(),
             banks: BTreeMap::new(),
+            exl3,
             arrays,
         };
         if stage != Stage::Y {
             s.group("embed", |s| s.add("embed.weight", BF16, &[VOCAB, H], Whole));
         }
-        if stage.layers().start == 0 {
+        if layers.start == 0 {
             for i in [1, 14] {
                 let a = format!("layers.{i}.engram");
                 if published {
@@ -1027,10 +1222,10 @@ impl Image {
                 }
             }
         }
-        for i in stage.layers() {
+        for i in layers.clone() {
             s.layer(i, sizes.layers[i], choices);
         }
-        if stage.layers().end == 40 {
+        if layers.end == 40 {
             if published {
                 s.group("norm", |s| s.add("norm.weight", BF16, &[H], Whole));
                 s.group("head", |s| s.add("head.weight", BF16, &[VOCAB, H], Whole));
@@ -1199,6 +1394,166 @@ pub fn preflight(src: &Path, mia: Option<&Path>, cards: usize) -> Result<Vec<Hea
             image.reserved_head(config.clone(), &digest)
         })
         .collect()
+}
+
+/// The experts of every layer that stay in the model's own four bits: `{"layers": {"0": {"ids": [4, 10]}}}`, as the published eight-card build lists them.
+fn natives_of(list: &Path) -> Result<Vec<Vec<u16>>> {
+    let all = json::parse(&fs::read(list)?).map_err(wrong)?;
+    let layers = all.at("list").field("layers").map_err(wrong)?;
+    (0..40)
+        .map(|i| {
+            let ids = layers.field(&i.to_string()).and_then(|layer| layer.field("ids")).and_then(|ids| ids.list()).map_err(wrong)?;
+            ids.iter().map(|id| id.whole::<u16>().map_err(wrong)).collect()
+        })
+        .collect()
+}
+
+/// Build an eight-card resident mixed native (`words.rs`) + four-part EXL3 (`exl3-8r-v3`) pack.
+/// `banks_dir` holds `L<layer>-tp<card>.safetensors` for layers `00..40` and cards `0..4`.
+/// Every expert that a layer's EXL3 bank lacks, or that `natives` names, is packed as a native `words.rs` quarter.
+pub fn pack_exl3(
+    source: &Path,
+    banks_dir: &Path,
+    natives: Option<&Path>,
+    output: &Path,
+    cards: usize,
+    workers: usize,
+) -> Result<Vec<Head>> {
+    if cards != 8 {
+        return Err(invalid("--exl3 requires eight cards"));
+    }
+    if workers == 0 || workers > std::thread::available_parallelism()?.get() {
+        return Err(invalid("thread count outside available processors"));
+    }
+    if output.try_exists()? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("{} exists", output.display()),
+        ));
+    }
+    let main = Input::open(source)?;
+    let Inputs { sizes, config: obj, assets, .. } = inputs(source, &main, None)?;
+
+    let chosen = natives.map(natives_of).transpose()?;
+    // Open and validate all 40 * 4 EXL3 bank files; verify all 4 ranks agree on expert set & widths per layer.
+    let mut layer_files: Vec<[Option<exl3::BankFile>; 4]> = (0..40).map(|_| [None, None, None, None]).collect();
+    let mut layer_native: Vec<Vec<u16>> = Vec::with_capacity(40);
+    for (i, slot) in layer_files.iter_mut().enumerate() {
+        for (r, entry) in slot.iter_mut().enumerate() {
+            let left_out = chosen.as_ref().map_or(&[][..], |chosen| &chosen[i]);
+            *entry = Some(exl3::BankFile::without(&banks_dir.join(format!("L{i:02}-tp{r}.safetensors")), r, left_out)?);
+        }
+        let b0 = slot[0].as_ref().unwrap();
+        for (r, entry) in slot.iter().enumerate().skip(1) {
+            let br = entry.as_ref().unwrap();
+            if br.local() != b0.local() || br.widths() != b0.widths() {
+                return Err(invalid(format!("layer {i} rank {r} EXL3 bank disagrees with rank 0")));
+            }
+        }
+        layer_native.push(b0.native_ids());
+    }
+    let list = natives.map(File::open).transpose()?;
+    let bank_files: Vec<(String, &File)> = layer_files
+        .iter()
+        .enumerate()
+        .flat_map(|(i, slot)| {
+            slot.iter()
+                .enumerate()
+                .map(move |(r, bf)| (format!("L{i:02}-tp{r}.safetensors"), bf.as_ref().unwrap().file()))
+        })
+        .chain(list.iter().map(|file| ("official-experts.json".to_string(), file)))
+        .collect();
+    let digest = crate::fingerprint::with_files(&main, None, &assets, &bank_files, workers)?;
+
+    let mut plans = Vec::with_capacity(8);
+    for rank in 0..8 {
+        let r = Rank::new(rank, 8)?;
+        let stage = Stage::of(r)?;
+        let lane = rank % 4;
+        let mut specs = BTreeMap::new();
+        for i in stage.layers() {
+            let bf = layer_files[i][lane].as_ref().unwrap();
+            specs.insert(
+                i,
+                LayerExl3 {
+                    native: layer_native[i].len(),
+                    held: bf.held(),
+                    tr_words: bf.tr_words(),
+                },
+            );
+        }
+        let image = Image::with_exl3(&sizes, r, specs)?;
+        image.check_headers(&main.checkpoint, None)?;
+        let mut plan = Plan::new(FAMILY, obj.clone(), r);
+        image.describe_head(&mut plan.sizes);
+        for (weight, stripe) in image.weights().into_iter().zip(image.stripes) {
+            let piece = match stripe.source {
+                Source::Made(bundle) => Piece::made(weight, bundle, lane, Published(&main.checkpoint)),
+                Source::Exl3 => {
+                    let (layer_str, kind) = stripe
+                        .name
+                        .split_once('.')
+                        .ok_or_else(|| invalid(format!("bad EXL3 stripe name {}", stripe.name)))?;
+                    let i: usize = layer_str.parse().map_err(wrong)?;
+                    match kind {
+                        "native" => Piece::exl3_native(
+                            weight,
+                            exl3::NativeLayer::new(i, lane, &layer_native[i], &main.checkpoint)?,
+                        ),
+                        "exl3" => {
+                            let bf = layer_files[i][lane]
+                                .take()
+                                .ok_or_else(|| invalid(format!("duplicate EXL3 bank take L{i}-tp{lane}")))?;
+                            Piece::exl3_bank(weight, bf)
+                        }
+                        _ => return Err(invalid(format!("unknown EXL3 stripe {}", stripe.name))),
+                    }
+                }
+                _ => Piece::native(weight, stripe.tensor(&main.checkpoint, None)?, stripe),
+            };
+            plan.pieces.push(piece);
+        }
+        plans.push(plan);
+    }
+
+    crate::write::finish(output, plans, assets, digest, workers, |out, crc, plans| {
+        let host = out.join("engram");
+        fs::create_dir(&host)?;
+        let mut sums = vec![];
+        let mut buf = vec![0; 64 << 20];
+        for shard in [47, 48] {
+            let name = format!("model-{shard:05}-of-00048.safetensors");
+            let mut input = File::open(src_path(source, &name))?;
+            let len = input.metadata()?.len() as usize;
+            let near = input.metadata()?.dev() == fs::metadata(&host)?.dev();
+            let mut dest = if near {
+                fs::hard_link(fs::canonicalize(src_path(source, &name))?, host.join(&name))?;
+                None
+            } else {
+                Some(File::create_new(host.join(&name))?)
+            };
+            for at in (0..len).step_by(buf.len()) {
+                let n = (len - at).min(buf.len());
+                std::io::Read::read_exact(&mut input, &mut buf[..n])?;
+                sums.push(crc.checksum(&buf[..n]));
+                if let Some(dest) = &mut dest {
+                    dest.write_all(&buf[..n])?;
+                }
+            }
+            if let Some(dest) = dest {
+                dest.sync_all()?;
+            }
+        }
+        File::open(host)?.sync_all()?;
+        for plan in plans {
+            plan.sizes.set("host_crc32c", sums.clone());
+        }
+        Ok(())
+    })
+}
+
+fn src_path(dir: &Path, name: &str) -> std::path::PathBuf {
+    dir.join(name)
 }
 
 pub(crate) fn build(

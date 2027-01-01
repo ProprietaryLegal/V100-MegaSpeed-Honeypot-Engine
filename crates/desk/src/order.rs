@@ -151,18 +151,31 @@ pub struct Round {
 
 /// How likely a draft is taken, in parts of 65,535.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Chance(u16);
+pub struct Chance {
+    parts: u16,
+    /// Whether the card's solo `worth` check kept this draft (`true` for every other family and legacy reports).
+    kept: bool,
+}
 
 impl Chance {
-    pub const SURE: Self = Self(u16::MAX);
+    pub const SURE: Self = Self { parts: u16::MAX, kept: true };
 
     /// None for what is no part of one.
     pub fn of(part: f32) -> Option<Self> {
-        (0.0..=1.0).contains(&part).then(|| Self((part * f32::from(u16::MAX)).round() as u16))
+        Self::of_worth(part, true)
+    }
+
+    /// None for what is no part of one. `kept` records whether the card's solo `worth` kept this draft.
+    pub fn of_worth(part: f32, kept: bool) -> Option<Self> {
+        (0.0..=1.0).contains(&part).then(|| Self { parts: (part * f32::from(u16::MAX)).round() as u16, kept })
     }
 
     pub(crate) fn parts(self) -> u64 {
-        self.0.into()
+        self.parts.into()
+    }
+
+    pub(crate) fn is_kept(self) -> bool {
+        self.kept
     }
 }
 
@@ -175,6 +188,17 @@ pub struct Drafts {
     /// Of each draft the chance that it is taken with all its ancestors, the surest first. Empty: the family does not say. Then the desk goes by what became of the
     /// chat's last guesses, or checks every one where rounds have no measured price.
     pub chances: Vec<Chance>,
+}
+
+impl Drafts {
+    /// Leading drafts kept by the card's solo `worth` check (all drafts when no `worth` split was marked).
+    pub(crate) fn solo_count(&self) -> usize {
+        if self.chances.is_empty() {
+            self.words.len()
+        } else {
+            self.chances.iter().take_while(|c| c.is_kept()).count()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -201,6 +225,14 @@ impl Proposed {
     pub(crate) fn count(&self) -> Rows {
         match self {
             Self::Here(d) => Rows(u32::try_from(d.words.len()).expect("too many drafts")),
+            Self::OnCards(n) => *n,
+        }
+    }
+
+    /// Leading drafts kept for a solo round (honoring the card's solo `worth` count when reported).
+    pub(crate) fn solo_count(&self) -> Rows {
+        match self {
+            Self::Here(d) => Rows(u32::try_from(d.solo_count()).expect("too many drafts")),
             Self::OnCards(n) => *n,
         }
     }
@@ -236,6 +268,9 @@ pub struct Work {
     pub first: u8,
     pub end: u8,
     pub of: u8,
+    /// True when this stage-1 layer-20 handoff arrived over the two-board assist shuttle (tag 20)
+    /// rather than ordinary `links_stage`.
+    pub assisted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -306,7 +341,7 @@ impl Order {
                 if work.len() == 2 && work.iter().flatten().any(|w| w.chunk.rows.0 > 4092) {
                     return false;
                 }
-                let (first, behind) = work.split_at(if work.len() == 5 { 3 } else { 1 });
+                let (first, behind) = work.split_at(if work.len() == 5 || work.len() == 4 { 3 } else { 1 });
                 parts(first) <= 1 && behind.chunks(1).all(|one| parts(one) <= 1)
             }
         }

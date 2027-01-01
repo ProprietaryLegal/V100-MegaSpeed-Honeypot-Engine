@@ -108,6 +108,24 @@ fn serve(case: &str) -> ! {
             thread::sleep(SECOND * 4); // longer than the start may take
             std::process::exit(0)
         }
+        "clean" => {
+            // Simulates CUDA's slow user-space atexit teardown while cards are already quiet.
+            extern "C" fn slow_driver_teardown() {
+                thread::sleep(Duration::from_secs(10));
+            }
+            unsafe extern "C" {
+                fn atexit(work: extern "C" fn()) -> std::ffi::c_int;
+            }
+            // SAFETY: function stays mapped for the life of the process.
+            assert_eq!(unsafe { atexit(slow_driver_teardown) }, 0);
+            w.end().unwrap();
+            w.drive(CardNo(0), || Ok(()));
+            w.drive(CardNo(1), || Ok(()));
+            eprintln!("honeypot: stopped cleanly");
+            use std::io::Write;
+            let _ = std::io::stderr().flush();
+            watch::end_clean()
+        }
         "after" => {
             w.end().unwrap();
             assert!(w.order(PieceNo(4), "write", SECOND).is_err());
@@ -185,4 +203,10 @@ fn main() {
     }
     let run = Command::new("timeout").arg("9").arg(env::current_exe().unwrap()).env("WATCH_TEST_CASE", "end").output().unwrap();
     assert_eq!((run.status.code(), String::from_utf8_lossy(&run.stderr).as_ref()), (Some(0), ""), "an end in order is no fault");
+    let run = Command::new("timeout").arg("2").arg(env::current_exe().unwrap()).env("WATCH_TEST_CASE", "clean").output().unwrap();
+    assert_eq!(
+        (run.status.code(), String::from_utf8_lossy(&run.stderr).as_ref()),
+        (Some(0), "honeypot: stopped cleanly\n"),
+        "clean shutdown must bypass slow driver atexit teardown and keep flushed logs"
+    );
 }

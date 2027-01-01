@@ -55,13 +55,13 @@ struct Frame {
   Header* rail;
   const unsigned* meta;
   unsigned* checks;
-  Byte *wide, *pre, *mirror, *blocks;
+  Byte *wide, *pre, *mirror, *blocks, *chosen;
   unsigned rows, cap, peer, kind, bytes, tiles;
   bool send, turn;
 
   __device__ Box* status() const { return g.here(); }
 
-  // All four local arrays are flat. A mirror begins at the absolute row
+  // All local arrays are flat. A mirror begins at the absolute row
   // being appended, never at the start of the slot's history.
   __device__ __forceinline__ Byte* field(unsigned rank, unsigned i) const {
     if (wide) {
@@ -72,7 +72,9 @@ struct Frame {
       i -= rows * 4;
     }
     if (i < rows * 89) return mirror + meta[1] * 356 + rank * rows * 89 + i;
-    return blocks + rank * rows * 2048 + (i - rows * 89);
+    i -= rows * 89;
+    if (i < rows * 2048) return blocks + rank * rows * 2048 + i;
+    return chosen + rank * rows * 512 + (i - rows * 2048);
   }
 };
 
@@ -85,6 +87,7 @@ __global__ void gate(Frame f) {
     fail(b, f.peer, Range);
     return;
   }
+  if (f.tiles <= 256) f.checks[f.tiles] = 0;
   if (!await(b, f.peer, &h->state, f.send ? Empty : Ready) || f.send) return;
   if (__ldcg(&h->lo) != m[2] || __ldcg(&h->hi) != m[3] || __ldcg(&h->slot) != m[6] ||
       __ldcg(&h->first) != m[1] || __ldcg(&h->rows) != f.rows || __ldcg(&h->kind) != f.kind ||
@@ -179,13 +182,13 @@ __global__ void megabytes(Frame f) {
   if (!threadIdx.x) f.checks[f.tiles + blockIdx.x] = crc;
 }
 
-__global__ void seal(Frame f) {
+__device__ __forceinline__ void seal_body(const Frame& f) {
   Box* b = f.status();
   if (b->fault) return;
   const bool large = f.tiles > 256;
   const unsigned n = large ? (f.tiles + 255) / 256 : f.tiles;
   const unsigned* codes = f.checks + (large ? f.tiles : 0);
-  const unsigned all = combine(threadIdx.x < n ? codes[threadIdx.x] : 0, large ? 20 : 12);
+  const unsigned all = combine(threadIdx.x < n ? __ldcg(codes + threadIdx.x) : 0, large ? 20 : 12);
   if (threadIdx.x) return;
   const unsigned crc = finish(all, (large ? (1u << 28) : (1u << 20)) - f.bytes);
   Header* h = f.rail;
@@ -210,6 +213,26 @@ __global__ void seal(Frame f) {
   } else {
     release(&h->state, Empty);
   }
+}
+
+__global__ void seal(Frame f) { seal_body(f); }
+
+__global__ void gather_seal(Strip strip) {
+  __shared__ bool last;
+  const Frame f = strip.frame;
+  if (f.status()->fault) return;
+  const unsigned off = 4096 * blockIdx.x + 16 * threadIdx.x, i = strip.start + off;
+  if (i < f.bytes) {
+    const int source = f.g.peer(blockIdx.y);
+    put(f, source, i, f.g.slot(f.g.rank, source, f.status()->generation)[off / 16]);
+  }
+  __threadfence();
+  __syncthreads();
+  if (!threadIdx.x) last = atomicAdd(&f.checks[f.tiles], 1u) == 3 * f.tiles - 1;
+  __syncthreads();
+  if (!last) return;
+  if (!threadIdx.x) f.checks[f.tiles] = 0;
+  seal_body(f);
 }
 
 __global__ void reply(links_receipt_t d) {
@@ -242,7 +265,7 @@ __global__ void reply(links_receipt_t d) {
   }
 }
 
-const Kernels programs(gate, carry<true>, carry<false>, gather, megabytes, seal, reply);
+const Kernels programs(gate, carry<true>, carry<false>, gather, gather_seal, megabytes, seal, reply);
 
 } // namespace
 } // namespace honeypot::rails
@@ -253,11 +276,12 @@ using namespace honeypot::rails;
 int32_t links_stage(const links_stage_t* d, void* q) {
   if (d->rank < 0 || d->rank > 3 || d->peer < 0 || d->peer >= 12 || d->rank != d->peer % 4 ||
       d->send < 0 || d->send > 1 || d->turn < 0 || d->turn > 1 || d->rows < 1 ||
-      d->rows > (d->turn ? 6 : 4092) || d->groups < d->rows || d->groups > 1048576 ||
+      d->rows > (d->turn ? 8 : 4092) || d->groups < d->rows || d->groups > 1048576 ||
       d->stride < 4096 || d->stride > (1 << 30) || d->stride % 4096)
     return refuse("links_stage", "invalid rail, direction, row count or stride");
   if (!d->rail || !d->checks || !d->meta || (!d->wide && !d->mirror) || bool(d->wide) != bool(d->pre) ||
-      (d->wide && d->mirror) != bool(d->blocks) || (uintptr_t(d->wide) | uintptr_t(d->rail)) % 16)
+      (d->wide && d->mirror) != bool(d->blocks) || (d->chosen && !d->blocks) ||
+      (uintptr_t(d->wide) | uintptr_t(d->rail)) % 16)
     return refuse("links_stage", "missing, extra or unaligned field");
   const Group g{d->rank, 4, d->stride, static_cast<Box*>(d->box0), static_cast<Box*>(d->box1),
                 static_cast<Box*>(d->box2), static_cast<Box*>(d->box3)};
@@ -267,12 +291,14 @@ int32_t links_stage(const links_stage_t* d, void* q) {
     for (int j = 0; j < i; ++j)
       if (boxes[i] == boxes[j]) return refuse("links_stage", "shared box");
   }
-  const unsigned bytes = d->rows * ((d->wide ? 20484 : 0) + (d->mirror ? 89 : 0) + (d->blocks ? 2048 : 0));
-  const unsigned kind = bool(d->wide) | (bool(d->mirror) << 1) | (d->turn << 2);
+  const unsigned bytes = d->rows * ((d->wide ? 20484 : 0) + (d->mirror ? 89 : 0) +
+                                    (d->blocks ? 2048 : 0) + (d->chosen ? 512 : 0));
+  const unsigned kind = bool(d->wide) | (bool(d->mirror) << 1) | (d->turn << 2) | (bool(d->chosen) << 3);
   const Frame f{g, static_cast<Header*>(d->rail), static_cast<const unsigned*>(d->meta),
                 static_cast<unsigned*>(d->checks), static_cast<Byte*>(d->wide), static_cast<Byte*>(d->pre),
-                static_cast<Byte*>(d->mirror), static_cast<Byte*>(d->blocks), unsigned(d->rows),
-                unsigned(d->groups), unsigned(d->peer), kind, bytes, (bytes + 4095) / 4096, bool(d->send), bool(d->turn)};
+                static_cast<Byte*>(d->mirror), static_cast<Byte*>(d->blocks), static_cast<Byte*>(d->chosen),
+                unsigned(d->rows), unsigned(d->groups), unsigned(d->peer), kind, bytes,
+                (bytes + 4095) / 4096, bool(d->send), bool(d->turn)};
   if (int e = launch("links_gate", gate, 1, 1, f, q)) return e;
   const unsigned step = f.send ? bytes : unsigned(d->stride);
   // The generation counts successive strips. Agree on all 18 bits of
@@ -280,11 +306,16 @@ int32_t links_stage(const links_stage_t* d, void* q) {
   const int pages = d->stride / 4096 - 1;
   const auto job = d->turn ? links::Job::Turn : links::Job::Stage;
   const int detail = int(kind & 3) << 2 | pages >> 16;
+  // Send keeps carry and seal separate: the end of carry flushes peer/host stores once. Joining them needs __threadfence_system() per block,
+  // which MEASURED on V100 (2027-01-01, 12 laps) lost 11.0 us (31 tiles) to 13.0 us (34 tiles) against a 1.3-1.4 us launch saving.
+  const bool fuse_recv = !f.send && f.tiles <= 256 && bytes <= step;
   for (unsigned start = 0; start < bytes; start += step) {
     const unsigned count = (std::min(step, bytes - start) + 4095) / 4096;
     if (int e = launch("links_carry", f.send ? carry<true> : carry<false>, count, 256, Strip{f, start}, q)) return e;
     if (f.send) break;
-    if (int e = links::publish(g, {job, d->rows, pages & 0xffff, 0, detail}, q, d->meta)) return e;
+    if (int e = links::publish(g, links::Shape{job, d->rows, pages & 0xffff, 0, detail}, q, d->meta)) return e;
+    if (fuse_recv)
+      return launch("links_gather_seal", gather_seal, dim3(count, 3), 256, Strip{f, start}, q);
     if (int e = launch("links_gather", gather, dim3(count, 3), 256, Strip{f, start}, q)) return e;
   }
   if (f.tiles > 256)

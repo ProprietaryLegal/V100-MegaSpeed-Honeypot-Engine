@@ -121,6 +121,7 @@ pub struct Desk<M: Model> {
     pub(crate) fetched: Option<ChatNo>,
     pub(crate) vain: Vain,
     pub(crate) given: Given,
+    pub(crate) cache_clock: crate::prefix::CacheClock,
     phrases: Phrases,
 }
 
@@ -158,7 +159,7 @@ impl<M: Model> Desk<M> {
     pub fn new(model: M, settings: impl Into<BatchSettings>) -> Self {
         let BatchSettings { settings, ahead } = settings.into();
         assert!(settings.slots > 0, "a desk without slots");
-        let slot = Slot { memory: model.unused(), holds: Holds::Free, copied: None };
+        let slot = Slot { memory: model.unused(), holds: Holds::Free, copied: None, cache: Default::default() };
         let books = model.batching().map(|plan| {
             assert!(model.lag().is_empty(), "batches require a single stage");
             assert!(plan.common > 0 || plan.window != Window::None || model.needs_slot(), "no pages or slot state");
@@ -187,6 +188,7 @@ impl<M: Model> Desk<M> {
             fetched: None,
             vain: Vain::default(),
             given: Given::default(),
+            cache_clock: Default::default(),
             phrases: Phrases::default(),
         }
     }
@@ -198,6 +200,10 @@ impl<M: Model> Desk<M> {
     // -- what happened ------------------------------------------------------------------
 
     pub fn arrive(&mut self, ask: Ask, now: Time) -> Result<ChatNo, Refusal> {
+        self.arrive_verified(ask, now, crate::prefix::Verified::default())
+    }
+
+    pub fn arrive_verified(&mut self, ask: Ask, now: Time, verified: crate::prefix::Verified) -> Result<ChatNo, Refusal> {
         if ask.question.prompt.is_empty() {
             return Err(Refusal::NoPrompt);
         }
@@ -212,13 +218,32 @@ impl<M: Model> Desk<M> {
         }
         self.given.chats += 1;
         let no = ChatNo(self.given.chats);
-        let waiting = self.waits(Chat { no, came: now, ask, history: None, luck: Default::default() });
+        let waiting = self.waits_with(Chat { no, came: now, ask, history: None, luck: Default::default() }, verified);
         self.waiting.push(waiting);
         Ok(no)
     }
 
+    pub fn slot_version(&self) -> u64 {
+        self.cache_clock.0
+    }
+
+    pub fn has_books(&self) -> bool {
+        self.books.is_some()
+    }
+
+    pub fn snapshot(&self, prev: Option<&crate::prefix::Snapshot<M>>) -> crate::prefix::Snapshot<M>
+    where
+        M: Clone,
+    {
+        crate::prefix::Snapshot::capture(self.model.clone(), self.cache_clock.0, &self.slots, prev)
+    }
+
     fn waits(&self, chat: Chat) -> Waiting<M::Memory> {
-        let waiting = Waiting { chat, offer: None, to_read: ToRead::default() };
+        self.waits_with(chat, crate::prefix::Verified::default())
+    }
+
+    fn waits_with(&self, chat: Chat, verified: crate::prefix::Verified) -> Waiting<M::Memory> {
+        let waiting = Waiting { chat, offer: None, to_read: ToRead::default(), verified, lazy_prefix: Default::default() };
         if self.books.is_none() {
             self.to_read(&waiting); // the lanes go by what was here at its arrival
         }
@@ -226,18 +251,22 @@ impl<M: Model> Desk<M> {
     }
 
     pub(crate) fn to_read(&self, waiting: &Waiting<M::Memory>) -> Rows {
-        *waiting.to_read.0.get_or_init(|| self.missing(&waiting.chat.ask))
+        *waiting.to_read.0.get_or_init(|| self.missing_for(&waiting.chat.ask, Some((&waiting.verified, &waiting.lazy_prefix))))
     }
 
     /// So much of its prompt would have to be read if it came in now.
     fn missing(&self, ask: &Ask) -> Rows {
+        self.missing_for(ask, None)
+    }
+
+    fn missing_for(&self, ask: &Ask, cached: Option<(&crate::prefix::Verified, &crate::prefix::LazyPrefix)>) -> Rows {
         let prompt = &ask.question.prompt;
         let there = match &self.books {
             _ if ask.every_row => Pos::ZERO,
             Some(books) => Need::of(ask, self).map_or(Pos::ZERO, |need| books.reach(prompt, need.initial(Pos::of(prompt.len()), books.ahead))),
             None => {
                 let slots = self.slots.iter().enumerate().map(|(k, slot)| (SlotNo(k as u8), slot));
-                self.earlier_rows(ask, slots).map_or(Pos::ZERO, |(_, start)| start.at())
+                self.earlier_rows(ask, cached, slots).map_or(Pos::ZERO, |(_, start)| start.at())
             }
         };
         Pos::of(prompt.len()).since(there)
@@ -388,10 +417,15 @@ impl<M: Model> Desk<M> {
                 luck.round(asked as usize - 1, words.len() - 1);
                 d.chances = luck.chances(d.words.len());
             }
+            let promised = if self.books.is_none() {
+                d.solo_count() as u64 * Chance::SURE.parts()
+            } else {
+                d.promises()
+            };
             if finish.is_none()
                 && let rest @ [_, ..] = self.phrases.rest(Text(&question.prompt, &answer))
                 && let known = Drafts::known(rest)
-                && known.promises() >= d.promises()
+                && known.promises() >= promised
             {
                 *d = known;
                 if by_luck {
@@ -408,6 +442,42 @@ impl<M: Model> Desk<M> {
                 }) as usize;
                 drafts = history.prune(question, drafts, limit.min(question.most.0 as usize - answer.len()));
             }
+        }
+        if self.model.multi_write_rows() > 1 && finish.is_none() {
+            let max_r = (question.most.0 as usize - answer.len())
+                .min((self.settings.longest.0 - 1 - r.end().0) as usize)
+                .min(6);
+            let mut marg = [0u16; 5];
+            let (solo, avail) = match &drafts {
+                crate::Proposed::Here(d) => {
+                    let avail = (1 + d.words.len()).min(max_r);
+                    let solo = (1 + d.solo_count()).min(max_r);
+                    if !d.chances.is_empty() {
+                        for (dst, ch) in marg.iter_mut().zip(d.chances.iter()).take(avail - 1) {
+                            *dst = ch.parts() as u16;
+                        }
+                    } else {
+                        marg[..avail - 1].fill(u16::MAX);
+                    }
+                    (solo, avail)
+                }
+                other => {
+                    let avail = (1 + other.count().0 as usize).min(max_r);
+                    marg[..avail - 1].fill(u16::MAX);
+                    (avail, avail)
+                }
+            };
+            if r.last_solo == 0 {
+                r.last_marg = marg;
+                r.last_solo = (solo as u8) * 16;
+            } else {
+                for i in 0..5 {
+                    r.last_marg[i] = ((u32::from(r.last_marg[i]) * 7 + u32::from(marg[i]) + 4) / 8) as u16;
+                }
+                let target = u16::from(solo as u8) * 16;
+                r.last_solo = ((u16::from(r.last_solo) * 7 + target + 4) / 8).clamp(16, 96) as u8;
+            }
+            r.last_max = avail as u8;
         }
         r.doing = Doing::Writing { answer, round, next: Next::Ready { drafts } };
         if finish.is_some() {
@@ -434,7 +504,10 @@ impl<M: Model> Desk<M> {
 
     /// What need not be done before the cards can go on. Changes no answer. To be called while they work.
     pub fn tidy(&mut self) {
-        let Some(books) = &mut self.books else { return };
+        let Some(books) = &mut self.books else {
+            self.tidy_staged_copies();
+            return;
+        };
         // Fetched pages rest until their chat comes in with the next pass.
         if (self.fetched.is_none() || self.waiting.first().map(|w| w.chat.no) != self.fetched) && books.tidy() {
             // A candidate can lose its window, exposing the next save in line.
@@ -464,6 +537,12 @@ impl<M: Model> Desk<M> {
         let (through, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leaving).into_iter().partition(|gone| !self.reading(gone.chat));
         self.leaving = still;
         through.into_iter().for_each(|gone| self.give_back(gone.slot, gone.record));
+        let width = self.model.sizes().chunk;
+        if !self.running.iter().any(|r| r.reads() && r.whole() >= width)
+            && !self.waiting.iter().any(|w| self.to_read(w) >= width)
+        {
+            self.lanes.reset_short_passed();
+        }
         if self.open() > 1 {
             self.company = Some(now);
         }
@@ -496,13 +575,30 @@ impl<M: Model> Desk<M> {
             Turn::Wait => return None,
             Turn::Round(chat) => {
                 self.chunks_in_a_row = 0;
+                let r = self.round(chat, piece, Rows(u32::MAX), false);
                 if cutting {
                     self.owed.retain(|c| *c != chat);
                     self.had.push(chat);
                 } else {
                     self.reader_was_last = true;
+                    self.note_write_round(&[(chat, r.rows.0)]);
                 }
-                Order::Write { piece, rounds: vec![self.round(chat, piece, Rows(u32::MAX), false)] }
+                Order::Write { piece, rounds: vec![r] }
+            }
+            Turn::Rounds(chats) => {
+                self.chunks_in_a_row = 0;
+                let rounds: Vec<Round> = chats.into_iter().map(|(chat, limit)| self.round(chat, piece, limit, false)).collect();
+                if cutting {
+                    for r in &rounds {
+                        self.owed.retain(|c| *c != r.chat);
+                        self.had.push(r.chat);
+                    }
+                } else {
+                    self.reader_was_last = true;
+                    let chosen: Vec<(ChatNo, u32)> = rounds.iter().map(|r| (r.chat, r.rows.0)).collect();
+                    self.note_write_round(&chosen);
+                }
+                Order::Write { piece, rounds }
             }
             Turn::Whole(reader) => {
                 self.chunks_in_a_row = (self.chunks_in_a_row + 1).min(2);
@@ -579,7 +675,30 @@ impl<M: Model> Desk<M> {
         }
     }
 
+    /// Update starvation counters and per-writer row/round averages for multi-chat writing rounds.
+    fn note_write_round(&mut self, chosen: &[(ChatNo, u32)]) {
+        if self.model.multi_write_rows() <= 1 {
+            return;
+        }
+        for r in &mut self.running {
+            if let Some(&(_, rows)) = chosen.iter().find(|&&(c, _)| c == r.chat.no) {
+                r.waited_rounds = 0;
+                r.rows_given = r.rows_given.saturating_add(rows);
+                r.rounds_given = r.rounds_given.saturating_add(1);
+            } else if r.can_write() {
+                r.waited_rounds = r.waited_rounds.saturating_add(1);
+            }
+        }
+    }
+
     pub(crate) fn round_rows(r: &Running, end: u32, limit: Rows) -> Rows {
+        let Doing::Writing { next: Next::Ready { drafts }, .. } = &r.doing else { panic!("writer is not ready") };
+        let rows = Rows((1 + drafts.solo_count().0).min(end - r.done.0)).min(limit);
+        assert!(rows.0 > 0, "empty writing round");
+        rows
+    }
+
+    pub(crate) fn all_round_rows(r: &Running, end: u32, limit: Rows) -> Rows {
         let Doing::Writing { next: Next::Ready { drafts }, .. } = &r.doing else { panic!("writer is not ready") };
         let rows = Rows((1 + drafts.count().0).min(end - r.done.0)).min(limit);
         assert!(rows.0 > 0, "empty writing round");
@@ -590,7 +709,11 @@ impl<M: Model> Desk<M> {
         let beside_prompt = !self.lanes.is_empty();
         let r = self.running.iter_mut().find(|r| r.chat.no == chat).expect("a round for a chat that is not here");
         let end = self.books.as_ref().map_or(self.settings.longest.0 - 1, |b| b.end(chat).0);
-        let rows = Self::round_rows(r, end, limit);
+        let rows = if limit == Rows(u32::MAX) {
+            Self::round_rows(r, end, limit)
+        } else {
+            Self::all_round_rows(r, end, limit)
+        };
         let Doing::Writing { round, next, answer } = &mut r.doing else { panic!("a round for a chat that does not write") };
         let Next::Ready { drafts } = next else { panic!("a second round of a chat") };
         let (words, parents) = match drafts {
@@ -610,7 +733,9 @@ impl<M: Model> Desk<M> {
         let order = Round { scores, no: *round, chat, slot: r.slot, from: r.done, rows, draw: r.chat.ask.question.draw, pages, words, parents, beside_prompt, copies_on };
         r.done = r.done.plus(rows);
         r.last = piece;
-        self.model.ordered(&mut self.slots[r.slot.0 as usize].memory, r.done, &r.chat.ask.question.prompt);
+        let slot = &mut self.slots[r.slot.0 as usize];
+        self.model.ordered(&mut slot.memory, r.done, &r.chat.ask.question.prompt);
+        slot.cache.version = self.cache_clock.next();
         order
     }
 
@@ -620,16 +745,31 @@ impl<M: Model> Desk<M> {
     }
 
     pub(crate) fn read_rows(&mut self, reader: Reader, piece: PieceNo, limit: Rows) -> (Prompt, Vec<u8>) {
+        let is_new = matches!(reader, Reader::New(_));
         let chat = match reader {
             Reader::Here(chat) => chat,
             Reader::New(entry) => self.let_in(entry),
         };
+        let width = self.model.sizes().chunk;
+        let whole = self.running.iter().find(|r| r.chat.no == chat).expect("a chunk for a chat that is not here").whole();
+        if whole >= width {
+            self.lanes.reset_short_passed();
+        } else if is_new
+            && (self.running.iter().any(|r| r.chat.no != chat && r.reads() && r.whole() >= width)
+                || self.waiting.iter().any(|w| self.to_read(w) >= width))
+        {
+            self.lanes.note_short_passed(whole);
+        }
+        let single = self.running.len() == 1;
         let r = self.running.iter_mut().find(|r| r.chat.no == chat).expect("a chunk for a chat that is not here");
         let start = r.is_new().then_some(r.start);
+        // The first chunk establishes the partner's starting history.
+        // Later chunks may only continue that same reservation.
+        let alone = single && (start.is_some() && self.lanes.is_empty() || self.lanes.reserved(&self.model) == Some(chat));
         let limit = self.books.as_ref().map_or(limit, |b| limit.min(b.pass(chat)));
         let reading = r.reading();
         let grouped = if limit.0 == u32::MAX && r.chat.ask.question.more.as_ref().is_none_or(|m| m.pictures.is_empty()) {
-            self.model.group(&reading)
+            if alone { self.model.lone_group(&reading) } else { self.model.group(&reading) }
         } else { None };
         let mut cut = match grouped {
             Some(group) => group,
@@ -667,8 +807,17 @@ impl<M: Model> Desk<M> {
                     held.insert(p.as_ref().clone());
                 }
             }
-            self.slots[r.slot.0 as usize].copied = (!held.is_empty()).then_some((r.done, held));
+            let slot = &mut self.slots[r.slot.0 as usize];
+            slot.copied = (!held.is_empty()).then_some((r.done, held));
+            if self.books.is_none() {
+                slot.cache.copy = if !r.prefix.is_empty() {
+                    r.prefix.clone()
+                } else {
+                    crate::prefix::Prefix::of(&r.chat.ask.question.prompt)
+                };
+            }
         }
+        self.slots[r.slot.0 as usize].cache.version = self.cache_clock.next();
         self.given.chunks += 1;
         let pages = self.books.as_mut().map_or_else(Tables::default, |b| b.issue(chat, r.done));
         let scores = last.and_then(|_| r.chat.history.as_ref().map(|h| h.scores(&r.chat.ask.question)));
@@ -679,7 +828,7 @@ impl<M: Model> Desk<M> {
 
     pub(crate) fn let_in(&mut self, Entry { chat, slot, start }: Entry) -> ChatNo {
         let at = self.waiting.iter().position(|w| w.chat.no == chat).expect("a chat comes in that does not wait");
-        let Waiting { mut chat, offer, .. } = self.waiting.remove(at);
+        let Waiting { mut chat, offer, verified, lazy_prefix, .. } = self.waiting.remove(at);
         if chat.history.is_none() {
             chat.history = History::start(&chat.ask.question);
         }
@@ -703,9 +852,33 @@ impl<M: Model> Desk<M> {
             Start::Slot { at, from_copy: false } => place.copied = place.copied.take().filter(|(end, _)| at >= *end),
             Start::Slot { from_copy: true, .. } | Start::Pages { .. } | Start::Fork { .. } => {}
         }
+        let prefix = if !verified.prefix.is_empty() {
+            verified.prefix
+        } else {
+            lazy_prefix.0.into_inner().unwrap_or_default()
+        };
+        place.cache.record = Default::default();
+        if matches!(start, Start::Empty | Start::Store { .. }) {
+            place.cache.copy = Default::default();
+        }
+        place.cache.version = self.cache_clock.next();
         self.model.begin(&mut place.memory, start, offer.map(|offer| offer.memory));
         let no = chat.no;
-        self.running.push(Running { chat, slot, start, done: start.at(), last: PieceNo(0), doing: Doing::Reading });
+        self.running.push(Running {
+            chat,
+            slot,
+            start,
+            done: start.at(),
+            last: PieceNo(0),
+            doing: Doing::Reading,
+            prefix,
+            waited_rounds: 0,
+            rows_given: 0,
+            rounds_given: 0,
+            last_marg: [0; 5],
+            last_solo: 0,
+            last_max: 0,
+        });
         no
     }
 
@@ -748,6 +921,7 @@ impl<M: Model> Desk<M> {
         self.copied_beside = (0, None);
         if self.tower.as_ref().is_some_and(|t| t.chat == r.chat.no) { self.tower = None; }
         self.gallery.leave(r.chat.no);
+        self.lanes.copies.remove(&r.chat.no);
         if let Some(books) = &mut self.books {
             books.copies.remove(&r.chat.no);
             match self.flight.iter_mut().find(|f| f.piece == r.last) {
@@ -775,7 +949,14 @@ impl<M: Model> Desk<M> {
     fn give_back(&mut self, slot: SlotNo, record: Record) {
         self.given.releases += 1;
         let whole = record.done.0 as usize >= record.prompt.len();
-        self.slots[slot.0 as usize].holds = if whole { Holds::Kept { record, since: self.given.releases } } else { Holds::Free };
+        let place = &mut self.slots[slot.0 as usize];
+        place.cache.record = if whole && self.books.is_none() {
+            place.cache.copy.extend(&record.prompt, &record.answer)
+        } else {
+            Default::default()
+        };
+        place.cache.version = self.cache_clock.next();
+        place.holds = if whole { Holds::Kept { record, since: self.given.releases } } else { Holds::Free };
     }
 
     pub fn is_idle(&self) -> bool {

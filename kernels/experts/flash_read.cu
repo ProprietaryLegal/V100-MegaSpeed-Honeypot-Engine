@@ -22,7 +22,7 @@
 #include "../common/door.hpp"
 #include "../common/warp.cuh"
 #include "../include/experts_doors.h"
-#include "ahead.cuh"
+#include "movement.cuh"
 
 namespace {
 using honeypot::as_bits;
@@ -68,6 +68,7 @@ struct Pending {
 };
 static_assert(sizeof(Pending) <= 7 * TOP * H * sizeof(half));
 
+#ifdef HONEYPOT_PLACED_READ
 __host__ __device__ inline keeper::Request admission(const Prefetch& a) {
   return {a.status, a.rows, a.ids, a.slots, a.places, a.history, a.output, a.cache,
           a.gate, a.gate_scale, a.down, a.down_scale};
@@ -79,9 +80,12 @@ constexpr int CopyThreads = 2048;
 __device__ __forceinline__ void load_arrivals(const Prefetch& a) {
   const auto* pending = static_cast<const Pending*>(a.output);
   const int at = blockIdx.x * blockDim.x + threadIdx.x;
-  for (int i = 0; i < pending->moves.count; ++i)
-    keeper::copy(admission(a), pending->moves.list[i], at, CopyThreads);
+  for (int i = 0; i < pending->moves.count; ++i) {
+    const auto& move = pending->moves.list[i];
+    keeper::copy(keeper::packed(admission(a), move.next_id), placed::in_place(a.cache, move.slot), at, CopyThreads);
+  }
 }
+#endif
 
 // What a block works on, in its shared memory: a tile's strip of columns; part below 0: nothing is left.
 struct Item {
@@ -110,6 +114,10 @@ __global__ void __launch_bounds__(1024) native_plan(const __grid_constant__ A a)
       // The keeper already counted all visits. Remove these from both
       // products without changing any route number in the permutation.
       if (a.selected && unsigned(key[u]) < E && static_cast<const unsigned*>(a.selected)[key[u]])
+        key[u] = E;
+    }
+    if constexpr (std::is_same_v<A, experts_mixed_read_t>) {
+      if (unsigned(key[u]) < E && placed::slot(a, key[u]) < 0)
         key[u] = E;
     }
   }
@@ -223,24 +231,40 @@ constexpr int stage() {
 }
 template <class S, class M>
 using Shared = uint4[2 * stage<S, M, S::Tall / 8>()];  // the inputs of two rounds
+// Every thread keeps the active stretch's word beside the two rounds of inputs
+// (one 20-scale word covers an exact 40-group Up partial window, or all 18 Down scales).
+// Keeping one stretch instead of eight saves 7 KiB/block so four blocks/SM fit under 64 KiB SMEM.
+using ScaleEntry = uint2;
+template <class M>
+constexpr int Stretches = std::is_same_v<M, Up> ? placed::GateStretches : 1;
+template <class S>
+__device__ __forceinline__ auto& scale_words() {
+  __shared__ uint2 words[S::Strips][S::Threads];
+  return words;
+}
+
+__device__ __forceinline__ placed::Scales read_scales(const uint2& word_in_smem, int first) {
+  const uint64_t raw = *reinterpret_cast<const uint64_t*>(&word_in_smem);
+  return placed::Scales(make_uint2(uint32_t(raw), uint32_t(raw >> 32)), first);
+}
 
 // The sums of one warp's strips and 8 G rows. `strip`: the first one's number over all experts. `rows`, `row_of`: how many rows there are, and
 // which row of x each is.
 template <class S, class M, int G, class RowOf>
-__device__ __forceinline__ void multiply(const uint2* __restrict__ code, const uint8_t* __restrict__ scale, const uint4* __restrict__ x, int strip, int rows,
+__device__ __forceinline__ void multiply(const uint2* __restrict__ code, const ScaleEntry* __restrict__ scale, const uint4* __restrict__ x, int strip, int rows,
                                          RowOf row_of, Shared<S, M>& shared, float (&sum)[S::Strips][G][8]) {
   using R = Round<S, M, G>;
   constexpr int Groups = R::Groups, Per = R::Per, Rounds = M::K / 16 / Groups, Pointers = M::InLine ? 1 : Per, Strips = S::Strips;
-  constexpr int Code = M::Other * (M::K / 16) * 32, Scale = M::Other * (M::K / 32) * 32;  // from a strip to the warp's other one
-  static_assert(M::K / 16 % Groups == 0);
+  constexpr int Code = M::Other * (M::K / 16) * 32, Scale = M::Other * Stretches<M> * 32;
+  static_assert(M::K / 16 % Groups == 0 && (Stretches<M> == 1 || 2 * placed::Stretch % Groups == 0));
   const int t = threadIdx.x, l = t & 31;
   uint2 q[Strips][Groups];
-  uint8_t e[Strips][Groups / 2];
+  auto& words = scale_words<S>();
   uint4 in[Per];
   const uint4* from[Pointers];
   bool mine[Per];  // no: a row this tile does not have
   code += strip * (M::K / 16) * 32 + l;
-  scale += strip * (M::K / 32) * 32 + l;
+  scale += strip * Stretches<M> * 32 + l;
 #pragma unroll
   for (int i = 0; i < Per; ++i) {
     const int row = t / R::Slices + i * R::Next;
@@ -250,10 +274,6 @@ __device__ __forceinline__ void multiply(const uint2* __restrict__ code, const u
   }
   // What a round needs is asked for one round before it.
   auto load = [&] {
-#pragma unroll
-    for (int k = 0; k < Strips; ++k)
-#pragma unroll
-      for (int j = 0; j < Groups / 2; ++j) e[k][j] = __ldg(scale + k * Scale + j * 32);
 #pragma unroll
     for (int i = 0; i < Per; ++i)
       if (mine[i]) in[i] = __ldg(from[M::InLine ? 0 : i] + (M::InLine ? i * R::Next * (M::K / 8) : 0));
@@ -278,25 +298,21 @@ __device__ __forceinline__ void multiply(const uint2* __restrict__ code, const u
 #pragma unroll
         for (int i = 0; i < 8; ++i) sum[k][m][i] += c[k][m][i], c[k][m][i] = 0.f;
   };
-  int open = M::Partial;  // groups until a partial sum ends
-#pragma unroll 1
-  for (int left = Rounds - 1; left >= 0; --left) {
-    uint4* stage = shared + (left & 1) * R::Stage;
+  auto run_round = [&](int r_idx, bool more, int scale_off, bool check_close, int& open) {
+    uint4* stage = shared + (r_idx & 1) * R::Stage;
 #pragma unroll
     for (int i = 0; i < Per; ++i)
       if (mine[i]) stage[t / R::Slices * R::Row + t % R::Slices + i * (R::Next * R::Row)] = in[i];
     __syncthreads();
     uint32_t s[Strips][Groups / 2];
 #pragma unroll
-    for (int k = 0; k < Strips; ++k)
+    for (int k = 0; k < Strips; ++k) {
+      const placed::Scales twenty = read_scales(words[k][t], scale_off);
 #pragma unroll
-      for (int j = 0; j < Groups / 2; ++j) {
-        // E8M0 times 2^14 accounts for the high-byte FP4 conversion.
-        const uint32_t bits = (unsigned(e[k][j]) - 98u) << 10;
-        s[k][j] = bits | (bits << 16);
-      }
-    if (left) {
-      code += Groups * 32, scale += Groups / 2 * 32;
+      for (int j = 0; j < Groups / 2; ++j) s[k][j] = twenty[j];
+    }
+    if (more) {
+      code += Groups * 32;
 #pragma unroll
       for (int i = 0; i < Pointers; ++i) from[i] += R::Slices;
       load();
@@ -312,7 +328,7 @@ __device__ __forceinline__ void multiply(const uint2* __restrict__ code, const u
 #pragma unroll
         for (int k = 0; k < Strips; ++k) {
           weights(h ? v[k].y : v[k].x, s[k][j / 2], w[k]);
-          if (h && left) q[k][j] = __ldg(code + k * Code + j * 32);
+          if (h && more) q[k][j] = __ldg(code + k * Code + j * 32);
         }
         const uint4* place = stage + ((l & 3) + (l >> 4) * 4) * R::Row + 2 * j + h;
 #pragma unroll
@@ -333,13 +349,35 @@ __device__ __forceinline__ void multiply(const uint2* __restrict__ code, const u
               if (m + u < G) mma(c[k][m + u < G ? m + u : 0], a[u].z, a[u].w, w[k][2], w[k][3]);
         }
       }
-      if (M::Partial % Groups || j == Groups - 1) {
+      if (check_close && (M::Partial % Groups || j == Groups - 1)) {
         open -= M::Partial % Groups ? 1 : Groups;
         if (!open) close(), open = M::Partial;
       }
     }
+  };
+  if constexpr (Stretches<M> > 1 && M::Partial == 2 * placed::Stretch && M::Partial % Groups == 0) {
+    constexpr int RoundsPerPartial = M::Partial / Groups;
+    int r_idx = 0, dummy = 0;
+#pragma unroll 1
+    for (int p = 0; p < Stretches<M>; ++p) {
+#pragma unroll
+      for (int k = 0; k < Strips; ++k) words[k][t] = __ldg(scale + k * Scale + p * 32);
+#pragma unroll 1
+      for (int r = 0; r < RoundsPerPartial; ++r) {
+        run_round(r_idx, r_idx + 1 < Rounds, r * (Groups / 2), false, dummy);
+        ++r_idx;
+      }
+      close();
+    }
+  } else {
+    static_assert(Stretches<M> == 1);
+#pragma unroll
+    for (int k = 0; k < Strips; ++k) words[k][t] = __ldg(scale + k * Scale);
+    int open = M::Partial;
+#pragma unroll 1
+    for (int r = 0; r < Rounds; ++r) run_round(r, r + 1 < Rounds, r * (Groups / 2), true, open);
+    if constexpr (M::K / 16 % M::Partial != 0) close();  // the last one, shorter
   }
-  if constexpr (M::K / 16 % M::Partial != 0) close();  // the last one, shorter
 }
 
 // A lane holds rows 8 m + (l & 1) + {0, 2} + (l >> 4) * 4 and, of eight columns, pairs 0 and 2 or 1 and 3. After the exchange with
@@ -364,7 +402,7 @@ __device__ __forceinline__ uint32_t swiglu(uint32_t gate, uint32_t up) {
 
 // Two strips of a route's activations.
 template <class S, int G, class Index>
-__device__ __forceinline__ void up_tile(const uint2* code, const uint8_t* scale, const uint4* x, const Index* perm, half* inter, const volatile Item& tile, Shared<S, Up>& shared) {
+__device__ __forceinline__ void up_tile(const uint2* code, const ScaleEntry* scale, const uint4* x, const Index* perm, half* inter, const volatile Item& tile, Shared<S, Up>& shared) {
   constexpr int Lanes = 64;
   const int t = threadIdx.x, l = t & 31;
   const bool up = t >= Lanes;  // a warp with one strip makes gate or up
@@ -411,7 +449,7 @@ __device__ __forceinline__ void up_tile(const uint2* code, const uint8_t* scale,
 
 // Four strips of a route's outputs, each row at its route's number.
 template <class S, int G, int Width = H, class Index>
-__device__ __forceinline__ void down_tile(const uint2* code, const uint8_t* scale, const uint4* inter, const Index* perm, half* y, const volatile Item& tile, int part, Shared<S, Down>& shared) {
+__device__ __forceinline__ void down_tile(const uint2* code, const ScaleEntry* scale, const uint4* inter, const Index* perm, half* y, const volatile Item& tile, int part, Shared<S, Down>& shared) {
   static_assert(H % Width == 0 && Width % 128 == 0);
   const int t = threadIdx.x, l = t & 31, column = part * 4 + (t >> 5) * S::Strips;
   float sum[S::Strips][G][8];
@@ -437,16 +475,15 @@ __device__ __forceinline__ void down_tile(const uint2* code, const uint8_t* scal
 // short, four times four.
 template <bool Chunk, bool Second, class A = experts_flash_read_t>
 __global__ void __launch_bounds__(Shape<Chunk>::Threads,
-    (Second && std::is_base_of_v<experts_placed_read_t, A>) ? 3 : (Chunk || Second) ? OnUnit : 3)
+    (Second && (std::is_same_v<A, experts_placed_read_t> || std::is_same_v<A, experts_mixed_read_t>)) ? 3 : (Chunk || Second) ? OnUnit : 3)
     native_strips(A a) {
+#ifdef HONEYPOT_PLACED_READ
   if constexpr (std::is_same_v<A, Prefetch>) {
     static_assert(!Second);
     if (blockIdx.x < CopyThreads / Shape<Chunk>::Threads) return load_arrivals(a);
   }
-  if constexpr (std::is_same_v<A, ahead::Read>) {
-    if (blockIdx.x < ahead::CopyThreads / Shape<Chunk>::Threads) return ahead::send<Second>(a);
-  }
-  __shared__ bool cached;
+#endif
+  __shared__ int place;  // in the pool, or -1: where the pack has it
   const void* __restrict__ in = Second ? a.mid : a.hidden;
   auto* __restrict__ out = static_cast<half*>(Second ? a.output : a.mid);
   const auto* __restrict__ perm = static_cast<const Route*>(a.order);
@@ -454,7 +491,8 @@ __global__ void __launch_bounds__(Shape<Chunk>::Threads,
   using S = Shape<Chunk>;
   // A 40-row placed tile needs its registers for the accumulators. Take
   // one strip so the two panel pointers need not live past that strip.
-  constexpr int Step = Second && !(Chunk && std::is_base_of_v<experts_placed_read_t, A>) ? 4 : 1;
+  // MixedRead has only a single cache pointer pair, so it keeps Step = 4.
+  constexpr int Step = Second && !(Chunk && std::is_same_v<A, experts_placed_read_t>) ? 4 : 1;
   constexpr int Parts = Second ? Down::N / 128 / Step : INTER / 64;
   __shared__ Shared<S, std::conditional_t<Second, Down, Up>> shared;
   __shared__ Item item;
@@ -466,28 +504,25 @@ __global__ void __launch_bounds__(Shape<Chunk>::Threads,
       if (item.part >= 0) {
         const Tile tile = work->tile[number / Parts];
         item.expert = tile.expert, item.first = tile.first, item.rows = tile.rows;
-        if constexpr (std::is_base_of_v<experts_placed_read_t, A>) {
-          const int id = placed::slot(a, tile.expert);
-          cached = id >= 0;
-          if (cached) item.expert = id;
-          else if constexpr (std::is_same_v<A, ahead::Read>) {
-            const int where = a.current->at[tile.expert];
-            if (unsigned(where) >= unsigned(a.transfer.slots)) {
-              atomicCAS(static_cast<unsigned*>(a.status), 0u, placed::BadPlacement);
-              item.part = -1;
-            } else item.expert = where;
-          }
-        }
+        if constexpr (std::is_same_v<A, experts_placed_read_t> || std::is_same_v<A, experts_mixed_read_t>) place = placed::slot(a, tile.expert);
+        else if constexpr (std::is_same_v<A, Prefetch>) place = tile.expert;  // the plan has looked it up
+        else place = -1;
+        if constexpr (std::is_same_v<A, experts_mixed_read_t>) item.expert = 0;
+        else if (place >= 0) item.expert = 0;
       }
     }
     __syncthreads();
     if (now.part < 0) return;
-    const auto* code = static_cast<const uint2*>(Second ? a.down : a.gate);
-    const auto* scale = static_cast<const uint8_t*>(Second ? a.down_scale : a.gate_scale);
-    if constexpr (std::is_base_of_v<experts_placed_read_t, A>) {
-      if (cached) placed::planes<Second>(a, code, scale);
-    } else if constexpr (std::is_same_v<A, Prefetch>) {
-      placed::planes<false>(a, code, scale);
+    const uint2* code;
+    const ScaleEntry* scale;
+    if constexpr (std::is_same_v<A, experts_mixed_read_t>) {
+      placed::planes<Second>(a, place >= 0 ? place : 0, code, scale);
+    } else {
+      code = static_cast<const uint2*>(Second ? a.down : a.gate);
+      scale = static_cast<const ScaleEntry*>(Second ? a.down_scale : a.gate_scale);
+      if constexpr (std::is_same_v<A, experts_placed_read_t> || std::is_same_v<A, Prefetch>) {
+        if (place >= 0) placed::planes<Second>(a, place, code, scale);
+      }
     }
     const auto* x = static_cast<const uint4*>(in);
     auto run = [&](auto groups) {
@@ -517,8 +552,10 @@ __global__ void __launch_bounds__(Shape<Chunk>::Threads,
 }
 
 static_assert(sizeof(Work) == 1153 * 16);
+#ifndef HONEYPOT_PLACED_READ
 honeypot::Kernels brought(native_plan<32>, native_plan<40>, native_strips<false, false>, native_strips<false, true>,
                           native_strips<true, false>, native_strips<true, true>);
+#endif
 
 template <bool Chunk, class A = experts_flash_read_t>
 int32_t run(const char* name, const A& a, void* queue) {
@@ -529,10 +566,14 @@ int32_t run(const char* name, const A& a, void* queue) {
 }
 }  // namespace
 
+#ifndef HONEYPOT_PLACED_READ
 int32_t experts_flash_read(const experts_flash_read_t* a, void* queue) {
   return (a->rows < ChunkFrom ? run<false, experts_flash_read_t> : run<true, experts_flash_read_t>)(__func__, *a, queue);
 }
-
+#elif defined(HONEYPOT_MIXED_READ)
+#include "mixed_read.cuh"
+#else
 #include "placed_read.cuh"
-#include "sweep.cuh"
 #include "bank.cuh"
+#include "refill.cuh"
+#endif

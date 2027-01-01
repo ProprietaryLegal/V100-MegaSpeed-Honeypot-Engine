@@ -27,6 +27,16 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         [command, source, output, cards, workers, rest @ ..] if command == "build" => {
+            if let [flag, banks, natives @ ..] = rest
+                && flag == "--exl3"
+                && natives.len() <= 1
+            {
+                let started = Instant::now();
+                let cards = cards.parse::<usize>().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+                let natives = natives.first().map(Path::new);
+                told(output, started, &pack::deepseek::pack_exl3(Path::new(source), Path::new(banks), natives, Path::new(output), cards, threads(workers)?)?);
+                return Ok(());
+            }
             let (build, draft): (Builder, _) = match rest {
                 [flag, folder] if flag == "--inkling" => (pack::inkling::pack, std::slice::from_ref(folder)),
                 [draft @ .., option] if option == "--pictures" => (pack::pack_with_pictures, draft),
@@ -35,7 +45,7 @@ fn run(args: &[String]) -> Result<()> {
                 draft => (pack::pack_checkpoint, draft),
             };
             if draft.len() > 1 || draft.iter().any(|s| s.starts_with("--")) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected [DRAFTER] [--pictures | --qwen-panels | --qwen-dual]"));
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected [DRAFTER] [--pictures | --qwen-panels | --qwen-dual], or --exl3 BANKS [NATIVE_LIST]"));
             }
             let started = Instant::now();
             let cards = cards.parse::<usize>().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -46,17 +56,7 @@ fn run(args: &[String]) -> Result<()> {
                 cards,
                 threads(workers)?,
             )?;
-            for head in &heads {
-                println!(
-                    "{output}/rank{}.hpk {} weights, {} data bytes, {} blocks",
-                    head.rank.index(),
-                    head.tensors.len(),
-                    head.data_bytes,
-                    head.crc32c.len()
-                );
-            }
-            let unit = if cards == 1 { "card" } else { "cards" };
-            println!("{cards} {unit} in {:.3} s, source {}", started.elapsed().as_secs_f64(), heads[0].fingerprint);
+            told(output, started, &heads);
             Ok(())
         }
         [command, source, pack, workers] if command == "pictures" => {
@@ -121,6 +121,15 @@ fn run(args: &[String]) -> Result<()> {
             "usage: pack build CHECKPOINT NEW_DIR CARDS THREADS [DRAFTER] [--pictures | --qwen-panels | --qwen-dual] | build CHECKPOINT NEW_DIR 12 THREADS --inkling CALIBRATED | ranks CHECKPOINT NEW_DIR CARDS FIRST THREADS | pictures CHECKPOINT PACK THREADS (DeepSeek or Qwen4, one file beside its cards) | nano-rows TP4 NEW_DIR | list CHECKPOINT | head FILE | check FILE THREADS",
         )),
     }
+}
+
+/// What a build has written.
+fn told(output: &str, started: Instant, heads: &[pack::Head]) {
+    for head in heads {
+        println!("{output}/rank{}.hpk {} weights, {} data bytes, {} blocks", head.rank.index(), head.tensors.len(), head.data_bytes, head.crc32c.len());
+    }
+    let unit = if heads.len() == 1 { "card" } else { "cards" };
+    println!("{} {unit} in {:.3} s, source {}", heads.len(), started.elapsed().as_secs_f64(), heads[0].fingerprint);
 }
 
 type Builder = fn(&Path, Option<&Path>, &Path, usize, usize) -> Result<Vec<pack::Head>>;

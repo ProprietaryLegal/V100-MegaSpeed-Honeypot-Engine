@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""routing_prior.py ROUTES_DIR OUT [BANDS] uses only V-4's public c1 fit split."""
+"""routing_prior.py ROUTES_DIR OUT [BANDS [USES]] uses only V-4's public c1 fit split."""
 import argparse
 from pathlib import Path
 
@@ -57,6 +57,7 @@ def main() -> None:
     parser.add_argument("folder", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("bands", type=Path, nargs="?")
+    parser.add_argument("uses", type=Path, nargs="?")
     args = parser.parse_args()
     folder = args.folder
     header, *docs = (folder / "routes.docs").read_text().splitlines()
@@ -85,6 +86,9 @@ def main() -> None:
     print(count, "fit rows, 40 x 384 ranks")
     if args.bands is not None:
         args.bands.write_bytes(bands(picks, ranks, fit))
+    if args.uses is not None:
+        # How often a row uses an expert, in parts of 65,535 (src/keeper/rule.rs).
+        args.uses.write_bytes(np.rint(counts * 65535 / count).astype("<u2").tobytes())
 
 
 if __name__ == "__main__":

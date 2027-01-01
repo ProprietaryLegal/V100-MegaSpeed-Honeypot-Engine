@@ -146,6 +146,7 @@ impl Family for Qwen4 {
                 })
             })
             .collect::<Result<_, String>>()?;
+        model::check_room(&parts, room)?;
         // MEASURED V100 4, 185 W, 877 MHz, 2026-12-29, one dual-pack
         // pass of 256 behind 1000: 114,872 us. ESTIMATE for up to 8192:
         // add 40% for split reads and longer attention, round up to 5 ms.

@@ -70,6 +70,8 @@ pub struct Waiting<Memory> {
     pub chat: Chat,
     pub offer: Option<Offer<Memory>>,
     pub to_read: ToRead,
+    pub(crate) verified: crate::prefix::Verified,
+    pub(crate) lazy_prefix: crate::prefix::LazyPrefix,
 }
 
 /// So much of a waiting chat's prompt is not here. Whoever asks first counts it, and that is long work for a long prompt: a desk with pages that serves alone is never asked.
@@ -94,6 +96,17 @@ pub struct Running {
     /// Its last order. Among writers the one whose last order is oldest goes next, and in a pipeline also among readers; in one stage see `Batching::due`.
     pub last: PieceNo,
     pub doing: Doing,
+    pub(crate) prefix: crate::prefix::Prefix,
+    /// Writing rounds of others launched while this writer was ready (only tracked when `multi_write_rows() > 1`).
+    pub(crate) waited_rounds: u8,
+    /// Cumulative writing rows and completed rounds for fairness rotation (only tracked when `multi_write_rows() > 1`).
+    pub(crate) rows_given: u32,
+    pub(crate) rounds_given: u32,
+    /// Last known draft marginal chances (u16 parts), solo row count, and max row count for line-level pricing
+    /// (only updated when `multi_write_rows() > 1` so single-chat models and `walk` state hashing stay unchanged).
+    pub(crate) last_marg: [u16; 5],
+    pub(crate) last_solo: u8,
+    pub(crate) last_max: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -266,12 +279,13 @@ impl History {
         };
         let Some(root) = &self.form else { return Proposed::Here(d) };
         let told = d.chances.len() == d.words.len();
+        let solo = d.solo_count();
         let mut accepted = Drafts::default();
         let mut kept = vec![Some(0usize)];
         let mut states = vec![root.clone()];
         // Of each state how sure it is. A forced word is as sure as its parent, but keeps its place in the order.
         let mut sure = vec![Chance::SURE];
-        for (i, &proposal) in d.words.iter().enumerate() {
+        for (i, &proposal) in d.words.iter().take(solo).enumerate() {
             let parent = d.parents.get(i).map_or(i, |&p| usize::from(p));
             kept.push(None);
             let Some(p) = kept[parent] else { continue };
@@ -378,6 +392,7 @@ pub struct Slot<Memory> {
     pub holds: Holds,
     /// Picture numbers kept by a slot's saved prompt snapshot (e.g. `DeepSeekV41::Memory`).
     pub(crate) copied: Option<(Pos, crate::pictures::Held)>,
+    pub(crate) cache: crate::prefix::SlotCache,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

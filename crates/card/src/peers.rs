@@ -3,8 +3,8 @@
 //! the descriptions of permanent card mappings. A Place never changes threads.
 
 mod boards;
-pub use boards::{Crossings, Packet, Passes};
-use boards::Path;
+pub use boards::{Crossings, Packet, Passes, Path, Wire, check_pass, path, wires};
+use crate::memory::{self, Reach};
 use crate::driver::Access;
 use crate::{At, Card, Done, Fault, Fill, Library, Orders, Place, Queue, Sort, What};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -15,21 +15,61 @@ use units::LastRow;
 const START: Duration = Duration::from_secs(60);
 const PIECE: u64 = 65536;
 
-#[derive(Clone, Copy)]
-struct Block {
-    device: i32,
-    base: u64,
-    bytes: u64,
-    host: u64,
-    span: u64,
-    fill: Option<(u64, u64)>,
+pub fn check_span(staged: bool, span: u64, load: bool) -> Done {
+    if (staged || load) != (span > 0) {
+        return Err(Fault::refused(format!(
+            "shared host extent {span} inconsistent with stages {staged} and host load {load}"
+        )));
+    }
+    Ok(())
 }
 
-fn check_blocks(all: &[Block], span: u64, trial: bool) -> Done {
+/// What a rank fills of the host memory that all of them share.
+pub struct Load {
+    pub range: std::ops::Range<u64>,
+    /// Of the range, what no other card reads. Either every rank has such a part, or none.
+    pub alone: Option<std::ops::Range<u64>>,
+    /// Of the range, what only this rank and one named partner rank read.
+    pub partner: Option<(std::ops::Range<u64>, usize)>,
+    /// The range from its start on, part after part: how many bytes, and in which of the host's memories, by turns if there are several. None: anywhere.
+    pub homes: Vec<(u64, Vec<u32>)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Alone,
+    Pair(usize),
+}
+
+#[derive(Clone, Copy)]
+pub struct Block {
+    pub device: i32,
+    pub base: u64,
+    pub bytes: u64,
+    pub host: u64,
+    pub span: u64,
+    pub fill: Option<(u64, u64)>,
+    pub alone: Option<(u64, u64)>,
+    pub partner: Option<(u64, u64, usize)>,
+}
+
+pub fn check_blocks(all: &[Block], span: u64, trial: bool) -> Done {
     for (rank, block) in all.iter().enumerate() {
         let Some((start, end)) = block.fill else { continue };
         if start >= end || end > span {
             return Err(Fault::refused(format!("rank {rank} host load {start}..{end} outside {span} bytes or empty")));
+        }
+        if block.alone.is_some_and(|(from, to)| from < start || to > end || from > to) {
+            return Err(Fault::refused(format!("rank {rank} is alone with {:?}, which is not in its host load {start}..{end}", block.alone)));
+        }
+        if let Some((from, to, peer)) = block.partner {
+            if from < start || to > end || from > to || peer >= all.len() || peer == rank {
+                return Err(Fault::refused(format!("rank {rank} partner range {from}..{to} for peer {peer} invalid in {start}..{end}")));
+            }
+            if block.alone.is_some_and(|(af, at)| af < to && from < at) {
+                return Err(Fault::refused(format!("rank {rank} partner range {from}..{to} overlaps alone {:?}", block.alone)));
+            }
         }
         for (other, previous) in all[..rank].iter().enumerate() {
             if let Some((lo, hi)) = previous.fill && start < hi && lo < end {
@@ -44,6 +84,9 @@ fn check_blocks(all: &[Block], span: u64, trial: bool) -> Done {
         })
     }) {
         return Err(Fault::refused("inconsistent host extent or duplicate device in peer group"));
+    }
+    if all.iter().any(|block| block.alone.is_some() != all[0].alone.is_some()) {
+        return Err(Fault::refused("some ranks have host memory of their own and others have none"));
     }
     Ok(())
 }
@@ -65,19 +108,61 @@ fn registration(all: &[Block], rank: usize) -> std::ops::Range<u64> {
     start..end
 }
 
-fn pin_ranges(owned: std::ops::Range<u64>) -> impl Iterator<Item = std::ops::Range<u64>> {
-    // One registration can hold the driver's lock against all other cards.
-    // Bound that call without changing page ownership or card addresses.
+/// What a rank brings of the host's memory, piece by piece, and which cards see each piece.
+pub fn pins(all: &[Block], rank: usize) -> Vec<(std::ops::Range<u64>, Scope)> {
+    // One call can hold the driver's lock against all other cards.
+    // Bound it without changing page ownership or card addresses.
     const GIB: usize = 1 << 30;
-    let end = owned.end;
-    owned.step_by(GIB).map(move |at| at..at + (end - at).min(GIB as u64))
+    let owned = registration(all, rank);
+    let mut special: Vec<(u64, u64, Scope)> = Vec::new();
+    if let Some((from, to)) = all[rank].alone {
+        special.push((from, to, Scope::Alone));
+    }
+    if let Some((from, to, peer)) = all[rank].partner {
+        special.push((from, to, Scope::Pair(peer)));
+    }
+    special.sort_by_key(|&(from, _, _)| from);
+    let mut spans = Vec::new();
+    let mut cursor = owned.start;
+    for (from, to, scope) in special {
+        if cursor < from {
+            spans.push((cursor..from, Scope::All));
+        }
+        if from < to {
+            spans.push((from..to, scope));
+        }
+        cursor = to;
+    }
+    if cursor < owned.end {
+        spans.push((cursor..owned.end, Scope::All));
+    }
+    spans
+        .into_iter()
+        .flat_map(|(part, scope)| part.clone().step_by(GIB).map(move |at| (at..at + (part.end - at).min(GIB as u64), scope)))
+        .collect()
+}
+
+/// The memory of the host in which each of a rank's pieces is to lie.
+pub fn nodes(pieces: &[(std::ops::Range<u64>, Scope)], load: &Load) -> Done<Vec<Option<u32>>> {
+    let mut homes = load.homes.iter().scan(load.range.start, |from, (bytes, nodes)| {
+        *from += bytes;
+        Some((*from - bytes..*from, nodes))
+    }).collect::<Vec<_>>();
+    if homes.last().is_none_or(|(part, _)| part.end != load.range.end) {
+        return Err(Fault::refused(format!("homes for {:?} and not for {:?}", homes.iter().map(|(part, _)| part).collect::<Vec<_>>(), load.range)));
+    }
+    homes.retain(|(part, _)| !part.is_empty());
+    pieces.iter().enumerate().map(|(n, (piece, _))| {
+        let (_, nodes) = homes.iter().find(|(part, _)| part.start <= piece.start && piece.end <= part.end)
+            .ok_or_else(|| Fault::refused(format!("host memory {piece:?} lies in two homes")))?;
+        Ok((!nodes.is_empty()).then(|| nodes[n % nodes.len()]))
+    }).collect()
 }
 
 // Each rank starts its own sequence, possibly between two GiB marks.
 // Copies on any queue must respect the boundaries of all those sequences.
-fn pin_ends(all: &[Block]) -> Vec<u64> {
-    let mut ends: Vec<_> = (0..all.len()).flat_map(|rank| pin_ranges(registration(all, rank)))
-        .map(|r| all[0].host + r.end).collect();
+pub fn pin_ends(all: &[Block]) -> Vec<u64> {
+    let mut ends: Vec<_> = (0..all.len()).flat_map(|rank| pins(all, rank)).map(|(part, _)| all[0].host + part.end).collect();
     ends.sort_unstable();
     ends
 }
@@ -279,30 +364,20 @@ impl Port {
     }
 
     fn check_span(&self, span: u64, load: bool) -> Done {
-        if (self.passes.is_some() || load) != (span > 0) {
-            return Err(Fault::refused(format!(
-                "shared host extent {span} inconsistent with stages {} and host load {load}", self.passes.is_some()
-            )));
-        }
-        Ok(())
+        check_span(self.passes.is_some(), span, load)
     }
 
     /// Exchange the initial writers with the mappings. No rank can begin a
-    /// load until everyone has declared which bytes they will write.
-    pub fn fabric_for_load<'id>(
-        self, card: &Card<'id>, queue: &Queue<'id>, here: Place<'id>, span: u64, fill: Option<std::ops::Range<u64>>,
-    ) -> Done<Fabric<'id>> {
+    /// load until everyone has declared which bytes they will write. What stands there before is nothing that anybody may read.
+    pub fn fabric_for_load<'id>(self, card: &Card<'id>, queue: &Queue<'id>, here: Place<'id>, span: u64, load: Option<Load>) -> Done<Fabric<'id>> {
         let me = self.rank;
         let count = self.blocks.give.len();
-        self.check_span(span, fill.is_some())?;
-        let host = if span > 0 && me == 0 {
-            if fill.is_some() {
-                crate::memory::shared_pages(span)?
-            } else {
-                card.near(span.try_into().map_err(|_| Fault::refused("host extent too large"))?)?.place().address()
-            }
-        } else {
-            0
+        self.check_span(span, load.is_some())?;
+        let host = match &load {
+            _ if span == 0 || me != 0 => 0,
+            None => card.near(span.try_into().map_err(|_| Fault::refused("host extent too large"))?)?.place().address(),
+            Some(Load { alone: None, .. }) => memory::shared_pages(span)?,
+            Some(Load { alone: Some(_), .. }) => memory::host_space(card.driver, span)?,
         };
         let page = Sort::Card.page();
         if here.sort() != Sort::Card
@@ -318,7 +393,9 @@ impl Port {
             bytes: here.bytes(),
             host,
             span,
-            fill: fill.map(|r| (r.start, r.end)),
+            fill: load.as_ref().map(|load| (load.range.start, load.range.end)),
+            alone: load.as_ref().and_then(|load| load.alone.as_ref()).map(|r| (r.start, r.end)),
+            partner: load.as_ref().and_then(|load| load.partner.as_ref()).map(|(r, p)| (r.start, r.end, *p)),
         };
         let all = self.blocks.join(me, mine, START)?;
         let trial = match self.placement {
@@ -327,11 +404,8 @@ impl Port {
             Placement::Pair => true,
         };
         check_blocks(&all, span, trial)?;
-        if all[0].fill.is_some() {
-            for pages in pin_ranges(registration(&all, me)) {
-                crate::memory::pin_shared(card.driver, all[0].host + pages.start, pages.end - pages.start)
-                    .at(|| format!("rank {me} registering shared host pages {pages:?}"))?;
-            }
+        if let Some(load) = &load {
+            bring(card, &all, me, load).at(|| format!("rank {me} and its part of the shared host memory"))?;
         }
         let shared = (span != 0).then(|| {
             // The map and this small index both live for the process.
@@ -397,6 +471,36 @@ impl Port {
     }
 }
 
+/// This rank's part of the host memory that all share: pinned, seen by the cards that are to read it, and where it is to lie.
+fn bring(card: &Card<'_>, all: &[Block], me: usize, load: &Load) -> Done {
+    let host = all[0].host;
+    let pieces = pins(all, me);
+    if load.alone.is_some() || load.partner.is_some() {
+        let everybody: Vec<_> = all.iter().map(|block| block.device).collect();
+        for ((piece, scope), node) in pieces.iter().zip(nodes(&pieces, load)?) {
+            let pair;
+            let readers: &[i32] = match *scope {
+                Scope::All => &everybody,
+                Scope::Alone => &everybody[me..=me],
+                Scope::Pair(peer) => {
+                    pair = [everybody[me], everybody[peer]];
+                    &pair
+                }
+            };
+            memory::make(card.driver, host + piece.start, piece.end - piece.start, node, readers)?;
+        }
+        return Ok(());
+    }
+    let mut at = host + load.range.start;
+    for (bytes, nodes) in &load.homes {
+        memory::settle(at, *bytes, nodes)?;
+        at += bytes;
+    }
+    // SAFETY: check_blocks found this range inside the mapping and apart from the other ranks'. No card knows the mapping yet.
+    memory::take_pages((host + load.range.start) as *mut _, (load.range.end - load.range.start) as usize)?;
+    pieces.iter().try_for_each(|(piece, _)| memory::pin(card.driver, host + piece.start, piece.end - piece.start, Reach::EveryCard).at(|| format!("bytes {piece:?}")))
+}
+
 fn grant(card: &Card<'_>, library: &Library, mine: Block, other: Block, local: bool) -> Done {
     if mine.device == other.device || (mine.base < other.base + other.bytes && other.base < mine.base + mine.bytes) {
         return Err(Fault::refused("duplicate device or overlapping peer blocks"));
@@ -454,10 +558,14 @@ pub fn check(rank: usize, header: &[u8]) -> Done {
     }
     // These faults belong to the local expert table. The low bits do not name a peer.
     let local = match fault {
+        21 => Some("expert crew wait timed out"),
         22 => Some("invalid expert number"),
         23 => Some("invalid expert tile height"),
         26 => Some("expert placement is inconsistent"),
         27 => Some("expert admission failed"),
+        30 => Some("invalid EXL3 route count or wave"),
+        31 => Some("invalid EXL3 block count"),
+        32 => Some("invalid EXL3 bit width"),
         _ => None,
     };
     if let Some(why) = local {
@@ -497,6 +605,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_expert_fault_codes_do_not_collide_with_peer_status() {
+        for (code, expected) in [
+            (21u32, "expert crew wait timed out"),
+            (22, "invalid expert number"),
+            (23, "invalid expert tile height"),
+            (26, "expert placement is inconsistent"),
+            (27, "expert admission failed"),
+            (30, "invalid EXL3 route count or wave"),
+            (31, "invalid EXL3 block count"),
+            (32, "invalid EXL3 bit width"),
+        ] {
+            let mut header = [0u8; 16];
+            header[0..4].copy_from_slice(&code.to_le_bytes());
+            let err = check(5, &header).unwrap_err().to_string();
+            assert_eq!(err, format!("card 5: {expected}"));
+        }
+    }
+
+    #[test]
     fn single_board_host_experts_need_no_stage_rails() {
         let bytes = 40 * 384 * 4 * 4_700_160u64;
         for port in ports(4).unwrap() {
@@ -508,26 +635,137 @@ mod tests {
         }
     }
 
+    /// Ranks with so many bytes of experts each, behind `first` others that all cards see, and `last` more of these behind the last one's.
+    fn loads(ranks: u64, first: u64, bytes: u64, last: u64, alone: bool) -> Vec<Block> {
+        (0..ranks).map(|rank| {
+            let at = first + rank * bytes;
+            let fill = (if rank == 0 { 0 } else { at }, at + bytes + if rank + 1 == ranks { last } else { 0 });
+            Block {
+                device: rank as i32, base: 0x1000_0000_0000 + (rank << 40), bytes: 32 << 30, host: 0, span: first + ranks * bytes + last, fill: Some(fill),
+                alone: alone.then_some((at, at + bytes)),
+                partner: None,
+            }
+        }).collect()
+    }
+
     #[test]
     fn shared_pins_cover_the_four_and_eight_card_maps_in_gib_or_less() {
         let experts = 40 * 384 * 4 * 4_700_160u64;
         for (ranks, rails) in [(4, 0), (8, 1_481_044_480u64.next_multiple_of(4096))] {
-            let chunk = experts / ranks;
+            let team = loads(ranks, rails, experts / ranks, 0, false);
+            check_blocks(&team, rails + experts, false).unwrap();
             let mut at = 0;
             for rank in 0..ranks {
-                let stop = rails + (rank + 1) * chunk;
-                let start = if rank == 0 { 0 } else { rails + rank * chunk };
-                for pages in pin_ranges(start..stop) {
-                    assert_eq!(pages.start, at);
+                for (pages, scope) in pins(&team, rank as usize) {
+                    assert_eq!((pages.start, scope), (at, Scope::All));
                     assert!(!pages.is_empty() && pages.end - pages.start <= 1 << 30, "{pages:?}");
                     assert!(pages.end.is_multiple_of(4096));
                     at = pages.end;
                 }
-                assert_eq!(at, stop);
+                assert_eq!(at, rails + (rank + 1) * (experts / ranks));
             }
             assert_eq!(at, rails + experts);
         }
-        assert!(pin_ranges(0..0).next().is_none());
+        let mut none = loads(4, 0, experts / 4, 0, false);
+        none[3].fill = None;
+        assert!(pins(&none, 3).is_empty());
+    }
+
+    #[test]
+    fn what_one_card_reads_alone_no_other_card_has_pages_for() {
+        const MIB: u64 = 1 << 20;
+        // The table of 129,280 words with 5,120 halves each up to a whole page of 2 MiB, the experts of four cards, and an exchange of 84 MiB.
+        let (table, quarter, exchange) = ((129_280 * 5_120 * 2u64).next_multiple_of(2 * MIB), 40 * 384 * 4_700_160u64, 84 * MIB);
+        assert_eq!((table, quarter), (632 * 2 * MIB, 34_425 * 2 * MIB), "whole pages of the driver's");
+        let mut team = loads(4, table, quarter, exchange, true);
+        check_blocks(&team, table + 4 * quarter + exchange, false).unwrap();
+        let all: Vec<_> = (0..4).flat_map(|rank| pins(&team, rank)).collect();
+        assert!(all.windows(2).all(|two| two[0].0.end == two[1].0.start) && all[0].0.start == 0, "no gap, and nothing twice");
+        assert!(all.iter().all(|(piece, _)| piece.start.is_multiple_of(2 * MIB) && piece.end - piece.start <= 1 << 30));
+        assert_eq!(pin_ends(&team), all.iter().map(|(pages, _)| pages.end).collect::<Vec<_>>());
+        for rank in 0..4 {
+            let of = |whose| pins(&team, rank).iter().filter(|(_, scope)| *scope == whose).map(|(pages, _)| pages.end - pages.start).sum::<u64>();
+            assert_eq!((of(Scope::Alone), of(Scope::All)), (quarter, [table, 0, 0, exchange][rank]));
+            // The table anywhere, the first two cards' experts in one memory, the others' in another or by turns, the exchange in the first.
+            let (range, alone) = (team[rank].fill.unwrap(), team[rank].alone.unwrap());
+            let mut load = Load { range: range.0..range.1, alone: Some(alone.0..alone.1), partner: None, homes: vec![] };
+            for (told, first, last) in [([vec![0], vec![1]], 0, 1), ([vec![0, 1], vec![0, 1]], 2, 2)] {
+                load.homes = vec![(alone.0 - range.0, vec![]), (quarter, told[rank / 2].clone()), (range.1 - alone.1, vec![0])];
+                let pieces = pins(&team, rank);
+                let nodes = nodes(&pieces, &load).unwrap();
+                assert_eq!(nodes.len(), pieces.len());
+                for ((piece, scope), node) in pieces.iter().zip(&nodes) {
+                    let is_alone = *scope == Scope::Alone;
+                    let whole = if is_alone { [first, last][rank / 2] } else { 0 };
+                    assert!(*node == (piece.start >= table).then_some(whole) || (is_alone && whole == 2), "{piece:?} {node:?}");
+                }
+                let second = nodes.iter().filter(|node| **node == Some(1)).count();
+                assert!(told[0].len() == 1 || second.abs_diff(34) <= 1, "{second} of 68 pieces in the second memory");
+            }
+            load.homes.pop();
+            assert_eq!(nodes(&pins(&team, rank), &load).is_err(), rank == 3, "no home for the exchange");
+            load.homes = vec![(range.1 - range.0 - MIB, vec![0]), (MIB, vec![1])];
+            assert!(nodes(&pins(&team, rank), &load).unwrap_err().to_string().contains("two homes"));
+        }
+        let good = team[1].alone;
+        team[1].alone = None;
+        assert!(check_blocks(&team, table + 4 * quarter + exchange, false).unwrap_err().to_string().contains("others have none"));
+        team[1].alone = good.map(|(_, to)| (0, to));
+        assert!(check_blocks(&team, table + 4 * quarter + exchange, false).unwrap_err().to_string().contains("rank 1 is alone with"));
+    }
+
+    /// 4 GiB for each of two cards alone, behind a page that both read and before one that both write. Each card copies across the edge of two pieces.
+    #[test]
+    #[ignore = "two cards with 100 MiB free on each, 9 GiB of host memory, CUDA_DEVICE_MAX_CONNECTIONS=8"]
+    fn a_card_pays_for_what_it_sees_alone() {
+        static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        const PAGE: u64 = 2 << 20;
+        const OWN: u64 = 4 << 30;
+        let machine = &crate::Machine::start(&STOP).unwrap();
+        let cards = &machine.cards().unwrap();
+        assert_eq!(cards.len(), 2);
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = ports(2).unwrap().into_iter().enumerate().map(|(me, port)| scope.spawn(move || machine.on(&cards[me].0, 0, move |card| {
+                let queue = card.queue(1, 0)?;
+                let base = (32 + me as u64) << 40;
+                let mut space = card.space(&[base..base + (64 << 20)])?;
+                space.lay(base, &[&card.pages(64 << 20)?])?;
+                let block = space.place(base, 64 << 20).unwrap();
+                let own = PAGE + me as u64 * OWN..PAGE + (me as u64 + 1) * OWN;
+                let range = if me == 0 { 0..own.end } else { own.start..own.end + PAGE };
+                let node = vec![0];
+                let homes = if me == 0 { vec![(PAGE, vec![]), (OWN, node)] } else { vec![(OWN, node), (PAGE, vec![])] };
+                let free = card.room()?.0;
+                let fabric = port.fabric_for_load(card, &queue, block, 2 * PAGE + 2 * OWN, Some(Load { range, alone: Some(own.clone()), partner: None, homes }))?;
+                let took = free - card.room()?.0;
+                eprintln!("card {me}: {took} bytes of its memory for {OWN} bytes of the host's");
+                assert!((OWN / 512..OWN / 512 + 3 * PAGE).contains(&took), "{took}: 8 bytes for each 4,096, and not for the other card's");
+                let host = fabric.host.unwrap();
+                let edge = host.part(own.start + (1 << 30) - 8192, 16384).unwrap();
+                let word = |k: usize| (k as u32).wrapping_mul(0x9e37_79b1) ^ me as u32;
+                // SAFETY: this rank's own part, before any copy.
+                unsafe { edge.on_host() }.unwrap().as_chunks_mut::<4>().0.iter_mut().enumerate().for_each(|(k, bytes)| *bytes = word(k).to_le_bytes());
+                let front = host.part(0, 16384).unwrap();
+                if me == 0 {
+                    // SAFETY: before the other card is told that it is there.
+                    unsafe { front.on_host() }.unwrap().fill(77);
+                }
+                fabric.ready.wait(|| Ok(()))?;
+                let there = block.part(PAGE, 16384).unwrap();
+                queue.copy(there, edge)?;
+                let both = host.part(PAGE + 2 * OWN + me as u64 * 65536, 65536).unwrap();
+                queue.copy(both.part(0, 16384).unwrap(), there)?;
+                queue.copy(there, front)?;
+                queue.copy(both.part(16384, 16384).unwrap(), there)?;
+                queue.finish(START)?;
+                // SAFETY: the copies have ended, and the other card has the 64 KiB beside these.
+                let back = unsafe { both.on_host() }.unwrap();
+                assert!(back[..16384].as_chunks::<4>().0.iter().enumerate().all(|(k, bytes)| *bytes == word(k).to_le_bytes()), "across two pieces");
+                assert!(back[16384..32768].iter().all(|&byte| byte == 77), "what the first rank wrote for all");
+                Ok(())
+            }))).collect();
+            threads.into_iter().for_each(|thread| thread.join().unwrap().unwrap());
+        });
     }
 
     #[test]
@@ -539,7 +777,7 @@ mod tests {
         let mut team: [Block; 8] = std::array::from_fn(|rank| {
             let at = first + rank as u64 * bytes;
             Block { device: rank as i32, base: 0x1000_0000_0000 + ((rank as u64) << 40),
-                bytes: 32 << 30, host: 0, span, fill: Some((at, at + bytes)) }
+                bytes: 32 << 30, host: 0, span, fill: Some((at, at + bytes)), alone: None, partner: None }
         });
         check_blocks(&team, span, false).unwrap();
         let pins = pin_ends(&team);
@@ -630,6 +868,107 @@ mod tests {
         let gone = first.ready.wait(|| Ok(())).unwrap_err().to_string();
         assert!(gone.contains("card 0 lost card 1"), "{gone}");
         fails.join().unwrap();
+    }
+
+    #[test]
+    fn standalone_front_load_registers_whole_span_on_rank_zero_alone() {
+        // Two-board resident pack (e.g. EXL3): rails + receipts (1,481,044,480 -> 4096-aligned 1,481,048,064)
+        // plus the words' table (129,280 * 5,120 * 2 = 1,323,827,200) = 2,804,875,264 B, filled by rank 0 alone.
+        let span = 1_481_044_480u64.next_multiple_of(4096) + 129_280 * 5_120 * 2;
+        assert_eq!(span, 2_804_875_264);
+        assert!(span.is_multiple_of(4096));
+        let team: [Block; 8] = std::array::from_fn(|rank| Block {
+            device: rank as i32,
+            base: 0x1000_0000_0000 + ((rank as u64) << 40),
+            bytes: 32 << 30,
+            host: 0,
+            span,
+            fill: (rank == 0).then_some((0, span)),
+            alone: None,
+            partner: None,
+        });
+        check_blocks(&team, span, false).unwrap();
+        assert_eq!(registration(&team, 0), 0..span);
+        for rank in 1..8 {
+            assert_eq!(registration(&team, rank), 0..0);
+            assert!(pins(&team, rank).is_empty());
+        }
+        let pieces = pins(&team, 0);
+        assert_eq!(pieces, [
+            (0..1 << 30, Scope::All),
+            (1 << 30..2 << 30, Scope::All),
+            (2 << 30..span, Scope::All),
+        ]);
+        assert_eq!(pin_ends(&team), [1 << 30, 2 << 30, span]);
+    }
+
+    #[test]
+    fn partner_host_range_splits_alone_and_checks_validity() {
+        const LAYER: u64 = 384 * 4_538_368;
+        const PAGE: u64 = 2 << 20;
+        let front = (2_804_875_264u64).next_multiple_of(PAGE);
+        let bytes = 20 * LAYER;
+        let exchange = 2 * PAGE;
+        let span = front + 8 * bytes + exchange;
+        let mut team: [Block; 8] = std::array::from_fn(|rank| {
+            let at = front + rank as u64 * bytes;
+            let fill = (if rank == 0 { 0 } else { at }, at + bytes + if rank == 7 { exchange } else { 0 });
+            let (alone, partner) = if rank < 4 {
+                let split = at + 9 * LAYER;
+                (Some((at, split)), Some((split, at + bytes, rank + 4)))
+            } else {
+                (Some((at, at + bytes)), None)
+            };
+            Block {
+                device: rank as i32,
+                base: 0x1000_0000_0000 + ((rank as u64) << 40),
+                bytes: 32 << 30,
+                host: 0,
+                span,
+                fill: Some(fill),
+                alone,
+                partner,
+            }
+        });
+        check_blocks(&team, span, false).unwrap();
+        for rank in 0..8 {
+            let pieces = pins(&team, rank);
+            assert!(pieces.iter().all(|(p, _)| p.start < p.end && p.start.is_multiple_of(PAGE) && p.end.is_multiple_of(PAGE) && p.end - p.start <= 1 << 30));
+            let at = front + rank as u64 * bytes;
+            let split = at + 9 * LAYER;
+            if rank == 0 {
+                assert!(pieces.iter().filter(|(p, _)| p.end <= front).all(|(_, s)| *s == Scope::All));
+            }
+            if rank < 4 {
+                assert!(pieces.iter().filter(|(p, _)| p.start >= at && p.end <= split).all(|(_, s)| *s == Scope::Alone));
+                assert!(pieces.iter().filter(|(p, _)| p.start >= split && p.end <= at + bytes).all(|(_, s)| *s == Scope::Pair(rank + 4)));
+            } else {
+                assert!(pieces.iter().filter(|(p, _)| p.start >= at && p.end <= at + bytes).all(|(_, s)| *s == Scope::Alone));
+            }
+            if rank == 7 {
+                assert!(pieces.iter().filter(|(p, _)| p.start >= at + bytes).all(|(_, s)| *s == Scope::All));
+            }
+            let (fill_start, fill_end) = team[rank].fill.unwrap();
+            let load = Load {
+                range: fill_start..fill_end,
+                alone: team[rank].alone.map(|(a, b)| a..b),
+                partner: team[rank].partner.map(|(a, b, p)| (a..b, p)),
+                homes: vec![
+                    (if rank == 0 { front } else { 0 }, vec![]),
+                    (bytes, vec![0]),
+                    (if rank == 7 { exchange } else { 0 }, vec![0]),
+                ],
+            };
+            nodes(&pieces, &load).unwrap();
+        }
+        // Invalid partner peer (self or out of bounds) and overlap with alone must be refused.
+        let orig = team[0].partner.unwrap();
+        team[0].partner = Some((orig.0, orig.1, 0));
+        assert!(check_blocks(&team, span, false).is_err());
+        team[0].partner = Some((orig.0, orig.1, 8));
+        assert!(check_blocks(&team, span, false).is_err());
+        team[0].partner = Some((orig.0 - PAGE, orig.1, 4));
+        assert!(check_blocks(&team, span, false).is_err());
     }
 
     #[test]

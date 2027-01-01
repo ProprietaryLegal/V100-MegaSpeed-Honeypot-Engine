@@ -52,6 +52,7 @@ pub enum Launch {
     AttentionNanoPassAsks(attention::NanoPassAsks),
     AttentionSparseMqa(attention::SparseMqa),
     AttentionLatentAsk(attention::LatentAsk),
+    AttentionLatentRoundAsk(attention::LatentRoundAsk),
     AttentionLatentPromptAsk(attention::LatentPromptAsk),
     AttentionLatentSplit(attention::LatentSplit),
     AttentionLatentQuery(attention::LatentQuery),
@@ -59,6 +60,12 @@ pub enum Launch {
     AttentionLatentGroups(attention::LatentGroups),
     AttentionLatentBack(attention::LatentBack),
     AttentionLatentEngram(attention::LatentEngram),
+    AttentionEightSplit(attention::EightSplit),
+    AttentionEightSolo(attention::EightSolo),
+    AttentionEightQuery(attention::EightQuery),
+    AttentionEightGroups(attention::EightGroups),
+    AttentionEightBack(attention::EightBack),
+    AttentionEightEngram(attention::EightEngram),
     AttentionLatentPair(attention::LatentPair),
     AttentionLatentSingle(attention::LatentSingle),
     AttentionLatentPromptPair(attention::LatentPromptPair),
@@ -69,7 +76,9 @@ pub enum Launch {
     AttentionLatentSeek(attention::LatentSeek),
     AttentionLatentOwn(attention::LatentOwn),
     AttentionLatentSend(attention::LatentSend),
+    AttentionLatentContend(attention::LatentContend),
     AttentionLatentBest(attention::LatentBest),
+    AttentionLatentBestRemap(attention::LatentBestRemap),
     AttentionLatentWide(attention::LatentWide),
     AttentionLatentNorm128(attention::LatentNorm128),
     AttentionLatentNorm512(attention::LatentNorm512),
@@ -105,17 +114,34 @@ pub enum Launch {
     AttentionLatentPost(attention::LatentPost),
     AttentionLatentRemap(attention::LatentRemap),
     AttentionLatentMixed(attention::LatentMixed),
+    AttentionEightMixed(attention::EightMixed),
+    AttentionEightNear(attention::EightNear),
     AttentionLatentAttend(attention::LatentAttend),
     AttentionLatentRaw(attention::LatentRaw),
     AttentionLatentClock(attention::LatentClock),
+    AttentionEightClock(attention::EightClock),
     AttentionLatentFinish(attention::LatentFinish),
     AttentionLatentSolo(attention::LatentSolo),
     AttentionLatentReset(attention::LatentReset),
     AttentionLatentAppend(attention::LatentAppend),
     AttentionLatentSeekMixed(attention::LatentSeekMixed),
     AttentionLatentIndexClock(attention::LatentIndexClock),
+    AttentionEightIndexAsk(attention::EightIndexAsk),
     AttentionLatentShare(attention::LatentShare),
     AttentionLatentShort(attention::LatentShort),
+    AttentionEightSeekMixed(attention::EightSeekMixed),
+    AttentionEightOwn(attention::EightOwn),
+    AttentionEightShare(attention::EightShare),
+    AttentionEightSend(attention::EightSend),
+    AttentionEightContend(attention::EightContend),
+    AttentionEightBest(attention::EightBest),
+    AttentionEightWide(attention::EightWide),
+    AttentionEightShort(attention::EightShort),
+    AttentionLatentClockBoth(attention::LatentClockBoth),
+    AttentionLatentCompressPair(attention::LatentCompressPair),
+    AttentionLatentCompressSingle(attention::LatentCompressSingle),
+    AttentionEightCompressPair(attention::EightCompressPair),
+    AttentionEightCompressSingle(attention::EightCompressSingle),
     AttentionLatentPrompt8(attention::LatentPrompt8),
     AttentionLatentPrompt5(attention::LatentPrompt5),
     AttentionIndexedProject(attention::IndexedProject),
@@ -180,10 +206,13 @@ pub enum Launch {
     DraftSparkVerify(draft::SparkVerify),
     DraftSparkVerifyFour(draft::SparkVerifyFour),
     DraftSparkAttend(draft::SparkAttend),
+    DraftSparkAttendMany(draft::SparkAttendMany),
     DraftSparkContext(draft::SparkContext),
+    DraftSparkContextMany(draft::SparkContextMany),
     DraftSparkHead(draft::SparkHead),
     DraftSparkChain(draft::SparkChain),
     DraftSparkChainFour(draft::SparkChainFour),
+    DraftSparkChainFourMany(draft::SparkChainFourMany),
     DraftSparkDraw(draft::SparkDraw),
     DraftSparkWeigh(draft::SparkWeigh),
     DraftSparkLast(draft::SparkLast),
@@ -191,9 +220,13 @@ pub enum Launch {
     DraftSparkWeighFour(draft::SparkWeighFour),
     DraftSparkLastFour(draft::SparkLastFour),
     DraftSparkOpen(draft::SparkOpen),
+    DraftSparkOpenMany(draft::SparkOpenMany),
     DraftSparkUp(draft::SparkUp),
+    DraftSparkUpMany(draft::SparkUpMany),
     DraftSparkDown(draft::SparkDown),
+    DraftSparkDownMany(draft::SparkDownMany),
     DraftSparkSettle(draft::SparkSettle),
+    DraftSparkSettleMany(draft::SparkSettleMany),
     DraftVerify(draft::Verify),
     DraftContext(draft::Context),
     DraftMarkov(draft::Markov),
@@ -209,12 +242,19 @@ pub enum Launch {
     DraftChain(draft::Chain),
     DraftSparkStamp(draft::SparkStamp),
     DraftSparkConfirm(draft::SparkConfirm),
+    DraftSparkConfirmWide(draft::SparkConfirmWide),
     DraftSparkFlat(draft::SparkFlat),
     DraftSparkNote(draft::SparkNote),
     DraftSparkLogits(draft::SparkLogits),
     DraftSparkPanel(draft::SparkPanel),
     DraftSparkScan(draft::SparkScan),
     DraftSparkSift(draft::SparkSift),
+    DraftSparkFlatHead(draft::SparkFlatHead),
+    DraftSparkFlatHeadMulti(draft::SparkFlatHeadMulti),
+    DraftSparkScanMany(draft::SparkScanMany),
+    DraftSparkChainHeadMulti(draft::SparkChainHeadMulti),
+    DraftSparkSiftConfirm(draft::SparkSiftConfirm),
+    DraftSparkSiftConfirmMany(draft::SparkSiftConfirmMany),
     DraftNanoKeys(draft::NanoKeys),
     DraftNanoSearch(draft::NanoSearch),
     DraftQwenScreen(draft::QwenScreen),
@@ -246,6 +286,8 @@ pub enum Launch {
     ExpertsBank(experts::Bank),
     ExpertsSixMoe(experts::SixMoe),
     ExpertsSixBalance(experts::SixBalance),
+    ExpertsEightMoe(experts::EightMoe),
+    ExpertsEightBalance(experts::EightBalance),
     ExpertsFlashRead(experts::FlashRead),
     ExpertsFlashThird(experts::FlashThird),
     ExpertsFlashAct(experts::FlashAct),
@@ -263,23 +305,28 @@ pub enum Launch {
     ExpertsPlacedRead(experts::PlacedRead),
     ExpertsKeep(experts::Keep),
     ExpertsKeepSix(experts::KeepSix),
-    ExpertsGatherCold(experts::GatherCold),
+    ExpertsForget(experts::Forget),
     ExpertsTimeRead(experts::TimeRead),
     ExpertsSplitRead(experts::SplitRead),
     ExpertsPrefetchRead(experts::PrefetchRead),
-    ExpertsAheadRead(experts::AheadRead),
     ExpertsSplitSweep(experts::SplitSweep),
     ExpertsSweepSend(experts::SweepSend),
     ExpertsSweepSum(experts::SweepSum),
-    ExpertsSweep(experts::Sweep),
-    ExpertsSweepPull(experts::SweepPull),
     ExpertsBankChoose(experts::BankChoose),
+    ExpertsRefill(experts::Refill),
     ExpertsBankBring(experts::BankBring),
-    ExpertsBankSweep(experts::BankSweep),
+    ExpertsBankRest(experts::BankRest),
+    ExpertsBankGate(experts::BankGate),
+    ExpertsBankDown(experts::BankDown),
+    ExpertsBankKeep(experts::BankKeep),
     ExpertsSweepPost(experts::SweepPost),
     ExpertsHostSix(experts::HostSix),
     ExpertsHostPost(experts::HostPost),
     ExpertsHostSum(experts::HostSum),
+    ExpertsExl3Read(experts::Exl3Read),
+    ExpertsMixedRead(experts::MixedRead),
+    ExpertsCrewSix(experts::CrewSix),
+    ExpertsCrewEight(experts::CrewEight),
     HeadCapped(head::Capped),
     HeadGreedyHalf(head::GreedyHalf),
     HeadShortlist(head::Shortlist),
@@ -308,6 +355,8 @@ pub enum Launch {
     LinksPropose(links::Propose),
     LinksStage(links::Stage),
     LinksReceipt(links::Receipt),
+    LinksStageEight(links::StageEight),
+    LinksReceiptMulti(links::ReceiptMulti),
     LinksDeal(links::Deal),
     LinksOwn(links::Own),
     LinksSpread(links::Spread),
@@ -320,7 +369,13 @@ pub enum Launch {
     LinksNanoLatent(links::NanoLatent),
     LinksCarry(links::Carry),
     LinksSixSettle(links::SixSettle),
+    LinksHostSettle(links::HostSettle),
     LinksSixGather(links::SixGather),
+    LinksSixSettleTap(links::SixSettleTap),
+    LinksHostSettleTap(links::HostSettleTap),
+    LinksEightSettle(links::EightSettle),
+    LinksEightSettleTap(links::EightSettleTap),
+    LinksEightGather(links::EightGather),
     LinksQwenOut(links::QwenOut),
     LinksShuttle(links::Shuttle),
     LinksQwenLongOut(links::QwenLongOut),
@@ -398,9 +453,13 @@ pub enum Launch {
     StateNanoRead(state::NanoRead),
     StateGdp(state::Gdp),
     StateSeed(state::Seed),
+    StateSeedStamp(state::SeedStamp),
+    StateSeedStampMany(state::SeedStampMany),
     StateEngram(state::Engram),
     StateEngramRows(state::EngramRows),
     StateEngramGate(state::EngramGate),
+    StateEngramRows8(state::EngramRows8),
+    StateEngramGate8(state::EngramGate8),
     StateSinkhorn(state::Sinkhorn),
     StateTransport(state::Transport),
     StateTap(state::Tap),
@@ -557,6 +616,11 @@ impl From<attention::LatentAsk> for Launch {
         Launch::AttentionLatentAsk(door)
     }
 }
+impl From<attention::LatentRoundAsk> for Launch {
+    fn from(door: attention::LatentRoundAsk) -> Self {
+        Launch::AttentionLatentRoundAsk(door)
+    }
+}
 impl From<attention::LatentPromptAsk> for Launch {
     fn from(door: attention::LatentPromptAsk) -> Self {
         Launch::AttentionLatentPromptAsk(door)
@@ -590,6 +654,36 @@ impl From<attention::LatentBack> for Launch {
 impl From<attention::LatentEngram> for Launch {
     fn from(door: attention::LatentEngram) -> Self {
         Launch::AttentionLatentEngram(door)
+    }
+}
+impl From<attention::EightSplit> for Launch {
+    fn from(door: attention::EightSplit) -> Self {
+        Launch::AttentionEightSplit(door)
+    }
+}
+impl From<attention::EightSolo> for Launch {
+    fn from(door: attention::EightSolo) -> Self {
+        Launch::AttentionEightSolo(door)
+    }
+}
+impl From<attention::EightQuery> for Launch {
+    fn from(door: attention::EightQuery) -> Self {
+        Launch::AttentionEightQuery(door)
+    }
+}
+impl From<attention::EightGroups> for Launch {
+    fn from(door: attention::EightGroups) -> Self {
+        Launch::AttentionEightGroups(door)
+    }
+}
+impl From<attention::EightBack> for Launch {
+    fn from(door: attention::EightBack) -> Self {
+        Launch::AttentionEightBack(door)
+    }
+}
+impl From<attention::EightEngram> for Launch {
+    fn from(door: attention::EightEngram) -> Self {
+        Launch::AttentionEightEngram(door)
     }
 }
 impl From<attention::LatentPair> for Launch {
@@ -642,9 +736,19 @@ impl From<attention::LatentSend> for Launch {
         Launch::AttentionLatentSend(door)
     }
 }
+impl From<attention::LatentContend> for Launch {
+    fn from(door: attention::LatentContend) -> Self {
+        Launch::AttentionLatentContend(door)
+    }
+}
 impl From<attention::LatentBest> for Launch {
     fn from(door: attention::LatentBest) -> Self {
         Launch::AttentionLatentBest(door)
+    }
+}
+impl From<attention::LatentBestRemap> for Launch {
+    fn from(door: attention::LatentBestRemap) -> Self {
+        Launch::AttentionLatentBestRemap(door)
     }
 }
 impl From<attention::LatentWide> for Launch {
@@ -822,6 +926,16 @@ impl From<attention::LatentMixed> for Launch {
         Launch::AttentionLatentMixed(door)
     }
 }
+impl From<attention::EightMixed> for Launch {
+    fn from(door: attention::EightMixed) -> Self {
+        Launch::AttentionEightMixed(door)
+    }
+}
+impl From<attention::EightNear> for Launch {
+    fn from(door: attention::EightNear) -> Self {
+        Launch::AttentionEightNear(door)
+    }
+}
 impl From<attention::LatentAttend> for Launch {
     fn from(door: attention::LatentAttend) -> Self {
         Launch::AttentionLatentAttend(door)
@@ -835,6 +949,11 @@ impl From<attention::LatentRaw> for Launch {
 impl From<attention::LatentClock> for Launch {
     fn from(door: attention::LatentClock) -> Self {
         Launch::AttentionLatentClock(door)
+    }
+}
+impl From<attention::EightClock> for Launch {
+    fn from(door: attention::EightClock) -> Self {
+        Launch::AttentionEightClock(door)
     }
 }
 impl From<attention::LatentFinish> for Launch {
@@ -867,6 +986,11 @@ impl From<attention::LatentIndexClock> for Launch {
         Launch::AttentionLatentIndexClock(door)
     }
 }
+impl From<attention::EightIndexAsk> for Launch {
+    fn from(door: attention::EightIndexAsk) -> Self {
+        Launch::AttentionEightIndexAsk(door)
+    }
+}
 impl From<attention::LatentShare> for Launch {
     fn from(door: attention::LatentShare) -> Self {
         Launch::AttentionLatentShare(door)
@@ -875,6 +999,71 @@ impl From<attention::LatentShare> for Launch {
 impl From<attention::LatentShort> for Launch {
     fn from(door: attention::LatentShort) -> Self {
         Launch::AttentionLatentShort(door)
+    }
+}
+impl From<attention::EightSeekMixed> for Launch {
+    fn from(door: attention::EightSeekMixed) -> Self {
+        Launch::AttentionEightSeekMixed(door)
+    }
+}
+impl From<attention::EightOwn> for Launch {
+    fn from(door: attention::EightOwn) -> Self {
+        Launch::AttentionEightOwn(door)
+    }
+}
+impl From<attention::EightShare> for Launch {
+    fn from(door: attention::EightShare) -> Self {
+        Launch::AttentionEightShare(door)
+    }
+}
+impl From<attention::EightSend> for Launch {
+    fn from(door: attention::EightSend) -> Self {
+        Launch::AttentionEightSend(door)
+    }
+}
+impl From<attention::EightContend> for Launch {
+    fn from(door: attention::EightContend) -> Self {
+        Launch::AttentionEightContend(door)
+    }
+}
+impl From<attention::EightBest> for Launch {
+    fn from(door: attention::EightBest) -> Self {
+        Launch::AttentionEightBest(door)
+    }
+}
+impl From<attention::EightWide> for Launch {
+    fn from(door: attention::EightWide) -> Self {
+        Launch::AttentionEightWide(door)
+    }
+}
+impl From<attention::EightShort> for Launch {
+    fn from(door: attention::EightShort) -> Self {
+        Launch::AttentionEightShort(door)
+    }
+}
+impl From<attention::LatentClockBoth> for Launch {
+    fn from(door: attention::LatentClockBoth) -> Self {
+        Launch::AttentionLatentClockBoth(door)
+    }
+}
+impl From<attention::LatentCompressPair> for Launch {
+    fn from(door: attention::LatentCompressPair) -> Self {
+        Launch::AttentionLatentCompressPair(door)
+    }
+}
+impl From<attention::LatentCompressSingle> for Launch {
+    fn from(door: attention::LatentCompressSingle) -> Self {
+        Launch::AttentionLatentCompressSingle(door)
+    }
+}
+impl From<attention::EightCompressPair> for Launch {
+    fn from(door: attention::EightCompressPair) -> Self {
+        Launch::AttentionEightCompressPair(door)
+    }
+}
+impl From<attention::EightCompressSingle> for Launch {
+    fn from(door: attention::EightCompressSingle) -> Self {
+        Launch::AttentionEightCompressSingle(door)
     }
 }
 impl From<attention::LatentPrompt8> for Launch {
@@ -1197,9 +1386,19 @@ impl From<draft::SparkAttend> for Launch {
         Launch::DraftSparkAttend(door)
     }
 }
+impl From<draft::SparkAttendMany> for Launch {
+    fn from(door: draft::SparkAttendMany) -> Self {
+        Launch::DraftSparkAttendMany(door)
+    }
+}
 impl From<draft::SparkContext> for Launch {
     fn from(door: draft::SparkContext) -> Self {
         Launch::DraftSparkContext(door)
+    }
+}
+impl From<draft::SparkContextMany> for Launch {
+    fn from(door: draft::SparkContextMany) -> Self {
+        Launch::DraftSparkContextMany(door)
     }
 }
 impl From<draft::SparkHead> for Launch {
@@ -1215,6 +1414,11 @@ impl From<draft::SparkChain> for Launch {
 impl From<draft::SparkChainFour> for Launch {
     fn from(door: draft::SparkChainFour) -> Self {
         Launch::DraftSparkChainFour(door)
+    }
+}
+impl From<draft::SparkChainFourMany> for Launch {
+    fn from(door: draft::SparkChainFourMany) -> Self {
+        Launch::DraftSparkChainFourMany(door)
     }
 }
 impl From<draft::SparkDraw> for Launch {
@@ -1252,9 +1456,19 @@ impl From<draft::SparkOpen> for Launch {
         Launch::DraftSparkOpen(door)
     }
 }
+impl From<draft::SparkOpenMany> for Launch {
+    fn from(door: draft::SparkOpenMany) -> Self {
+        Launch::DraftSparkOpenMany(door)
+    }
+}
 impl From<draft::SparkUp> for Launch {
     fn from(door: draft::SparkUp) -> Self {
         Launch::DraftSparkUp(door)
+    }
+}
+impl From<draft::SparkUpMany> for Launch {
+    fn from(door: draft::SparkUpMany) -> Self {
+        Launch::DraftSparkUpMany(door)
     }
 }
 impl From<draft::SparkDown> for Launch {
@@ -1262,9 +1476,19 @@ impl From<draft::SparkDown> for Launch {
         Launch::DraftSparkDown(door)
     }
 }
+impl From<draft::SparkDownMany> for Launch {
+    fn from(door: draft::SparkDownMany) -> Self {
+        Launch::DraftSparkDownMany(door)
+    }
+}
 impl From<draft::SparkSettle> for Launch {
     fn from(door: draft::SparkSettle) -> Self {
         Launch::DraftSparkSettle(door)
+    }
+}
+impl From<draft::SparkSettleMany> for Launch {
+    fn from(door: draft::SparkSettleMany) -> Self {
+        Launch::DraftSparkSettleMany(door)
     }
 }
 impl From<draft::Verify> for Launch {
@@ -1342,6 +1566,11 @@ impl From<draft::SparkConfirm> for Launch {
         Launch::DraftSparkConfirm(door)
     }
 }
+impl From<draft::SparkConfirmWide> for Launch {
+    fn from(door: draft::SparkConfirmWide) -> Self {
+        Launch::DraftSparkConfirmWide(door)
+    }
+}
 impl From<draft::SparkFlat> for Launch {
     fn from(door: draft::SparkFlat) -> Self {
         Launch::DraftSparkFlat(door)
@@ -1370,6 +1599,36 @@ impl From<draft::SparkScan> for Launch {
 impl From<draft::SparkSift> for Launch {
     fn from(door: draft::SparkSift) -> Self {
         Launch::DraftSparkSift(door)
+    }
+}
+impl From<draft::SparkFlatHead> for Launch {
+    fn from(door: draft::SparkFlatHead) -> Self {
+        Launch::DraftSparkFlatHead(door)
+    }
+}
+impl From<draft::SparkFlatHeadMulti> for Launch {
+    fn from(door: draft::SparkFlatHeadMulti) -> Self {
+        Launch::DraftSparkFlatHeadMulti(door)
+    }
+}
+impl From<draft::SparkScanMany> for Launch {
+    fn from(door: draft::SparkScanMany) -> Self {
+        Launch::DraftSparkScanMany(door)
+    }
+}
+impl From<draft::SparkChainHeadMulti> for Launch {
+    fn from(door: draft::SparkChainHeadMulti) -> Self {
+        Launch::DraftSparkChainHeadMulti(door)
+    }
+}
+impl From<draft::SparkSiftConfirm> for Launch {
+    fn from(door: draft::SparkSiftConfirm) -> Self {
+        Launch::DraftSparkSiftConfirm(door)
+    }
+}
+impl From<draft::SparkSiftConfirmMany> for Launch {
+    fn from(door: draft::SparkSiftConfirmMany) -> Self {
+        Launch::DraftSparkSiftConfirmMany(door)
     }
 }
 impl From<draft::NanoKeys> for Launch {
@@ -1527,6 +1786,16 @@ impl From<experts::SixBalance> for Launch {
         Launch::ExpertsSixBalance(door)
     }
 }
+impl From<experts::EightMoe> for Launch {
+    fn from(door: experts::EightMoe) -> Self {
+        Launch::ExpertsEightMoe(door)
+    }
+}
+impl From<experts::EightBalance> for Launch {
+    fn from(door: experts::EightBalance) -> Self {
+        Launch::ExpertsEightBalance(door)
+    }
+}
 impl From<experts::FlashRead> for Launch {
     fn from(door: experts::FlashRead) -> Self {
         Launch::ExpertsFlashRead(door)
@@ -1612,9 +1881,9 @@ impl From<experts::KeepSix> for Launch {
         Launch::ExpertsKeepSix(door)
     }
 }
-impl From<experts::GatherCold> for Launch {
-    fn from(door: experts::GatherCold) -> Self {
-        Launch::ExpertsGatherCold(door)
+impl From<experts::Forget> for Launch {
+    fn from(door: experts::Forget) -> Self {
+        Launch::ExpertsForget(door)
     }
 }
 impl From<experts::TimeRead> for Launch {
@@ -1632,11 +1901,6 @@ impl From<experts::PrefetchRead> for Launch {
         Launch::ExpertsPrefetchRead(door)
     }
 }
-impl From<experts::AheadRead> for Launch {
-    fn from(door: experts::AheadRead) -> Self {
-        Launch::ExpertsAheadRead(door)
-    }
-}
 impl From<experts::SplitSweep> for Launch {
     fn from(door: experts::SplitSweep) -> Self {
         Launch::ExpertsSplitSweep(door)
@@ -1652,19 +1916,14 @@ impl From<experts::SweepSum> for Launch {
         Launch::ExpertsSweepSum(door)
     }
 }
-impl From<experts::Sweep> for Launch {
-    fn from(door: experts::Sweep) -> Self {
-        Launch::ExpertsSweep(door)
-    }
-}
-impl From<experts::SweepPull> for Launch {
-    fn from(door: experts::SweepPull) -> Self {
-        Launch::ExpertsSweepPull(door)
-    }
-}
 impl From<experts::BankChoose> for Launch {
     fn from(door: experts::BankChoose) -> Self {
         Launch::ExpertsBankChoose(door)
+    }
+}
+impl From<experts::Refill> for Launch {
+    fn from(door: experts::Refill) -> Self {
+        Launch::ExpertsRefill(door)
     }
 }
 impl From<experts::BankBring> for Launch {
@@ -1672,9 +1931,24 @@ impl From<experts::BankBring> for Launch {
         Launch::ExpertsBankBring(door)
     }
 }
-impl From<experts::BankSweep> for Launch {
-    fn from(door: experts::BankSweep) -> Self {
-        Launch::ExpertsBankSweep(door)
+impl From<experts::BankRest> for Launch {
+    fn from(door: experts::BankRest) -> Self {
+        Launch::ExpertsBankRest(door)
+    }
+}
+impl From<experts::BankGate> for Launch {
+    fn from(door: experts::BankGate) -> Self {
+        Launch::ExpertsBankGate(door)
+    }
+}
+impl From<experts::BankDown> for Launch {
+    fn from(door: experts::BankDown) -> Self {
+        Launch::ExpertsBankDown(door)
+    }
+}
+impl From<experts::BankKeep> for Launch {
+    fn from(door: experts::BankKeep) -> Self {
+        Launch::ExpertsBankKeep(door)
     }
 }
 impl From<experts::SweepPost> for Launch {
@@ -1695,6 +1969,26 @@ impl From<experts::HostPost> for Launch {
 impl From<experts::HostSum> for Launch {
     fn from(door: experts::HostSum) -> Self {
         Launch::ExpertsHostSum(door)
+    }
+}
+impl From<experts::Exl3Read> for Launch {
+    fn from(door: experts::Exl3Read) -> Self {
+        Launch::ExpertsExl3Read(door)
+    }
+}
+impl From<experts::MixedRead> for Launch {
+    fn from(door: experts::MixedRead) -> Self {
+        Launch::ExpertsMixedRead(door)
+    }
+}
+impl From<experts::CrewSix> for Launch {
+    fn from(door: experts::CrewSix) -> Self {
+        Launch::ExpertsCrewSix(door)
+    }
+}
+impl From<experts::CrewEight> for Launch {
+    fn from(door: experts::CrewEight) -> Self {
+        Launch::ExpertsCrewEight(door)
     }
 }
 impl From<head::Capped> for Launch {
@@ -1837,6 +2131,16 @@ impl From<links::Receipt> for Launch {
         Launch::LinksReceipt(door)
     }
 }
+impl From<links::StageEight> for Launch {
+    fn from(door: links::StageEight) -> Self {
+        Launch::LinksStageEight(door)
+    }
+}
+impl From<links::ReceiptMulti> for Launch {
+    fn from(door: links::ReceiptMulti) -> Self {
+        Launch::LinksReceiptMulti(door)
+    }
+}
 impl From<links::Deal> for Launch {
     fn from(door: links::Deal) -> Self {
         Launch::LinksDeal(door)
@@ -1897,9 +2201,39 @@ impl From<links::SixSettle> for Launch {
         Launch::LinksSixSettle(door)
     }
 }
+impl From<links::HostSettle> for Launch {
+    fn from(door: links::HostSettle) -> Self {
+        Launch::LinksHostSettle(door)
+    }
+}
 impl From<links::SixGather> for Launch {
     fn from(door: links::SixGather) -> Self {
         Launch::LinksSixGather(door)
+    }
+}
+impl From<links::SixSettleTap> for Launch {
+    fn from(door: links::SixSettleTap) -> Self {
+        Launch::LinksSixSettleTap(door)
+    }
+}
+impl From<links::HostSettleTap> for Launch {
+    fn from(door: links::HostSettleTap) -> Self {
+        Launch::LinksHostSettleTap(door)
+    }
+}
+impl From<links::EightSettle> for Launch {
+    fn from(door: links::EightSettle) -> Self {
+        Launch::LinksEightSettle(door)
+    }
+}
+impl From<links::EightSettleTap> for Launch {
+    fn from(door: links::EightSettleTap) -> Self {
+        Launch::LinksEightSettleTap(door)
+    }
+}
+impl From<links::EightGather> for Launch {
+    fn from(door: links::EightGather) -> Self {
+        Launch::LinksEightGather(door)
     }
 }
 impl From<links::QwenOut> for Launch {
@@ -2287,6 +2621,16 @@ impl From<state::Seed> for Launch {
         Launch::StateSeed(door)
     }
 }
+impl From<state::SeedStamp> for Launch {
+    fn from(door: state::SeedStamp) -> Self {
+        Launch::StateSeedStamp(door)
+    }
+}
+impl From<state::SeedStampMany> for Launch {
+    fn from(door: state::SeedStampMany) -> Self {
+        Launch::StateSeedStampMany(door)
+    }
+}
 impl From<state::Engram> for Launch {
     fn from(door: state::Engram) -> Self {
         Launch::StateEngram(door)
@@ -2300,6 +2644,16 @@ impl From<state::EngramRows> for Launch {
 impl From<state::EngramGate> for Launch {
     fn from(door: state::EngramGate) -> Self {
         Launch::StateEngramGate(door)
+    }
+}
+impl From<state::EngramRows8> for Launch {
+    fn from(door: state::EngramRows8) -> Self {
+        Launch::StateEngramRows8(door)
+    }
+}
+impl From<state::EngramGate8> for Launch {
+    fn from(door: state::EngramGate8) -> Self {
+        Launch::StateEngramGate8(door)
     }
 }
 impl From<state::Sinkhorn> for Launch {
@@ -2659,6 +3013,7 @@ impl Kernels {
             Launch::AttentionNanoPassAsks(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionSparseMqa(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentAsk(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentRoundAsk(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentPromptAsk(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentSplit(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentQuery(door) => door.go(&self.attention, ground, on.handle()),
@@ -2666,6 +3021,12 @@ impl Kernels {
             Launch::AttentionLatentGroups(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentBack(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentEngram(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightSplit(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightSolo(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightQuery(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightGroups(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightBack(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightEngram(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentPair(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentSingle(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentPromptPair(door) => door.go(&self.attention, ground, on.handle()),
@@ -2676,7 +3037,9 @@ impl Kernels {
             Launch::AttentionLatentSeek(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentOwn(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentSend(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentContend(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentBest(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentBestRemap(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentWide(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentNorm128(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentNorm512(door) => door.go(&self.attention, ground, on.handle()),
@@ -2712,17 +3075,34 @@ impl Kernels {
             Launch::AttentionLatentPost(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentRemap(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentMixed(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightMixed(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightNear(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentAttend(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentRaw(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentClock(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightClock(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentFinish(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentSolo(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentReset(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentAppend(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentSeekMixed(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentIndexClock(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightIndexAsk(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentShare(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentShort(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightSeekMixed(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightOwn(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightShare(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightSend(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightContend(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightBest(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightWide(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightShort(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentClockBoth(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentCompressPair(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionLatentCompressSingle(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightCompressPair(door) => door.go(&self.attention, ground, on.handle()),
+            Launch::AttentionEightCompressSingle(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentPrompt8(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionLatentPrompt5(door) => door.go(&self.attention, ground, on.handle()),
             Launch::AttentionIndexedProject(door) => door.go(&self.attention, ground, on.handle()),
@@ -2787,10 +3167,13 @@ impl Kernels {
             Launch::DraftSparkVerify(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkVerifyFour(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkAttend(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkAttendMany(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkContext(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkContextMany(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkHead(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkChain(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkChainFour(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkChainFourMany(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkDraw(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkWeigh(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkLast(door) => door.go(&self.draft, ground, on.handle()),
@@ -2798,9 +3181,13 @@ impl Kernels {
             Launch::DraftSparkWeighFour(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkLastFour(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkOpen(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkOpenMany(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkUp(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkUpMany(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkDown(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkDownMany(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkSettle(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkSettleMany(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftVerify(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftContext(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftMarkov(door) => door.go(&self.draft, ground, on.handle()),
@@ -2816,12 +3203,19 @@ impl Kernels {
             Launch::DraftChain(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkStamp(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkConfirm(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkConfirmWide(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkFlat(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkNote(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkLogits(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkPanel(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkScan(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftSparkSift(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkFlatHead(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkFlatHeadMulti(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkScanMany(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkChainHeadMulti(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkSiftConfirm(door) => door.go(&self.draft, ground, on.handle()),
+            Launch::DraftSparkSiftConfirmMany(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftNanoKeys(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftNanoSearch(door) => door.go(&self.draft, ground, on.handle()),
             Launch::DraftQwenScreen(door) => door.go(&self.draft, ground, on.handle()),
@@ -2853,6 +3247,8 @@ impl Kernels {
             Launch::ExpertsBank(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsSixMoe(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsSixBalance(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsEightMoe(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsEightBalance(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsFlashRead(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsFlashThird(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsFlashAct(door) => door.go(&self.experts, ground, on.handle()),
@@ -2870,23 +3266,28 @@ impl Kernels {
             Launch::ExpertsPlacedRead(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsKeep(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsKeepSix(door) => door.go(&self.experts, ground, on.handle()),
-            Launch::ExpertsGatherCold(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsForget(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsTimeRead(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsSplitRead(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsPrefetchRead(door) => door.go(&self.experts, ground, on.handle()),
-            Launch::ExpertsAheadRead(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsSplitSweep(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsSweepSend(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsSweepSum(door) => door.go(&self.experts, ground, on.handle()),
-            Launch::ExpertsSweep(door) => door.go(&self.experts, ground, on.handle()),
-            Launch::ExpertsSweepPull(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsBankChoose(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsRefill(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsBankBring(door) => door.go(&self.experts, ground, on.handle()),
-            Launch::ExpertsBankSweep(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsBankRest(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsBankGate(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsBankDown(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsBankKeep(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsSweepPost(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsHostSix(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsHostPost(door) => door.go(&self.experts, ground, on.handle()),
             Launch::ExpertsHostSum(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsExl3Read(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsMixedRead(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsCrewSix(door) => door.go(&self.experts, ground, on.handle()),
+            Launch::ExpertsCrewEight(door) => door.go(&self.experts, ground, on.handle()),
             Launch::HeadCapped(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadGreedyHalf(door) => door.go(&self.head, ground, on.handle()),
             Launch::HeadShortlist(door) => door.go(&self.head, ground, on.handle()),
@@ -2915,6 +3316,8 @@ impl Kernels {
             Launch::LinksPropose(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksStage(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksReceipt(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksStageEight(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksReceiptMulti(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksDeal(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksOwn(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksSpread(door) => door.go(&self.links, ground, on.handle()),
@@ -2927,7 +3330,13 @@ impl Kernels {
             Launch::LinksNanoLatent(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksCarry(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksSixSettle(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksHostSettle(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksSixGather(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksSixSettleTap(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksHostSettleTap(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksEightSettle(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksEightSettleTap(door) => door.go(&self.links, ground, on.handle()),
+            Launch::LinksEightGather(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenOut(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksShuttle(door) => door.go(&self.links, ground, on.handle()),
             Launch::LinksQwenLongOut(door) => door.go(&self.links, ground, on.handle()),
@@ -3005,9 +3414,13 @@ impl Kernels {
             Launch::StateNanoRead(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateGdp(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateSeed(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateSeedStamp(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateSeedStampMany(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateEngram(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateEngramRows(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateEngramGate(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateEngramRows8(door) => door.go(&self.state, ground, on.handle()),
+            Launch::StateEngramGate8(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateSinkhorn(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateTransport(door) => door.go(&self.state, ground, on.handle()),
             Launch::StateTap(door) => door.go(&self.state, ground, on.handle()),
@@ -3094,6 +3507,7 @@ impl Launch {
             Launch::AttentionNanoPassAsks(_) => attention::NanoPassAsks::NAME,
             Launch::AttentionSparseMqa(_) => attention::SparseMqa::NAME,
             Launch::AttentionLatentAsk(_) => attention::LatentAsk::NAME,
+            Launch::AttentionLatentRoundAsk(_) => attention::LatentRoundAsk::NAME,
             Launch::AttentionLatentPromptAsk(_) => attention::LatentPromptAsk::NAME,
             Launch::AttentionLatentSplit(_) => attention::LatentSplit::NAME,
             Launch::AttentionLatentQuery(_) => attention::LatentQuery::NAME,
@@ -3101,6 +3515,12 @@ impl Launch {
             Launch::AttentionLatentGroups(_) => attention::LatentGroups::NAME,
             Launch::AttentionLatentBack(_) => attention::LatentBack::NAME,
             Launch::AttentionLatentEngram(_) => attention::LatentEngram::NAME,
+            Launch::AttentionEightSplit(_) => attention::EightSplit::NAME,
+            Launch::AttentionEightSolo(_) => attention::EightSolo::NAME,
+            Launch::AttentionEightQuery(_) => attention::EightQuery::NAME,
+            Launch::AttentionEightGroups(_) => attention::EightGroups::NAME,
+            Launch::AttentionEightBack(_) => attention::EightBack::NAME,
+            Launch::AttentionEightEngram(_) => attention::EightEngram::NAME,
             Launch::AttentionLatentPair(_) => attention::LatentPair::NAME,
             Launch::AttentionLatentSingle(_) => attention::LatentSingle::NAME,
             Launch::AttentionLatentPromptPair(_) => attention::LatentPromptPair::NAME,
@@ -3111,7 +3531,9 @@ impl Launch {
             Launch::AttentionLatentSeek(_) => attention::LatentSeek::NAME,
             Launch::AttentionLatentOwn(_) => attention::LatentOwn::NAME,
             Launch::AttentionLatentSend(_) => attention::LatentSend::NAME,
+            Launch::AttentionLatentContend(_) => attention::LatentContend::NAME,
             Launch::AttentionLatentBest(_) => attention::LatentBest::NAME,
+            Launch::AttentionLatentBestRemap(_) => attention::LatentBestRemap::NAME,
             Launch::AttentionLatentWide(_) => attention::LatentWide::NAME,
             Launch::AttentionLatentNorm128(_) => attention::LatentNorm128::NAME,
             Launch::AttentionLatentNorm512(_) => attention::LatentNorm512::NAME,
@@ -3147,17 +3569,34 @@ impl Launch {
             Launch::AttentionLatentPost(_) => attention::LatentPost::NAME,
             Launch::AttentionLatentRemap(_) => attention::LatentRemap::NAME,
             Launch::AttentionLatentMixed(_) => attention::LatentMixed::NAME,
+            Launch::AttentionEightMixed(_) => attention::EightMixed::NAME,
+            Launch::AttentionEightNear(_) => attention::EightNear::NAME,
             Launch::AttentionLatentAttend(_) => attention::LatentAttend::NAME,
             Launch::AttentionLatentRaw(_) => attention::LatentRaw::NAME,
             Launch::AttentionLatentClock(_) => attention::LatentClock::NAME,
+            Launch::AttentionEightClock(_) => attention::EightClock::NAME,
             Launch::AttentionLatentFinish(_) => attention::LatentFinish::NAME,
             Launch::AttentionLatentSolo(_) => attention::LatentSolo::NAME,
             Launch::AttentionLatentReset(_) => attention::LatentReset::NAME,
             Launch::AttentionLatentAppend(_) => attention::LatentAppend::NAME,
             Launch::AttentionLatentSeekMixed(_) => attention::LatentSeekMixed::NAME,
             Launch::AttentionLatentIndexClock(_) => attention::LatentIndexClock::NAME,
+            Launch::AttentionEightIndexAsk(_) => attention::EightIndexAsk::NAME,
             Launch::AttentionLatentShare(_) => attention::LatentShare::NAME,
             Launch::AttentionLatentShort(_) => attention::LatentShort::NAME,
+            Launch::AttentionEightSeekMixed(_) => attention::EightSeekMixed::NAME,
+            Launch::AttentionEightOwn(_) => attention::EightOwn::NAME,
+            Launch::AttentionEightShare(_) => attention::EightShare::NAME,
+            Launch::AttentionEightSend(_) => attention::EightSend::NAME,
+            Launch::AttentionEightContend(_) => attention::EightContend::NAME,
+            Launch::AttentionEightBest(_) => attention::EightBest::NAME,
+            Launch::AttentionEightWide(_) => attention::EightWide::NAME,
+            Launch::AttentionEightShort(_) => attention::EightShort::NAME,
+            Launch::AttentionLatentClockBoth(_) => attention::LatentClockBoth::NAME,
+            Launch::AttentionLatentCompressPair(_) => attention::LatentCompressPair::NAME,
+            Launch::AttentionLatentCompressSingle(_) => attention::LatentCompressSingle::NAME,
+            Launch::AttentionEightCompressPair(_) => attention::EightCompressPair::NAME,
+            Launch::AttentionEightCompressSingle(_) => attention::EightCompressSingle::NAME,
             Launch::AttentionLatentPrompt8(_) => attention::LatentPrompt8::NAME,
             Launch::AttentionLatentPrompt5(_) => attention::LatentPrompt5::NAME,
             Launch::AttentionIndexedProject(_) => attention::IndexedProject::NAME,
@@ -3222,10 +3661,13 @@ impl Launch {
             Launch::DraftSparkVerify(_) => draft::SparkVerify::NAME,
             Launch::DraftSparkVerifyFour(_) => draft::SparkVerifyFour::NAME,
             Launch::DraftSparkAttend(_) => draft::SparkAttend::NAME,
+            Launch::DraftSparkAttendMany(_) => draft::SparkAttendMany::NAME,
             Launch::DraftSparkContext(_) => draft::SparkContext::NAME,
+            Launch::DraftSparkContextMany(_) => draft::SparkContextMany::NAME,
             Launch::DraftSparkHead(_) => draft::SparkHead::NAME,
             Launch::DraftSparkChain(_) => draft::SparkChain::NAME,
             Launch::DraftSparkChainFour(_) => draft::SparkChainFour::NAME,
+            Launch::DraftSparkChainFourMany(_) => draft::SparkChainFourMany::NAME,
             Launch::DraftSparkDraw(_) => draft::SparkDraw::NAME,
             Launch::DraftSparkWeigh(_) => draft::SparkWeigh::NAME,
             Launch::DraftSparkLast(_) => draft::SparkLast::NAME,
@@ -3233,9 +3675,13 @@ impl Launch {
             Launch::DraftSparkWeighFour(_) => draft::SparkWeighFour::NAME,
             Launch::DraftSparkLastFour(_) => draft::SparkLastFour::NAME,
             Launch::DraftSparkOpen(_) => draft::SparkOpen::NAME,
+            Launch::DraftSparkOpenMany(_) => draft::SparkOpenMany::NAME,
             Launch::DraftSparkUp(_) => draft::SparkUp::NAME,
+            Launch::DraftSparkUpMany(_) => draft::SparkUpMany::NAME,
             Launch::DraftSparkDown(_) => draft::SparkDown::NAME,
+            Launch::DraftSparkDownMany(_) => draft::SparkDownMany::NAME,
             Launch::DraftSparkSettle(_) => draft::SparkSettle::NAME,
+            Launch::DraftSparkSettleMany(_) => draft::SparkSettleMany::NAME,
             Launch::DraftVerify(_) => draft::Verify::NAME,
             Launch::DraftContext(_) => draft::Context::NAME,
             Launch::DraftMarkov(_) => draft::Markov::NAME,
@@ -3251,12 +3697,19 @@ impl Launch {
             Launch::DraftChain(_) => draft::Chain::NAME,
             Launch::DraftSparkStamp(_) => draft::SparkStamp::NAME,
             Launch::DraftSparkConfirm(_) => draft::SparkConfirm::NAME,
+            Launch::DraftSparkConfirmWide(_) => draft::SparkConfirmWide::NAME,
             Launch::DraftSparkFlat(_) => draft::SparkFlat::NAME,
             Launch::DraftSparkNote(_) => draft::SparkNote::NAME,
             Launch::DraftSparkLogits(_) => draft::SparkLogits::NAME,
             Launch::DraftSparkPanel(_) => draft::SparkPanel::NAME,
             Launch::DraftSparkScan(_) => draft::SparkScan::NAME,
             Launch::DraftSparkSift(_) => draft::SparkSift::NAME,
+            Launch::DraftSparkFlatHead(_) => draft::SparkFlatHead::NAME,
+            Launch::DraftSparkFlatHeadMulti(_) => draft::SparkFlatHeadMulti::NAME,
+            Launch::DraftSparkScanMany(_) => draft::SparkScanMany::NAME,
+            Launch::DraftSparkChainHeadMulti(_) => draft::SparkChainHeadMulti::NAME,
+            Launch::DraftSparkSiftConfirm(_) => draft::SparkSiftConfirm::NAME,
+            Launch::DraftSparkSiftConfirmMany(_) => draft::SparkSiftConfirmMany::NAME,
             Launch::DraftNanoKeys(_) => draft::NanoKeys::NAME,
             Launch::DraftNanoSearch(_) => draft::NanoSearch::NAME,
             Launch::DraftQwenScreen(_) => draft::QwenScreen::NAME,
@@ -3288,6 +3741,8 @@ impl Launch {
             Launch::ExpertsBank(_) => experts::Bank::NAME,
             Launch::ExpertsSixMoe(_) => experts::SixMoe::NAME,
             Launch::ExpertsSixBalance(_) => experts::SixBalance::NAME,
+            Launch::ExpertsEightMoe(_) => experts::EightMoe::NAME,
+            Launch::ExpertsEightBalance(_) => experts::EightBalance::NAME,
             Launch::ExpertsFlashRead(_) => experts::FlashRead::NAME,
             Launch::ExpertsFlashThird(_) => experts::FlashThird::NAME,
             Launch::ExpertsFlashAct(_) => experts::FlashAct::NAME,
@@ -3305,23 +3760,28 @@ impl Launch {
             Launch::ExpertsPlacedRead(_) => experts::PlacedRead::NAME,
             Launch::ExpertsKeep(_) => experts::Keep::NAME,
             Launch::ExpertsKeepSix(_) => experts::KeepSix::NAME,
-            Launch::ExpertsGatherCold(_) => experts::GatherCold::NAME,
+            Launch::ExpertsForget(_) => experts::Forget::NAME,
             Launch::ExpertsTimeRead(_) => experts::TimeRead::NAME,
             Launch::ExpertsSplitRead(_) => experts::SplitRead::NAME,
             Launch::ExpertsPrefetchRead(_) => experts::PrefetchRead::NAME,
-            Launch::ExpertsAheadRead(_) => experts::AheadRead::NAME,
             Launch::ExpertsSplitSweep(_) => experts::SplitSweep::NAME,
             Launch::ExpertsSweepSend(_) => experts::SweepSend::NAME,
             Launch::ExpertsSweepSum(_) => experts::SweepSum::NAME,
-            Launch::ExpertsSweep(_) => experts::Sweep::NAME,
-            Launch::ExpertsSweepPull(_) => experts::SweepPull::NAME,
             Launch::ExpertsBankChoose(_) => experts::BankChoose::NAME,
+            Launch::ExpertsRefill(_) => experts::Refill::NAME,
             Launch::ExpertsBankBring(_) => experts::BankBring::NAME,
-            Launch::ExpertsBankSweep(_) => experts::BankSweep::NAME,
+            Launch::ExpertsBankRest(_) => experts::BankRest::NAME,
+            Launch::ExpertsBankGate(_) => experts::BankGate::NAME,
+            Launch::ExpertsBankDown(_) => experts::BankDown::NAME,
+            Launch::ExpertsBankKeep(_) => experts::BankKeep::NAME,
             Launch::ExpertsSweepPost(_) => experts::SweepPost::NAME,
             Launch::ExpertsHostSix(_) => experts::HostSix::NAME,
             Launch::ExpertsHostPost(_) => experts::HostPost::NAME,
             Launch::ExpertsHostSum(_) => experts::HostSum::NAME,
+            Launch::ExpertsExl3Read(_) => experts::Exl3Read::NAME,
+            Launch::ExpertsMixedRead(_) => experts::MixedRead::NAME,
+            Launch::ExpertsCrewSix(_) => experts::CrewSix::NAME,
+            Launch::ExpertsCrewEight(_) => experts::CrewEight::NAME,
             Launch::HeadCapped(_) => head::Capped::NAME,
             Launch::HeadGreedyHalf(_) => head::GreedyHalf::NAME,
             Launch::HeadShortlist(_) => head::Shortlist::NAME,
@@ -3350,6 +3810,8 @@ impl Launch {
             Launch::LinksPropose(_) => links::Propose::NAME,
             Launch::LinksStage(_) => links::Stage::NAME,
             Launch::LinksReceipt(_) => links::Receipt::NAME,
+            Launch::LinksStageEight(_) => links::StageEight::NAME,
+            Launch::LinksReceiptMulti(_) => links::ReceiptMulti::NAME,
             Launch::LinksDeal(_) => links::Deal::NAME,
             Launch::LinksOwn(_) => links::Own::NAME,
             Launch::LinksSpread(_) => links::Spread::NAME,
@@ -3362,7 +3824,13 @@ impl Launch {
             Launch::LinksNanoLatent(_) => links::NanoLatent::NAME,
             Launch::LinksCarry(_) => links::Carry::NAME,
             Launch::LinksSixSettle(_) => links::SixSettle::NAME,
+            Launch::LinksHostSettle(_) => links::HostSettle::NAME,
             Launch::LinksSixGather(_) => links::SixGather::NAME,
+            Launch::LinksSixSettleTap(_) => links::SixSettleTap::NAME,
+            Launch::LinksHostSettleTap(_) => links::HostSettleTap::NAME,
+            Launch::LinksEightSettle(_) => links::EightSettle::NAME,
+            Launch::LinksEightSettleTap(_) => links::EightSettleTap::NAME,
+            Launch::LinksEightGather(_) => links::EightGather::NAME,
             Launch::LinksQwenOut(_) => links::QwenOut::NAME,
             Launch::LinksShuttle(_) => links::Shuttle::NAME,
             Launch::LinksQwenLongOut(_) => links::QwenLongOut::NAME,
@@ -3440,9 +3908,13 @@ impl Launch {
             Launch::StateNanoRead(_) => state::NanoRead::NAME,
             Launch::StateGdp(_) => state::Gdp::NAME,
             Launch::StateSeed(_) => state::Seed::NAME,
+            Launch::StateSeedStamp(_) => state::SeedStamp::NAME,
+            Launch::StateSeedStampMany(_) => state::SeedStampMany::NAME,
             Launch::StateEngram(_) => state::Engram::NAME,
             Launch::StateEngramRows(_) => state::EngramRows::NAME,
             Launch::StateEngramGate(_) => state::EngramGate::NAME,
+            Launch::StateEngramRows8(_) => state::EngramRows8::NAME,
+            Launch::StateEngramGate8(_) => state::EngramGate8::NAME,
             Launch::StateSinkhorn(_) => state::Sinkhorn::NAME,
             Launch::StateTransport(_) => state::Transport::NAME,
             Launch::StateTap(_) => state::Tap::NAME,
@@ -3526,6 +3998,7 @@ impl Launch {
             Launch::AttentionNanoPassAsks(door) => door.check(),
             Launch::AttentionSparseMqa(door) => door.check(),
             Launch::AttentionLatentAsk(door) => door.check(),
+            Launch::AttentionLatentRoundAsk(door) => door.check(),
             Launch::AttentionLatentPromptAsk(door) => door.check(),
             Launch::AttentionLatentSplit(door) => door.check(),
             Launch::AttentionLatentQuery(door) => door.check(),
@@ -3533,6 +4006,12 @@ impl Launch {
             Launch::AttentionLatentGroups(door) => door.check(),
             Launch::AttentionLatentBack(door) => door.check(),
             Launch::AttentionLatentEngram(door) => door.check(),
+            Launch::AttentionEightSplit(door) => door.check(),
+            Launch::AttentionEightSolo(door) => door.check(),
+            Launch::AttentionEightQuery(door) => door.check(),
+            Launch::AttentionEightGroups(door) => door.check(),
+            Launch::AttentionEightBack(door) => door.check(),
+            Launch::AttentionEightEngram(door) => door.check(),
             Launch::AttentionLatentPair(door) => door.check(),
             Launch::AttentionLatentSingle(door) => door.check(),
             Launch::AttentionLatentPromptPair(door) => door.check(),
@@ -3543,7 +4022,9 @@ impl Launch {
             Launch::AttentionLatentSeek(door) => door.check(),
             Launch::AttentionLatentOwn(door) => door.check(),
             Launch::AttentionLatentSend(door) => door.check(),
+            Launch::AttentionLatentContend(door) => door.check(),
             Launch::AttentionLatentBest(door) => door.check(),
+            Launch::AttentionLatentBestRemap(door) => door.check(),
             Launch::AttentionLatentWide(door) => door.check(),
             Launch::AttentionLatentNorm128(door) => door.check(),
             Launch::AttentionLatentNorm512(door) => door.check(),
@@ -3579,17 +4060,34 @@ impl Launch {
             Launch::AttentionLatentPost(door) => door.check(),
             Launch::AttentionLatentRemap(door) => door.check(),
             Launch::AttentionLatentMixed(door) => door.check(),
+            Launch::AttentionEightMixed(door) => door.check(),
+            Launch::AttentionEightNear(door) => door.check(),
             Launch::AttentionLatentAttend(door) => door.check(),
             Launch::AttentionLatentRaw(door) => door.check(),
             Launch::AttentionLatentClock(door) => door.check(),
+            Launch::AttentionEightClock(door) => door.check(),
             Launch::AttentionLatentFinish(door) => door.check(),
             Launch::AttentionLatentSolo(door) => door.check(),
             Launch::AttentionLatentReset(door) => door.check(),
             Launch::AttentionLatentAppend(door) => door.check(),
             Launch::AttentionLatentSeekMixed(door) => door.check(),
             Launch::AttentionLatentIndexClock(door) => door.check(),
+            Launch::AttentionEightIndexAsk(door) => door.check(),
             Launch::AttentionLatentShare(door) => door.check(),
             Launch::AttentionLatentShort(door) => door.check(),
+            Launch::AttentionEightSeekMixed(door) => door.check(),
+            Launch::AttentionEightOwn(door) => door.check(),
+            Launch::AttentionEightShare(door) => door.check(),
+            Launch::AttentionEightSend(door) => door.check(),
+            Launch::AttentionEightContend(door) => door.check(),
+            Launch::AttentionEightBest(door) => door.check(),
+            Launch::AttentionEightWide(door) => door.check(),
+            Launch::AttentionEightShort(door) => door.check(),
+            Launch::AttentionLatentClockBoth(door) => door.check(),
+            Launch::AttentionLatentCompressPair(door) => door.check(),
+            Launch::AttentionLatentCompressSingle(door) => door.check(),
+            Launch::AttentionEightCompressPair(door) => door.check(),
+            Launch::AttentionEightCompressSingle(door) => door.check(),
             Launch::AttentionLatentPrompt8(door) => door.check(),
             Launch::AttentionLatentPrompt5(door) => door.check(),
             Launch::AttentionIndexedProject(door) => door.check(),
@@ -3654,10 +4152,13 @@ impl Launch {
             Launch::DraftSparkVerify(door) => door.check(),
             Launch::DraftSparkVerifyFour(door) => door.check(),
             Launch::DraftSparkAttend(door) => door.check(),
+            Launch::DraftSparkAttendMany(door) => door.check(),
             Launch::DraftSparkContext(door) => door.check(),
+            Launch::DraftSparkContextMany(door) => door.check(),
             Launch::DraftSparkHead(door) => door.check(),
             Launch::DraftSparkChain(door) => door.check(),
             Launch::DraftSparkChainFour(door) => door.check(),
+            Launch::DraftSparkChainFourMany(door) => door.check(),
             Launch::DraftSparkDraw(door) => door.check(),
             Launch::DraftSparkWeigh(door) => door.check(),
             Launch::DraftSparkLast(door) => door.check(),
@@ -3665,9 +4166,13 @@ impl Launch {
             Launch::DraftSparkWeighFour(door) => door.check(),
             Launch::DraftSparkLastFour(door) => door.check(),
             Launch::DraftSparkOpen(door) => door.check(),
+            Launch::DraftSparkOpenMany(door) => door.check(),
             Launch::DraftSparkUp(door) => door.check(),
+            Launch::DraftSparkUpMany(door) => door.check(),
             Launch::DraftSparkDown(door) => door.check(),
+            Launch::DraftSparkDownMany(door) => door.check(),
             Launch::DraftSparkSettle(door) => door.check(),
+            Launch::DraftSparkSettleMany(door) => door.check(),
             Launch::DraftVerify(door) => door.check(),
             Launch::DraftContext(door) => door.check(),
             Launch::DraftMarkov(door) => door.check(),
@@ -3683,12 +4188,19 @@ impl Launch {
             Launch::DraftChain(door) => door.check(),
             Launch::DraftSparkStamp(door) => door.check(),
             Launch::DraftSparkConfirm(door) => door.check(),
+            Launch::DraftSparkConfirmWide(door) => door.check(),
             Launch::DraftSparkFlat(door) => door.check(),
             Launch::DraftSparkNote(door) => door.check(),
             Launch::DraftSparkLogits(door) => door.check(),
             Launch::DraftSparkPanel(door) => door.check(),
             Launch::DraftSparkScan(door) => door.check(),
             Launch::DraftSparkSift(door) => door.check(),
+            Launch::DraftSparkFlatHead(door) => door.check(),
+            Launch::DraftSparkFlatHeadMulti(door) => door.check(),
+            Launch::DraftSparkScanMany(door) => door.check(),
+            Launch::DraftSparkChainHeadMulti(door) => door.check(),
+            Launch::DraftSparkSiftConfirm(door) => door.check(),
+            Launch::DraftSparkSiftConfirmMany(door) => door.check(),
             Launch::DraftNanoKeys(door) => door.check(),
             Launch::DraftNanoSearch(door) => door.check(),
             Launch::DraftQwenScreen(door) => door.check(),
@@ -3720,6 +4232,8 @@ impl Launch {
             Launch::ExpertsBank(door) => door.check(),
             Launch::ExpertsSixMoe(door) => door.check(),
             Launch::ExpertsSixBalance(door) => door.check(),
+            Launch::ExpertsEightMoe(door) => door.check(),
+            Launch::ExpertsEightBalance(door) => door.check(),
             Launch::ExpertsFlashRead(door) => door.check(),
             Launch::ExpertsFlashThird(door) => door.check(),
             Launch::ExpertsFlashAct(door) => door.check(),
@@ -3737,23 +4251,28 @@ impl Launch {
             Launch::ExpertsPlacedRead(door) => door.check(),
             Launch::ExpertsKeep(door) => door.check(),
             Launch::ExpertsKeepSix(door) => door.check(),
-            Launch::ExpertsGatherCold(door) => door.check(),
+            Launch::ExpertsForget(door) => door.check(),
             Launch::ExpertsTimeRead(door) => door.check(),
             Launch::ExpertsSplitRead(door) => door.check(),
             Launch::ExpertsPrefetchRead(door) => door.check(),
-            Launch::ExpertsAheadRead(door) => door.check(),
             Launch::ExpertsSplitSweep(door) => door.check(),
             Launch::ExpertsSweepSend(door) => door.check(),
             Launch::ExpertsSweepSum(door) => door.check(),
-            Launch::ExpertsSweep(door) => door.check(),
-            Launch::ExpertsSweepPull(door) => door.check(),
             Launch::ExpertsBankChoose(door) => door.check(),
+            Launch::ExpertsRefill(door) => door.check(),
             Launch::ExpertsBankBring(door) => door.check(),
-            Launch::ExpertsBankSweep(door) => door.check(),
+            Launch::ExpertsBankRest(door) => door.check(),
+            Launch::ExpertsBankGate(door) => door.check(),
+            Launch::ExpertsBankDown(door) => door.check(),
+            Launch::ExpertsBankKeep(door) => door.check(),
             Launch::ExpertsSweepPost(door) => door.check(),
             Launch::ExpertsHostSix(door) => door.check(),
             Launch::ExpertsHostPost(door) => door.check(),
             Launch::ExpertsHostSum(door) => door.check(),
+            Launch::ExpertsExl3Read(door) => door.check(),
+            Launch::ExpertsMixedRead(door) => door.check(),
+            Launch::ExpertsCrewSix(door) => door.check(),
+            Launch::ExpertsCrewEight(door) => door.check(),
             Launch::HeadCapped(door) => door.check(),
             Launch::HeadGreedyHalf(door) => door.check(),
             Launch::HeadShortlist(door) => door.check(),
@@ -3782,6 +4301,8 @@ impl Launch {
             Launch::LinksPropose(door) => door.check(),
             Launch::LinksStage(door) => door.check(),
             Launch::LinksReceipt(door) => door.check(),
+            Launch::LinksStageEight(door) => door.check(),
+            Launch::LinksReceiptMulti(door) => door.check(),
             Launch::LinksDeal(door) => door.check(),
             Launch::LinksOwn(door) => door.check(),
             Launch::LinksSpread(door) => door.check(),
@@ -3794,7 +4315,13 @@ impl Launch {
             Launch::LinksNanoLatent(door) => door.check(),
             Launch::LinksCarry(door) => door.check(),
             Launch::LinksSixSettle(door) => door.check(),
+            Launch::LinksHostSettle(door) => door.check(),
             Launch::LinksSixGather(door) => door.check(),
+            Launch::LinksSixSettleTap(door) => door.check(),
+            Launch::LinksHostSettleTap(door) => door.check(),
+            Launch::LinksEightSettle(door) => door.check(),
+            Launch::LinksEightSettleTap(door) => door.check(),
+            Launch::LinksEightGather(door) => door.check(),
             Launch::LinksQwenOut(door) => door.check(),
             Launch::LinksShuttle(door) => door.check(),
             Launch::LinksQwenLongOut(door) => door.check(),
@@ -3872,9 +4399,13 @@ impl Launch {
             Launch::StateNanoRead(door) => door.check(),
             Launch::StateGdp(door) => door.check(),
             Launch::StateSeed(door) => door.check(),
+            Launch::StateSeedStamp(door) => door.check(),
+            Launch::StateSeedStampMany(door) => door.check(),
             Launch::StateEngram(door) => door.check(),
             Launch::StateEngramRows(door) => door.check(),
             Launch::StateEngramGate(door) => door.check(),
+            Launch::StateEngramRows8(door) => door.check(),
+            Launch::StateEngramGate8(door) => door.check(),
             Launch::StateSinkhorn(door) => door.check(),
             Launch::StateTransport(door) => door.check(),
             Launch::StateTap(door) => door.check(),
@@ -3958,6 +4489,7 @@ impl Launch {
             Launch::AttentionNanoPassAsks(door) => door.touches(),
             Launch::AttentionSparseMqa(door) => door.touches(),
             Launch::AttentionLatentAsk(door) => door.touches(),
+            Launch::AttentionLatentRoundAsk(door) => door.touches(),
             Launch::AttentionLatentPromptAsk(door) => door.touches(),
             Launch::AttentionLatentSplit(door) => door.touches(),
             Launch::AttentionLatentQuery(door) => door.touches(),
@@ -3965,6 +4497,12 @@ impl Launch {
             Launch::AttentionLatentGroups(door) => door.touches(),
             Launch::AttentionLatentBack(door) => door.touches(),
             Launch::AttentionLatentEngram(door) => door.touches(),
+            Launch::AttentionEightSplit(door) => door.touches(),
+            Launch::AttentionEightSolo(door) => door.touches(),
+            Launch::AttentionEightQuery(door) => door.touches(),
+            Launch::AttentionEightGroups(door) => door.touches(),
+            Launch::AttentionEightBack(door) => door.touches(),
+            Launch::AttentionEightEngram(door) => door.touches(),
             Launch::AttentionLatentPair(door) => door.touches(),
             Launch::AttentionLatentSingle(door) => door.touches(),
             Launch::AttentionLatentPromptPair(door) => door.touches(),
@@ -3975,7 +4513,9 @@ impl Launch {
             Launch::AttentionLatentSeek(door) => door.touches(),
             Launch::AttentionLatentOwn(door) => door.touches(),
             Launch::AttentionLatentSend(door) => door.touches(),
+            Launch::AttentionLatentContend(door) => door.touches(),
             Launch::AttentionLatentBest(door) => door.touches(),
+            Launch::AttentionLatentBestRemap(door) => door.touches(),
             Launch::AttentionLatentWide(door) => door.touches(),
             Launch::AttentionLatentNorm128(door) => door.touches(),
             Launch::AttentionLatentNorm512(door) => door.touches(),
@@ -4011,17 +4551,34 @@ impl Launch {
             Launch::AttentionLatentPost(door) => door.touches(),
             Launch::AttentionLatentRemap(door) => door.touches(),
             Launch::AttentionLatentMixed(door) => door.touches(),
+            Launch::AttentionEightMixed(door) => door.touches(),
+            Launch::AttentionEightNear(door) => door.touches(),
             Launch::AttentionLatentAttend(door) => door.touches(),
             Launch::AttentionLatentRaw(door) => door.touches(),
             Launch::AttentionLatentClock(door) => door.touches(),
+            Launch::AttentionEightClock(door) => door.touches(),
             Launch::AttentionLatentFinish(door) => door.touches(),
             Launch::AttentionLatentSolo(door) => door.touches(),
             Launch::AttentionLatentReset(door) => door.touches(),
             Launch::AttentionLatentAppend(door) => door.touches(),
             Launch::AttentionLatentSeekMixed(door) => door.touches(),
             Launch::AttentionLatentIndexClock(door) => door.touches(),
+            Launch::AttentionEightIndexAsk(door) => door.touches(),
             Launch::AttentionLatentShare(door) => door.touches(),
             Launch::AttentionLatentShort(door) => door.touches(),
+            Launch::AttentionEightSeekMixed(door) => door.touches(),
+            Launch::AttentionEightOwn(door) => door.touches(),
+            Launch::AttentionEightShare(door) => door.touches(),
+            Launch::AttentionEightSend(door) => door.touches(),
+            Launch::AttentionEightContend(door) => door.touches(),
+            Launch::AttentionEightBest(door) => door.touches(),
+            Launch::AttentionEightWide(door) => door.touches(),
+            Launch::AttentionEightShort(door) => door.touches(),
+            Launch::AttentionLatentClockBoth(door) => door.touches(),
+            Launch::AttentionLatentCompressPair(door) => door.touches(),
+            Launch::AttentionLatentCompressSingle(door) => door.touches(),
+            Launch::AttentionEightCompressPair(door) => door.touches(),
+            Launch::AttentionEightCompressSingle(door) => door.touches(),
             Launch::AttentionLatentPrompt8(door) => door.touches(),
             Launch::AttentionLatentPrompt5(door) => door.touches(),
             Launch::AttentionIndexedProject(door) => door.touches(),
@@ -4086,10 +4643,13 @@ impl Launch {
             Launch::DraftSparkVerify(door) => door.touches(),
             Launch::DraftSparkVerifyFour(door) => door.touches(),
             Launch::DraftSparkAttend(door) => door.touches(),
+            Launch::DraftSparkAttendMany(door) => door.touches(),
             Launch::DraftSparkContext(door) => door.touches(),
+            Launch::DraftSparkContextMany(door) => door.touches(),
             Launch::DraftSparkHead(door) => door.touches(),
             Launch::DraftSparkChain(door) => door.touches(),
             Launch::DraftSparkChainFour(door) => door.touches(),
+            Launch::DraftSparkChainFourMany(door) => door.touches(),
             Launch::DraftSparkDraw(door) => door.touches(),
             Launch::DraftSparkWeigh(door) => door.touches(),
             Launch::DraftSparkLast(door) => door.touches(),
@@ -4097,9 +4657,13 @@ impl Launch {
             Launch::DraftSparkWeighFour(door) => door.touches(),
             Launch::DraftSparkLastFour(door) => door.touches(),
             Launch::DraftSparkOpen(door) => door.touches(),
+            Launch::DraftSparkOpenMany(door) => door.touches(),
             Launch::DraftSparkUp(door) => door.touches(),
+            Launch::DraftSparkUpMany(door) => door.touches(),
             Launch::DraftSparkDown(door) => door.touches(),
+            Launch::DraftSparkDownMany(door) => door.touches(),
             Launch::DraftSparkSettle(door) => door.touches(),
+            Launch::DraftSparkSettleMany(door) => door.touches(),
             Launch::DraftVerify(door) => door.touches(),
             Launch::DraftContext(door) => door.touches(),
             Launch::DraftMarkov(door) => door.touches(),
@@ -4115,12 +4679,19 @@ impl Launch {
             Launch::DraftChain(door) => door.touches(),
             Launch::DraftSparkStamp(door) => door.touches(),
             Launch::DraftSparkConfirm(door) => door.touches(),
+            Launch::DraftSparkConfirmWide(door) => door.touches(),
             Launch::DraftSparkFlat(door) => door.touches(),
             Launch::DraftSparkNote(door) => door.touches(),
             Launch::DraftSparkLogits(door) => door.touches(),
             Launch::DraftSparkPanel(door) => door.touches(),
             Launch::DraftSparkScan(door) => door.touches(),
             Launch::DraftSparkSift(door) => door.touches(),
+            Launch::DraftSparkFlatHead(door) => door.touches(),
+            Launch::DraftSparkFlatHeadMulti(door) => door.touches(),
+            Launch::DraftSparkScanMany(door) => door.touches(),
+            Launch::DraftSparkChainHeadMulti(door) => door.touches(),
+            Launch::DraftSparkSiftConfirm(door) => door.touches(),
+            Launch::DraftSparkSiftConfirmMany(door) => door.touches(),
             Launch::DraftNanoKeys(door) => door.touches(),
             Launch::DraftNanoSearch(door) => door.touches(),
             Launch::DraftQwenScreen(door) => door.touches(),
@@ -4152,6 +4723,8 @@ impl Launch {
             Launch::ExpertsBank(door) => door.touches(),
             Launch::ExpertsSixMoe(door) => door.touches(),
             Launch::ExpertsSixBalance(door) => door.touches(),
+            Launch::ExpertsEightMoe(door) => door.touches(),
+            Launch::ExpertsEightBalance(door) => door.touches(),
             Launch::ExpertsFlashRead(door) => door.touches(),
             Launch::ExpertsFlashThird(door) => door.touches(),
             Launch::ExpertsFlashAct(door) => door.touches(),
@@ -4169,23 +4742,28 @@ impl Launch {
             Launch::ExpertsPlacedRead(door) => door.touches(),
             Launch::ExpertsKeep(door) => door.touches(),
             Launch::ExpertsKeepSix(door) => door.touches(),
-            Launch::ExpertsGatherCold(door) => door.touches(),
+            Launch::ExpertsForget(door) => door.touches(),
             Launch::ExpertsTimeRead(door) => door.touches(),
             Launch::ExpertsSplitRead(door) => door.touches(),
             Launch::ExpertsPrefetchRead(door) => door.touches(),
-            Launch::ExpertsAheadRead(door) => door.touches(),
             Launch::ExpertsSplitSweep(door) => door.touches(),
             Launch::ExpertsSweepSend(door) => door.touches(),
             Launch::ExpertsSweepSum(door) => door.touches(),
-            Launch::ExpertsSweep(door) => door.touches(),
-            Launch::ExpertsSweepPull(door) => door.touches(),
             Launch::ExpertsBankChoose(door) => door.touches(),
+            Launch::ExpertsRefill(door) => door.touches(),
             Launch::ExpertsBankBring(door) => door.touches(),
-            Launch::ExpertsBankSweep(door) => door.touches(),
+            Launch::ExpertsBankRest(door) => door.touches(),
+            Launch::ExpertsBankGate(door) => door.touches(),
+            Launch::ExpertsBankDown(door) => door.touches(),
+            Launch::ExpertsBankKeep(door) => door.touches(),
             Launch::ExpertsSweepPost(door) => door.touches(),
             Launch::ExpertsHostSix(door) => door.touches(),
             Launch::ExpertsHostPost(door) => door.touches(),
             Launch::ExpertsHostSum(door) => door.touches(),
+            Launch::ExpertsExl3Read(door) => door.touches(),
+            Launch::ExpertsMixedRead(door) => door.touches(),
+            Launch::ExpertsCrewSix(door) => door.touches(),
+            Launch::ExpertsCrewEight(door) => door.touches(),
             Launch::HeadCapped(door) => door.touches(),
             Launch::HeadGreedyHalf(door) => door.touches(),
             Launch::HeadShortlist(door) => door.touches(),
@@ -4214,6 +4792,8 @@ impl Launch {
             Launch::LinksPropose(door) => door.touches(),
             Launch::LinksStage(door) => door.touches(),
             Launch::LinksReceipt(door) => door.touches(),
+            Launch::LinksStageEight(door) => door.touches(),
+            Launch::LinksReceiptMulti(door) => door.touches(),
             Launch::LinksDeal(door) => door.touches(),
             Launch::LinksOwn(door) => door.touches(),
             Launch::LinksSpread(door) => door.touches(),
@@ -4226,7 +4806,13 @@ impl Launch {
             Launch::LinksNanoLatent(door) => door.touches(),
             Launch::LinksCarry(door) => door.touches(),
             Launch::LinksSixSettle(door) => door.touches(),
+            Launch::LinksHostSettle(door) => door.touches(),
             Launch::LinksSixGather(door) => door.touches(),
+            Launch::LinksSixSettleTap(door) => door.touches(),
+            Launch::LinksHostSettleTap(door) => door.touches(),
+            Launch::LinksEightSettle(door) => door.touches(),
+            Launch::LinksEightSettleTap(door) => door.touches(),
+            Launch::LinksEightGather(door) => door.touches(),
             Launch::LinksQwenOut(door) => door.touches(),
             Launch::LinksShuttle(door) => door.touches(),
             Launch::LinksQwenLongOut(door) => door.touches(),
@@ -4304,9 +4890,13 @@ impl Launch {
             Launch::StateNanoRead(door) => door.touches(),
             Launch::StateGdp(door) => door.touches(),
             Launch::StateSeed(door) => door.touches(),
+            Launch::StateSeedStamp(door) => door.touches(),
+            Launch::StateSeedStampMany(door) => door.touches(),
             Launch::StateEngram(door) => door.touches(),
             Launch::StateEngramRows(door) => door.touches(),
             Launch::StateEngramGate(door) => door.touches(),
+            Launch::StateEngramRows8(door) => door.touches(),
+            Launch::StateEngramGate8(door) => door.touches(),
             Launch::StateSinkhorn(door) => door.touches(),
             Launch::StateTransport(door) => door.touches(),
             Launch::StateTap(door) => door.touches(),

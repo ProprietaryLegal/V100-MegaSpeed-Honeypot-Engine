@@ -37,7 +37,8 @@ struct Args {
   const int64_t* pos;  // [6]
   const bool* valid;   // [6]
   int* out;            // [6, 512]
-  int places, second;  // second: 1 if only every second token has a place
+  const int* blocks;   // [rows, 2048] when remapping, nullptr otherwise
+  int rows, places, second;  // second: 1 if only every second token has a place
 };
 struct alignas(16) Few {
   int bins[Bins];  // the largest scores first
@@ -79,14 +80,17 @@ __device__ __forceinline__ int threads_below(int v, int* warps) {
   return own - v + all;
 }
 
+template <bool Remap>
 __global__ void __launch_bounds__(Threads) best6_kernel(const __grid_constant__ Args a) {
   extern __shared__ __align__(16) uint8_t shared[];
   Few& s = *reinterpret_cast<Few*>(shared);
   const int row = blockIdx.x, t = threadIdx.x, card = t & (Cards - 1), first = t / Cards;
   const int n = a.valid[row] ? max(0, min(int(a.pos[row] + 1) >> a.second, a.places)) : 0;
   int* const out = a.out + row * Top;
+  const int* const blk = (Remap && row < a.rows) ? a.blocks + row * 2048 : nullptr;
+  const auto map_id = [&](int p) { return (Remap && blk) ? blk[p >> 3] * 8 + (p & 7) : p; };
   if (n <= Top) {
-    if (t < Top) out[t] = t < n ? t : -1;
+    if (t < Top) out[t] = t < n ? map_id(t) : -1;
     return;
   }
   uint2* const map = reinterpret_cast<uint2*>(shared + sizeof(Few));                 // a bit a place
@@ -202,7 +206,7 @@ __global__ void __launch_bounds__(Threads) best6_kernel(const __grid_constant__ 
         const uint64_t lower = (1ull << (p % Group)) - 1;
         const int rank = below[g] + __popc(map[g].x & unsigned(lower)) + __popc(map[g].y & unsigned(lower >> 32));
         if (!cut)
-          out[rank] = int(p);
+          out[rank] = map_id(int(p));
         else if (rank >= keep)
           u[j] = 0;
       }
@@ -217,13 +221,23 @@ __global__ void __launch_bounds__(Threads) best6_kernel(const __grid_constant__ 
 }  // namespace
 
 static_assert(sizeof(Mail) == 196704);
-static honeypot::Kernels ready(shared_bytes(Widest), best6_kernel);
+static honeypot::Kernels ready(shared_bytes(Widest), best6_kernel<false>, best6_kernel<true>);
 
 int32_t attention_latent_best(const attention_latent_best_t* d, void* queue) {
   if (d->groups < 1 || d->groups > Widest || d->ratio < 1 || d->ratio > 2)
     return honeypot::refuse(__func__, "the bitmap requires 1 to 524800 groups and ratio one or two");
   const Args a{static_cast<unsigned*>(d->status), static_cast<Mail*>(d->mail), static_cast<const int64_t*>(d->positions),
-               static_cast<const bool*>(d->valid), static_cast<int*>(d->chosen), d->groups, d->ratio - 1};
-  best6_kernel<<<Rows, Threads, shared_bytes(d->groups), static_cast<cudaStream_t>(queue)>>>(a);
+               static_cast<const bool*>(d->valid), static_cast<int*>(d->chosen), nullptr, Rows, d->groups, d->ratio - 1};
+  best6_kernel<false><<<Rows, Threads, shared_bytes(d->groups), static_cast<cudaStream_t>(queue)>>>(a);
+  return honeypot::answer(__func__, cudaGetLastError());
+}
+
+int32_t attention_latent_best_remap(const attention_latent_best_remap_t* d, void* queue) {
+  if (d->rows < 1 || d->rows > Rows || d->groups < 1 || d->groups > 16384 || d->ratio < 1 || d->ratio > 2)
+    return honeypot::refuse(__func__, "the bitmap remap requires 1..6 rows, 1 to 16384 groups and ratio one or two");
+  const Args a{static_cast<unsigned*>(d->status), static_cast<Mail*>(d->mail), static_cast<const int64_t*>(d->positions),
+               static_cast<const bool*>(d->valid), static_cast<int*>(d->chosen), static_cast<const int*>(d->blocks),
+               d->rows, d->groups, d->ratio - 1};
+  best6_kernel<true><<<Rows, Threads, shared_bytes(d->groups), static_cast<cudaStream_t>(queue)>>>(a);
   return honeypot::answer(__func__, cudaGetLastError());
 }

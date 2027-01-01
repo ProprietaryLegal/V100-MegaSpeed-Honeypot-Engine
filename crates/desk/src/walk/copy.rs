@@ -10,6 +10,18 @@ pub(super) struct Explicit {
     pub desk: DeepSeekV41,
     pub guesses_on: bool,
 }
+impl Explicit {
+    /// Two boards or three.
+    pub fn on(boards: usize, guesses_on: bool) -> Self {
+        let three = DeepSeekV41::three_stages();
+        let desk = match boards {
+            2 => DeepSeekV41 { stages: three.stages[..2].to_vec(), lag: vec![1], ending: Ending::Alone, lends: false },
+            3 => three,
+            _ => panic!("{boards} boards"),
+        };
+        Self { desk, guesses_on }
+    }
+}
 impl Model for Explicit {
     type Memory = Memory;
     type Proposal = Drafts;

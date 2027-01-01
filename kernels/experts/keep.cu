@@ -14,6 +14,7 @@ using keeper::Count;
 using keeper::Move;
 using keeper::Phase;
 using keeper::Request;
+constexpr int Places = 40 * Count;  // no pool has more
 
 __device__ void fault(Request a) { atomicCAS(static_cast<unsigned*>(a.status), 0u, 27u); }
 
@@ -59,23 +60,23 @@ __global__ void choose(Demand demand) {
   auto* history = static_cast<unsigned*>(a.history);
   auto* directory = static_cast<int*>(a.places);
   const auto* picks = static_cast<const int*>(a.ids);
-  __shared__ int resident[Count], enter[Count], leave[Count], valid;
+  // Places lie anywhere in the pool, one bit for each.
+  __shared__ unsigned taken[(Places + 31) / 32];
+  __shared__ int enter[Count], leave[Count];
   __shared__ unsigned long long keys[Count];
-  if (!id) valid = 1, batch->count = 0;
-  resident[id] = -1;
+  if (!id) batch->count = 0;
+  for (int i = id; i < (Places + 31) / 32; i += Count) taken[i] = 0;
   __syncthreads();
   const int slot = directory[id];
-  if (slot < -1 || slot >= a.slots || (slot >= 0 && atomicCAS(resident + slot, -1, id) != -1))
-    atomicExch(&valid, 0);
-  for (int p = id; p < a.rows * 6; p += Count)
-    if (unsigned(picks[p]) >= Count) atomicExch(&valid, 0);
-  __syncthreads();
-  if (id < a.slots && resident[id] < 0) atomicExch(&valid, 0);
-  __syncthreads();
-  if (!valid) {
+  bool bad = slot < -1 || slot >= a.slots;
+  if (!bad && slot >= 0) bad = atomicOr(taken + slot / 32, 1u << (slot % 32)) >> (slot % 32) & 1;
+  for (int p = id; p < a.rows * 6; p += Count) bad |= unsigned(picks[p]) >= Count;
+  if (__syncthreads_or(bad)) {
     if (!id) fault(a);
     return;
   }
+  // The layer keeps as many places as it has.
+  const int residents = __syncthreads_count(slot >= 0);
   unsigned score = history[id];
   int visits = 0, row = 0;
   if constexpr (!Writing) {
@@ -129,13 +130,13 @@ __global__ void choose(Demand demand) {
   int rank = 0;
 #pragma unroll 8
   for (int i = 0; i < Count; ++i) rank += keys[i] > key;
-  const bool in = rank < a.slots && slot < 0;
-  const bool out = rank >= a.slots && slot >= 0;
+  const bool in = rank < residents && slot < 0;
+  const bool out = rank >= residents && slot >= 0;
   enter[id] = in;
   leave[id] = out;
   __syncthreads();
   // Pair arrivals and departures by expert number. The two sets have
-  // exactly the same size since both the old and the new set fill all slots.
+  // exactly the same size since the old and the new set fill the same places.
   if (in || out) {
     int nth = 0;
     for (int i = 0; i < id; ++i) nth += in ? enter[i] : leave[i];
@@ -162,11 +163,15 @@ struct Transfer {
 };
 template<bool FromWrite>
 __global__ void transfer(Transfer t) {
-  Request a = t.request;
+  const Request& a = t.request;
   const auto* batch = static_cast<const Batch*>(a.moves);
+  const int at = blockDim.x * blockIdx.x + threadIdx.x, stride = gridDim.x * blockDim.x;
   for (int i = 0; i < batch->count; ++i) {
-    Move move = batch->list[i];
-    if constexpr (FromWrite) {
+    const Move move = batch->list[i];
+    const auto to = placed::in_place(a.cache, move.slot);
+    if constexpr (!FromWrite) {
+      keeper::copy(keeper::packed(a, move.next_id), to, at, stride);
+    } else {
       // The chooser admits only residents and this round's misses.
       const auto* picks = static_cast<const int*>(a.ids);
       int first = 0;
@@ -179,15 +184,8 @@ __global__ void transfer(Transfer t) {
         if (!blockIdx.x && !threadIdx.x) fault(a);
         return;
       }
-      const auto* in = t.carried + first * placed::Total;
-      a.up = in;
-      a.up_scale = in + placed::Gate;
-      a.down = in + placed::GateBytes;
-      a.down_scale = in + placed::GateBytes + placed::Down;
-      move.next_id = 0;  // addresses above already name the single quarter
+      keeper::copy(placed::in_place(t.carried, first), to, at, stride);
     }
-    const int at = blockDim.x * blockIdx.x + threadIdx.x, stride = gridDim.x * blockDim.x;
-    keeper::copy(a, move, at, stride);
   }
 }
 
@@ -195,7 +193,14 @@ __global__ void publish(Request a) {
   auto* batch = static_cast<Batch*>(a.moves);
   if (threadIdx.x < batch->count) change(a, batch->list[threadIdx.x], Phase::There);
 }
-honeypot::Kernels brought(choose<true>, choose<false>, transfer<true>, transfer<false>, publish);
+
+// Between two launches nothing is on its way, so a directory is all that names a place.
+__global__ void forget(experts_forget_t a) {
+  auto* directory = static_cast<int*>(a.places);
+  for (int i = threadIdx.x; i < a.count; i += blockDim.x)
+    if (directory[i] < a.own) directory[i] = -1;
+}
+honeypot::Kernels brought(choose<true>, choose<false>, transfer<true>, transfer<false>, publish, forget);
 }  // namespace
 
 int32_t keeper::withdraw(const char* name, const Request& a, void* queue, const void* processor) {
@@ -211,6 +216,10 @@ int32_t experts_keep(const Request* a, void* queue) {
   if (int e = keeper::withdraw(__func__, *a, queue)) return e;
   if (int e = honeypot::launch(__func__, transfer<false>, 160, 128, Transfer{*a, nullptr}, queue)) return e;
   return keeper::finish(__func__, *a, queue);
+}
+
+int32_t experts_forget(const experts_forget_t* a, void* queue) {
+  return honeypot::launch(__func__, forget, 1, 1024, *a, queue);
 }
 
 int32_t experts_keep_six(const experts_keep_six_t* a, void* queue) {

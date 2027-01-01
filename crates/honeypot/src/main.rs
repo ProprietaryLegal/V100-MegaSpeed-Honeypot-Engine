@@ -247,17 +247,42 @@ fn serve<'a>(options: &Options, head: Head, start: impl FnOnce() -> Result<Load<
         let form = scope.spawn(|| form(options, &head));
         (start(), form.join().expect("no form panics"))
     });
+    let load = load?;
     let form = form?;
-    let started = load?(Phrases::new(form.phrases()))?;
+    let phrases = Phrases::new(form.phrases());
+    // Build grammar tries in the shadow of weight loading for families that support constrained output.
+    let prebuild = head.family != pack::deepseek::FAMILY;
+    let (started, words) = std::thread::scope(|scope| {
+        let words = prebuild.then(|| scope.spawn(|| web::Words::build(&*form)));
+        let started = load(phrases);
+        let words = words.and_then(|h| h.join().expect("grammar words does not panic"));
+        (started, words)
+    });
+    let started = started?;
     let engine: Arc<dyn Engine> = started.engine.clone();
     signals::at_end(move |sender| {
+        use std::io::Write;
+        let began = std::time::Instant::now();
         web::shutdown::begin();
         eprintln!("honeypot: process {sender} says that it is to end, and it does when the cards have done what is under way");
-        started.end();
-        std::process::exit(0);
+        let (desk, cards) = started.end_timed();
+        let t_streams = std::time::Instant::now();
+        web::shutdown::finish();
+        let streams = t_streams.elapsed();
+        eprintln!(
+            "honeypot: stopped in {:.1} ms (desk {:.1} ms, cards+archive {:.1} ms, streams {:.1} ms); leaving without driver teardown",
+            began.elapsed().as_secs_f64() * 1e3,
+            desk.as_secs_f64() * 1e3,
+            cards.as_secs_f64() * 1e3,
+            streams.as_secs_f64() * 1e3,
+        );
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        watch::end_clean();
     }).map_err(|why| why.to_string())?;
     eprintln!("honeypot: {} answers on http://{}:{}", engine.facts().name, options.host, options.port);
     let mut model = web::Model::new(engine, form);
+    if let Some(words) = words { model = model.with_words(words); }
     if head.family == nano::FAMILY { model = model.with_plain_forms(); }
     if head.family == pack::deepseek::FAMILY { model = model.with_deepseek_messages().with_check(deepseek_request); }
     if head.pictures { model = model.with_pictures(pack::sha256, !options.on_paper()); }
@@ -271,7 +296,10 @@ fn begin<'a, F: Family + 'a>(family: F, packs: Vec<Pack>, options: &'a Options) 
 
 /// Everything that can be known without a card: does the pack fit, and is every round it would run in order?
 fn check<S: desk::Model, F: Family<S>>(family: &F, options: &Options) -> Result<(), String> {
-    audit(&family.fit(options.without_a_card(), &options.wishes)?, options)
+    let room = options.without_a_card();
+    let fit = family.fit(room, &options.wishes)?;
+    model::check_room(&fit.parts, room)?;
+    audit(&fit, options)
 }
 
 fn audit<P: model::Part, S: desk::Model>(fit: &model::Fit<P, S>, options: &Options) -> Result<(), String> {
@@ -290,13 +318,15 @@ fn audit<P: model::Part, S: desk::Model>(fit: &model::Fit<P, S>, options: &Optio
         println!("host store {} bytes across {cards} cards, {teams} teams with {} common and {} window pages each",
             pinned * teams, plan.common.pages, plan.window.pages);
     }
+    let cards = fit.parts.len();
     for (card, part) in fit.parts.iter().enumerate() {
         let plan = part.plan();
+        let block = model::block_bytes(part, card, cards)?;
         let rounds: Vec<_> = part.recorded().into_iter().chain(part.others()).collect();
         for shape in &rounds {
-            plan.audit(&part.steps(shape)).map_err(|why| format!("card {card}, {shape:?}: {why}"))?;
+            part.audit(shape).map_err(|why| format!("card {card}, {shape:?}: {why}"))?;
         }
-        println!("card {card}: {} bytes, {} of them weights; {} rounds in order", plan.here, plan.weights.bytes, rounds.len());
+        println!("card {card}: {block} bytes ({} plan, {} of them weights); {} rounds in order", plan.here, plan.weights.bytes, rounds.len());
     }
     let (batching, settings) = (&fit.batching, &fit.settings);
     if let Some(plan) = batching.batching() {
@@ -397,8 +427,119 @@ fn staged_capacity() {
 }
 
 #[test]
-fn deepseek_sh_resolves_relative_engram_dir_from_caller_cwd() {
+fn resident_exl3_eight_card_check() {
+    use std::collections::BTreeMap;
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../deepseek/tests/1214.json");
+    let config = json::parse(&std::fs::read(path).unwrap()).unwrap();
+    let sizes = config.at("config").object().unwrap();
+    let parsed = deepseek::Sizes::read(sizes).unwrap();
+    let digest = include_str!("../../deepseek/tests/index.sha256").trim();
+    // Exact 40-layer V-8 counts (7,449 native words.rs + 7,911 EXL3 exl3-8r-v3).
+    const V8: [(usize, usize, [usize; 4]); 40] = [
+        (79, 305, [191139840, 191139840, 192430080, 192430080]),
+        (140, 244, [177192960, 177192960, 177070080, 177070080]),
+        (131, 253, [181555200, 181555200, 181002240, 181002240]),
+        (130, 254, [173035520, 173035520, 172933120, 172933120]),
+        (147, 237, [168284160, 168284160, 170680320, 170680320]),
+        (162, 222, [163450880, 163450880, 161873920, 161873920]),
+        (146, 238, [169820160, 169820160, 170434560, 170434560]),
+        (181, 203, [147066880, 147066880, 146186240, 146186240]),
+        (177, 207, [151408640, 151408640, 151060480, 151060480]),
+        (199, 185, [135659520, 135659520, 135290880, 135290880]),
+        (225, 159, [115998720, 115998720, 115138560, 115138560]),
+        (232, 152, [110223360, 110223360, 110776320, 110776320]),
+        (254, 130, [99676160, 99676160, 96993280, 96993280]),
+        (246, 138, [99328000, 99328000, 99368960, 99368960]),
+        (262, 122, [87511040, 87511040, 84275200, 84275200]),
+        (228, 156, [108236800, 108236800, 107970560, 107970560]),
+        (264, 120, [81920000, 81920000, 82677760, 82677760]),
+        (275, 109, [73277440, 73277440, 72151040, 72151040]),
+        (251, 133, [90316800, 90316800, 89763840, 89763840]),
+        (223, 161, [108441600, 108441600, 107950080, 107950080]),
+        (131, 253, [175718400, 175718400, 174489600, 174489600]),
+        (150, 234, [159027200, 159027200, 159109120, 159109120]),
+        (152, 232, [152678400, 152678400, 152555520, 152555520]),
+        (172, 212, [133222400, 133222400, 134778880, 134778880]),
+        (175, 209, [134123520, 134123520, 133693440, 133693440]),
+        (144, 240, [148275200, 148275200, 147189760, 147189760]),
+        (188, 196, [120975360, 120975360, 122511360, 122511360]),
+        (184, 200, [123453440, 123453440, 122060800, 122060800]),
+        (206, 178, [110735360, 110735360, 110632960, 110632960]),
+        (206, 178, [106004480, 106004480, 105041920, 105041920]),
+        (189, 195, [114974720, 114974720, 116162560, 116162560]),
+        (206, 178, [102891520, 102891520, 101888000, 101888000]),
+        (204, 180, [105246720, 105246720, 103956480, 103956480]),
+        (221, 163, [92241920, 92241920, 94658560, 94658560]),
+        (230, 154, [86609920, 86609920, 88309760, 88309760]),
+        (198, 186, [103464960, 103464960, 102973440, 102973440]),
+        (205, 179, [101335040, 101335040, 100679680, 100679680]),
+        (127, 257, [182456320, 182456320, 184340480, 184340480]),
+        (120, 264, [178626560, 178626560, 176558080, 176558080]),
+        (89, 295, [200867840, 200867840, 199106560, 199106560]),
+    ];
+    let heads: Vec<_> = (0..8)
+        .map(|r| {
+            let rank = pack::Rank::new(r, 8).unwrap();
+            let lane = r % 4;
+            let specs: BTreeMap<_, _> = pack::deepseek::Stage::of(rank)
+                .unwrap()
+                .layers()
+                .map(|i| (i, pack::deepseek::LayerExl3 { native: V8[i].0, held: V8[i].1, tr_words: V8[i].2[lane] }))
+                .collect();
+            let image = pack::deepseek::Image::with_exl3(&parsed, rank, specs).unwrap();
+            image.reserved_head(sizes.clone(), digest).unwrap()
+        })
+        .collect();
+    // No host routed expert table — only Engram tables + token map.
+    assert_eq!(host_weights(&heads[0]).unwrap(), (384006168 + 384016682) * 264 + 129280 * 4);
+    let head_refs: Vec<_> = heads.iter().collect();
+    let family = deepseek::DeepSeek::read(&head_refs).unwrap();
+    family.check_cards(8).unwrap();
+    let args = |room: u64| {
+        let argv = ["check", path, "--chats", "4", "--longest", "524288", "--room"];
+        Options::read(argv.map(String::from).into_iter().chain([room.to_string()])).unwrap()
+    };
+    assert!(check(&family, &args(30_000 << 20)).is_err());
+    // Stranger's eight 32 GB V100 cards (32,290 MiB usable), four chats of 524,288 tokens.
+    let opts = args(32_290 << 20);
+    let fit = family.fit(opts.without_a_card(), &opts.wishes).unwrap();
+    assert!(!desk::Model::guesses_on(&fit.batching), "two boards gain nothing from a round begun early");
+    audit(&fit, &opts).unwrap();
+}
+
+/// Serializes executable-file creation and child-process spawning across `honeypot` unit tests
+/// so a sibling thread's `fork()` can never inherit an open write descriptor (`ETXTBSY`).
+#[cfg(test)]
+pub(crate) static EXEC_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn write_exec(path: &std::path::Path, content: &str) {
     use std::os::unix::fs::PermissionsExt;
+    let _guard = EXEC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::write(path, content).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(test)]
+fn copy_exec(from: &std::path::Path, to: &std::path::Path) {
+    let _guard = EXEC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::copy(from, to).unwrap();
+}
+
+#[cfg(test)]
+fn run_exec(cmd: &mut std::process::Command) -> std::process::Output {
+    let child = {
+        let _guard = EXEC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn deepseek_sh_resolves_relative_engram_dir_from_caller_cwd() {
     use std::path::Path;
     use std::process::Command;
 
@@ -412,38 +553,36 @@ fn deepseek_sh_resolves_relative_engram_dir_from_caller_cwd() {
     }
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
     for name in ["deepseek.sh", "common.sh"] {
-        std::fs::copy(src.join(name), repo.join("scripts").join(name)).unwrap();
+        copy_exec(&src.join(name), &repo.join("scripts").join(name));
     }
     std::fs::write(repo.join("out/packs/deepseek-12/rank0.hpk"), "pack").unwrap();
     let fake = repo.join("out/build/release/honeypot");
-    std::fs::write(
+    write_exec(
         &fake,
         "#!/usr/bin/env bash\nset -e\nwhile (($#)); do\n  if [[ $1 == --engram-dir ]]; then\n    printf 'DIR=%s\\n' \"$2\"\n    [[ -d $2 ]] && echo 'EXISTS=1' || echo 'EXISTS=0'\n    exit 0\n  fi\n  shift\ndone\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
-    let out = Command::new(repo.join("scripts/deepseek.sh"))
-        .args(["--settings", "12"])
-        .current_dir(&caller)
-        .env_remove("HONEYPOT_HOME")
-        .env("ENGRAM", "drive")
-        .env("ENGRAM_DIR", "my tables")
-        .output()
-        .unwrap();
+    let out = run_exec(
+        Command::new(repo.join("scripts/deepseek.sh"))
+            .args(["--settings", "12"])
+            .current_dir(&caller)
+            .env_remove("HONEYPOT_HOME")
+            .env("ENGRAM", "drive")
+            .env("ENGRAM_DIR", "my tables"),
+    );
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "{text}");
     assert!(text.contains("EXISTS=1"), "relative ENGRAM_DIR did not resolve against caller cwd: {text}");
 
     // Also resolve a non-existent relative ENGRAM_DIR (with spaces) to its full path from caller cwd.
-    let missing = Command::new(repo.join("scripts/deepseek.sh"))
-        .args(["--settings", "12"])
-        .current_dir(&caller)
-        .env_remove("HONEYPOT_HOME")
-        .env("ENGRAM", "drive")
-        .env("ENGRAM_DIR", "missing tables/sub")
-        .output()
-        .unwrap();
+    let missing = run_exec(
+        Command::new(repo.join("scripts/deepseek.sh"))
+            .args(["--settings", "12"])
+            .current_dir(&caller)
+            .env_remove("HONEYPOT_HOME")
+            .env("ENGRAM", "drive")
+            .env("ENGRAM_DIR", "missing tables/sub"),
+    );
     let mtext = format!("{}{}", String::from_utf8_lossy(&missing.stdout), String::from_utf8_lossy(&missing.stderr));
     let expected = caller.join("missing tables/sub");
     let _ = std::fs::remove_dir_all(&root);
@@ -453,7 +592,6 @@ fn deepseek_sh_resolves_relative_engram_dir_from_caller_cwd() {
 
 #[test]
 fn deepseek_sh_does_not_save_drive_when_drive_probe_fails() {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::Command;
 
@@ -465,17 +603,15 @@ fn deepseek_sh_does_not_save_drive_when_drive_probe_fails() {
     }
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
     for name in ["deepseek.sh", "common.sh"] {
-        std::fs::copy(src.join(name), repo.join("scripts").join(name)).unwrap();
+        copy_exec(&src.join(name), &repo.join("scripts").join(name));
     }
     std::fs::write(repo.join("out/packs/deepseek-12/rank0.hpk"), "pack").unwrap();
     let fake = repo.join("out/build/release/honeypot");
     // auto picks memory and exits 0 without probing io_uring; explicit drive fails io_uring probe.
-    std::fs::write(
+    write_exec(
         &fake,
         "#!/usr/bin/env bash\nset -e\nmode=\nwhile (($#)); do\n  [[ $1 == --engram ]] && mode=$2\n  shift\ndone\nif [[ $mode == drive ]]; then\n  echo 'honeypot: io_uring_setup refused (EPERM; Docker default seccomp)' >&2\n  exit 1\nfi\nprintf 'Engram auto chose memory.\\nEngram bytes 213689598976 17040496400 520000000000 203073081344 unlimited\\n'\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let script = repo.join("scripts/deepseek.sh");
     let py = "import os, pty, subprocess, sys\n\
@@ -489,7 +625,7 @@ fn deepseek_sh_does_not_save_drive_when_drive_probe_fails() {
         os.close(m)\n\
         print(out, end='')\n\
         sys.exit(p.returncode)\n";
-    let out = Command::new("python3").args(["-c", py, script.to_str().unwrap()]).output().unwrap();
+    let out = run_exec(Command::new("python3").args(["-c", py, script.to_str().unwrap()]));
     let saved = repo.join("out/packs/deepseek-12.engram").exists();
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(!out.status.success(), "expected failing drive check: {text}");
@@ -503,21 +639,17 @@ fn deepseek_sh_does_not_save_drive_when_drive_probe_fails() {
     std::fs::write(repo.join("Cargo.lock"), "1").unwrap();
     std::fs::write(repo.join("rust-toolchain.toml"), "1").unwrap();
     for stub in [repo.join("build.sh"), repo.join("kernels/build.sh")] {
-        std::fs::write(&stub, "#!/usr/bin/env bash\n").unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_exec(&stub, "#!/usr/bin/env bash\n");
     }
     std::fs::write(repo.join("out/packs/deepseek-4/rank0.hpk"), "pack").unwrap();
-    std::fs::write(repo.join("out/build/release/pack"), "#!/usr/bin/env bash\n").unwrap();
+    write_exec(&repo.join("out/build/release/pack"), "#!/usr/bin/env bash\n");
     std::fs::write(repo.join("out/build/release/kernels/libhoneypot_round.so"), "so").unwrap();
     let smi = repo.join("bin/nvidia-smi");
-    std::fs::write(&smi, "#!/usr/bin/env bash\necho \"00000000:1$2:00.0, Tesla V100-SXM2-32GB, 32768, 4\"\n").unwrap();
-    std::fs::set_permissions(&smi, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(
+    write_exec(&smi, "#!/usr/bin/env bash\necho \"00000000:1$2:00.0, Tesla V100-SXM2-32GB, 32768, 4\"\n");
+    write_exec(
         &fake,
         "#!/usr/bin/env bash\nset -e\nmode=\nwhile (($#)); do\n  [[ $1 == --engram ]] && mode=$2\n  shift\ndone\nif [[ $mode == drive ]]; then\n  echo 'Engram drive does not fit: card plan failed.'\n  exit 1\nfi\nprintf 'Engram auto chose memory.\\nEngram bytes 213689598976 17040496400 520000000000 203073081344 unlimited\\n'\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let py_serve = "import os, pty, subprocess, sys\n\
         m, s = pty.openpty()\n\
         env = {k: v for k, v in os.environ.items() if k not in ('HONEYPOT_HOME', 'ENGRAM', 'ENGRAM_DIR', 'PICTURES', 'OPTIONS')}\n\
@@ -530,14 +662,68 @@ fn deepseek_sh_does_not_save_drive_when_drive_probe_fails() {
         os.close(m)\n\
         print(out, end='')\n\
         sys.exit(p.returncode)\n";
-    let sout = Command::new("python3")
-        .args(["-c", py_serve, script.to_str().unwrap(), repo.join("bin").to_str().unwrap()])
-        .output()
-        .unwrap();
+    let sout = run_exec(
+        Command::new("python3").args(["-c", py_serve, script.to_str().unwrap(), repo.join("bin").to_str().unwrap()]),
+    );
     let saved4 = repo.join("out/packs/deepseek-4.engram").exists();
     let stext = format!("{}{}", String::from_utf8_lossy(&sout.stdout), String::from_utf8_lossy(&sout.stderr));
     let _ = std::fs::remove_dir_all(&root);
     assert!(!sout.status.success(), "expected failing drive check on serve: {stext}");
     assert!(!saved4, "deepseek.sh saved 'drive' on serve when second check failed: {stext}");
     assert!(stext.contains("card plan failed"), "serve swallowed failing second check output: {stext}");
+}
+
+/// `DeepSeek::place` reserves the measured 51 MiB/slot + 64 MiB for 4-card CUDA graphs and packs expert
+/// places into the rest of V100 memory; `check` must accept the 4-card 8-chat plan `fit` builds.
+#[test]
+fn copies_3_check_refuses_four_card_eight_chats_that_fit_builds() {
+    let text = include_bytes!("../../deepseek/tests/1214.json");
+    let config = json::parse(text).unwrap().at("config").object().unwrap().clone();
+    let sizes = deepseek::Sizes::read(&config).unwrap();
+    let digest = include_str!("../../deepseek/tests/index.sha256").trim();
+    let heads: Vec<_> = (0..4)
+        .map(|index| {
+            deepseek::Image::with_planes(&sizes, pack::Rank::new(index, 4).unwrap())
+                .unwrap()
+                .reserved_head(config.clone(), digest)
+                .unwrap()
+        })
+        .collect();
+    let family = deepseek::DeepSeek::read(&heads.iter().collect::<Vec<_>>()).unwrap();
+    let opts = Options::read(["check", "/tmp/fake-4c-pack", "--chats", "8", "--longest", "32768"].map(String::from).into_iter()).unwrap();
+    let room = opts.without_a_card();
+    let fit = family.fit(room, &opts.wishes).unwrap();
+    model::check_room(&fit.parts, room).unwrap();
+    check(&family, &opts).unwrap();
+}
+
+/// Unified recorded-graph reserve (`model::GRAPH_FIXED` 128 MiB above `V100` / 408 MiB against
+/// 32,494 MiB + `model::GRAPH_PER_ROUND` 3.2 MiB/round, `answers/graph-mem2.txt`) is enforced in
+/// both `fit` and `check`.
+#[test]
+fn copies_4_check_underestimates_fixed_driver_slab_and_disagrees_with_fit() {
+    let text = include_bytes!("../../deepseek/tests/1214.json");
+    let config = json::parse(text).unwrap().at("config").object().unwrap().clone();
+
+    // With packed 12-card scales, 12c 14/29/40 6 x 1M fits on V100 with ~667 MiB to spare,
+    // but a room only +6 MiB above `block_bytes` (omitting the ~467 MiB recorded-graph reserve)
+    // must be rejected by both `fit` and `check`, as must 8 x 1M on a default V100.
+    let f29 = deepseek::DeepSeek::with_planes_cut(&config, 29).unwrap();
+    let opts6 = Options::read(["check", "/tmp/fake-12c29", "--chats", "6", "--longest", "1048576"].map(String::from).into_iter()).unwrap();
+    let room = opts6.without_a_card();
+    let fit6 = f29.fit(room, &opts6.wishes).unwrap();
+    let max_block = fit6
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(r, p)| model::block_bytes(p, r, 12).unwrap())
+        .max()
+        .unwrap();
+    let tight_room = max_block + (6 << 20);
+    assert!(f29.fit(tight_room, &opts6.wishes).is_err(), "fit accepted 12c 14/29/40 6 x 1M with only +6 MiB above block_bytes");
+    let opts8 = Options::read(["check", "/tmp/fake-12c29", "--chats", "8", "--longest", "1048576"].map(String::from).into_iter()).unwrap();
+    assert!(
+        check(&f29, &opts8).is_err(),
+        "check accepted 12c 14/29/40 8 x 1M on a default 32,210.5 MiB V100"
+    );
 }

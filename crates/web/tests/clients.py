@@ -138,6 +138,8 @@ def check_http(url):
     assert "conflicts" in curl(url, "/tokenize", dict(model=model, messages=[replay]), 400)["error"]["message"]
     ids = curl(url, "/tokenize", {"model": model, "prompt": "A🌍"})
     assert ids["tokens"] == [65, 127757] and ids["count"] == 2
+    assert curl(url, "/tokenize", {"model": model, "prompt": "A🌍", "add_special_tokens": False}) == ids  # as clients of vLLM ask
+    assert "add_special_tokens" in curl(url, "/tokenize", {"model": model, "prompt": "A🌍", "add_special_tokens": True}, 400)["error"]["message"]
     assert curl(url, "/detokenize", {"model": model, "tokens": ids["tokens"]})["prompt"] == "A🌍"
     base = dict(model=model, messages=user)
     for option, value in [("n", 2), ("temperature", -1), ("top_p", 0), ("min_p", 2), ("top_k", -2),

@@ -36,7 +36,7 @@ impl<M: Model> Desk<M> {
     }
 
     /// All the rows that a reader has to read, those it has behind it too.
-    fn rows_of(&self, reader: &Reader) -> Rows {
+    pub(super) fn rows_of(&self, reader: &Reader) -> Rows {
         match reader {
             Reader::Here(chat) => self.running.iter().find(|r| r.chat.no == *chat).expect("a reader is here").whole(),
             Reader::New(entry) => {

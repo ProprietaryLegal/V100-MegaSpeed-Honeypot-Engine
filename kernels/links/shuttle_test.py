@@ -30,7 +30,8 @@ for size, damage in [(16, None), (3666432, None), (4460280, None), (10475520, No
                     wire[-1] ^= 1
                 if damage == "generation":
                     meta.put(np.array([1, 4092, 3, 8, 9, 0, 1, 4092], np.uint32))
-            links.door("shuttle", send=send, peer=8 if send != returning else 0,
+            peer = 8 if send != returning else 0
+            links.door("shuttle", send=send, rank=peer ^ 8, peer=peer,
                        tag=3 if not send and damage == "layer" else 2,
                        length=size, meta=meta, status=flags, checks=sums, rail=there.value,
                        input=source if send else None, output=None if send else dest)()

@@ -44,6 +44,49 @@ number!(/// Microseconds, from any start; only differences count.
 /// Rows of one page. Our attention kernels are built for it.
 pub const PAGE: u32 = 16;
 
+/// Cross-board or cross-pair wire kinds shared by model plans, card peer crossings,
+/// and runner startup checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Wire {
+    /// Forward stage handoff across four-card boards (`from -> from + 4`).
+    Stage,
+    /// Bidirectional host-mapped shuttle:
+    /// - `cards == 2`: Muse pair (`0 <-> 1`),
+    /// - `cards == 8`: two-board assist (`0..4 <-> 4..8`),
+    /// - `cards == 12`: three-board assist (`0..4 <-> 8..12`).
+    Shuttle,
+}
+
+/// Partner rank for a bidirectional shuttle wire, if `rank` participates.
+pub const fn shuttle_peer(cards: usize, rank: usize) -> Option<usize> {
+    match cards {
+        2 if rank < 2 => Some(rank ^ 1),
+        8 if rank < 8 => Some(rank ^ 4),
+        12 if rank < 4 || (rank >= 8 && rank < 12) => Some(rank ^ 8),
+        _ => None,
+    }
+}
+
+/// Outgoing stage peer (`rank -> rank + 4`), if `rank` feeds a following board.
+pub const fn stage_peer(cards: usize, rank: usize) -> Option<usize> {
+    if cards >= 8 && cards.is_multiple_of(4) && rank + 4 < cards {
+        Some(rank + 4)
+    } else {
+        None
+    }
+}
+
+/// Whether `from` may send a `wire` packet to `to` in a `cards`-card team.
+pub const fn may_send(cards: usize, wire: Wire, from: usize, to: usize) -> bool {
+    if from >= cards || to >= cards {
+        return false;
+    }
+    match wire {
+        Wire::Stage => matches!(stage_peer(cards, from), Some(p) if p == to),
+        Wire::Shuttle => matches!(shuttle_peer(cards, from), Some(p) if p == to),
+    }
+}
+
 impl Pos {
     pub const ZERO: Pos = Pos(0);
 

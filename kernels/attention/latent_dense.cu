@@ -5,10 +5,8 @@
 // experts/six.cu.)
 // The planes, products, sums and their order are those of slim.cu's slim5.
 //
-// Why: such a launch waits for its own work, not for the memory, and most of the work is to unpack the 5-bit codes. Here 32 weights take 118
-// instructions, of which 32 multiply: a code becomes a number in one fused multiply-add behind two logic steps (five.cuh), two steps of a group
-// are one turn of the loop, a row's inputs lie at fixed places, and the warps' groups turn from block to block, because ten groups on four
-// warps are 3, 3, 2, 2 and the blocks of one unit would all give the same quarter of it the longer share.
+// Why: one single-buffered kernel body (~7 KB) serves all four dense projections with shape as data (saving ~25 KB of SM I-cache across
+// query, groups and back), requesting x from L1/L2 before HBM weights so activations never queue behind 3 KB of weight loads.
 #include "../common/door.hpp"
 #include "../common/five.cuh"
 #include "../include/attention_doors.h"
@@ -18,8 +16,8 @@
 #include <cstdint>
 
 namespace {
-constexpr int Rows = 6, Pitch = 17, Half = Rows * Pitch;  // one group's inputs, 16 places of 16 bytes a row; a warp holds two groups
-constexpr int WarpBytes = 4096;
+constexpr int Rows = 6, Pitch = 17, One = Rows * Pitch;
+constexpr int WarpBytes = One * 16;  // 1,632 B/warp single-buffered (16 warps = 26,112 B <= 48 KB)
 
 struct Plane {  // Q5_K, tiles of 32 columns: codes, high bits, then step and offset, 16 bytes a lane; a group is four steps of 32 weights
   const uint4 *codes, *high, *scale;
@@ -31,9 +29,9 @@ struct Launch {
   Plane s[2];
   const half* x;
   int ldx, groups;
-  int chains;  // 4 or 8 warps that share a split: chain c adds groups c, c + chains, ... in order
-  int splits;  // halves of the width with a sum of their own, added last
-  int span;    // groups of a split
+  int chains;
+  int splits;
+  int span;  // groups of a split
 };
 struct Group {
   uint4 code[4], scale, high;
@@ -46,63 +44,84 @@ __device__ __forceinline__ void row_col(float (&c)[8], uint32_t ax, uint32_t ay,
 }
 __device__ __forceinline__ uint32_t word(const uint4& v, int i) { return i ? v.y : v.x; }
 
-__global__ void lean6(Launch p) {
+// Stream 32 weights 8 at a time from LDS (shared memory never queues behind HBM LDGs on sm_70) into MMA.
+__device__ __forceinline__ void step_mma_lds(float (&sum)[8], const uint4* s_in, const uint4& code, uint32_t high, uint32_t scale) {
+  constexpr int P[4] = {4, 4, 5, 6};
+  const half2 offset = honeypot::as_halves(__byte_perm(scale, scale, 0x3232)), up = honeypot::as_halves(0x60006000u);
+  half2 by[7];
+  by[6] = __hmul2(__hmul2(honeypot::as_halves(__byte_perm(scale, scale, 0x1010)), up), up);
+  by[5] = __hadd2(by[6], by[6]);
+  by[4] = __hadd2(by[5], by[5]);
+  const uint32_t codes[4] = {code.x, code.y, code.z, code.w};
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const uint4 in = s_in[i];
+    uint32_t w[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const int p = P[j], n = 4 * i + j;
+      const uint32_t bits =
+          (honeypot::five::moved(codes[i], p - 4 * j) & (0x000f000fu << p)) |
+          (honeypot::five::moved(high, p + 4 - n) & (0x00100010u << p));
+      w[j] = honeypot::as_bits(__hfma2(honeypot::as_halves(bits), by[p], offset));
+    }
+    row_col(sum, in.x, in.y, w[0], w[1]);
+    row_col(sum, in.z, in.w, w[2], w[3]);
+  }
+}
+
+// Single-buffered x in dynamic shared memory, x requested BEFORE HBM weights, one unified body for all four shapes.
+__global__ void __launch_bounds__(512) lean6(const __grid_constant__ Launch p) {
   extern __shared__ uint4 data[];
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
   const Plane& plane = p.s[blockIdx.x >= p.s[1].tile0];
   const int tile = blockIdx.x - plane.tile0, row = min((lane & 3) + (lane >> 4) * 4, Rows - 1);
-  const half* x = p.x + plane.x_off;
-  const int turn = blockIdx.x + blockIdx.x / 80;  // the blocks of a unit come 80 apart, or one after the other
+  const half* const x = p.x + plane.x_off;
+  const int turn = blockIdx.x + blockIdx.x / 80;
   const int part = warp & -p.chains, chain = (warp + turn) & (p.chains - 1), from_k = part ? p.span : 0;
   const int first = from_k + chain, end = from_k + p.span;
-  uint4* inputs = data + 2 * Half * warp;
+  uint4* const inputs = data + One * warp;
+  const uint4* const in_row = inputs + row * Pitch;
+
   Group now, next;
   uint4 rows[Rows / 2];
   float sum[8] = {};
-  int held = 0;
 #pragma unroll 1
   for (int g = first - p.chains;;) {
     const int ahead = g + p.chains;
-    if (ahead < end) {  // one group on its way while one is multiplied
+    if (ahead < end) {
+      // Request activations FIRST (L1/L2) BEFORE HBM weights so rows[] never queues behind 3 KB of HBM fetches.
+#pragma unroll
+      for (int i = 0; i < Rows / 2; ++i)
+        rows[i] = __ldg(reinterpret_cast<const uint4*>(x + static_cast<long long>((lane >> 4) + 2 * i) * p.ldx + ahead * 128) + (lane & 15));
       const size_t at = static_cast<size_t>(tile) * p.groups + ahead;
       next.scale = __ldcs(plane.scale + at * 32 + lane);
       next.high = __ldcs(plane.high + at * 32 + lane);
 #pragma unroll
       for (int i = 0; i < 4; ++i) next.code[i] = __ldcs(plane.codes + (at * 4 + i) * 32 + lane);
-#pragma unroll
-      for (int i = 0; i < Rows / 2; ++i) rows[i] = __ldg(reinterpret_cast<const uint4*>(x + ((lane >> 4) + 2 * i) * p.ldx + ahead * 128) + (lane & 15));
     }
     if (g >= first) {
 #pragma unroll 1
       for (int step = 0; step < 4; step += 2) {
 #pragma unroll
-        for (int u = 0; u < 2; ++u) {
-          uint4 in[4];
-#pragma unroll
-          for (int j = 0; j < 4; ++j) in[j] = inputs[held + row * Pitch + (step + u) * 4 + j];
-          uint32_t w[16];
-          honeypot::five::unpack(now.code[u], word(now.high, u), word(now.scale, u), w);
-#pragma unroll
-          for (int j = 0; j < 4; ++j) {
-            row_col(sum, in[j].x, in[j].y, w[4 * j], w[4 * j + 1]);
-            row_col(sum, in[j].z, in[j].w, w[4 * j + 2], w[4 * j + 3]);
-          }
-        }
-#pragma unroll
-        for (int u = 0; u < 2; ++u) now.code[u] = now.code[u + 2];
-        now.scale.x = now.scale.z, now.scale.y = now.scale.w, now.high.x = now.high.z, now.high.y = now.high.w;
+        for (int u = 0; u < 2; ++u)
+          step_mma_lds(sum, in_row + (step + u) * 4, now.code[u], word(now.high, u), word(now.scale, u));
+        now.code[0] = now.code[2];
+        now.code[1] = now.code[3];
+        now.scale.x = now.scale.z, now.scale.y = now.scale.w;
+        now.high.x = now.high.z, now.high.y = now.high.w;
       }
     }
     if (ahead >= end) break;
     g = ahead;
     now = next;
-    held = Half - held;
+    __syncwarp();  // ensure all lanes finished reading `inputs` before overwriting single buffer
 #pragma unroll
-    for (int i = 0; i < Rows / 2; ++i) inputs[held + ((lane >> 4) + 2 * i) * Pitch + (lane & 15)] = rows[i];
+    for (int i = 0; i < Rows / 2; ++i) inputs[((lane >> 4) + 2 * i) * Pitch + (lane & 15)] = rows[i];
     __syncwarp();
   }
   __syncthreads();
-  float2* sums = reinterpret_cast<float2*>(data);
+  float2* const sums = reinterpret_cast<float2*>(data);
 #pragma unroll
   for (int j = 0; j < 4; ++j) sums[((part + chain) * 4 + j) * 32 + lane] = make_float2(sum[2 * j], sum[2 * j + 1]);
   __syncthreads();
@@ -114,20 +133,20 @@ __global__ void lean6(Launch p) {
     for (int s = 0; s < p.splits; ++s) {
       float2 one{};
 #pragma unroll 1
-      for (int c = 0; c < p.chains; ++c, from += 128) one.x += from->x, one.y += from->y;
-      total.x = s ? total.x + one.x : one.x;
-      total.y = s ? total.y + one.y : one.y;
+      for (int c = 0; c < p.chains; ++c, from += 128) one.x = __fadd_rn(one.x, from->x), one.y = __fadd_rn(one.y, from->y);
+      total.x = s ? __fadd_rn(total.x, one.x) : one.x;
+      total.y = s ? __fadd_rn(total.y, one.y) : one.y;
     }
     *reinterpret_cast<half2*>(plane.out + plane.out_ld * m + tile * 32 + column) = __floats2half2_rn(total.x, total.y);
   }
 }
 
-// A matrix as its door names it, or two that share a launch. `inputs`: the pitch of the rows of x; `width`: how many of them a plane takes.
 struct Shape {
-  int inputs, width, chains, splits, outputs;  // outputs: the pitch of the result's rows
+  int inputs, width, chains, splits, outputs;
 };
 template <class Door>
-int32_t dense(const char* door, const Door* d, const Shape& s, const Plane& first, int blocks, void* queue, const Plane& second = {nullptr, nullptr, nullptr, nullptr, 0, 0, 1 << 30}) {
+int32_t dense(const char* door, const Door* d, const Shape& s, const Plane& first, int blocks, void* queue,
+              const Plane& second = {nullptr, nullptr, nullptr, nullptr, 0, 0, 1 << 30}) {
   const int warps = s.chains * s.splits, groups = s.width / 128;
   const Launch p{{first, second}, static_cast<const half*>(d->hidden), s.inputs, groups, s.chains, s.splits, groups / s.splits};
   lean6<<<blocks, 32 * warps, warps * WarpBytes, static_cast<cudaStream_t>(queue)>>>(p);

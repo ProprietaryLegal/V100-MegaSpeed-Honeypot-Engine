@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::chat::{Record, shared};
 use crate::model::*;
 use crate::order::{Depth, Overlap, Save, Start};
+use crate::prefix::{BLOCK, Prefix};
 use ::units::*;
 
 const CHUNK: u32 = 4092;
@@ -77,6 +78,51 @@ const FIXED_MS: f64 = 4.0;
 const PART_MS: f64 = 30.0;
 
 impl DeepSeekV41 {
+    /// Slowest-board (`beat`) and end-to-end (`way`) round times (us) for DeepSeek V4.1 on twelve V100s
+    /// (three boards X/Y/P, cut 14/29/40, 32K).
+    /// MEASURED 1 January 2027, run `m12n3b` (`answers/many2-trace.txt`, 04:07Z–04:12Z, `8eea189b`) & `answers/rounds.txt` (`86ffa620`):
+    ///   - 1 chat (recorded): X busy 2r..6r = 3.02, 3.30, 3.60, 3.95, 4.28 ms; way = 8.8, 9.5, 10.3, 11.1, 12.0 ms.
+    ///   - 2 chats (unrecorded): X busy 5r..8r = 5.20, 5.50, 5.83, 6.00 ms; way = 15.1, 15.9, 16.7, 17.8 ms.
+    ///   - 3 chats (`rounds.txt` / `rounds-full.txt`): 8r beat 6.55 ms, way 19.56 ms (~300 us/row beat, ~850 us/row way).
+    ///   - 4 chats (`steps.txt` +1.25 ms/chat on P): 8r beat 7.80 ms, way 22.11 ms.
+    pub const THREE_BOARD_TIMES: WriteTimes = WriteTimes {
+        beat: [
+            [2740, 3020, 3300, 3600, 3950, 4280,    0,    0],
+            [   0, 4300, 4600, 4900, 5200, 5500, 5830, 6000],
+            [   0,    0, 5050, 5350, 5650, 5950, 6250, 6550],
+            [   0,    0,    0, 6600, 6900, 7200, 7500, 7800],
+        ],
+        way: [
+            [8100,  8800,  9500, 10300, 11100, 12000,     0,     0],
+            [   0, 12400, 13300, 14200, 15100, 15900, 16700, 17800],
+            [   0,     0, 15310, 16160, 17010, 17860, 18710, 19560],
+            [   0,     0,     0, 18710, 19560, 20410, 21260, 22110],
+        ],
+        part_us: 16_800,
+    };
+
+    /// Slowest-board (`beat`, P = 20 layers + drafter + head) and end-to-end (`way`, order to words)
+    /// round times (us) for DeepSeek V4.1 on eight V100s with resident EXL3 (`crew_eight`, two boards 0..20 and 20..40).
+    /// MEASURED 1 January 2027, 04:20Z–04:26Z, run `join7a` (`b8b50b24`, 8 V100-SXM2-32GB 185 W, 32K, `answers/rounds8.txt`):
+    ///   - 1 chat (two chats alone, line full): 2..6r beat = 5.45, 5.81, 6.17, 6.66, 7.29 ms; way = 11.90, 12.50, 12.80, 13.40, 14.25 ms.
+    ///   - 2 chats (two shared rounds): 4..8r beat = 8.17, 8.64, 9.09, 9.52, 10.09 ms; way = 16.70, 17.20, 17.50, 18.10, 18.80 ms
+    ///     (2..3r extrapolated at ~470 us/row beat, ~500 us/row way; 3..4 chats +1.95 ms/chat beat, +2.90 ms/chat way ESTIMATE).
+    pub const TWO_BOARD_EXL3_TIMES: WriteTimes = WriteTimes {
+        beat: [
+            [5090, 5450, 5810,  6170,  6660,  7290,     0,     0],
+            [   0, 7230, 7700,  8170,  8640,  9090,  9520, 10090],
+            [   0,    0, 9650, 10120, 10590, 11040, 11470, 12040],
+            [   0,    0,    0, 12070, 12540, 12990, 13420, 13990],
+        ],
+        way: [
+            [11300, 11900, 12500, 12800, 13400, 14250,     0,     0],
+            [    0, 15700, 16200, 16700, 17200, 17500, 18100, 18800],
+            [    0,     0, 19100, 19600, 20100, 20400, 21000, 21700],
+            [    0,     0,     0, 22500, 23000, 23300, 23900, 24600],
+        ],
+        part_us: 25_000,
+    };
+
     /// The three boards that serve today.
     pub fn three_stages() -> Self {
         let layers = |count, full_ms| Layers { count, full_ms };
@@ -269,6 +315,96 @@ impl Model for DeepSeekV41 {
         self.go_on(memory, record, words, same)
     }
 
+    fn pick_up_with_prefix<'a>(
+        &self,
+        memory: &Memory,
+        record: Option<&Record>,
+        words: &[Word],
+        record_prefix: Option<&Prefix>,
+        copy_prefix: Option<&Prefix>,
+        query_prefix: &dyn Fn() -> Option<&'a Prefix>,
+    ) -> Option<Start> {
+        if words.len() <= 2 * STEP as usize {
+            return None;
+        }
+        let max_from_words = (words.len() as u32 - 1) / STEP * STEP - STEP;
+        let mut prompt_ruled_out = false;
+        if let Some(record) = record {
+            let mut min_at = record.done.0.saturating_sub(REACH).next_multiple_of(STEP).max(STEP);
+            if memory.ring.from.0 > 0 {
+                min_at = min_at.max((memory.ring.from.0 + WINDOW).next_multiple_of(STEP));
+            }
+            let max_at = record.done.0.min(memory.ring.end.0).min(max_from_words) / STEP * STEP;
+            if min_at <= max_at {
+                let need = (min_at + STEP) as usize;
+                let total = record.prompt.len() + record.answer.len();
+                if total >= need && words.len() >= need {
+                    let aligned = need / BLOCK * BLOCK;
+                    // Check the partial trailing block first (at most 255 words), then the block sum.
+                    let may = record_slice_eq(record, words, aligned, need)
+                        && (aligned == 0
+                            || record_prefix.is_none_or(|rp| {
+                                rp.is_empty() || query_prefix().is_none_or(|qp| rp.may_match(qp, aligned))
+                            }));
+                    if may && record_slice_eq(record, words, 0, aligned) {
+                        let same = record_shared_from(record, words, need);
+                        let at = (same.0.min(words.len() as u32 - 1) / STEP * STEP).checked_sub(STEP)?;
+                        if (record.done.0.saturating_sub(REACH)..=record.done.0).contains(&at)
+                            && memory.ring.holds(at)
+                        {
+                            return Some(Start::Slot { at: Pos(at), from_copy: false });
+                        }
+                    } else if need <= record.prompt.len() {
+                        prompt_ruled_out = true;
+                    }
+                }
+            }
+        }
+        let copy = memory.copy.as_ref()?;
+        if prompt_ruled_out && record.is_some_and(|r| Arc::ptr_eq(&r.prompt, &copy.prompt)) {
+            return None;
+        }
+        let copy_len = copy.prompt.len();
+        if words.len() < copy_len {
+            return None;
+        }
+        let end = copy.ring.end.0;
+        let mut min_at = end.saturating_sub(REACH).next_multiple_of(STEP).max(STEP);
+        if copy.ring.from.0 > 0 {
+            min_at = min_at.max((copy.ring.from.0 + WINDOW).next_multiple_of(STEP));
+        }
+        let max_at = end.min(max_from_words) / STEP * STEP;
+        if min_at > max_at {
+            return None;
+        }
+        let aligned = copy_len / BLOCK * BLOCK;
+        if words[aligned..copy_len] != copy.prompt[aligned..copy_len] {
+            return None;
+        }
+        if aligned > 0
+            && let Some(cp) = copy_prefix
+            && !cp.is_empty()
+            && let Some(qp) = query_prefix()
+            && !cp.may_match(qp, aligned)
+        {
+            return None;
+        }
+        if words[..aligned] != copy.prompt[..aligned] {
+            return None;
+        }
+        let same = match record {
+            Some(record) if Arc::ptr_eq(&record.prompt, &copy.prompt) => {
+                Pos::of(copy_len + shared(&record.answer, &words[copy_len..]))
+            }
+            Some(record) => record.shared(words),
+            None => Pos::of(copy_len),
+        };
+        let at = (same.0.min(words.len() as u32 - 1) / STEP * STEP).checked_sub(STEP)?;
+        let at = at.min(end) / STEP * STEP;
+        let fits = at + REACH >= end && copy.ring.holds(at);
+        fits.then_some(Start::Slot { at: Pos(at), from_copy: !memory.ring.holds(at) })
+    }
+
     fn reach(&self) -> Rows {
         Rows(REACH)
     }
@@ -346,6 +482,33 @@ fn staged_rows(left: u32, whole: u32) -> u32 {
     left - after
 }
 
+fn record_slice_eq(record: &Record, words: &[Word], from: usize, to: usize) -> bool {
+    if from == to {
+        return true;
+    }
+    let p = record.prompt.len();
+    if to <= p {
+        record.prompt[from..to] == words[from..to]
+    } else if from >= p {
+        record.answer[from - p..to - p] == words[from..to]
+    } else {
+        record.prompt[from..p] == words[from..p] && record.answer[..to - p] == words[p..to]
+    }
+}
+
+fn record_shared_from(record: &Record, words: &[Word], verified: usize) -> Pos {
+    let p = record.prompt.len();
+    if verified < p {
+        let more = shared(&record.prompt[verified..], &words[verified..]);
+        let done = verified + more;
+        let ans = if done == p { shared(&record.answer, &words[done..]) } else { 0 };
+        Pos::of(done + ans)
+    } else {
+        let a = verified - p;
+        Pos::of(verified + shared(&record.answer[a..], &words[verified..]))
+    }
+}
+
 /// The rows of the next chunk: `left` to the prompt's end, `whole` when the chat began.
 /// The last 3,072 rows go in three equal chunks counted from the end, the rows before them in full chunks; fewer than 64 never stand alone.
 fn chunk_rows(left: u32, whole: u32) -> u32 {
@@ -396,5 +559,31 @@ mod tests {
         assert_eq!(model.parts(4092, Depth::All), [14, 14, 12]);
         assert_eq!(model.parts(4092, Depth::First { layers: 21 }), [14, 7, 1]);
         assert_eq!(model.parts(64, Depth::All), [2, 2, 2]);
+    }
+
+    #[test]
+    fn hash_collision_never_confirms_a_mismatch() {
+        let model = DeepSeekV41::three_stages();
+        let prompt: Arc<[Word]> = (0..1024).map(|i| Word(100 + i)).collect();
+        let mut memory = model.unused();
+        model.begin(&mut memory, Start::Empty, None);
+        model.ordered(&mut memory, Pos(1024), &prompt);
+        let record = Record { prompt: prompt.clone(), pictures: Default::default(), answer: vec![], done: Pos(1024) };
+
+        // Differ inside the hashed blocks (word 100), keeping the trailing block identical.
+        let mut other = prompt.to_vec();
+        other[100] = Word(999_999);
+        // Forge identical sums for both slot and query so `may_match` returns true.
+        let forged = Prefix::from_sums(vec![42; 4]);
+        let hit = model.pick_up_with_prefix(
+            &memory,
+            Some(&record),
+            &other,
+            Some(&forged),
+            Some(&forged),
+            &|| Some(&forged),
+        );
+        assert_eq!(hit, None, "a matching sum must never confirm unequal words");
+        assert_eq!(hit, model.pick_up(&memory, Some(&record), &other));
     }
 }

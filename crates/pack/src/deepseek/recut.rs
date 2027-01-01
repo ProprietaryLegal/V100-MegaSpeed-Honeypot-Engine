@@ -2,7 +2,7 @@
 //! Reuse the twelve original files. No second copy of the routed weights on disk or in the page cache.
 //! Every source block is checked before any part of it is used, including the ends of a span.
 
-use super::{Choices, Image, QUARTER, Sizes};
+use super::{Arrays, BALANCED_YP, Choices, Image, QUARTER, Sizes, words};
 use crate::format::{MAGIC, PREFIX, VERSION, head_bytes};
 use crate::{BLOCK, BadBlock, Crc32c, Head, PAGE, Pack, Rank, aligned, invalid};
 use std::fs::{self, File, OpenOptions};
@@ -10,7 +10,7 @@ use std::io::{Result, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt, symlink};
 use std::path::Path;
 
-pub const LAYER: usize = 384 * QUARTER;
+const EXPERTS: usize = 384;
 
 struct Input {
     pack: Pack,
@@ -26,7 +26,10 @@ impl Input {
         let path = folder.join(format!("rank{rank}.hpk"));
         let pack = Pack::open(&path)?;
         let head = pack.head();
-        let image = Image::with_planes(&Sizes::read(&model.sizes)?, Rank::new(rank, 12)?)?;
+        let image = Image::of_head(&Sizes::read(&model.sizes)?, head, &Choices::published())?;
+        if image.rank != Rank::new(rank, 12)? {
+            return Err(invalid(format!("source rank {rank} has unexpected rank metadata")));
+        }
         let mut expected = model.sizes.clone();
         image.describe_head(&mut expected);
         if head.fingerprint != model.fingerprint
@@ -102,55 +105,87 @@ impl Panels {
             return Err(invalid("expected a card image with host experts"));
         }
         image.verify(resident)?;
-        Self::from_twelve(&folder.join("experts"), resident)
+        Self::from_twelve(&folder.join("experts"), resident, resident)
     }
 
-    fn from_twelve(folder: &Path, resident: &Head) -> Result<Self> {
-        let layers = super::Stage::of(resident.rank)?.layers();
+    fn from_twelve(folder: &Path, resident: &Head, source_model: &Head) -> Result<Self> {
+        let sizes = Sizes::read(&resident.sizes)?;
+        let image = Image::of_head(&sizes, resident, &Choices::published())?;
+        let layers = image.layers;
         let lane = resident.rank.index() % 4;
         let mut sources = Vec::new();
+        let mut next = 0usize;
         for index in [lane, 4 + lane, 8 + lane] {
-            let span = super::Stage::of(Rank::new(index, 12)?)?.layers();
-            if span.start < layers.end && span.end > layers.start {
-                sources.push(Input::open(folder, index, resident)?);
+            let candidate = Input::open(folder, index, source_model)?;
+            let span = &candidate.image.layers;
+            if span.start != next || span.is_empty() {
+                return Err(invalid(format!(
+                    "source rank {index} has layers {:?}, expected start {next}",
+                    span
+                )));
             }
+            next = span.end;
+            if span.start < layers.end && span.end > layers.start {
+                sources.push(candidate);
+            }
+        }
+        if next != sizes.layers.len() {
+            return Err(invalid(format!(
+                "source ranks for lane {lane} cover 0..{next}, expected 0..{}",
+                sizes.layers.len()
+            )));
         }
         Ok(Self { sources, layers })
     }
 
-    /// Codes for W1 and W3, their scales, then codes for W2 and its scales.
+    /// Codes for W1 and W3, their scales, then codes for W2 and its scales, as words.rs lays them.
     pub fn layer(&mut self, i: usize, dst: &mut [u8]) -> Result<()> {
-        if !self.layers.contains(&i) || dst.len() != LAYER {
+        if !self.layers.contains(&i) || dst.len() != words::LAYER {
             return Err(invalid(format!(
-                "layer {i} at {} bytes outside {:?} at {LAYER}",
+                "layer {i} at {} bytes outside {:?} at {}",
                 dst.len(),
-                self.layers
+                self.layers,
+                words::LAYER
             )));
         }
         let source = self
             .sources
             .iter_mut()
-            .find(|s| s.image.stage.layers().contains(&i))
+            .find(|s| s.image.layers.contains(&i))
             .ok_or_else(|| invalid(format!("no source for layer {i}")))?;
         let up = &source.image.spans[&format!("{i}.up")];
         let down = &source.image.spans[&format!("{i}.down")];
-        if up.end != down.start || up.len() != LAYER / 3 * 2 || down.len() != LAYER / 3 {
+        if up.end != down.start || up.len() != EXPERTS * QUARTER / 3 * 2 || down.len() != EXPERTS * QUARTER / 3 {
             return Err(invalid(format!("wrong TP4 panel spans at layer {i}")));
         }
-        source.copy(up.start, dst)
+        let mut left = dst;
+        for (half, from) in [up.start, down.start].into_iter().enumerate() {
+            let [codes, scales] = [words::PLANES[2 * half], words::PLANES[2 * half + 1]].map(|plane| EXPERTS * plane);
+            let (planes, rest) = left.split_at_mut(codes + scales);
+            let (codes, scales) = planes.split_at_mut(codes);
+            source.copy(from, codes)?;
+            // A byte for each 32 codes of half a byte.
+            let mut bytes = vec![0; words::PLANES[2 * half] / 16];
+            for (expert, to) in scales.chunks_exact_mut(words::PLANES[2 * half + 1]).enumerate() {
+                source.copy(from + codes.len() + expert * bytes.len(), &mut bytes)?;
+                words::pack(half, &bytes, to).map_err(|why| invalid(format!("layer {i}, expert {expert}: {why}")))?;
+            }
+            left = rest;
+        }
+        Ok(())
     }
 
     /// One disjoint, pinned destination per rank. No layer-sized temporary.
     pub fn fill(&mut self, dst: &mut [u8]) -> Result<()> {
-        if dst.len() != self.layers.len() * LAYER {
+        if dst.len() != self.layers.len() * words::LAYER {
             return Err(invalid(format!(
                 "{} layers require {} bytes, got {}",
                 self.layers.len(),
-                self.layers.len() * LAYER,
+                self.layers.len() * words::LAYER,
                 dst.len()
             )));
         }
-        for (i, bytes) in self.layers.clone().zip(dst.chunks_exact_mut(LAYER)) {
+        for (i, bytes) in self.layers.clone().zip(dst.chunks_exact_mut(words::LAYER)) {
             self.layer(i, bytes)?;
         }
         Ok(())
@@ -210,11 +245,12 @@ impl Panels {
     }
 }
 
-/// Make only the resident images. The original pack must remain in place.
-/// A partial rank never appears under a name the server will open.
+/// Make only the resident images (4 or 8 cards with host experts), or recut a twelve-card pack
+/// from `14 / 28 / 40` to `14 / 29 / 40` (symlinking unchanged ranks 0..3 and rewriting ranks 4..11).
+/// The original pack must remain in place. A partial rank never appears under a name the server will open.
 pub fn from_twelve(source: &Path, output: &Path, cards: usize) -> Result<()> {
-    if !matches!(cards, 4 | 8) {
-        return Err(invalid("recut 1214 to four or eight cards"));
+    if !matches!(cards, 4 | 8 | 12) {
+        return Err(invalid("recut 1214 to four, eight, or twelve (14/29/40) cards"));
     }
     let source = source.canonicalize()?;
     let first = Pack::open(source.join("rank0.hpk"))?;
@@ -228,13 +264,31 @@ pub fn from_twelve(source: &Path, output: &Path, cards: usize) -> Result<()> {
         return Err(invalid("expected the published four-bit expert recipe"));
     }
     let mut ranks = Vec::new();
-    for n in 0..cards {
-        let image = Image::with_planes(&sizes, Rank::new(n, cards)?)?;
+    let start = if cards == 12 { 4 } else { 0 };
+    let arrays = Arrays::of(model)?;
+    if model.rank != Rank::new(0, 12)? {
+        return Err(invalid(format!(
+            "source pack must be a twelve-card pack (rank0 has rank {}/{})",
+            model.rank.index(),
+            model.rank.count()
+        )));
+    }
+    if arrays == Arrays::Exl3 {
+        return Err(invalid("cannot recut an EXL3 pack"));
+    }
+    for n in start..cards {
+        let image = if cards == 12 {
+            Image::describe_cut(&sizes, Rank::new(n, 12)?, BALANCED_YP, &Choices::published(), arrays, Default::default())?
+        } else {
+            Image::with_planes(&sizes, Rank::new(n, cards)?)?
+        };
         let head = image.reserved_head(model.sizes.clone(), &model.fingerprint)?;
-        ranks.push((Panels::from_twelve(&source, &head)?, head));
+        ranks.push((Panels::from_twelve(&source, &head, model)?, head));
     }
     fs::create_dir(output)?;
-    symlink(&source, output.join("experts"))?;
+    if cards != 12 {
+        symlink(&source, output.join("experts"))?;
+    }
     if sees {
         symlink(pictures, output.join(crate::deepseek_eyes::FILE))?;
     }
@@ -255,18 +309,27 @@ pub fn from_twelve(source: &Path, output: &Path, cards: usize) -> Result<()> {
     for (mut panels, mut head) in ranks {
         let rank = head.rank.index();
         panels.write(&output.join(format!("rank{rank}.partial")), &mut head)?;
-        println!(
-            "rank {rank} has {} resident bytes, {} expert bytes on host",
-            head.data_bytes,
-            panels.layers.len() * LAYER
-        );
+        if cards == 12 {
+            println!("rank {rank} has {} resident bytes (layers {:?})", head.data_bytes, panels.layers);
+        } else {
+            println!(
+                "rank {rank} has {} resident bytes, {} expert bytes on host",
+                head.data_bytes,
+                panels.layers.len() * words::LAYER
+            );
+        }
     }
     // The server discovers the pack through rank zero.
-    for n in (0..cards).rev() {
+    for n in (start..cards).rev() {
         fs::rename(
             output.join(format!("rank{n}.partial")),
             output.join(format!("rank{n}.hpk")),
         )?;
+    }
+    if cards == 12 {
+        for n in (0..4).rev() {
+            symlink(source.join(format!("rank{n}.hpk")), output.join(format!("rank{n}.hpk")))?;
+        }
     }
     File::open(output)?.sync_all()
 }

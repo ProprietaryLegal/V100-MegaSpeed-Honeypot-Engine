@@ -34,6 +34,12 @@ impl<'a> Letter<'a> {
         &mut self.room[at..at + bytes]
     }
 
+    /// What is put next begins 32 bytes from all before it. Units of a card that ask the host for the same 32 bytes are answered one after the other: twenty numbers
+    /// 16 bytes apart come 4 us later than 32 apart.
+    pub fn apart(&mut self) {
+        self.used = self.used.next_multiple_of(32);
+    }
+
     /// The same for whole numbers of four bytes. `to` has room for exactly so many.
     pub fn numbers(&mut self, to: Spot, numbers: impl IntoIterator<Item = i32>) {
         let mut numbers = numbers.into_iter();
@@ -77,6 +83,19 @@ mod tests {
         assert_eq!(room[..24], [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0]);
         assert_eq!(room[32..36], [0; 4]);
         assert_eq!(room[48..52], [0xff; 4]);
+    }
+
+    #[test]
+    fn numbers_from_all_over_do_not_share_32_bytes() {
+        let mut room = vec![0xffu8; 128];
+        let mut letter = Letter::new(&mut room);
+        letter.numbers(here(0, 12), [7, 8, 9]);
+        for (at, number) in [(4096, 1), (4100, 2), (8192, 3)] {
+            letter.apart();
+            letter.numbers(here(at, 4), [number]);
+        }
+        assert_eq!(letter.parts(), [(here(0, 12), 0), (here(4096, 4), 32), (here(4100, 4), 64), (here(8192, 4), 96)]);
+        assert_eq!([room[0], room[32], room[64], room[96]], [7, 1, 2, 3]);
     }
 
     #[test]

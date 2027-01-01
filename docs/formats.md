@@ -159,6 +159,19 @@ The one-card 1CW holds FP16 rows. Its CUDA loader builds the panels.
 `python3 crates/pack/tests/qwen4_panels.py RANK.hpk rank0.1cw "$PWD/lib1cat_sm70.so"`
 compares with those bytes and checks the remaining FP16 planes.
 
+## DeepSeek packed expert scales
+
+When DeepSeek's routed experts reside in host memory and card pool places on four or eight cards, each quarter keeps its pack code planes (`1,152 × 2,560` bytes for gate and up, `5,120 × 288` for down) and packs its E8M0 byte scales (`b` for `2^(b − 127)`, one per 32 weights) **twenty to a little-endian 64-bit word** (`crates/pack/src/deepseek/words.rs`, `STRETCH = 20`).
+
+**MEASURED** across all routed experts of DeepSeek-V4.1-Flash-1214: within every stretch of twenty scales along a column, the largest lies at most six steps above the smallest.
+
+| Bits | Contents |
+|---|---|
+| `0..=3` | `least − 112`, where `least` (`113..=127`) is the minimum scale byte in the stretch (its FP16 exponent) |
+| `4 + 3j ..= 6 + 3j` (`j = 0..20`) | `scale[j] − least` (`0..=7`, with `scale[j] ≤ 128`, since FP16 holds no exponent above 128) |
+
+Gate and up have 160 scales per column in eight stretches of twenty (`73,728` bytes); down has 18 scales per column in one stretch of eighteen (`40,960` bytes, upper two 3-bit slots zero). Physical order is `[tile][stretch][lane]` across 32 lanes. A quarter's four planes take `[2,949,120, 73,728, 1,474,560, 40,960]` = `4,538,368` bytes instead of `4,700,160` bytes with byte scales (**3.4 % smaller**). The loader rejects any stretch with `least` outside `113..=127`, span above 7, or any scale above 128. The cards read this form in `kernels/experts/placed.cuh` and the processor in `crates/deepseek/src/processor/simd.rs`.
+
 ## Muse Glimmer 1.5
 
 The common sizes are hidden width 6656, MLP width 19968 and head width 128. Strip `model.language_model.` from text names. Prefix DFlash2 names with `dflash2.`. The same row and column cuts apply to panels and fp12 strips.
@@ -174,6 +187,20 @@ The common sizes are hidden width 6656, MLP width 19968 and head width 128. Stri
 | Other weights | Replicate draft `fc` in panels. Replicate norms, draft convolution weights and selector projection in FP16. |
 
 The head carries the layer types, RoPE settings, normalization parameters, output multiplier and draft targets. Activation calibration entries named `input_scale` are unused for FP16 activations. Use `--pictures` for the [vision tower](vision.md), from the release or from the BF16 original.
+
+## DeepSeek-V4.1-Flash eight-card EXL3 split banks (`exl3-8r-v3`)
+
+On eight cards (PP2 x TP4, layers 0..19 on board 0 and 20..39 on board 1), each layer's 384 routed experts are partitioned into two disjoint resident spans on every rank: original 4-bit quarters (`{layer}.native`) and four-part EXL3 experts (`{layer}.exl3`). Every array inside each span starts at a 256-byte boundary.
+
+- **Original quarters (`{layer}.native`, `crates/pack/src/deepseek/words.rs`).** `local` (`i32[384]`, `-1` if EXL3 else `0..native_count` in ascending expert order), followed by `cache` (`u8[native_count][4538368]`) where each slot holds one whole quarter in `placed.cuh` / `words.rs` order: `up_codes` (2,949,120 B), `up_scales` (`u64[36][8][32]`, 73,728 B), `down_codes` (1,474,560 B), and `down_scales` (`u64[160][32]`, 40,960 B).
+- **Four-part EXL3 bank (`{layer}.exl3`, `crates/pack/src/deepseek/exl3.rs`).** Each EXL3 expert's 2,304 hidden columns are split into 18 Hadamard blocks of 128 across the four cards of its board: even experts place 5, 5, 4, 4 blocks on ranks 0..3; odd experts place 4, 4, 5, 5. Only `(gate/up, down)` bit-width pairs `2/2`, `2/3`, `3/3`, `3/4` and `4/4` are valid. A span stores six arrays in order:
+  - `local`: `i32[384]`, `-1` if native else `0..held` in ascending expert order;
+  - `blocks`: `i32[held]`, each `4` or `5` matching the rank rule above;
+  - `bits`: `i32[2][held]`, gate/up width then down width;
+  - `off`: `i64[3][held]`, `u32`-word offsets into `tr` for `[gate, up, down]`, pairwise disjoint and covering `0..tr_words` with no gaps or trailing words;
+  - `scales`: `f16[3][held][5760]`, all finite; for gate and up, `suh[5120]` then `svh[blocks*128]` (zero-padded to 640); for down, `suh[blocks*128]` (zero-padded to 640) then `svh[5120]`;
+  - `tr`: `u32[tr_words]`, strip-major `mul1` trellis words (`[out/32, in/16, 2, 8*bits]` `u32`, `width * blocks * 20480` words per matrix).
+- **Packing and the list of native experts.** Build with `pack build CHECKPOINT NEW_DIR 8 THREADS --exl3 BANKS [NATIVE_LIST]`, where `BANKS` holds `L<00..39>-tp<0..3>.safetensors`. When `NATIVE_LIST` is omitted, every expert absent from a layer's bank stays native. When published bank files hold all 384 experts (including widths wider than `4/4` that the kernels do not take), pass `NATIVE_LIST` (`{"layers": {"0": {"ids": [4, 10, ...]}, ...}}`, as in the published eight-card build's `config/official-experts.json` naming 7,449 native experts across the 40 layers): every listed ID is dropped from `{layer}.exl3`, repacked with contiguous offsets, and written as an original 4-bit quarter in `{layer}.native`.
 
 ## Using it
 

@@ -69,7 +69,10 @@ mod tests {
     fn a_signal_is_heard_with_its_sender_and_does_not_end_the_program() {
         let (tell, heard) = std::sync::mpsc::channel();
         super::at_end(move |sender| tell.send((std::thread::current().name().map(str::to_owned), sender)).unwrap()).unwrap();
-        let mut kill = std::process::Command::new("kill").arg(std::process::id().to_string()).spawn().unwrap();
+        let mut kill = {
+            let _guard = crate::EXEC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            std::process::Command::new("kill").arg(std::process::id().to_string()).spawn().unwrap()
+        };
         assert_eq!(heard.recv().unwrap(), (Some("end".to_owned()), kill.id()));
         assert!(kill.wait().unwrap().success());
     }

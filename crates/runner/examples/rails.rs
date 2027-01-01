@@ -19,7 +19,7 @@ use units::CardNo;
 const ROWS: u64 = 192;
 const FIRST: u64 = 7;
 const STRIDE: u64 = 1 << 20;
-const BANK: u64 = (64 + ROWS * 22621).next_multiple_of(256);
+const BANK: u64 = (64 + ROWS * 23133).next_multiple_of(256);
 const MAIL: u64 = 16 * BANK;
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -183,6 +183,7 @@ impl Test {
             pre: Some(self.pre),
             mirror: (edge == 1).then_some(self.mirror),
             blocks: (edge == 1).then_some(self.blocks),
+            chosen: None,
         }
         .into()
     }

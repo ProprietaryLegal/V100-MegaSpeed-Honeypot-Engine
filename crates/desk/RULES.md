@@ -184,12 +184,12 @@ What happens to a rule: **desk** = taken over; **model** = taken over, behind th
 | Nothing cut: three steps, one a stage | RS 456, C 973 | desk |
 | Something cut: two parts, and as many steps as chats write plus two | RS 472, 477 | desk |
 
-**A writer that is alone** may have three rounds in line, one behind the other on every stage (`lanes/write.rs`).
+**A writer that is alone** may have as many rounds in line as there are stages, one behind the other on every stage, and one more that was begun early (`lanes/write.rs`).
 
 - **A passage that stood before.** While the words come as they stood there, the next six go out without waiting for an answer. A word that comes otherwise makes the rounds behind it void, and the chat waits until they are back.
 - **A round begun early.** Before a round with five guesses goes out, the last stage is asked what comes behind them (`Order::Guess`): it has nothing to do until the first stages are through. If its first word has at least one chance in four and the round would then bring two words or more, that round goes out at once. It is right when the round before it keeps all five guesses and ends with the word it begins with. Otherwise it is void, and the right round goes in behind it without waiting. One guess is asked for at a time. Nobody is asked behind a round that kept two to five words while a void one followed it: the void one has written over the keys that the last stage would guess from.
 
-What is void has no recipient any more, and nobody reads what it wrote: every row is written again before a round looks at it. `walk/early.rs` runs 20,000 courses with every mixture of right and wrong guesses, passages, departures and company against a text that is known beforehand; `strangers.rs` of DeepSeek's crate follows what each step reads and who wrote it.
+What is void has no recipient any more, and nobody reads what it wrote: every row is written again before a round looks at it. `walk/early.rs` runs 20,000 courses on two stages and as many on three with every mixture of right and wrong guesses, passages, departures and company against a text that is known beforehand; `strangers.rs` of DeepSeek's crate follows on twelve cards what each step reads and who wrote it. On two stages a round begun early was measured with DeepSeek and brought nothing (1.5 % fewer words a second), so its eight-card packs have only the passages.
 
 ## 3. Which of the two orders of work holds
 

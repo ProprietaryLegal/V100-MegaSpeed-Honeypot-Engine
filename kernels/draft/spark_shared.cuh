@@ -96,12 +96,11 @@ __device__ __forceinline__ float balanced(float v) {
   return v;
 }
 // What the settle before this launch left to be done: the rows' next weights, from the partial sums of 80 strips. A warp a row, in a block of its own.
-__device__ __forceinline__ void weigh(const honeypot::streams::Late& a) {
+__device__ __forceinline__ void weigh_row(const honeypot::streams::Late& a, int row) {
   namespace streams = honeypot::streams;
   constexpr float Eps = 1.0e-6f;
   constexpr int Used = 7;  // fours of a strip's sums: 24 products and the streams' squares
-  const int row = threadIdx.x >> 5, lane = threadIdx.x & 31;
-  if (row >= a.rows) return;
+  const int lane = threadIdx.x & 31;
   float v[32] = {};
 #pragma unroll
   for (int i = 0; i < 3; ++i) {  // the strips 32 and 64 further first, then the warp's
@@ -126,4 +125,13 @@ __device__ __forceinline__ void weigh(const honeypot::streams::Late& a) {
   const float before = sigmoid(mixed(sum, side, 0)), after = sigmoid(mixed(of(4 + side), 4 + side, 1)), turn = balanced(mixed(of(8 + id), 8 + id, 2));
   if (lane < 4) a.pre[row * 4 + lane] = __fadd_rn(before, Eps), a.mix[row * streams::Mix + lane] = 2.f * after;
   if (lane < 16) a.mix[row * streams::Mix + 4 + lane] = turn;
+}
+__device__ __forceinline__ void weigh(const honeypot::streams::Late& a) {
+  const int row = threadIdx.x >> 5;
+  if (row < a.rows) weigh_row(a, row);
+}
+__device__ __forceinline__ void weigh_many(const honeypot::streams::Late& a) {
+  const int warps = blockDim.x >> 5;
+#pragma unroll 1
+  for (int row = threadIdx.x >> 5; row < a.rows; row += warps) weigh_row(a, row);
 }

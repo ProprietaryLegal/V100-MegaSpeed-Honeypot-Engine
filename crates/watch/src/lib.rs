@@ -41,7 +41,7 @@ mod round;
 mod tests;
 
 use card::{Done, Fault, What};
-pub use report::{Exit, before_the_end};
+pub use report::{Exit, before_the_end, end_clean};
 use report::{Cause, Failure};
 use round::{CardState, Flight};
 pub use round::{Idle, Number, Round};

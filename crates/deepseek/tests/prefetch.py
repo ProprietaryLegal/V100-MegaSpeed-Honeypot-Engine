@@ -14,7 +14,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mapped import Card, Host, Kind, Room, equal
+from mapped import Card, Host, Kind, QUARTER, Room, equal, records
 
 
 def split(picks: np.ndarray, places: np.ndarray, link: int) -> np.ndarray:
@@ -69,11 +69,13 @@ def main() -> None:
     rank = np.fromfile(priority, "<u2").reshape(40, 384)[int(layer)]
     places, left = divmod(5848 if int(layer) < 20 else 5092, 20)
     hot = np.flatnonzero(rank < places + (int(layer) % 20 < left))
-    directory = np.full(384, -1, np.int32)
-    directory[hot] = np.arange(len(hot))
+    # The layer's places lie anywhere in the pool. Seven belong to other layers.
+    directory, count = np.full(384, -1, np.int32), len(hot) + 7
+    directory[hot] = np.random.default_rng(int(layer)).permutation(count)[: len(hot)]
     panel = Host(card, Path(path))
-    cache = np.concatenate([plane[hot].ravel() for plane in panel.views.values()])
-    slots = dict(slots=len(hot), places=Room(card, directory), cache=Room(card, cache))
+    cache = np.full((count, QUARTER), 0xa5, np.uint8)
+    cache[directory[hot]] = records(panel, hot)
+    slots = dict(slots=count, places=Room(card, directory), cache=Room(card, cache))
 
     def zeros(*shape: int, dtype: type = np.float16) -> Room:
         return Room(card, np.zeros(shape, dtype))
@@ -83,7 +85,7 @@ def main() -> None:
     times_us = Room(card, np.array([393, 463, 1375, 5249], np.uint32))
     rails = zeros(4, dtype=np.uint32)
     selected = zeros(386, dtype=np.uint32)
-    copied = zeros(16 * 4700160, dtype=np.uint8)
+    copied = zeros(16 * QUARTER, dtype=np.uint8)
     clock = zeros(1, dtype=np.uint64)
     for lane in range(4):
         experts.door("time_read", rank=lane, source=panel.fields["up"], ticks=clock,
@@ -99,7 +101,9 @@ def main() -> None:
         read = dict(status=status, rows=n, **leaves, gate=panel.fields["up"],
                     gate_scale=panel.fields["up_scale"], down=panel.fields["down"],
                     down_scale=panel.fields["down_scale"])
-        experts.door("flash_read", **read)()
+        experts.door("flash_read", status=status, rows=n, **leaves, gate=panel.resident["up"],
+                     gate_scale=panel.resident["up_scale"], down=panel.resident["down"],
+                     down_scale=panel.resident["down_scale"])()
         card.wait()
         assert status.get()[0] == 0
         reference = leaves["output"].get()
@@ -137,17 +141,11 @@ def main() -> None:
         equal(f"overlapped {n}", leaves["output"].get(), reference)
         equal("history", history.get(), scores)
         equal("directory", slots["places"].get(), expected)
-        by_slot = np.flatnonzero(expected >= 0)
-        by_slot = by_slot[expected[by_slot].argsort()]
-        assert len(by_slot) == len(hot)
-        offset = 0
-        for name, plane in panel.views.items():
-            for group in np.array_split(by_slot, 8):
-                want = plane[group]
-                at = slots["cache"].at + offset
-                equal(name, slots["cache"]._down(at, np.empty_like(want)), want)
-                offset += want.nbytes
-        assert offset == cache.size
+        stay = np.flatnonzero(expected >= 0)
+        assert len(stay) == len(hot) and set(expected[stay]) == set(directory[hot])
+        want = np.full_like(cache, 0xa5)
+        want[expected[stay]] = records(panel, stay)
+        equal("every byte of the pool", slots["cache"].get(), want)
         print("matched", n, "rows", len(hot), "slots", changes, "transfers", flush=True)
         for link in (709, 1000):
             reset()
@@ -168,12 +166,8 @@ def main() -> None:
             equal("keeper's choices", slots["places"].get(), after)
             assert np.all(after[mask[:384] != 0] == -1)
             incoming = np.flatnonzero((after >= 0) & (directory < 0))
-            offset = 0
-            for name, plane in panel.views.items():
-                for e in incoming:
-                    at = slots["cache"].at + offset + int(after[e]) * plane[e].nbytes
-                    equal(name, slots["cache"]._down(at, np.empty_like(plane[e])), plane[e])
-                offset += plane[hot[0]].nbytes * len(hot)
+            for e, want in zip(incoming, records(panel, incoming)):
+                equal(f"expert {e}", slots["cache"]._down(slots["cache"].at + int(after[e]) * want.nbytes, np.empty_like(want)), want)
             assert status.get()[0] == 0
             print(n, link, mask.sum(), "experts", omitted.sum(), "omitted routes",
                   len(incoming), "transfers", target.size, "halves checked", flush=True)

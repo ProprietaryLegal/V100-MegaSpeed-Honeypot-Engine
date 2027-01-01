@@ -211,12 +211,20 @@ fn ask(prompt: Vec<Word>, most: u32) -> Ask {
 
 #[test]
 fn what_is_guessed_never_reaches_the_answer() {
+    std::thread::scope(|all| {
+        for (boards, guesses_on) in [(2, false), (2, true), (3, true)] {
+            all.spawn(move || courses(boards, guesses_on));
+        }
+    });
+}
+
+fn courses(boards: usize, guesses_on: bool) {
     let mut seen = Seen::new();
     for seed in 0..21_000 {
         let mut dice = Dice(seed);
         let long = seed >= 20_000;
         let longest = if long { Pos(32768) } else { Pos(512) };
-        let desk = Desk::new(Explicit { desk: DeepSeekV41::three_stages(), guesses_on: true }, Settings { slots: 2, longest, company_us: 0 });
+        let desk = Desk::new(Explicit::on(boards, guesses_on), Settings { slots: 2, longest, company_us: 0 });
         let end = PROMPT + 1 + dice.roll(120) as usize;
         let tape = tape(&mut dice, end);
         let mut w = World {
@@ -263,11 +271,16 @@ fn what_is_guessed_never_reaches_the_answer() {
         assert!(w.desk.is_idle(), "seed {seed}: something is left over");
     }
     let of = |what| seen.get(what).copied().unwrap_or(0);
-    assert!(of("three orders and a guess") > 0);
-    for what in ["shared read beside writer", "begun early", "early and right", "early and wrong", "guessed too late", "a second chat beside an early round", "left beside an early round", "early for a chat that has left",
-        "asked while a wrong round is still on its way", "a passage goes on", "a passage goes on beside a wrong round", "a passage went on", "a passage ended otherwise", "ended"] {
-        assert!(of(what) > 100, "{what}: only {} times, in {seen:?}", of(what));
+    // Two boards have two rounds in line, and one more only where that was begun early. And the last one never answers for the first.
+    let three = ["shared read beside writer", "a passage goes on beside a wrong round"];
+    let early = ["begun early", "early and right", "early and wrong", "guessed too late", "a second chat beside an early round", "left beside an early round", "early for a chat that has left",
+        "asked while a wrong round is still on its way"];
+    let always = ["a passage goes on", "a passage went on", "a passage ended otherwise", "ended"];
+    let looked = three.map(|what| (what, boards == 3)).into_iter().chain(early.map(|what| (what, guesses_on))).chain(always.map(|what| (what, true)));
+    for (what, happens) in looked {
+        assert!(if happens { of(what) > 100 } else { of(what) == 0 }, "{boards} boards, guesses on: {guesses_on}: {what}: {} times, in {seen:?}", of(what));
     }
+    assert_eq!(of("three orders and a guess") > 0, guesses_on);
 }
 
 // The prompt has wrapped the ring. Its last word and the checked prefix
@@ -294,14 +307,19 @@ fn resume(mut d: Desk<Explicit>, checked: &[Word], pending: &[PieceNo]) {
     prompt.extend([VOID; 48]);
     let next = d.arrive(ask(prompt, 1), Time(3)).unwrap();
     assert_eq!(d.leave(first), checked.last() != Some(&END));
+    let mut read = None;
     for &piece in pending {
-        assert!(d.next_pipeline(Time(3)).is_none(), "slot reused ahead of {piece:?}");
+        // Two boards have the continuation right behind what is in line, for each card takes its orders one after the other. Three wait with a short question.
+        read = read.or_else(|| d.next_pipeline(Time(3)));
+        assert!(read.is_none() || d.stages() == 2, "slot reused ahead of {piece:?}");
         let reply = if d.flight.iter().any(|f| f.piece == piece && f.kind == crate::desk::Kind::Guess) { told(&[]) } else { told(&[VOID]) };
         assert!(d.done(piece, reply).is_empty());
     }
-    d.settle(Time(3));
-    assert_eq!(d.slots[0].record().unwrap().answer, checked);
-    let Order::Read { piece, chunks } = pass(&mut d) else { panic!("no continuation") };
+    if read.is_none() {
+        d.settle(Time(3));
+        assert_eq!(d.slots[0].record().unwrap().answer, checked);
+    }
+    let Some(Command::Pass(Order::Read { piece, chunks })) = read.or_else(|| d.next_pipeline(Time(3))) else { panic!("no continuation") };
     let Chunk::Read(p) = &chunks[0] else { panic!("not reading") };
     assert_eq!((p.chat, p.slot, p.from), (next, SlotNo(0), Pos::of(shared / 16 * 16 - 16)));
     let got = d.done(piece, told(&[WRONG]));
@@ -311,8 +329,12 @@ fn resume(mut d: Desk<Explicit>, checked: &[Word], pending: &[PieceNo]) {
 
 #[test]
 fn only_checked_words_survive_a_restart() {
+    [2, 3].into_iter().for_each(restarts);
+}
+
+fn restarts(boards: usize) {
     let prompt = (0..WRAPPED as u32).map(|i| Word(1000 + i)).collect();
-    let mut d = Desk::new(Explicit { desk: DeepSeekV41::three_stages(), guesses_on: true }, Settings { slots: 1, longest: Pos(600), company_us: 0 });
+    let mut d = Desk::new(Explicit::on(boards, true), Settings { slots: 1, longest: Pos(600), company_us: 0 });
     d.arrive(ask(prompt, 31), Time(0)).unwrap();
     let read = pass(&mut d);
     let words = (0..12).map(|i| Word(2000 + i)).collect::<Vec<_>>();

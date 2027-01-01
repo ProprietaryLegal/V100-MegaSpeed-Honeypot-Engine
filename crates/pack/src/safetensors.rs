@@ -56,18 +56,19 @@ fn header_size(count: [u8; 8], file_size: usize) -> Result<usize> {
     Ok(n)
 }
 
-fn header(raw: &[u8], size: usize) -> Result<BTreeMap<String, Extent>> {
+fn header(raw: &[u8], size: usize) -> Result<(BTreeMap<String, String>, BTreeMap<String, Extent>)> {
     if raw.first() != Some(&b'{') {
         return Err(invalid("safetensors header must start with '{'"));
     }
     let value = json::parse(raw).map_err(wrong)?;
+    let mut meta = BTreeMap::new();
     let mut entries = BTreeMap::new();
     let mut spans = Vec::new();
     for (key, value) in value.at("header").object().map_err(wrong)?.iter() {
         let entry = value.at(key);
         if key == "__metadata__" {
             for (field, item) in entry.object().map_err(wrong)?.iter() {
-                item.at(field).text().map_err(wrong)?;
+                meta.insert(field.to_owned(), item.at(field).text().map_err(wrong)?.to_owned());
             }
             continue;
         }
@@ -98,19 +99,29 @@ fn header(raw: &[u8], size: usize) -> Result<BTreeMap<String, Extent>> {
     if next + raw.len() + 8 != size {
         return Err(invalid("safetensors offsets leave trailing data"));
     }
-    Ok(entries)
+    Ok((meta, entries))
 }
 
 /// A validated view into a single shard the caller already holds.
 pub struct Shard<'a> {
     data: &'a [u8],
+    meta: BTreeMap<String, String>,
     entries: BTreeMap<String, Extent>,
 }
 
 impl<'a> Shard<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self> {
         let n = header_size(*data.first_chunk().ok_or_else(|| invalid("short shard"))?, data.len())?;
-        Ok(Self { data, entries: header(&data[8..8 + n], data.len())? })
+        let (meta, entries) = header(&data[8..8 + n], data.len())?;
+        Ok(Self { data, meta, entries })
+    }
+
+    pub fn metadata(&self) -> &BTreeMap<String, String> {
+        &self.meta
+    }
+
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
     }
 
     pub fn get(&self, name: &str) -> Result<(&Extent, &'a [u8])> {
@@ -313,6 +324,16 @@ impl Checkpoint {
     }
 }
 
+pub(crate) fn read_shard_header(file: &File, name: &str) -> Result<(BTreeMap<String, String>, BTreeMap<String, Extent>)> {
+    let size = usize::try_from(file.metadata()?.len()).map_err(wrong)?;
+    let mut count = [0u8; 8];
+    file.read_exact_at(&mut count, 0)?;
+    let n = header_size(count, size)?;
+    let mut raw = vec![0u8; n];
+    file.read_exact_at(&mut raw, 8)?;
+    header(&raw, size).map_err(|e| invalid(format!("{name}: {e}")))
+}
+
 fn read_header(file: &File, name: &str) -> Result<(usize, usize, BTreeMap<String, Extent>)> {
     let size = usize::try_from(file.metadata()?.len()).map_err(wrong)?;
     let mut count = [0u8; 8];
@@ -320,7 +341,7 @@ fn read_header(file: &File, name: &str) -> Result<(usize, usize, BTreeMap<String
     let n = header_size(count, size)?;
     let mut raw = vec![0u8; n];
     file.read_exact_at(&mut raw, 8)?;
-    let parsed = header(&raw, size).map_err(|e| invalid(format!("{name}: {e}")))?;
+    let (_, parsed) = header(&raw, size).map_err(|e| invalid(format!("{name}: {e}")))?;
     Ok((size, n, parsed))
 }
 

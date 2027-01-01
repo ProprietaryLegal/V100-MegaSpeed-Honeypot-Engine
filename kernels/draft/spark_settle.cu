@@ -81,7 +81,35 @@ struct Guess {
     return settle::fold<1>({lane + 64 < Strips ? add(two, strip[2]) : two});
   }
 };
-honeypot::Kernels brought(settle::settle<Guess<false, false>>, settle::settle<Guess<true, false>>, settle::settle<Guess<true, true>>);
+// Multi-chat variant (2..=4 chats -> 10, 15, or 20 rows) in one cooperative 80-block exchange.
+// `routes` stores each chat's 20 rows contiguously: 15 routed outputs then 5 shared outputs.
+template <bool Experts, bool Last>
+struct GuessMany : Guess<Experts, Last> {
+  static constexpr int Rows = 20, N = Experts ? 2 : 1, Slot = Hidden * Rows;
+  static constexpr bool End = Last;
+  using Word = std::conditional_t<Experts, settle::Floats, settle::Halves>;
+
+  __device__ __forceinline__ static void part(const Take& a, int row, unsigned (&w)[N]) {
+    const int column = blockIdx.x * settle::Pairs + (threadIdx.x & 31);
+    if constexpr (Experts) {
+      const int base = (row / 5) * 20, local = row % 5;
+      const auto of = [&](int i) { return as_floats(*reinterpret_cast<const unsigned*>(a.routes + i * (Hidden / 2) + column)); };
+      float2 v = of(base + local * 3);
+#pragma unroll
+      for (int i = 1; i < 4; ++i) {
+        const float2 u = of(i < 3 ? base + local * 3 + i : base + 15 + local);
+        v.x = add(v.x, u.x), v.y = add(v.y, u.y);
+      }
+      w[0] = Word::escape(__float_as_uint(v.x)), w[1] = Word::escape(__float_as_uint(v.y));
+    } else {
+      w[0] = Word::escape(as_bits(a.part[row * (Hidden / 2) + column]));
+    }
+  }
+};
+
+honeypot::Kernels brought(
+    settle::settle<Guess<false, false>>, settle::settle<Guess<true, false>>, settle::settle<Guess<true, true>>,
+    settle::settle<GuessMany<false, false>>, settle::settle<GuessMany<true, false>>, settle::settle<GuessMany<true, true>>);
 }  // namespace
 
 int32_t draft_spark_settle(const draft_spark_settle_t* d, void* queue) {
@@ -98,4 +126,21 @@ int32_t draft_spark_settle(const draft_spark_settle_t* d, void* queue) {
   a.hidden = static_cast<half*>(d->hidden), a.flat = static_cast<float*>(d->flat), a.sums = static_cast<float*>(d->sums), a.told = static_cast<unsigned*>(d->told);
   if (last) return settle::run<Guess<true, true>>(__func__, a, queue);
   return d->part ? settle::run<Guess<false, false>>(__func__, a, queue) : settle::run<Guess<true, false>>(__func__, a, queue);
+}
+
+int32_t draft_spark_settle_many(const draft_spark_settle_many_t* d, void* queue) {
+  if (d->rows < 10 || d->rows > 20 || d->rows % 5 != 0) return refuse(__func__, "rows must be 10, 15, or 20");
+  if (!d->part == !d->routes) return refuse(__func__, "either the attention's part or the experts'");
+  const bool last = !d->next;
+  if (last && d->part) return refuse(__func__, "the guesses end behind their experts");
+  if (last != !!d->flat || last != !d->hidden || last != !d->sums) return refuse(__func__, "either a next half or the flat rows");
+  const auto mail = [](void* m) { return static_cast<unsigned*>(m); };
+  Take a{};
+  a.mail[0] = mail(d->box0), a.mail[1] = mail(d->box1), a.mail[2] = mail(d->box2), a.mail[3] = mail(d->box3);
+  a.fault = &static_cast<links::Box*>(d->status)->fault, a.rank = d->rank, a.rows = d->rows;
+  a.part = static_cast<const half2*>(d->part), a.routes = static_cast<const half2*>(d->routes);
+  a.wide = static_cast<float*>(d->wide), a.mix = static_cast<const float*>(d->mix), a.pre = static_cast<const float*>(d->pre), a.next = d->next;
+  a.hidden = static_cast<half*>(d->hidden), a.flat = static_cast<float*>(d->flat), a.sums = static_cast<float*>(d->sums), a.told = static_cast<unsigned*>(d->told);
+  if (last) return settle::run<GuessMany<true, true>>(__func__, a, queue);
+  return d->part ? settle::run<GuessMany<false, false>>(__func__, a, queue) : settle::run<GuessMany<true, false>>(__func__, a, queue);
 }

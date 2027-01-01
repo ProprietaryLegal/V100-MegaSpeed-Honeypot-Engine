@@ -2,7 +2,7 @@
 
 **Keep direct transfers on verified paths.** Split affected transfers into separate **64 KiB copy commands**. One completion event after a large copy has let bad words through.
 
-[Fault](#copy-fault) · [Rates](#rates) · [Overlap](#overlap) · [Routing](#routing) · [Flags](#ordering) · [Parts](#switches) · [Cables](#boards) · [Diagnostics](#diagnostics) · [NICs](#rdma) · [Sources and hashes](sources/pcie/INDEX.md)
+[Fault](#copy-fault) · [Rates](#rates) · [Asking the host](#a-program-that-asks-the-host) · [Overlap](#overlap) · [Routing](#routing) · [Flags](#ordering) · [Parts](#switches) · [Cables](#boards) · [Diagnostics](#diagnostics) · [NICs](#rdma) · [Sources and hashes](sources/pcie/INDEX.md)
 
 ## Copy fault
 
@@ -54,6 +54,16 @@ Changing NUMA node or registered versus framework-pinned memory did not explain 
 **MEASURED** · Li et al. [fig. 15B,D,F](sources/nvlink/INDEX.md#evaluating-modern-gpu-interconnect-pcie-nvlink-nv-sli-nvswitch-and-gpudirect) show roughly 13 µs for a tiny V100 DGX-1 PCIe peer transfer and roughly 10–13 GB/s one way at large sizes. Their bidirectional plot puts some farther peers above switch neighbours. Do not infer application rate from hop count. Neither study isolates flag visibility or CPU doorbell latency.
 
 **MEASURED here** · [PLI Labs, round trip between boards](sources/pcie/INDEX.md#round-trip-between-boards-results-excerpt), 2026-12-23, twelve V100s at 185 W. A direct hand-off between boards took 119 µs there and back versus 255 µs for NCCL. A different pair through host memory took 243 versus 355 µs. Both paths passed 10,000 hand-offs per direction. These times include payload and synchronization.
+
+### A program that asks the host
+
+**MEASURED** here on 30 December 2026 on one V100-SXM2-32GB at 185 W and 877 MHz memory, x8 under a switch, driver branch 580.
+
+- **One word for many blocks** · with [meters/same_word.cu](meters/same_word.cu). Loads of the same word of host memory are answered one after the other: of 20 blocks the first had it after 1.3 µs and the last after 26. With 20 copies of the word, 32 bytes or more apart, every block had its own after about 1.3 µs. An answer from the processor to many blocks is written once for each of them.
+- **Many small values for a round** · with [meters/letter.cu](meters/letter.cu). One program that fetches them takes about 6 µs and 0.16 µs a KB. Copies by the driver take about 9 µs, 2.4 for each copy and 0.07 a KB, and hold the calling thread for most of it. Twenty words and two tables of 13 KB: 11 µs against 73. A single block of 64 KB costs the same either way.
+- **Behind copies** · A program's loads from the host wait behind the pieces that the copy engine has in line. With three pieces of 256 KiB in line, about 40 µs each, such a program went from 27 to 99 µs. Keep pieces short, and hold them back shortly before a program has to ask.
+- **Where a recorded round begins** · with [meters/begins.cu](meters/begins.cu). The first program is seen 5 to 8 µs after the launch, whether the recording has 1 program or 501. The call holds its thread for 2 µs with one program and 113 µs with 501. A round cut in two begins no earlier.
+- **What the host's memory costs a card** · Registered memory is laid out for every card of the process, whatever the flags say: 8 bytes for each 4 KiB, 565 MB on each card for 289 GB. Memory from `cuMemCreate` with a host location costs only the cards that are given access to it. On a machine with two memory nodes the driver made it on the first node only and answered INVALID_VALUE for the second one.
 
 ## Overlap
 

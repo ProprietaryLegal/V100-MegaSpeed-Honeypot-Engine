@@ -65,6 +65,48 @@ pub(crate) fn leave_memory_alone() -> io::Result<()> {
     any_of(&mask)
 }
 
+/// A rule as the system tells it, to be set again.
+struct Rule {
+    how: c_int,
+    nodes: [c_ulong; 16],
+}
+
+impl Rule {
+    const COUNT: c_ulong = (16 * BITS + 1) as c_ulong;
+
+    fn now() -> io::Result<Self> {
+        let mut rule = Self { how: NONE, nodes: [0; 16] };
+        // SAFETY: writes one number and as many bits as the list has; the system counts one more than it writes.
+        match unsafe { syscall(GET_RULE, &raw mut rule.how, rule.nodes.as_mut_ptr(), Self::COUNT, ptr::null::<u8>(), 0 as c_ulong) } {
+            0 => Ok(rule),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    fn set(&self) -> io::Result<()> {
+        // SAFETY: reads as many bits as the list has.
+        match unsafe { syscall(SET_RULE, self.how, self.nodes.as_ptr(), Self::COUNT) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+/// The pages this thread is given while it does this lie in that one of the host's memories, also those that a driver takes for it. Then its old rule holds again.
+pub(crate) fn within<T>(node: u32, work: impl FnOnce() -> T) -> io::Result<T> {
+    let before = Rule::now()?;
+    let mut there = Rule { how: ONE_OF, nodes: [0; 16] };
+    *there.nodes.get_mut(node as usize / BITS).ok_or_else(|| io::Error::other(format!("a memory with the number {node}")))? = 1 << (node as usize % BITS);
+    there.set()?;
+    let done = work();
+    before.set()?;
+    Ok(done)
+}
+
+/// The system's account of a program's memory has the rules of all its parts: tests that read it, or give a part a rule, go one after the other.
+#[cfg(test)]
+pub(crate) static ACCOUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,9 +134,35 @@ mod tests {
         }).join().unwrap();
     }
 
+    /// The system says itself where the pages lie, and which rule holds before and behind.
+    #[test]
+    fn pages_taken_within_a_memory_lie_there() {
+        let _alone = ACCOUNT.lock().unwrap();
+        let has = std::fs::read_to_string("/sys/devices/system/node/has_memory").unwrap();
+        let last = has.trim().rsplit([',', '-']).next().unwrap().parse().unwrap();
+        std::thread::spawn(move || {
+            for before in [vec![], mask("0").unwrap()] {
+                if !before.is_empty() { any_of(&before).unwrap(); }
+                for node in [0, last] {
+                    // One page over the size from which the system gives a block a range of its own.
+                    let block = within(node, || vec![1u8; 32 << 20]).unwrap();
+                    let maps = std::fs::read_to_string("/proc/thread-self/numa_maps").unwrap();
+                    let at = block.as_ptr() as usize & !4095;
+                    let line = maps.lines().find(|line| line.starts_with(&format!("{at:x} "))).expect("a range of its own");
+                    let there = |node: u32| line.split(' ').find_map(|word| word.strip_prefix(&format!("N{node}="))).map_or(0, |pages| pages.parse::<usize>().unwrap());
+                    assert!(there(node) >= 8192 && (0..=last).filter(|other| *other != node).all(|other| there(other) == 0), "{line}");
+                    let now = Rule::now().unwrap();
+                    assert_eq!((now.how, now.nodes[0]), if before.is_empty() { (NONE, 0) } else { (ONE_OF, 1) });
+                }
+            }
+            assert!(within(1024, || ()).is_err());
+        }).join().unwrap();
+    }
+
     /// The system's own account of this program's memory says which rule holds, in the thread that has it and in one that it starts.
     #[test]
     fn the_rule_goes_over_to_every_thread() {
+        let _alone = ACCOUNT.lock().unwrap();
         let rules = || {
             let maps = std::fs::read_to_string("/proc/thread-self/numa_maps").unwrap();
             let bound = maps.lines().filter(|l| l.split(' ').nth(1).is_some_and(|rule| rule.starts_with("bind:0"))).count();

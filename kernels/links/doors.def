@@ -405,15 +405,16 @@ door stage "One quarter of each field to the next board, or receive and gather f
   box3     inout u8 [256+6*stride]
   rows     i32 1..=4092
   send     i32 0..=1
-  turn     bool                       # a round of writing: at most six rows, and the packet names the same piece
+  turn     bool                       # a round of writing: at most eight rows, and the packet names the same piece
   groups   i32 1..=1048576
   meta     in i32 [8]                 # valid, first, chunk x2, piece x2, slot, rows
-  rail     inout u8 [64+rows*22621]   # 64-byte header then consecutive quarters
-  checks   work u32 [up(rows*22621,4096)/4096+256]
+  rail     inout u8 [64+rows*23133]   # 64-byte header then consecutive quarters
+  checks   work u32 [up(rows*23133,4096)/4096+256]
   wide     maybe inout f32 [rows][4][5120]
   pre      maybe inout f32 [rows][4]
   mirror   maybe inout u8 [groups][356]
   blocks   maybe inout i32 [rows][2048]
+  chosen   maybe inout i32 [rows][512]
 
 door receipt "Last board returns a checked piece and its chosen words to an earlier rank"
   send     i32 0..=1
@@ -422,6 +423,49 @@ door receipt "Last board returns a checked piece and its chosen words to an earl
   rail     inout u8 [64]              # ready, CRC32C and report
   report   inout i32 [14]             # piece x2, accepted, target x6, proposal x5
   status   inout u8 [16]              # first words of the local box or a detached copy
+
+door stage_eight "Transfer a multi-chat writing round (up to 4 chats, 8 rows) between boards"
+  rank     i32 0..=3
+  peer     i32 0..=11
+  stride   i32 4096..=1073741824
+  box0     inout u8 [256+6*stride]
+  box1     inout u8 [256+6*stride]
+  box2     inout u8 [256+6*stride]
+  box3     inout u8 [256+6*stride]
+  rows     i32 1..=8
+  chats    i32 1..=4
+  send     i32 0..=1
+  groups   i32 1..=1048576
+  rows0    i32 1..=6
+  rows1    i32 0..=6
+  rows2    i32 0..=6
+  rows3    i32 0..=6
+  meta0    in i32 [8]
+  meta1    maybe in i32 [8]
+  meta2    maybe in i32 [8]
+  meta3    maybe in i32 [8]
+  rail     inout u8 [64+rows*23133]
+  checks   work u32 [up(rows*23133,4096)/4096+256]
+  wide     inout f32 [rows][4][5120]
+  pre      inout f32 [rows][4]
+  mirror0  maybe inout u8 [groups][356]
+  mirror1  maybe inout u8 [groups][356]
+  mirror2  maybe inout u8 [groups][356]
+  mirror3  maybe inout u8 [groups][356]
+  blocks   maybe inout i32 [rows][2048]
+  chosen   maybe inout i32 [rows][512]
+
+door receipt_multi "Last board returns a checked multi-chat piece (2..=4 chats, 56 bytes each)"
+  send     i32 0..=1
+  peer     i32 0..=11
+  chats    i32 2..=4
+  meta0    in i32 [8]
+  meta1    in i32 [8]
+  meta2    maybe in i32 [8]
+  meta3    maybe in i32 [8]
+  rail     inout u8 [256]
+  report   inout i32 [chats][14]
+  status   inout u8 [16]
 
 # Tile t belongs to rank t % cards, at t / cards in a packed bank.
 # Each slot holds ceil(rows / (128 * cards)) tiles. The local FP32
@@ -630,6 +674,30 @@ door six_settle "Sum of the parts over four cards, the four streams, and the nex
   sums out f32 [6][80][32] @16         # for the coefficients that come after this half's: experts.six_moe or attention.latent_attend
   told inout u32 [60][64] @32          # the rows' squares strip by strip, FP32, eight in every 256 bytes; their sign says in which launch they were written
 
+# The board's exchange with the processor (experts.host_six). Of that memory this reads the number of the last answer and the sums.
+door host_settle "The same behind an expert layer whose missing experts the processor computes: each card adds its quarter of the processor's sums"
+  rows i32 1..=6
+  rank i32 0..=3
+  status inout u8 [256]
+  mail0 inout u8 [491520] @16          # as six_settle's, and the same ones
+  mail1 inout u8 [491520] @16
+  mail2 inout u8 [491520] @16
+  mail3 inout u8 [491520] @16
+  part in half [rows][5120]            # the shared expert's
+  routes in half [rows * 6][5120] @4
+  weights in f32 [rows][6]
+  mix in f32 [rows][20] @16
+  pre in f32 [rows][4] @16
+  next in u8 [1976832] @256
+  wide inout f32 [rows][4][5120]
+  hidden out half [rows][5120]
+  sums out f32 [6][80][32] @16
+  told inout u32 [60][64] @32
+  asked in u32 [4] @16                 # from experts.host_six
+  reply in u32 [22020096] @16
+  turn in u32 [1] @4                   # the round's own number
+  layer i32 0..=39
+
 door six_gather "Four cards' quarters of the Engram's five vectors side by side"
   rows i32 1..=6
   rank i32 0..=3
@@ -638,6 +706,100 @@ door six_gather "Four cards' quarters of the Engram's five vectors side by side"
   mail1 inout u8 [614656] @16
   mail2 inout u8 [614656] @16
   mail3 inout u8 [614656] @16
+  part in half [rows][6400] @16
+  output out half [rows][25600] @16
+
+door six_settle_tap "links_six_settle fused with state_tap of the updated streams"
+  rows i32 1..=6
+  rank i32 0..=3
+  status inout u8 [256]
+  mail0 inout u8 [491520] @16
+  mail1 inout u8 [491520] @16
+  mail2 inout u8 [491520] @16
+  mail3 inout u8 [491520] @16
+  part in half [rows][5120]
+  routes maybe in half [rows * 6][5120] @4
+  weights maybe in f32 [rows][6]
+  mix in f32 [rows][20] @16
+  pre in f32 [rows][4] @16
+  next in u8 [1976832] @256
+  wide inout f32 [rows][4][5120]
+  hidden out half [rows][5120]
+  sums out f32 [6][80][32] @16
+  told inout u32 [60][64] @32
+  tap out half [rows][5120] @16
+
+door host_settle_tap "links_host_settle fused with state_tap of the updated streams"
+  rows i32 1..=6
+  rank i32 0..=3
+  status inout u8 [256]
+  mail0 inout u8 [491520] @16
+  mail1 inout u8 [491520] @16
+  mail2 inout u8 [491520] @16
+  mail3 inout u8 [491520] @16
+  part in half [rows][5120]
+  routes in half [rows * 6][5120] @4
+  weights in f32 [rows][6]
+  mix in f32 [rows][20] @16
+  pre in f32 [rows][4] @16
+  next in u8 [1976832] @256
+  wide inout f32 [rows][4][5120]
+  hidden out half [rows][5120]
+  sums out f32 [6][80][32] @16
+  told inout u32 [60][64] @32
+  asked in u32 [4] @16
+  reply in u32 [22020096] @16
+  turn in u32 [1] @4
+  layer i32 0..=39
+  tap out half [rows][5120] @16
+
+door eight_settle "Sum of the parts over four cards, the four streams, and the next half's normalized input, up to eight rows"
+  rows i32 1..=8
+  rank i32 0..=3
+  status inout u8 [256]
+  mail0 inout u8 [655360] @16
+  mail1 inout u8 [655360] @16
+  mail2 inout u8 [655360] @16
+  mail3 inout u8 [655360] @16
+  part in half [rows][5120]
+  routes maybe in half [rows * 6][5120] @4
+  weights maybe in f32 [rows][6]
+  mix in f32 [rows][20] @16
+  pre in f32 [rows][4] @16
+  next in u8 [1976832] @256
+  wide inout f32 [rows][4][5120]
+  hidden out half [rows][5120]
+  sums out f32 [8][80][32] @16
+  told inout u32 [80][64] @32
+
+door eight_settle_tap "links_eight_settle fused with state_tap of the updated streams, up to eight rows"
+  rows i32 1..=8
+  rank i32 0..=3
+  status inout u8 [256]
+  mail0 inout u8 [655360] @16
+  mail1 inout u8 [655360] @16
+  mail2 inout u8 [655360] @16
+  mail3 inout u8 [655360] @16
+  part in half [rows][5120]
+  routes maybe in half [rows * 6][5120] @4
+  weights maybe in f32 [rows][6]
+  mix in f32 [rows][20] @16
+  pre in f32 [rows][4] @16
+  next in u8 [1976832] @256
+  wide inout f32 [rows][4][5120]
+  hidden out half [rows][5120]
+  sums out f32 [8][80][32] @16
+  told inout u32 [80][64] @32
+  tap out half [rows][5120] @16
+
+door eight_gather "Four cards' quarters of the Engram's five vectors side by side, up to eight rows"
+  rows i32 1..=8
+  rank i32 0..=3
+  status inout u8 [256]
+  mail0 inout u8 [819456] @16
+  mail1 inout u8 [819456] @16
+  mail2 inout u8 [819456] @16
+  mail3 inout u8 [819456] @16
   part in half [rows][6400] @16
   output out half [rows][25600] @16
 
@@ -660,6 +822,7 @@ door qwen_out "Project the local head columns and post FP32 contributions withou
 # desk step later. The runner waits for ownership before launching.
 door shuttle "Read a checked X/P question or answer through a mapped host slot"
   send bool
+  rank i32 0..=11
   peer i32 0..=11
   tag i32 1..=1024
   length i32 4..=10475520

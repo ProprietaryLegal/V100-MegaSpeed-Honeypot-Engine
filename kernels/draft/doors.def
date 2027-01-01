@@ -392,6 +392,62 @@ door spark_attend "Five draft rows, all latent projections, attention and both o
   pre maybe out f32 [late][4] @16
   mix maybe out f32 [late][20] @16
 
+door spark_attend_many "Two to four chats (10, 15, or 20 draft rows) in one cooperative launch, reading the five attention matrices once"
+  chats i32 2..=4
+  block i32 1..=1048576
+  pages i32 1..=1048576
+  qa in u8 [40][320][32][16]
+  qa_scale in u8 [40][160]
+  kv in u8 [16][320][32][16]
+  kv_scale in u8 [16][160]
+  qb in u8 [256][80][32][16]
+  qb_scale in u8 [256][40]
+  oa0 in u8 [32][256][32][16]
+  oa0_scale in u8 [32][128]
+  oa1 in u8 [32][256][32][16]
+  oa1_scale in u8 [32][128]
+  ob in u8 [160][128][32][16]
+  ob_scale in u8 [160][64]
+  input in half [chats * 5][5120]
+  qnorm in f32 [1280]
+  knorm in f32 [512]
+  positions0 in u64 [5]
+  positions1 in u64 [5]
+  positions2 maybe in u64 [5]
+  positions3 maybe in u64 [5]
+  slots0 in u64 [5]
+  slots1 in u64 [5]
+  slots2 maybe in u64 [5]
+  slots3 maybe in u64 [5]
+  angles0 in f32 [5][64]
+  angles1 in f32 [5][64]
+  angles2 maybe in f32 [5][64]
+  angles3 maybe in f32 [5][64]
+  cache0 inout half [pages][block][512]
+  cache1 inout half [pages][block][512]
+  cache2 maybe inout half [pages][block][512]
+  cache3 maybe inout half [pages][block][512]
+  table0 in i32 [up(1048576,block)/block]
+  table1 in i32 [up(1048576,block)/block]
+  table2 maybe in i32 [up(1048576,block)/block]
+  table3 maybe in i32 [up(1048576,block)/block]
+  sink in f32 [16]
+  low work half [chats * 5][1280]
+  raw work half [chats * 5][512]
+  keys work half [chats * 5][512]
+  query work half [chats * 5][8192]
+  seen work half [chats * 5][8192]
+  mid work half [chats * 5][2048]
+  turn work f32 [chats * 5][64]
+  scores work f32 [chats * 5][16][4][160]
+  arrived inout u32 [1]
+  output out half [chats * 5][5120]
+  late i32 0..=20
+  sums maybe in f32 [chats * 5][80][32] @16
+  half maybe in u8 [1976832] @256
+  pre maybe out f32 [late][4] @16
+  mix maybe out f32 [late][20] @16
+
 # M[layer] = Wkv[layer] diag(main_norm) main_proj, multiply
 # in FP32 then round once to half. Three input taps of 5120. For each
 # tap pack [512][5120] as [16 tiles][640 groups][32 lanes][8 adjacent]
@@ -410,6 +466,37 @@ door spark_context "Three context caches, contiguous prefix of a prompt or round
   ring inout half [3][256][512]
   sums work f32 [22][3][3][6][512]
   arrived inout i32 [22][3]    # zero before and after
+
+door spark_context_many "Multi-chat three context caches (2..=4 chats, total rows <= 8) reading the 47.2 MB context matrix once"
+  chats i32 2..=4
+  rows i32 2..=8
+  rows0 i32 1..=6
+  rows1 i32 1..=6
+  rows2 i32 0..=6
+  rows3 i32 0..=6
+  tap0 in half [rows][5120]
+  tap1 in half [rows][5120]
+  tap2 in half [rows][5120]
+  kept0 in i32 [1]
+  kept1 in i32 [1]
+  kept2 maybe in i32 [1]
+  kept3 maybe in i32 [1]
+  positions0 in u64 [rows0]
+  positions1 in u64 [rows1]
+  positions2 maybe in u64 [rows2]
+  positions3 maybe in u64 [rows3]
+  matrix in half [3][3][16][640][32][8]
+  norm in f32 [3][512]
+  angles0 in f32 [rows0][64]
+  angles1 in f32 [rows1][64]
+  angles2 maybe in f32 [rows2][64]
+  angles3 maybe in f32 [rows3][64]
+  ring0 inout half [3][256][512]
+  ring1 inout half [3][256][512]
+  ring2 maybe inout half [3][256][512]
+  ring3 maybe inout half [3][256][512]
+  sums work f32 [3][3][8][512]
+  arrived inout i32 [3]        # zero before and after
 
 # On the target omit both confidence operands. On the draft supply both.
 # Project the output with latent_few or the packed shared vocabulary head.
@@ -476,6 +563,45 @@ door spark_chain_four "DRAFT_TOKENS, four quarters, separate boxes as spark_veri
   trust maybe inout f32 [10]     # first half from spark_head
   trust_embed maybe in f32 [256]
   row_cost maybe in f32 [1]
+
+door spark_chain_four_many "Multi-chat DRAFT_TOKENS (2..=4 chats) with optional fused spark_note in one TP4 launch, reading the Q4 table once per step and exchanging all chats together"
+  chats i32 2..=4
+  rank i32 0..=3
+  box0 inout u8 [1040]
+  box1 inout u8 [1040]
+  box2 inout u8 [1040]
+  box3 inout u8 [1040]
+  dead i32
+  logits in half [chats * 5][32320]
+  code in u8 [32320][128]
+  bounds in f32 [32320][4]
+  markov in u16 [32320][256]
+  embed in half [129280][256]
+  token in f32 [129280][4]
+  error in f32 [129280]
+  control0 inout i32 [16] @16    # anchor64, key64, temp, row_cost, floor[5], arrived, flag[2], pad
+  control1 inout i32 [16] @16
+  control2 maybe inout i32 [16] @16
+  control3 maybe inout i32 [16] @16
+  positions0 in u64 [5] @8
+  positions1 in u64 [5] @8
+  positions2 maybe in u64 [5] @8
+  positions3 maybe in u64 [5] @8
+  best work i32 [43][2]
+  tokens0 out u64 [5] @8
+  tokens1 out u64 [5] @8
+  tokens2 maybe out u64 [5] @8
+  tokens3 maybe out u64 [5] @8
+  trust0 inout f32 [10] @16
+  trust1 inout f32 [10] @16
+  trust2 maybe inout f32 [10] @16
+  trust3 maybe inout f32 [10] @16
+  trust_embed in f32 [256]
+  report0 maybe inout i32 [14]
+  report1 maybe inout i32 [14]
+  report2 maybe inout i32 [14]
+  report3 maybe inout i32 [14]
+  confidence maybe out f32 [5]
 
 # MAX_COUPLING at positive temperature. Pass a chat's own slices for
 # scores and drawn across draw -> weigh -> last. The last call consumes
@@ -623,28 +749,77 @@ door spark_open "Route five guesses and project shared gate and up together"
   pre maybe out f32 [late][4] @16
   mix maybe out f32 [late][20] @16
 
+door spark_open_many "Route 10, 15, or 20 multi-chat guesses and project shared gate/up in one launch, grouping shared experts across chats"
+  rows i32 10..=20
+  gate in u8 [18][320][32][16]
+  gate_scale in u8 [18][160]
+  up in u8 [18][320][32][16]
+  up_scale in u8 [18][160]
+  input in half [rows][5120]
+  router in f32 [128][5120]
+  bias in f32 [128]
+  both out half [rows][1152]
+  logits out f32 [rows][128]
+  probs out f32 [rows][3]
+  perm out i32 [rows * 3]
+  ids out i32 [rows * 3]
+  off out i32 [rows * 3 + 1]
+  count inout i32 [1]
+  late i32 0..=20
+  sums maybe in f32 [rows][80][32] @16
+  half maybe in u8 [1976832] @256
+  pre maybe out f32 [late][4] @16
+  mix maybe out f32 [late][20] @16
+
 # The rest of a drafter layer's expert half, and what stands between two halves. The routes of guess r are 3 r to 3 r + 2. The experts' panels are those of
 # experts.six_moe.
 door spark_up "Gate and up of the routed experts, a block 32 outputs of one expert for the routes that chose it"
+  experts i32 1..=128
   input in half [5][5120] @16
-  codes in u8 [128][1152][2560] @8
-  scales in u8 [128][1152][160]
+  codes in u8 [experts][1152][2560] @8
+  scales in u8 [experts][1152][160]
   perm in i32 [15]
   ids in i32 [15]
   off in i32 [16]
   output out half [15][1152] @4
 
+door spark_up_many "Gate and up of routed experts for 10, 15, or 20 multi-chat guesses, reading each chosen expert once"
+  rows i32 10..=20
+  experts i32 1..=128
+  input in half [rows][5120] @16
+  codes in u8 [experts][1152][2560] @8
+  scales in u8 [experts][1152][160]
+  perm in i32 [rows * 3]
+  ids in i32 [rows * 3]
+  off in i32 [rows * 3 + 1]
+  output out half [rows * 3][1152] @4
+
 door spark_down "The gated products of twenty rows, then the second matrices of the routed and of the shared expert"
+  experts i32 1..=128
   both in half [20][1152] @4        # spark_up's fifteen rows, then the five of spark_open
   probs in f32 [5][3]               # inside the product; the shared expert has 1
   perm in i32 [15]
   ids in i32 [15]
   off in i32 [16]
-  codes in u8 [128][5120][288] @8
-  scales in u8 [128][5120][18]
+  codes in u8 [experts][5120][288] @8
+  scales in u8 [experts][5120][18]
   shared in u8 [160][36][32][16] @16
   shared_scale in u8 [160][18]
   output out half [20][5120] @4
+
+door spark_down_many "Multi-chat routed + shared down projection for 10, 15, or 20 guesses, reading each chosen expert once into per-chat [chat][20][5120] output"
+  rows i32 10..=20
+  experts i32 1..=128
+  both in half [rows * 4][1152] @4  # spark_up_many's 3*rows rows, then spark_open_many's rows rows
+  probs in f32 [rows][3]
+  perm in i32 [rows * 3]
+  ids in i32 [rows * 3]
+  off in i32 [rows * 3 + 1]
+  codes in u8 [experts][5120][288] @8
+  scales in u8 [experts][5120][18]
+  shared in u8 [160][36][32][16] @16
+  shared_scale in u8 [160][18]
+  output out half [rows * 4][5120] @4
 
 door spark_settle "The sum over four cards, the streams, the next half's normalized input and what its coefficients come from; or the end of the guesses"
   rank i32 0..=3
@@ -664,6 +839,25 @@ door spark_settle "The sum over four cards, the streams, the next half's normali
   sums maybe out f32 [5][80][32] @16  # for the coefficients that come after this half's: spark_attend or spark_open
   told inout u32 [50][64] @32       # zero once: the rows' squares, eight in every 256 bytes; their sign says in which launch they were written
 
+door spark_settle_many "Multi-chat drafter settle (10, 15, or 20 rows across 2..=4 chats) in one four-card exchange"
+  rank i32 0..=3
+  rows i32 10..=20                  # 5 * chats (10, 15, or 20)
+  status inout u8 [256]
+  box0 inout u8 [3276800] @16       # all bytes 0x7f once: 2 banks * 4 cards * 20 * 5120 * 4
+  box1 inout u8 [3276800] @16
+  box2 inout u8 [3276800] @16
+  box3 inout u8 [3276800] @16
+  part maybe in half [rows][5120] @4
+  routes maybe in half [rows * 4][5120] @4  # per chat: 15 routed rows then 5 shared rows
+  next maybe in u8 [1976832] @256
+  wide inout f32 [rows][4][5120] @8
+  mix in f32 [rows][20] @16
+  pre in f32 [rows][4] @16
+  hidden maybe out half [rows][5120] @4
+  flat maybe out f32 [rows][5120] @8
+  sums maybe out f32 [rows][80][32] @16
+  told inout u32 [200][64] @32      # zero once: 20 rows * 80 strips spaced by apart()
+
 # DeepSeek V4.1 Flash 1214.
 # One chat, TP4, zero-based. Row-major [out,in], no implicit transpose.
 # All reductions, routing, norms, activations and rotations in FP32.
@@ -677,9 +871,10 @@ door spark_settle "The sum over four cards, the streams, the next half's normali
 # Use existing links.sum, links.stage and links.receipt in kernels/links.
 # No references beyond first+count, even when old rejected rows are there.
 
-door verify "Greedy target, longest matching prefix and bonus"
+door verify "Target verification, greedy or keyed sampling, longest matching prefix and bonus"
   rows i32 1..=6
   meta in i32 [8]
+  dice in i32 [4]                      # key lo/hi, temperature f32 (0 greedy), row_cost f32
   wide in f32 [rows][4][5120]          # only final row for read
   pre in f32 [rows][4]
   words in i32 [rows]
@@ -710,7 +905,9 @@ door context "Append projected means of committed target inputs to a draft ring"
 # RMS(main_proj*concat(a,b,c),main_norm) then same window computation
 # as latent with indexed=0 at p. Store ring[p%256]. Never seed guesses.
 
-door markov "Five chained Markov draws after three draft blocks"
+door markov "Five chained Markov draws after three draft blocks, greedy or keyed sampling"
+  meta in i32 [8]
+  dice in i32 [4]
   wide in f32 [5][4][5120]
   pre in f32 [5][4]
   noise in i32 [5]
@@ -889,6 +1086,18 @@ door spark_confirm "Publish the longest verified prefix and seed the next draft"
   following out i32 [8]
   noise out i32 [5]
 
+door spark_confirm_wide "Join two verified causal slices (6 + tail) into one prefix, two 56-byte receipts, and one next draft anchor"
+  rows i32 7..=8
+  meta in i32 [8]
+  drafts in i32 [rows]
+  kept0 in i32 [1]
+  tokens0 in u64 [6]
+  kept1 in i32 [1]
+  tokens1 in u64 [rows-6]
+  report out i32 [2][14]
+  following out i32 [8]
+  noise out i32 [5]
+
 door spark_flat "Collapse four residual streams, unless spark_settle has, and lay out what the draw needs"
   rows i32 1..=6
   wide maybe in f32 [rows][4][5120]
@@ -922,7 +1131,7 @@ door spark_panel "A quarter of the head made ready for spark_scan and spark_sift
   miss out f32 [32320] @16             # times the length of a row: the most by which spark_scan's score differs from the full head's
 
 door spark_scan "The scores of a quarter's words in five bits"
-  rows i32 1..=6
+  rows i32 1..=8
   barred i32 -1..=32319                # a word that neither the target nor its drafter may say: less than every score. -1: none
   input in half [640][8][8] @16        # woven, from spark_head
   panel in u8 [1010][80][1344] @16
@@ -949,6 +1158,186 @@ door spark_sift "The words of a round's rows over four cards, from few-bit score
   room work u8 [838800] @16
   tokens out u64 [rows] @8   # all bits set after kept
   kept out i32 [1]
+
+door spark_flat_head "Collapse residual streams if given, prepare draw control/positions, and run final RMS + optional confidence"
+  rows i32 1..=6
+  wide maybe in f32 [rows][4][5120]
+  pre maybe in f32 [rows][4]
+  input maybe in f32 [rows][5120]
+  meta in i32 [8]
+  dice in i32 [4]
+  anchor maybe in i32 [5]
+  norm in f32 [5120]
+  projection maybe in f32 [5120]
+  output maybe out half [rows][5120]
+  woven maybe out half [640][8][8] @16
+  positions out u64 [rows]
+  trust out f32 [10]
+  control out i32 [16]
+
+door spark_flat_head_multi "Multi-chat spark_flat (2..=4 chats) fused with shared 8-row spark_head into woven"
+  rows i32 2..=8
+  chats i32 2..=4
+  rows0 i32 1..=6
+  rows1 i32 1..=6
+  rows2 i32 0..=6
+  rows3 i32 0..=6
+  wide in f32 [rows][4][5120] @16
+  pre in f32 [rows][4] @16
+  norm in f32 [5120] @16
+  meta0 in i32 [8] @4
+  meta1 in i32 [8] @4
+  meta2 maybe in i32 [8] @4
+  meta3 maybe in i32 [8] @4
+  dice0 in i32 [4] @4
+  dice1 in i32 [4] @4
+  dice2 maybe in i32 [4] @4
+  dice3 maybe in i32 [4] @4
+  woven out half [640][8][8] @16
+  positions0 out u64 [rows0] @8
+  positions1 out u64 [rows1] @8
+  positions2 maybe out u64 [rows2] @8
+  positions3 maybe out u64 [rows3] @8
+  trust0 out f32 [10] @16
+  trust1 out f32 [10] @16
+  trust2 maybe out f32 [10] @16
+  trust3 maybe out f32 [10] @16
+  control0 out i32 [16] @16
+  control1 out i32 [16] @16
+  control2 maybe out i32 [16] @16
+  control3 maybe out i32 [16] @16
+
+door spark_scan_many "Five-bit vocabulary scan for 1 to 24 woven rows (multi-chat draft rows in one panel pass)"
+  rows i32 1..=24
+  barred i32 -1..=32319
+  input in half [up(rows,8)/8][640][8][8] @16
+  panel in u8 [1010][80][1344] @16
+  output out half [rows][32320] @16
+
+door spark_chain_head_multi "Multi-chat draft chain flat+head for 2..=4 chats (5*chats rows) into banded woven"
+  chats i32 2..=4
+  input in f32 [chats * 5][5120] @16
+  norm in f32 [5120] @16
+  projection in f32 [5120] @16
+  meta0 in i32 [8] @4
+  meta1 in i32 [8] @4
+  meta2 maybe in i32 [8] @4
+  meta3 maybe in i32 [8] @4
+  dice0 in i32 [4] @4
+  dice1 in i32 [4] @4
+  dice2 maybe in i32 [4] @4
+  dice3 maybe in i32 [4] @4
+  anchor0 in i32 [5] @4
+  anchor1 in i32 [5] @4
+  anchor2 maybe in i32 [5] @4
+  anchor3 maybe in i32 [5] @4
+  woven out half [up(chats * 5,8)/8][640][8][8] @16
+  positions0 out u64 [5] @8
+  positions1 out u64 [5] @8
+  positions2 maybe out u64 [5] @8
+  positions3 maybe out u64 [5] @8
+  trust0 out f32 [10] @16
+  trust1 out f32 [10] @16
+  trust2 maybe out f32 [10] @16
+  trust3 maybe out f32 [10] @16
+  control0 out i32 [16] @16
+  control1 out i32 [16] @16
+  control2 maybe out i32 [16] @16
+  control3 maybe out i32 [16] @16
+
+door spark_sift_confirm "spark_sift fused with spark_confirm and optional spark_context stamp"
+  status inout u32 [1]
+  rank i32 0..=3
+  rows i32 1..=6
+  mail0 inout u8 [2320] @16
+  mail1 inout u8 [2320] @16
+  mail2 inout u8 [2320] @16
+  mail3 inout u8 [2320] @16
+  input in half [640][8][8] @16
+  rough in half [rows][32320] @16
+  words in half [32320][5120] @16
+  miss in f32 [32320] @16
+  temperature in f32 [1]
+  key in u64 [1] @8
+  positions in u64 [rows] @8
+  drafts in i32 [rows]
+  counts inout u32 [5]
+  room work u8 [838800] @16
+  tokens out u64 [rows] @8
+  kept out i32 [1]
+  meta in i32 [8]
+  report out i32 [14]
+  following out i32 [8]
+  noise out i32 [5]
+  ctx_kept maybe out i32 [1]
+  ctx_positions maybe out u64 [rows]
+  ctx_angles maybe out f32 [rows][64]
+  ctx_arrived maybe out i32 [22][3]
+
+door spark_sift_confirm_many "Multi-chat spark_sift + spark_confirm + context stamp for 2..=4 chats (total rows <= 8) in one cooperative TP4 launch"
+  status inout u32 [1]
+  rank i32 0..=3
+  chats i32 2..=4
+  rows i32 2..=8
+  rows0 i32 1..=6
+  rows1 i32 1..=6
+  rows2 i32 0..=6
+  rows3 i32 0..=6
+  mail0 inout u8 [2320] @16
+  mail1 inout u8 [2320] @16
+  mail2 inout u8 [2320] @16
+  mail3 inout u8 [2320] @16
+  input in half [640][8][8] @16
+  rough in half [rows][32320] @16
+  words in half [32320][5120] @16
+  miss in f32 [32320] @16
+  control0 inout i32 [16] @16
+  control1 in i32 [16] @16
+  control2 maybe in i32 [16] @16
+  control3 maybe in i32 [16] @16
+  positions0 in u64 [rows0] @8
+  positions1 in u64 [rows1] @8
+  positions2 maybe in u64 [rows2] @8
+  positions3 maybe in u64 [rows3] @8
+  drafts in i32 [rows]
+  room work u8 [1118400] @16
+  tokens0 out u64 [rows0] @8
+  tokens1 out u64 [rows1] @8
+  tokens2 maybe out u64 [rows2] @8
+  tokens3 maybe out u64 [rows3] @8
+  kept0 out i32 [1]
+  kept1 out i32 [1]
+  kept2 maybe out i32 [1]
+  kept3 maybe out i32 [1]
+  meta0 in i32 [8]
+  meta1 in i32 [8]
+  meta2 maybe in i32 [8]
+  meta3 maybe in i32 [8]
+  report0 out i32 [14]
+  report1 out i32 [14]
+  report2 maybe out i32 [14]
+  report3 maybe out i32 [14]
+  following0 out i32 [8]
+  following1 out i32 [8]
+  following2 maybe out i32 [8]
+  following3 maybe out i32 [8]
+  noise0 out i32 [5]
+  noise1 out i32 [5]
+  noise2 maybe out i32 [5]
+  noise3 maybe out i32 [5]
+  ctx_kept0 out i32 [1]
+  ctx_kept1 out i32 [1]
+  ctx_kept2 maybe out i32 [1]
+  ctx_kept3 maybe out i32 [1]
+  ctx_positions0 out u64 [rows0]
+  ctx_positions1 out u64 [rows1]
+  ctx_positions2 maybe out u64 [rows2]
+  ctx_positions3 maybe out u64 [rows3]
+  ctx_angles0 out f32 [rows0][64]
+  ctx_angles1 out f32 [rows1][64]
+  ctx_angles2 maybe out f32 [rows2][64]
+  ctx_angles3 maybe out f32 [rows3][64]
+  ctx_arrived out i32 [3]
 
 door nano_keys "Nano draft K,V and two groups of 64 signed index codes"
   rows i32 1..=4096

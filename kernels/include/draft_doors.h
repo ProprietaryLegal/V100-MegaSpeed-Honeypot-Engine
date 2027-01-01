@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from draft_doors(): the engine refuses one that was built for other doors. */
-#define DRAFT_DOORS 0x482f5abbe33b663dull
+#define DRAFT_DOORS 0x1fdf8dbddf124c64ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -549,6 +549,67 @@ DOORS_CHECK(sizeof(draft_spark_attend_t) == 296, "layout");
 DOORS_CHECK(offsetof(draft_spark_attend_t, mix) == 288, "layout");
 int32_t draft_spark_attend(const draft_spark_attend_t* d, void* queue);
 
+/* Two to four chats (10, 15, or 20 draft rows) in one cooperative launch, reading the five attention matrices once */
+typedef struct draft_spark_attend_many_t {
+  int32_t chats; /* 2..=4 */
+  int32_t block; /* 1..=1048576 */
+  int32_t pages; /* 1..=1048576 */
+  const void* qa; /* read: u8 [40][320][32][16], at a multiple of 16 */
+  const void* qa_scale; /* read: u8 [40][160], at a multiple of 16 */
+  const void* kv; /* read: u8 [16][320][32][16], at a multiple of 16 */
+  const void* kv_scale; /* read: u8 [16][160], at a multiple of 16 */
+  const void* qb; /* read: u8 [256][80][32][16], at a multiple of 16 */
+  const void* qb_scale; /* read: u8 [256][40], at a multiple of 16 */
+  const void* oa0; /* read: u8 [32][256][32][16], at a multiple of 16 */
+  const void* oa0_scale; /* read: u8 [32][128], at a multiple of 16 */
+  const void* oa1; /* read: u8 [32][256][32][16], at a multiple of 16 */
+  const void* oa1_scale; /* read: u8 [32][128], at a multiple of 16 */
+  const void* ob; /* read: u8 [160][128][32][16], at a multiple of 16 */
+  const void* ob_scale; /* read: u8 [160][64], at a multiple of 16 */
+  const void* input; /* read: half [chats * 5][5120], at a multiple of 16 */
+  const void* qnorm; /* read: f32 [1280], at a multiple of 4 */
+  const void* knorm; /* read: f32 [512], at a multiple of 4 */
+  const void* positions0; /* read: u64 [5], at a multiple of 8 */
+  const void* positions1; /* read: u64 [5], at a multiple of 8 */
+  const void* positions2; /* read: u64 [5], at a multiple of 8; may be missing */
+  const void* positions3; /* read: u64 [5], at a multiple of 8; may be missing */
+  const void* slots0; /* read: u64 [5], at a multiple of 8 */
+  const void* slots1; /* read: u64 [5], at a multiple of 8 */
+  const void* slots2; /* read: u64 [5], at a multiple of 8; may be missing */
+  const void* slots3; /* read: u64 [5], at a multiple of 8; may be missing */
+  const void* angles0; /* read: f32 [5][64], at a multiple of 4 */
+  const void* angles1; /* read: f32 [5][64], at a multiple of 4 */
+  const void* angles2; /* read: f32 [5][64], at a multiple of 4; may be missing */
+  const void* angles3; /* read: f32 [5][64], at a multiple of 4; may be missing */
+  void* cache0; /* read and written: half [pages][block][512], at a multiple of 16 */
+  void* cache1; /* read and written: half [pages][block][512], at a multiple of 16 */
+  void* cache2; /* read and written: half [pages][block][512], at a multiple of 16; may be missing */
+  void* cache3; /* read and written: half [pages][block][512], at a multiple of 16; may be missing */
+  const void* table0; /* read: i32 [up(1048576, block) / block], at a multiple of 4 */
+  const void* table1; /* read: i32 [up(1048576, block) / block], at a multiple of 4 */
+  const void* table2; /* read: i32 [up(1048576, block) / block], at a multiple of 4; may be missing */
+  const void* table3; /* read: i32 [up(1048576, block) / block], at a multiple of 4; may be missing */
+  const void* sink; /* read: f32 [16], at a multiple of 4 */
+  void* low; /* work space: half [chats * 5][1280], at a multiple of 16 */
+  void* raw; /* work space: half [chats * 5][512], at a multiple of 16 */
+  void* keys; /* work space: half [chats * 5][512], at a multiple of 16 */
+  void* query; /* work space: half [chats * 5][8192], at a multiple of 16 */
+  void* seen; /* work space: half [chats * 5][8192], at a multiple of 16 */
+  void* mid; /* work space: half [chats * 5][2048], at a multiple of 16 */
+  void* turn; /* work space: f32 [chats * 5][64], at a multiple of 4 */
+  void* scores; /* work space: f32 [chats * 5][16][4][160], at a multiple of 4 */
+  void* arrived; /* read and written: u32 [1], at a multiple of 4 */
+  void* output; /* written: half [chats * 5][5120], at a multiple of 16 */
+  int32_t late; /* 0..=20 */
+  const void* sums; /* read: f32 [chats * 5][80][32], at a multiple of 16; may be missing */
+  const void* half; /* read: u8 [1976832], at a multiple of 256; may be missing */
+  void* pre; /* written: f32 [late][4], at a multiple of 16; may be missing */
+  void* mix; /* written: f32 [late][20], at a multiple of 16; may be missing */
+} draft_spark_attend_many_t;
+DOORS_CHECK(sizeof(draft_spark_attend_many_t) == 424, "layout");
+DOORS_CHECK(offsetof(draft_spark_attend_many_t, mix) == 416, "layout");
+int32_t draft_spark_attend_many(const draft_spark_attend_many_t* d, void* queue);
+
 /* Three context caches, contiguous prefix of a prompt or round */
 typedef struct draft_spark_context_t {
   int32_t rows; /* 1..=4092 */
@@ -567,6 +628,42 @@ typedef struct draft_spark_context_t {
 DOORS_CHECK(sizeof(draft_spark_context_t) == 96, "layout");
 DOORS_CHECK(offsetof(draft_spark_context_t, arrived) == 88, "layout");
 int32_t draft_spark_context(const draft_spark_context_t* d, void* queue);
+
+/* Multi-chat three context caches (2..=4 chats, total rows <= 8) reading the 47.2 MB context matrix once */
+typedef struct draft_spark_context_many_t {
+  int32_t chats; /* 2..=4 */
+  int32_t rows; /* 2..=8 */
+  int32_t rows0; /* 1..=6 */
+  int32_t rows1; /* 1..=6 */
+  int32_t rows2; /* 0..=6 */
+  int32_t rows3; /* 0..=6 */
+  const void* tap0; /* read: half [rows][5120], at a multiple of 16 */
+  const void* tap1; /* read: half [rows][5120], at a multiple of 16 */
+  const void* tap2; /* read: half [rows][5120], at a multiple of 16 */
+  const void* kept0; /* read: i32 [1], at a multiple of 4 */
+  const void* kept1; /* read: i32 [1], at a multiple of 4 */
+  const void* kept2; /* read: i32 [1], at a multiple of 4; may be missing */
+  const void* kept3; /* read: i32 [1], at a multiple of 4; may be missing */
+  const void* positions0; /* read: u64 [rows0], at a multiple of 8 */
+  const void* positions1; /* read: u64 [rows1], at a multiple of 8 */
+  const void* positions2; /* read: u64 [rows2], at a multiple of 8; may be missing */
+  const void* positions3; /* read: u64 [rows3], at a multiple of 8; may be missing */
+  const void* matrix; /* read: half [3][3][16][640][32][8], at a multiple of 16 */
+  const void* norm; /* read: f32 [3][512], at a multiple of 4 */
+  const void* angles0; /* read: f32 [rows0][64], at a multiple of 4 */
+  const void* angles1; /* read: f32 [rows1][64], at a multiple of 4 */
+  const void* angles2; /* read: f32 [rows2][64], at a multiple of 4; may be missing */
+  const void* angles3; /* read: f32 [rows3][64], at a multiple of 4; may be missing */
+  void* ring0; /* read and written: half [3][256][512], at a multiple of 16 */
+  void* ring1; /* read and written: half [3][256][512], at a multiple of 16 */
+  void* ring2; /* read and written: half [3][256][512], at a multiple of 16; may be missing */
+  void* ring3; /* read and written: half [3][256][512], at a multiple of 16; may be missing */
+  void* sums; /* work space: f32 [3][3][8][512], at a multiple of 4 */
+  void* arrived; /* read and written: i32 [3], at a multiple of 4. zero before and after */
+} draft_spark_context_many_t;
+DOORS_CHECK(sizeof(draft_spark_context_many_t) == 208, "layout");
+DOORS_CHECK(offsetof(draft_spark_context_many_t, arrived) == 200, "layout");
+int32_t draft_spark_context_many(const draft_spark_context_many_t* d, void* queue);
 
 /* Final RMS and optional hidden part of confidence */
 typedef struct draft_spark_head_t {
@@ -640,6 +737,50 @@ typedef struct draft_spark_chain_four_t {
 DOORS_CHECK(sizeof(draft_spark_chain_four_t) == 200, "layout");
 DOORS_CHECK(offsetof(draft_spark_chain_four_t, row_cost) == 192, "layout");
 int32_t draft_spark_chain_four(const draft_spark_chain_four_t* d, void* queue);
+
+/* Multi-chat DRAFT_TOKENS (2..=4 chats) with optional fused spark_note in one TP4 launch, reading the Q4 table once per step and exchanging all chats together */
+typedef struct draft_spark_chain_four_many_t {
+  int32_t chats; /* 2..=4 */
+  int32_t rank; /* 0..=3 */
+  void* box0; /* read and written: u8 [1040], at a multiple of 16 */
+  void* box1; /* read and written: u8 [1040], at a multiple of 16 */
+  void* box2; /* read and written: u8 [1040], at a multiple of 16 */
+  void* box3; /* read and written: u8 [1040], at a multiple of 16 */
+  int32_t dead;
+  const void* logits; /* read: half [chats * 5][32320], at a multiple of 16 */
+  const void* code; /* read: u8 [32320][128], at a multiple of 16 */
+  const void* bounds; /* read: f32 [32320][4], at a multiple of 4 */
+  const void* markov; /* read: u16 [32320][256], at a multiple of 16 */
+  const void* embed; /* read: half [129280][256], at a multiple of 16 */
+  const void* token; /* read: f32 [129280][4], at a multiple of 4 */
+  const void* error; /* read: f32 [129280], at a multiple of 4 */
+  void* control0; /* read and written: i32 [16], at a multiple of 16. anchor64, key64, temp, row_cost, floor[5], arrived, flag[2], pad */
+  void* control1; /* read and written: i32 [16], at a multiple of 16 */
+  void* control2; /* read and written: i32 [16], at a multiple of 16; may be missing */
+  void* control3; /* read and written: i32 [16], at a multiple of 16; may be missing */
+  const void* positions0; /* read: u64 [5], at a multiple of 8 */
+  const void* positions1; /* read: u64 [5], at a multiple of 8 */
+  const void* positions2; /* read: u64 [5], at a multiple of 8; may be missing */
+  const void* positions3; /* read: u64 [5], at a multiple of 8; may be missing */
+  void* best; /* work space: i32 [43][2], at a multiple of 4 */
+  void* tokens0; /* written: u64 [5], at a multiple of 8 */
+  void* tokens1; /* written: u64 [5], at a multiple of 8 */
+  void* tokens2; /* written: u64 [5], at a multiple of 8; may be missing */
+  void* tokens3; /* written: u64 [5], at a multiple of 8; may be missing */
+  void* trust0; /* read and written: f32 [10], at a multiple of 16 */
+  void* trust1; /* read and written: f32 [10], at a multiple of 16 */
+  void* trust2; /* read and written: f32 [10], at a multiple of 16; may be missing */
+  void* trust3; /* read and written: f32 [10], at a multiple of 16; may be missing */
+  const void* trust_embed; /* read: f32 [256], at a multiple of 4 */
+  void* report0; /* read and written: i32 [14], at a multiple of 4; may be missing */
+  void* report1; /* read and written: i32 [14], at a multiple of 4; may be missing */
+  void* report2; /* read and written: i32 [14], at a multiple of 4; may be missing */
+  void* report3; /* read and written: i32 [14], at a multiple of 4; may be missing */
+  void* confidence; /* written: f32 [5], at a multiple of 4; may be missing */
+} draft_spark_chain_four_many_t;
+DOORS_CHECK(sizeof(draft_spark_chain_four_many_t) == 288, "layout");
+DOORS_CHECK(offsetof(draft_spark_chain_four_many_t, confidence) == 280, "layout");
+int32_t draft_spark_chain_four_many(const draft_spark_chain_four_many_t* d, void* queue);
 
 /* Five Q4 proposals and the exact scores used to draw them, full vocabulary */
 typedef struct draft_spark_draw_t {
@@ -812,36 +953,100 @@ DOORS_CHECK(sizeof(draft_spark_open_t) == 152, "layout");
 DOORS_CHECK(offsetof(draft_spark_open_t, mix) == 144, "layout");
 int32_t draft_spark_open(const draft_spark_open_t* d, void* queue);
 
+/* Route 10, 15, or 20 multi-chat guesses and project shared gate/up in one launch, grouping shared experts across chats */
+typedef struct draft_spark_open_many_t {
+  int32_t rows; /* 10..=20 */
+  const void* gate; /* read: u8 [18][320][32][16], at a multiple of 16 */
+  const void* gate_scale; /* read: u8 [18][160], at a multiple of 16 */
+  const void* up; /* read: u8 [18][320][32][16], at a multiple of 16 */
+  const void* up_scale; /* read: u8 [18][160], at a multiple of 16 */
+  const void* input; /* read: half [rows][5120], at a multiple of 16 */
+  const void* router; /* read: f32 [128][5120], at a multiple of 4 */
+  const void* bias; /* read: f32 [128], at a multiple of 4 */
+  void* both; /* written: half [rows][1152], at a multiple of 16 */
+  void* logits; /* written: f32 [rows][128], at a multiple of 4 */
+  void* probs; /* written: f32 [rows][3], at a multiple of 4 */
+  void* perm; /* written: i32 [rows * 3], at a multiple of 4 */
+  void* ids; /* written: i32 [rows * 3], at a multiple of 4 */
+  void* off; /* written: i32 [(rows * 3) + 1], at a multiple of 4 */
+  void* count; /* read and written: i32 [1], at a multiple of 4 */
+  int32_t late; /* 0..=20 */
+  const void* sums; /* read: f32 [rows][80][32], at a multiple of 16; may be missing */
+  const void* half; /* read: u8 [1976832], at a multiple of 256; may be missing */
+  void* pre; /* written: f32 [late][4], at a multiple of 16; may be missing */
+  void* mix; /* written: f32 [late][20], at a multiple of 16; may be missing */
+} draft_spark_open_many_t;
+DOORS_CHECK(sizeof(draft_spark_open_many_t) == 160, "layout");
+DOORS_CHECK(offsetof(draft_spark_open_many_t, mix) == 152, "layout");
+int32_t draft_spark_open_many(const draft_spark_open_many_t* d, void* queue);
+
 /* Gate and up of the routed experts, a block 32 outputs of one expert for the routes that chose it */
 typedef struct draft_spark_up_t {
+  int32_t experts; /* 1..=128 */
   const void* input; /* read: half [5][5120], at a multiple of 16 */
-  const void* codes; /* read: u8 [128][1152][2560], at a multiple of 8 */
-  const void* scales; /* read: u8 [128][1152][160], at a multiple of 16 */
+  const void* codes; /* read: u8 [experts][1152][2560], at a multiple of 8 */
+  const void* scales; /* read: u8 [experts][1152][160], at a multiple of 16 */
   const void* perm; /* read: i32 [15], at a multiple of 4 */
   const void* ids; /* read: i32 [15], at a multiple of 4 */
   const void* off; /* read: i32 [16], at a multiple of 4 */
   void* output; /* written: half [15][1152], at a multiple of 4 */
 } draft_spark_up_t;
-DOORS_CHECK(sizeof(draft_spark_up_t) == 56, "layout");
-DOORS_CHECK(offsetof(draft_spark_up_t, output) == 48, "layout");
+DOORS_CHECK(sizeof(draft_spark_up_t) == 64, "layout");
+DOORS_CHECK(offsetof(draft_spark_up_t, output) == 56, "layout");
 int32_t draft_spark_up(const draft_spark_up_t* d, void* queue);
+
+/* Gate and up of routed experts for 10, 15, or 20 multi-chat guesses, reading each chosen expert once */
+typedef struct draft_spark_up_many_t {
+  int32_t rows; /* 10..=20 */
+  int32_t experts; /* 1..=128 */
+  const void* input; /* read: half [rows][5120], at a multiple of 16 */
+  const void* codes; /* read: u8 [experts][1152][2560], at a multiple of 8 */
+  const void* scales; /* read: u8 [experts][1152][160], at a multiple of 16 */
+  const void* perm; /* read: i32 [rows * 3], at a multiple of 4 */
+  const void* ids; /* read: i32 [rows * 3], at a multiple of 4 */
+  const void* off; /* read: i32 [(rows * 3) + 1], at a multiple of 4 */
+  void* output; /* written: half [rows * 3][1152], at a multiple of 4 */
+} draft_spark_up_many_t;
+DOORS_CHECK(sizeof(draft_spark_up_many_t) == 64, "layout");
+DOORS_CHECK(offsetof(draft_spark_up_many_t, output) == 56, "layout");
+int32_t draft_spark_up_many(const draft_spark_up_many_t* d, void* queue);
 
 /* The gated products of twenty rows, then the second matrices of the routed and of the shared expert */
 typedef struct draft_spark_down_t {
+  int32_t experts; /* 1..=128 */
   const void* both; /* read: half [20][1152], at a multiple of 4. spark_up's fifteen rows, then the five of spark_open */
   const void* probs; /* read: f32 [5][3], at a multiple of 4. inside the product; the shared expert has 1 */
   const void* perm; /* read: i32 [15], at a multiple of 4 */
   const void* ids; /* read: i32 [15], at a multiple of 4 */
   const void* off; /* read: i32 [16], at a multiple of 4 */
-  const void* codes; /* read: u8 [128][5120][288], at a multiple of 8 */
-  const void* scales; /* read: u8 [128][5120][18], at a multiple of 16 */
+  const void* codes; /* read: u8 [experts][5120][288], at a multiple of 8 */
+  const void* scales; /* read: u8 [experts][5120][18], at a multiple of 16 */
   const void* shared; /* read: u8 [160][36][32][16], at a multiple of 16 */
   const void* shared_scale; /* read: u8 [160][18], at a multiple of 16 */
   void* output; /* written: half [20][5120], at a multiple of 4 */
 } draft_spark_down_t;
-DOORS_CHECK(sizeof(draft_spark_down_t) == 80, "layout");
-DOORS_CHECK(offsetof(draft_spark_down_t, output) == 72, "layout");
+DOORS_CHECK(sizeof(draft_spark_down_t) == 88, "layout");
+DOORS_CHECK(offsetof(draft_spark_down_t, output) == 80, "layout");
 int32_t draft_spark_down(const draft_spark_down_t* d, void* queue);
+
+/* Multi-chat routed + shared down projection for 10, 15, or 20 guesses, reading each chosen expert once into per-chat [chat][20][5120] output */
+typedef struct draft_spark_down_many_t {
+  int32_t rows; /* 10..=20 */
+  int32_t experts; /* 1..=128 */
+  const void* both; /* read: half [rows * 4][1152], at a multiple of 4. spark_up_many's 3*rows rows, then spark_open_many's rows rows */
+  const void* probs; /* read: f32 [rows][3], at a multiple of 4 */
+  const void* perm; /* read: i32 [rows * 3], at a multiple of 4 */
+  const void* ids; /* read: i32 [rows * 3], at a multiple of 4 */
+  const void* off; /* read: i32 [(rows * 3) + 1], at a multiple of 4 */
+  const void* codes; /* read: u8 [experts][5120][288], at a multiple of 8 */
+  const void* scales; /* read: u8 [experts][5120][18], at a multiple of 16 */
+  const void* shared; /* read: u8 [160][36][32][16], at a multiple of 16 */
+  const void* shared_scale; /* read: u8 [160][18], at a multiple of 16 */
+  void* output; /* written: half [rows * 4][5120], at a multiple of 4 */
+} draft_spark_down_many_t;
+DOORS_CHECK(sizeof(draft_spark_down_many_t) == 88, "layout");
+DOORS_CHECK(offsetof(draft_spark_down_many_t, output) == 80, "layout");
+int32_t draft_spark_down_many(const draft_spark_down_many_t* d, void* queue);
 
 /* The sum over four cards, the streams, the next half's normalized input and what its coefficients come from; or the end of the guesses */
 typedef struct draft_spark_settle_t {
@@ -866,10 +1071,35 @@ DOORS_CHECK(sizeof(draft_spark_settle_t) == 128, "layout");
 DOORS_CHECK(offsetof(draft_spark_settle_t, told) == 120, "layout");
 int32_t draft_spark_settle(const draft_spark_settle_t* d, void* queue);
 
-/* Greedy target, longest matching prefix and bonus */
+/* Multi-chat drafter settle (10, 15, or 20 rows across 2..=4 chats) in one four-card exchange */
+typedef struct draft_spark_settle_many_t {
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 10..=20. 5 * chats (10, 15, or 20) */
+  void* status; /* read and written: u8 [256], at a multiple of 16 */
+  void* box0; /* read and written: u8 [3276800], at a multiple of 16. all bytes 0x7f once: 2 banks * 4 cards * 20 * 5120 * 4 */
+  void* box1; /* read and written: u8 [3276800], at a multiple of 16 */
+  void* box2; /* read and written: u8 [3276800], at a multiple of 16 */
+  void* box3; /* read and written: u8 [3276800], at a multiple of 16 */
+  const void* part; /* read: half [rows][5120], at a multiple of 4; may be missing */
+  const void* routes; /* read: half [rows * 4][5120], at a multiple of 4; may be missing. per chat: 15 routed rows then 5 shared rows */
+  const void* next; /* read: u8 [1976832], at a multiple of 256; may be missing */
+  void* wide; /* read and written: f32 [rows][4][5120], at a multiple of 8 */
+  const void* mix; /* read: f32 [rows][20], at a multiple of 16 */
+  const void* pre; /* read: f32 [rows][4], at a multiple of 16 */
+  void* hidden; /* written: half [rows][5120], at a multiple of 4; may be missing */
+  void* flat; /* written: f32 [rows][5120], at a multiple of 8; may be missing */
+  void* sums; /* written: f32 [rows][80][32], at a multiple of 16; may be missing */
+  void* told; /* read and written: u32 [200][64], at a multiple of 32. zero once: 20 rows * 80 strips spaced by apart() */
+} draft_spark_settle_many_t;
+DOORS_CHECK(sizeof(draft_spark_settle_many_t) == 128, "layout");
+DOORS_CHECK(offsetof(draft_spark_settle_many_t, told) == 120, "layout");
+int32_t draft_spark_settle_many(const draft_spark_settle_many_t* d, void* queue);
+
+/* Target verification, greedy or keyed sampling, longest matching prefix and bonus */
 typedef struct draft_verify_t {
   int32_t rows; /* 1..=6 */
   const void* meta; /* read: i32 [8], at a multiple of 4 */
+  const void* dice; /* read: i32 [4], at a multiple of 4. key lo/hi, temperature f32 (0 greedy), row_cost f32 */
   const void* wide; /* read: f32 [rows][4][5120], at a multiple of 4. only final row for read */
   const void* pre; /* read: f32 [rows][4], at a multiple of 4 */
   const void* words; /* read: i32 [rows], at a multiple of 4 */
@@ -880,8 +1110,8 @@ typedef struct draft_verify_t {
   void* next; /* written: i32 [8], at a multiple of 4. copy meta, first += input-count - rows + accepted, count=5 */
   void* noise; /* written: i32 [5], at a multiple of 4. last accepted target, four times 128799 */
 } draft_verify_t;
-DOORS_CHECK(sizeof(draft_verify_t) == 88, "layout");
-DOORS_CHECK(offsetof(draft_verify_t, noise) == 80, "layout");
+DOORS_CHECK(sizeof(draft_verify_t) == 96, "layout");
+DOORS_CHECK(offsetof(draft_verify_t, noise) == 88, "layout");
 int32_t draft_verify(const draft_verify_t* d, void* queue);
 
 /* Append projected means of committed target inputs to a draft ring */
@@ -903,8 +1133,10 @@ DOORS_CHECK(sizeof(draft_context_t) == 88, "layout");
 DOORS_CHECK(offsetof(draft_context_t, ring) == 80, "layout");
 int32_t draft_context(const draft_context_t* d, void* queue);
 
-/* Five chained Markov draws after three draft blocks */
+/* Five chained Markov draws after three draft blocks, greedy or keyed sampling */
 typedef struct draft_markov_t {
+  const void* meta; /* read: i32 [8], at a multiple of 4 */
+  const void* dice; /* read: i32 [4], at a multiple of 4 */
   const void* wide; /* read: f32 [5][4][5120], at a multiple of 4 */
   const void* pre; /* read: f32 [5][4], at a multiple of 4 */
   const void* noise; /* read: i32 [5], at a multiple of 4 */
@@ -915,8 +1147,8 @@ typedef struct draft_markov_t {
   void* report; /* read and written: i32 [14], at a multiple of 4 */
   void* confidence; /* written: f32 [5], at a multiple of 4 */
 } draft_markov_t;
-DOORS_CHECK(sizeof(draft_markov_t) == 72, "layout");
-DOORS_CHECK(offsetof(draft_markov_t, confidence) == 64, "layout");
+DOORS_CHECK(sizeof(draft_markov_t) == 88, "layout");
+DOORS_CHECK(offsetof(draft_markov_t, confidence) == 80, "layout");
 int32_t draft_markov(const draft_markov_t* d, void* queue);
 
 /* Two groups of up to eight masks sharing a Qwen4 head shard */
@@ -1140,6 +1372,23 @@ DOORS_CHECK(sizeof(draft_spark_confirm_t) == 56, "layout");
 DOORS_CHECK(offsetof(draft_spark_confirm_t, noise) == 48, "layout");
 int32_t draft_spark_confirm(const draft_spark_confirm_t* d, void* queue);
 
+/* Join two verified causal slices (6 + tail) into one prefix, two 56-byte receipts, and one next draft anchor */
+typedef struct draft_spark_confirm_wide_t {
+  int32_t rows; /* 7..=8 */
+  const void* meta; /* read: i32 [8], at a multiple of 4 */
+  const void* drafts; /* read: i32 [rows], at a multiple of 4 */
+  const void* kept0; /* read: i32 [1], at a multiple of 4 */
+  const void* tokens0; /* read: u64 [6], at a multiple of 8 */
+  const void* kept1; /* read: i32 [1], at a multiple of 4 */
+  const void* tokens1; /* read: u64 [rows - 6], at a multiple of 8 */
+  void* report; /* written: i32 [2][14], at a multiple of 4 */
+  void* following; /* written: i32 [8], at a multiple of 4 */
+  void* noise; /* written: i32 [5], at a multiple of 4 */
+} draft_spark_confirm_wide_t;
+DOORS_CHECK(sizeof(draft_spark_confirm_wide_t) == 80, "layout");
+DOORS_CHECK(offsetof(draft_spark_confirm_wide_t, noise) == 72, "layout");
+int32_t draft_spark_confirm_wide(const draft_spark_confirm_wide_t* d, void* queue);
+
 /* Collapse four residual streams, unless spark_settle has, and lay out what the draw needs */
 typedef struct draft_spark_flat_t {
   int32_t rows; /* 1..=6 */
@@ -1193,7 +1442,7 @@ int32_t draft_spark_panel(const draft_spark_panel_t* d, void* queue);
 
 /* The scores of a quarter's words in five bits */
 typedef struct draft_spark_scan_t {
-  int32_t rows; /* 1..=6 */
+  int32_t rows; /* 1..=8 */
   int32_t barred; /* -1..=32319. a word that neither the target nor its drafter may say: less than every score. -1: none */
   const void* input; /* read: half [640][8][8], at a multiple of 16. woven, from spark_head */
   const void* panel; /* read: u8 [1010][80][1344], at a multiple of 16 */
@@ -1228,6 +1477,216 @@ typedef struct draft_spark_sift_t {
 DOORS_CHECK(sizeof(draft_spark_sift_t) == 144, "layout");
 DOORS_CHECK(offsetof(draft_spark_sift_t, kept) == 136, "layout");
 int32_t draft_spark_sift(const draft_spark_sift_t* d, void* queue);
+
+/* Collapse residual streams if given, prepare draw control/positions, and run final RMS + optional confidence */
+typedef struct draft_spark_flat_head_t {
+  int32_t rows; /* 1..=6 */
+  const void* wide; /* read: f32 [rows][4][5120], at a multiple of 4; may be missing */
+  const void* pre; /* read: f32 [rows][4], at a multiple of 4; may be missing */
+  const void* input; /* read: f32 [rows][5120], at a multiple of 4; may be missing */
+  const void* meta; /* read: i32 [8], at a multiple of 4 */
+  const void* dice; /* read: i32 [4], at a multiple of 4 */
+  const void* anchor; /* read: i32 [5], at a multiple of 4; may be missing */
+  const void* norm; /* read: f32 [5120], at a multiple of 4 */
+  const void* projection; /* read: f32 [5120], at a multiple of 4; may be missing */
+  void* output; /* written: half [rows][5120], at a multiple of 16; may be missing */
+  void* woven; /* written: half [640][8][8], at a multiple of 16; may be missing */
+  void* positions; /* written: u64 [rows], at a multiple of 8 */
+  void* trust; /* written: f32 [10], at a multiple of 4 */
+  void* control; /* written: i32 [16], at a multiple of 4 */
+} draft_spark_flat_head_t;
+DOORS_CHECK(sizeof(draft_spark_flat_head_t) == 112, "layout");
+DOORS_CHECK(offsetof(draft_spark_flat_head_t, control) == 104, "layout");
+int32_t draft_spark_flat_head(const draft_spark_flat_head_t* d, void* queue);
+
+/* Multi-chat spark_flat (2..=4 chats) fused with shared 8-row spark_head into woven */
+typedef struct draft_spark_flat_head_multi_t {
+  int32_t rows; /* 2..=8 */
+  int32_t chats; /* 2..=4 */
+  int32_t rows0; /* 1..=6 */
+  int32_t rows1; /* 1..=6 */
+  int32_t rows2; /* 0..=6 */
+  int32_t rows3; /* 0..=6 */
+  const void* wide; /* read: f32 [rows][4][5120], at a multiple of 16 */
+  const void* pre; /* read: f32 [rows][4], at a multiple of 16 */
+  const void* norm; /* read: f32 [5120], at a multiple of 16 */
+  const void* meta0; /* read: i32 [8], at a multiple of 4 */
+  const void* meta1; /* read: i32 [8], at a multiple of 4 */
+  const void* meta2; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta3; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* dice0; /* read: i32 [4], at a multiple of 4 */
+  const void* dice1; /* read: i32 [4], at a multiple of 4 */
+  const void* dice2; /* read: i32 [4], at a multiple of 4; may be missing */
+  const void* dice3; /* read: i32 [4], at a multiple of 4; may be missing */
+  void* woven; /* written: half [640][8][8], at a multiple of 16 */
+  void* positions0; /* written: u64 [rows0], at a multiple of 8 */
+  void* positions1; /* written: u64 [rows1], at a multiple of 8 */
+  void* positions2; /* written: u64 [rows2], at a multiple of 8; may be missing */
+  void* positions3; /* written: u64 [rows3], at a multiple of 8; may be missing */
+  void* trust0; /* written: f32 [10], at a multiple of 16 */
+  void* trust1; /* written: f32 [10], at a multiple of 16 */
+  void* trust2; /* written: f32 [10], at a multiple of 16; may be missing */
+  void* trust3; /* written: f32 [10], at a multiple of 16; may be missing */
+  void* control0; /* written: i32 [16], at a multiple of 16 */
+  void* control1; /* written: i32 [16], at a multiple of 16 */
+  void* control2; /* written: i32 [16], at a multiple of 16; may be missing */
+  void* control3; /* written: i32 [16], at a multiple of 16; may be missing */
+} draft_spark_flat_head_multi_t;
+DOORS_CHECK(sizeof(draft_spark_flat_head_multi_t) == 216, "layout");
+DOORS_CHECK(offsetof(draft_spark_flat_head_multi_t, control3) == 208, "layout");
+int32_t draft_spark_flat_head_multi(const draft_spark_flat_head_multi_t* d, void* queue);
+
+/* Five-bit vocabulary scan for 1 to 24 woven rows (multi-chat draft rows in one panel pass) */
+typedef struct draft_spark_scan_many_t {
+  int32_t rows; /* 1..=24 */
+  int32_t barred; /* -1..=32319 */
+  const void* input; /* read: half [up(rows, 8) / 8][640][8][8], at a multiple of 16 */
+  const void* panel; /* read: u8 [1010][80][1344], at a multiple of 16 */
+  void* output; /* written: half [rows][32320], at a multiple of 16 */
+} draft_spark_scan_many_t;
+DOORS_CHECK(sizeof(draft_spark_scan_many_t) == 32, "layout");
+DOORS_CHECK(offsetof(draft_spark_scan_many_t, output) == 24, "layout");
+int32_t draft_spark_scan_many(const draft_spark_scan_many_t* d, void* queue);
+
+/* Multi-chat draft chain flat+head for 2..=4 chats (5*chats rows) into banded woven */
+typedef struct draft_spark_chain_head_multi_t {
+  int32_t chats; /* 2..=4 */
+  const void* input; /* read: f32 [chats * 5][5120], at a multiple of 16 */
+  const void* norm; /* read: f32 [5120], at a multiple of 16 */
+  const void* projection; /* read: f32 [5120], at a multiple of 16 */
+  const void* meta0; /* read: i32 [8], at a multiple of 4 */
+  const void* meta1; /* read: i32 [8], at a multiple of 4 */
+  const void* meta2; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta3; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* dice0; /* read: i32 [4], at a multiple of 4 */
+  const void* dice1; /* read: i32 [4], at a multiple of 4 */
+  const void* dice2; /* read: i32 [4], at a multiple of 4; may be missing */
+  const void* dice3; /* read: i32 [4], at a multiple of 4; may be missing */
+  const void* anchor0; /* read: i32 [5], at a multiple of 4 */
+  const void* anchor1; /* read: i32 [5], at a multiple of 4 */
+  const void* anchor2; /* read: i32 [5], at a multiple of 4; may be missing */
+  const void* anchor3; /* read: i32 [5], at a multiple of 4; may be missing */
+  void* woven; /* written: half [up((chats * 5), 8) / 8][640][8][8], at a multiple of 16 */
+  void* positions0; /* written: u64 [5], at a multiple of 8 */
+  void* positions1; /* written: u64 [5], at a multiple of 8 */
+  void* positions2; /* written: u64 [5], at a multiple of 8; may be missing */
+  void* positions3; /* written: u64 [5], at a multiple of 8; may be missing */
+  void* trust0; /* written: f32 [10], at a multiple of 16 */
+  void* trust1; /* written: f32 [10], at a multiple of 16 */
+  void* trust2; /* written: f32 [10], at a multiple of 16; may be missing */
+  void* trust3; /* written: f32 [10], at a multiple of 16; may be missing */
+  void* control0; /* written: i32 [16], at a multiple of 16 */
+  void* control1; /* written: i32 [16], at a multiple of 16 */
+  void* control2; /* written: i32 [16], at a multiple of 16; may be missing */
+  void* control3; /* written: i32 [16], at a multiple of 16; may be missing */
+} draft_spark_chain_head_multi_t;
+DOORS_CHECK(sizeof(draft_spark_chain_head_multi_t) == 232, "layout");
+DOORS_CHECK(offsetof(draft_spark_chain_head_multi_t, control3) == 224, "layout");
+int32_t draft_spark_chain_head_multi(const draft_spark_chain_head_multi_t* d, void* queue);
+
+/* spark_sift fused with spark_confirm and optional spark_context stamp */
+typedef struct draft_spark_sift_confirm_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rank; /* 0..=3 */
+  int32_t rows; /* 1..=6 */
+  void* mail0; /* read and written: u8 [2320], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [2320], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [2320], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [2320], at a multiple of 16 */
+  const void* input; /* read: half [640][8][8], at a multiple of 16 */
+  const void* rough; /* read: half [rows][32320], at a multiple of 16 */
+  const void* words; /* read: half [32320][5120], at a multiple of 16 */
+  const void* miss; /* read: f32 [32320], at a multiple of 16 */
+  const void* temperature; /* read: f32 [1], at a multiple of 4 */
+  const void* key; /* read: u64 [1], at a multiple of 8 */
+  const void* positions; /* read: u64 [rows], at a multiple of 8 */
+  const void* drafts; /* read: i32 [rows], at a multiple of 4 */
+  void* counts; /* read and written: u32 [5], at a multiple of 4 */
+  void* room; /* work space: u8 [838800], at a multiple of 16 */
+  void* tokens; /* written: u64 [rows], at a multiple of 8 */
+  void* kept; /* written: i32 [1], at a multiple of 4 */
+  const void* meta; /* read: i32 [8], at a multiple of 4 */
+  void* report; /* written: i32 [14], at a multiple of 4 */
+  void* following; /* written: i32 [8], at a multiple of 4 */
+  void* noise; /* written: i32 [5], at a multiple of 4 */
+  void* ctx_kept; /* written: i32 [1], at a multiple of 4; may be missing */
+  void* ctx_positions; /* written: u64 [rows], at a multiple of 8; may be missing */
+  void* ctx_angles; /* written: f32 [rows][64], at a multiple of 4; may be missing */
+  void* ctx_arrived; /* written: i32 [22][3], at a multiple of 4; may be missing */
+} draft_spark_sift_confirm_t;
+DOORS_CHECK(sizeof(draft_spark_sift_confirm_t) == 208, "layout");
+DOORS_CHECK(offsetof(draft_spark_sift_confirm_t, ctx_arrived) == 200, "layout");
+int32_t draft_spark_sift_confirm(const draft_spark_sift_confirm_t* d, void* queue);
+
+/* Multi-chat spark_sift + spark_confirm + context stamp for 2..=4 chats (total rows <= 8) in one cooperative TP4 launch */
+typedef struct draft_spark_sift_confirm_many_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rank; /* 0..=3 */
+  int32_t chats; /* 2..=4 */
+  int32_t rows; /* 2..=8 */
+  int32_t rows0; /* 1..=6 */
+  int32_t rows1; /* 1..=6 */
+  int32_t rows2; /* 0..=6 */
+  int32_t rows3; /* 0..=6 */
+  void* mail0; /* read and written: u8 [2320], at a multiple of 16 */
+  void* mail1; /* read and written: u8 [2320], at a multiple of 16 */
+  void* mail2; /* read and written: u8 [2320], at a multiple of 16 */
+  void* mail3; /* read and written: u8 [2320], at a multiple of 16 */
+  const void* input; /* read: half [640][8][8], at a multiple of 16 */
+  const void* rough; /* read: half [rows][32320], at a multiple of 16 */
+  const void* words; /* read: half [32320][5120], at a multiple of 16 */
+  const void* miss; /* read: f32 [32320], at a multiple of 16 */
+  void* control0; /* read and written: i32 [16], at a multiple of 16 */
+  const void* control1; /* read: i32 [16], at a multiple of 16 */
+  const void* control2; /* read: i32 [16], at a multiple of 16; may be missing */
+  const void* control3; /* read: i32 [16], at a multiple of 16; may be missing */
+  const void* positions0; /* read: u64 [rows0], at a multiple of 8 */
+  const void* positions1; /* read: u64 [rows1], at a multiple of 8 */
+  const void* positions2; /* read: u64 [rows2], at a multiple of 8; may be missing */
+  const void* positions3; /* read: u64 [rows3], at a multiple of 8; may be missing */
+  const void* drafts; /* read: i32 [rows], at a multiple of 4 */
+  void* room; /* work space: u8 [1118400], at a multiple of 16 */
+  void* tokens0; /* written: u64 [rows0], at a multiple of 8 */
+  void* tokens1; /* written: u64 [rows1], at a multiple of 8 */
+  void* tokens2; /* written: u64 [rows2], at a multiple of 8; may be missing */
+  void* tokens3; /* written: u64 [rows3], at a multiple of 8; may be missing */
+  void* kept0; /* written: i32 [1], at a multiple of 4 */
+  void* kept1; /* written: i32 [1], at a multiple of 4 */
+  void* kept2; /* written: i32 [1], at a multiple of 4; may be missing */
+  void* kept3; /* written: i32 [1], at a multiple of 4; may be missing */
+  const void* meta0; /* read: i32 [8], at a multiple of 4 */
+  const void* meta1; /* read: i32 [8], at a multiple of 4 */
+  const void* meta2; /* read: i32 [8], at a multiple of 4; may be missing */
+  const void* meta3; /* read: i32 [8], at a multiple of 4; may be missing */
+  void* report0; /* written: i32 [14], at a multiple of 4 */
+  void* report1; /* written: i32 [14], at a multiple of 4 */
+  void* report2; /* written: i32 [14], at a multiple of 4; may be missing */
+  void* report3; /* written: i32 [14], at a multiple of 4; may be missing */
+  void* following0; /* written: i32 [8], at a multiple of 4 */
+  void* following1; /* written: i32 [8], at a multiple of 4 */
+  void* following2; /* written: i32 [8], at a multiple of 4; may be missing */
+  void* following3; /* written: i32 [8], at a multiple of 4; may be missing */
+  void* noise0; /* written: i32 [5], at a multiple of 4 */
+  void* noise1; /* written: i32 [5], at a multiple of 4 */
+  void* noise2; /* written: i32 [5], at a multiple of 4; may be missing */
+  void* noise3; /* written: i32 [5], at a multiple of 4; may be missing */
+  void* ctx_kept0; /* written: i32 [1], at a multiple of 4 */
+  void* ctx_kept1; /* written: i32 [1], at a multiple of 4 */
+  void* ctx_kept2; /* written: i32 [1], at a multiple of 4; may be missing */
+  void* ctx_kept3; /* written: i32 [1], at a multiple of 4; may be missing */
+  void* ctx_positions0; /* written: u64 [rows0], at a multiple of 8 */
+  void* ctx_positions1; /* written: u64 [rows1], at a multiple of 8 */
+  void* ctx_positions2; /* written: u64 [rows2], at a multiple of 8; may be missing */
+  void* ctx_positions3; /* written: u64 [rows3], at a multiple of 8; may be missing */
+  void* ctx_angles0; /* written: f32 [rows0][64], at a multiple of 4 */
+  void* ctx_angles1; /* written: f32 [rows1][64], at a multiple of 4 */
+  void* ctx_angles2; /* written: f32 [rows2][64], at a multiple of 4; may be missing */
+  void* ctx_angles3; /* written: f32 [rows3][64], at a multiple of 4; may be missing */
+  void* ctx_arrived; /* written: i32 [3], at a multiple of 4 */
+} draft_spark_sift_confirm_many_t;
+DOORS_CHECK(sizeof(draft_spark_sift_confirm_many_t) == 480, "layout");
+DOORS_CHECK(offsetof(draft_spark_sift_confirm_many_t, ctx_arrived) == 472, "layout");
+int32_t draft_spark_sift_confirm_many(const draft_spark_sift_confirm_many_t* d, void* queue);
 
 /* Nano draft K,V and two groups of 64 signed index codes */
 typedef struct draft_nano_keys_t {

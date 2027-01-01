@@ -13,20 +13,24 @@ pub use card::Turn;
 use card::{At, Card, Coming, Done, Fault, Fill, HostBlock, Orders, Place, Queue, What, peers};
 use desk::{Order, Said};
 use doors::{Ground, Kernels, Spot};
-use model::{Letter, Part, Plan, Step};
+use model::{Away, Letter, Part, Plan, Step};
 use pack::Pack;
 use std::collections::VecDeque;
+pub mod bank;
 mod beat;
-mod beside;
 pub mod graphs;
 mod mail;
 mod pace;
 pub mod pipeline;
 pub mod probe;
 mod rails;
-pub use rails::span as host_span;
+pub use mail::{doubled as doubled_reports, walk as walk_line};
+pub use rails::{
+    BufferKind, RefillState, TransferPlan, check_order, check_receipt, check_transfer_bounds,
+    peel_tables, plan_transfer, rail_rooms, span as host_span,
+};
+use bank::Bank;
 use beat::{Beat, Sleeps};
-use beside::Beside;
 use graphs::{Graphs, Joined, LISTS};
 use mail::{State, Tick};
 use pace::{Pace, Size};
@@ -41,8 +45,8 @@ mod times;
 pub use times::clock;
 pub use pages::{Archive, PageErrand, PageLayout, PagePool, StoredRunner};
 
-/// So many errands are in line on the card at most: one runs, one waits, and the host writes the letter of the next.
-pub const AHEAD: usize = 3;
+/// So many errands are in line on the card at most: up to three boards working and one standing ready before the first. A pass may have to stay in hand (`mail::doubled`).
+pub const AHEAD: usize = 4;
 
 /// The card's block begins here, an address nothing else in the program is given. Every card has its own terabyte, so that cards can see each other's blocks.
 const BLOCKS: u64 = 0x1000_0000_0000;
@@ -62,6 +66,10 @@ impl Errand {
             Self::Order(order, _) => order.piece(),
             Self::Probe(_) => PieceNo(0), // probes never wait on a staged receipt
         }
+    }
+
+    fn reads(&self) -> bool {
+        matches!(self, Self::Order(order, _) if order.reads())
     }
 }
 
@@ -83,6 +91,28 @@ const STEP_TIMED: Duration = Duration::from_millis(20);
 
 /// While a chat runs the next order comes within this time, and a thread that sleeps would find it later than one that looks.
 const AWAKE: Duration = Duration::from_millis(5);
+/// Behind an answer the next order is there within this time, if there is one. MEASURED for DeepSeek on four V100s, 2026-12-30: 9 us of the desk, and a letter waits up to
+/// 70 us for copies that began before it.
+const BETWEEN: Duration = Duration::from_micros(200);
+
+/// Whether a card's thread may sleep between two looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rest {
+    Never,
+    /// Something is on its way beside the rounds, and it is to see to the next piece in time.
+    Short,
+    Long,
+}
+
+impl Rest {
+    fn nap(self) -> Duration {
+        match self {
+            Self::Never => Duration::ZERO,
+            Self::Short => bank::NAP,
+            Self::Long => NAP,
+        }
+    }
+}
 
 /// So long a thread sleeps at most while its card works. Then it looks: whether the end has come though nobody expected it, and whether the program is to stop.
 const NAP: Duration = Duration::from_micros(500);
@@ -159,6 +189,9 @@ impl<'c, 'id> Bare<'c, 'id> {
             range.end = range.end.checked_add(exchange).ok_or_else(|| Fault::refused("host exchange overflow"))?;
         }
         let tail = part.replicated_tail();
+        if tail.is_some() && part.away() != Away::default() {
+            return Err(Fault::refused("a pack of which one part stays away and another one is shared"));
+        }
         let fill = match (tail, fill) {
             (None, range) => range,
             (Some(s), None) => {
@@ -172,9 +205,13 @@ impl<'c, 'id> Bare<'c, 'id> {
             (Some(_), Some(_)) => return Err(Fault::refused("two owners for one host load")),
         };
         let span = if rank.count() > 4 || fill.is_some() { rails::span(plan)? } else { 0 };
+        let shared = fill.clone().map(|range| {
+            let homes = part.host_homes().map_err(|why| Fault::refused(format!("rank {} and the host's memories: {why}", rank.index())))?;
+            Ok(peers::Load { range, alone: part.host_alone(), partner: part.host_partner(), homes })
+        }).transpose()?;
         let (peers, ready, host, passes) = match port {
             Some(port) => {
-                let peers::Fabric { peers, ready, host, passes } = port.fabric_for_load(card, &queue, block, span, fill.clone())?;
+                let peers::Fabric { peers, ready, host, passes } = port.fabric_for_load(card, &queue, block, span, shared)?;
                 if peers.len() != rank.count() || peers[rank.index()].address() != base || answer.bytes < 16 {
                     return Err(Fault::refused("peer group or reply does not fit the pack"));
                 }
@@ -194,13 +231,14 @@ impl<'c, 'id> Bare<'c, 'id> {
                 suffix = Some(((weights.bytes + (range.start - tail.at)) as usize, bytes));
             } else {
                 let (weights, words) = bytes.split_at_mut(bytes.len() - exchange as usize);
-                part.fill_host(weights).map_err(|why| Fault::refused(format!("rank {} host load {range:?}: {why}", rank.index())))?;
-                // SAFETY: fabric_for_load uses process-lifetime shared_pages for a
-                // declared load. The exclusive writer is finished. No later step
+                part.fill_host(pack, weights).map_err(|why| Fault::refused(format!("rank {} host load {range:?}: {why}", rank.index())))?;
+                words.fill(0);
+                // SAFETY: fabric_for_load gives memory for the life of the process for
+                // a declared load. The exclusive writer is finished. No later step
                 // changes the panel. The disjoint tail has checked word alignment.
                 let panel = unsafe { std::slice::from_raw_parts(weights.as_ptr(), weights.len()) };
                 let mail = if words.is_empty() { &[][..] } else {
-                    // SAFETY: the same mapping, initialized to zero by mmap.
+                    // SAFETY: the same mapping, zeroed above.
                     unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() / 4) }
                 };
                 part.host_loaded(panel, mail).map_err(|why| Fault::refused(format!("rank {} host binding: {why}", rank.index())))?;
@@ -219,8 +257,57 @@ impl<'c, 'id> Bare<'c, 'id> {
         let mut ground = Ground { here: block, host: host.unwrap_or(nothing), peers };
 
         queue.fill(block, Fill::Bytes(0))?;
-        load(card, &queue, pack, ground.place(weights)?, suffix)?;
-        part.beside().iter().try_for_each(|(pack, spot)| load(card, &queue, pack, ground.place(*spot)?, None))?;
+        load(card, &queue, pack, &part.away(), ground.place(weights)?, suffix)?;
+        {
+            const CHUNK: usize = 32 << 20;
+            let mut staging: Option<HostBlock<'id>> = None;
+            let mut failed: Option<Fault> = None;
+            let result = part.load_card(pack, &mut |spot, data| {
+                if data.len() as u64 != spot.bytes {
+                    return Err(format!("load_card size mismatch: {} != {}", data.len(), spot.bytes));
+                }
+                let block = match staging.as_ref() {
+                    Some(b) => b,
+                    None => match card.host_block(CHUNK) {
+                        Ok(b) => staging.insert(b),
+                        Err(e) => {
+                            let msg = e.to_string();
+                            failed = Some(e);
+                            return Err(msg);
+                        }
+                    },
+                };
+                let dst = match ground.place(spot) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let msg = e.to_string();
+                        failed = Some(e);
+                        return Err(msg);
+                    }
+                };
+                let pinned = block.place();
+                // SAFETY: queue.finish(START) completes before the staging buffer is reused or dropped.
+                let buf = unsafe { block.bytes() };
+                for (i, chunk) in data.chunks(CHUNK).enumerate() {
+                    let off = (i * CHUNK) as u64;
+                    let len = chunk.len();
+                    buf[..len].copy_from_slice(chunk);
+                    let to = dst.part(off, len as u64).ok_or("load_card destination out of bounds")?;
+                    let from = pinned.part(0, len as u64).ok_or("load_card staging out of bounds")?;
+                    if let Err(e) = queue.copy(to, from).and_then(|()| queue.finish(START)) {
+                        let msg = e.to_string();
+                        failed = Some(e);
+                        return Err(msg);
+                    }
+                }
+                Ok(())
+            });
+            if let Some(e) = failed {
+                return Err(e);
+            }
+            result.map_err(Fault::refused)?;
+        }
+        part.beside().iter().try_for_each(|(pack, spot)| load(card, &queue, pack, &Away::default(), ground.place(*spot)?, None))?;
         let loaded = Instant::now();
         for (spot, bytes) in fixed {
             // Like the card's block, these constants survive even a failed startup with copies pending.
@@ -245,8 +332,9 @@ impl<'c, 'id> Bare<'c, 'id> {
         };
         let times = std::env::var_os("HONEYPOT_TRACE_LINE").filter(|_| rails.is_some());
         let times = times.map(|_| times::Times::new(card, me, &queue)).transpose()?;
+        let bank = Bank::new(card)?;
         let stages = Stages { loaded, recorded, warm: recorded };
-        let mut runner = Runner { stages, trace, times, card, me, kernels, queue, ground, part, probe, rounds, desks, rails, line: VecDeque::new(), pace: Pace::default(), beat: Beat::new(LastRow::default()), turn: Turn::default(), sleeps: Sleeps::default(), store: None };
+        let mut runner = Runner { stages, trace, times, card, me, kernels, queue, ground, part, probe, rounds, desks, rails, line: VecDeque::new(), pace: Pace::default(), beat: Beat::new(LastRow::default()), turn: Turn::default(), sleeps: Sleeps::default(), bank, store: None };
         // The host's tables first, and no card goes on before they are there, also one that has none: from a slow drive they can come minutes after the weights. While 32
         // threads still read and lock them the driver waits for them, and at a first run cards already wait for each other, but not for ever. The same for a store's memory.
         let mut settled = || -> Done {
@@ -296,12 +384,14 @@ impl<'id> Desk<'id> {
     // Only after this pocket's own tick, before the desk is reused.
     fn status(&self, rank: CardNo) -> Done {
         let header = self.answer.part(rails::STATUS, 16).expect("stage status");
-        // SAFETY: the main queue copied this header before the tick.
+        // SAFETY: the queue that produced this tick (`main` for writes, `back` for passes)
+        // copied this header before the tick.
         peers::check(rank.0.into(), unsafe { header.on_host() }.unwrap())
     }
 
-    fn put(&self, report: &[u8; mail::REPORT]) {
-        let dst = self.answer.part(0, mail::REPORT as u64).expect("stage report");
+    fn put(&self, report: &[u8]) {
+        assert!(report.len() <= mail::MAX_REPORT, "oversized stage report");
+        let dst = self.answer.part(0, report.len() as u64).expect("stage report");
         // SAFETY: for a receiving write the host alone fills these bytes.
         unsafe { dst.on_host() }.unwrap().copy_from_slice(report);
     }
@@ -319,6 +409,8 @@ struct InLine<'id> {
     /// It was not done then.
     seen: Instant,
     end: End,
+    /// The part knows that the card is through with it, or never had it.
+    left: bool,
 }
 
 /// What a card's thread knows of the end of the first order in line.
@@ -338,11 +430,11 @@ impl<'id> InLine<'id> {
             Errand::Order(order, _) => Size::from(&**order),
             Errand::Probe(_) => Size::Probe,
         };
-        Self { errand, state, desk, probe: 0, size, begun, seen: begun, end: End::Far }
+        Self { left: matches!(state, State::Answered), errand, state, desk, probe: 0, size, begun, seen: begun, end: End::Far }
     }
 
-    fn probe(errand: Errand, tick: u32, expected: u64, desk: usize, begun: Instant) -> Self {
-        Self { errand, state: State::OnCard(Tick::Main(tick)), desk, probe: expected, size: Size::Probe, begun, seen: begun, end: End::Far }
+    fn probe(errand: Errand, tick: u64, expected: u64, desk: usize, begun: Instant) -> Self {
+        Self { left: false, errand, state: State::OnCard(Tick::Main(tick)), desk, probe: expected, size: Size::Probe, begun, seen: begun, end: End::Far }
     }
 }
 
@@ -363,6 +455,7 @@ pub struct Runner<'c, 'id, P: Part> {
     beat: Beat,
     turn: Turn,
     sleeps: Sleeps,
+    bank: Bank<'id>,
     store: Option<(PageLayout, HostBlock<'id>)>,
     trace: Option<Trace>,
     times: Option<times::Times<'id>>,
@@ -445,7 +538,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         if let Some(rails) = &self.rails {
             let reply = if pass {
                 let steps = self.post_pass(desk, parts, copies, shape)?;
-                rails.pass(&self.queue, self.kernels, &self.ground, &steps, seen)?;
+                rails.pass(&self.queue, self.kernels, &self.ground, &self.bank, &steps, seen)?;
                 None
             } else {
                 self.post(desk, parts, copies)?;
@@ -454,12 +547,12 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             // The first card says what the model wrote, and the last board's first card what it guessed on.
             if reply.is_none() && (self.me == CardNo(0) || self.guesses_on()) {
                 let from = self.part.plan().answer;
-                self.queue.copy(answer.part(0, from.bytes).unwrap(), self.ground.place(from)?)?;
+                self.bring(&[(answer.part(0, from.bytes).unwrap(), self.ground.place(from)?)])?;
             }
-            return rails.complete(&self.queue, &self.ground, desk, *answer, reply);
+            return rails.complete(&self.queue, &self.ground, desk, *answer, reply, (self.desks[desk].letter, parts));
         }
         self.post(desk, parts, copies)?;
-        self.rounds.run(&self.part, &self.queue, self.kernels, &self.ground, shape).at(|| format!("{shape:?}"))?;
+        self.rounds.run(&self.part, &self.queue, self.kernels, &self.ground, &self.bank, shape).at(|| format!("{shape:?}"))?;
         let from = self.part.plan().answer;
         let (start, bytes) = if self.ground.peers.is_empty() {
             (0, self.part.answer_bytes(shape))
@@ -495,7 +588,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             std::hint::spin_loop();
         }
         if !self.ground.peers.is_empty() {
-            self.answer(0)?;
+            self.answer(&self.desks[0].answer)?;
         }
         Ok(())
     }
@@ -542,7 +635,8 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         }
         // Bring the probe's own exchange kernels to the card before serving.
         self.rails.as_ref().map_or(Ok(()), rails::Rails::meet)?;
-        self.warm_probe()
+        self.warm_probe()?;
+        self.part.warmed().map_err(Fault::refused)
     }
 
     /// A card that waits for no other need not keep step with one.
@@ -555,7 +649,8 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             self.post(0, letter.parts(), letter.copies())?;
             steps.iter().try_for_each(|step| self.put(&self.queue, step)).and_then(|()| self.queue.finish(START)).at(|| format!("the first kernels of {shape:?}"))?;
         }
-        self.warm_probe()
+        self.warm_probe()?;
+        self.part.warmed().map_err(Fault::refused)
     }
 
     fn warm_probe(&mut self) -> Done {
@@ -579,7 +674,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             self.put(&self.queue, step)?;
             self.queue.look(stamp)?;
         }
-        let tick = rails.complete(&self.queue, &self.ground, desk, self.desks[desk].answer, reply)?;
+        let tick = rails.complete(&self.queue, &self.ground, desk, self.desks[desk].answer, reply, (self.desks[desk].letter, letter.parts()))?;
         self.finish(tick)?;
         self.tell(piece, shape, &steps, &stamps)?;
         Ok(tick)
@@ -590,13 +685,13 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         let rails = self.rails.as_ref().expect("staged trace");
         let steps = self.post_pass(desk, letter.parts(), letter.copies(), shape)?;
         let stamps = (0..=steps.len()).map(|_| self.card.stamp()).collect::<Done<Vec<_>>>()?;
-        rails.pass(&self.queue, self.kernels, &self.ground, &steps, &|n, _| self.queue.look(&stamps[n]))?;
+        rails.pass(&self.queue, self.kernels, &self.ground, &self.bank, &steps, &|n, _| self.queue.look(&stamps[n]))?;
         let answer = self.desks[desk].answer;
         if self.me == CardNo(0) {
             let from = self.part.plan().answer;
-            self.queue.copy(answer.part(0, from.bytes).unwrap(), self.ground.place(from)?)?;
+            self.bring(&[(answer.part(0, from.bytes).unwrap(), self.ground.place(from)?)])?;
         }
-        let tick = rails.complete(&self.queue, &self.ground, desk, answer, None)?;
+        let tick = rails.complete(&self.queue, &self.ground, desk, answer, None, (self.desks[desk].letter, &[]))?;
         self.queue.finish(START)?;
         if !steps.is_empty() {
             self.tell(piece, shape, &steps, &stamps)?;
@@ -642,6 +737,9 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         let Errand::Order(order, _) = &errand else { unreachable!("probe handled above") };
         // Rows of the host's tables are gathered here, and other cards' threads may have a share in that work.
         let shape = card::stands::inside("an order's letter", || self.part.letter(order, &mut letter));
+        if self.part.clears() {
+            self.bank.clear(&self.queue)?;
+        }
         let pass = order.reads();
         if !pass && self.rails.is_none() {
             self.rounds.ready(self.kernels, &self.ground, &self.part, &shape, &mut letter)?;
@@ -686,8 +784,8 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         };
         self.line.push_back(InLine::new(errand, State::OnCard(tick), desk, begun));
         // A part of a prompt has thousands of launches, and the driver takes 1,024 ahead (MEASURED, driver 580.126.20). Then each waits for this thread's own card,
-        // and no other card waits for the thread. What the system takes from it meanwhile goes unseen.
-        if !pass {
+        // and no other card waits for the thread, also those of a round behind such a part. What the system takes from it meanwhile goes unseen.
+        if !self.line.iter().any(|one| one.errand.reads()) {
             self.beat.here(Instant::now());
         }
         self.rounds.learn(self.card, &self.queue, self.kernels, &self.ground, &self.part, &shape)?;
@@ -697,9 +795,9 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
     }
 
     /// Only after the tick or a queue finish. The card can no longer write this desk.
-    fn answer(&self, desk: usize) -> Done<&[u8]> {
+    fn answer<'a>(&self, place: &'a Place<'id>) -> Done<&'a [u8]> {
         // SAFETY: the answer copy is complete and the desk has not been reused.
-        let answer = unsafe { self.desks[desk].answer.on_host() }.expect("an answer lies on the host");
+        let answer = unsafe { place.on_host() }.expect("an answer lies on the host");
         if self.ground.peers.is_empty() {
             return Ok(&answer[..self.part.plan().answer.bytes as usize]);
         }
@@ -714,8 +812,12 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
 
     /// A tick belongs to one queue. A high tick on the other queue
     /// cannot make this pocket readable.
-    fn ticks(&self) -> (u32, u32) {
-        (self.queue.passed(), self.rails.as_ref().map_or(0, |rails| rails.back.passed()))
+    /// Read `back` before `main`: every `Tick::Back` waits on an event recorded on `main`
+    /// after all earlier `main` ticks, so reading `back` first makes an old-`main`, new-`back`
+    /// snapshot impossible even if this thread is preempted between the two reads.
+    fn ticks(&self) -> (u64, u64) {
+        let back = self.rails.as_ref().map_or(0, |rails| rails.back.passed());
+        (self.queue.passed(), back)
     }
 
     /// Start clocks for all completed writes, but take only the oldest
@@ -725,9 +827,22 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             return Ok(None);
         }
         let (now, (main, back)) = (Instant::now(), self.ticks());
-        for one in &mut self.line {
-            one.state.observe(main, back, || self.desks[one.desk].status(self.me))?;
-        }
+        let (desks, me, part) = (&self.desks, self.me, &mut self.part);
+        mail::walk(
+            &mut self.line,
+            main,
+            back,
+            |one, main, back| one.state.observe(main, back, || desks[one.desk].status(me)),
+            |one| matches!(one.state, State::OnCard(_)),
+            |one| &mut one.left,
+            |one| {
+                // On the first of several boards that is long before the answer.
+                if let Errand::Order(order, _) = &one.errand {
+                    part.ended(order).map_err(Fault::refused).at(|| format!("behind {:?}", order.piece()))?;
+                }
+                Ok(())
+            },
+        )?;
         let head = self.line.front_mut().unwrap();
         if !head.state.ready(head.errand.piece(), |bytes| self.desks[head.desk].put(bytes))? {
             head.seen = now;
@@ -749,7 +864,8 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         if let (Some(times), Errand::Order(order, _)) = (&mut self.times, &one.errand) {
             times.ends(order.piece());
         }
-        let answer = self.answer(one.desk)?;
+        let place = self.desks[one.desk].answer;
+        let answer = self.answer(&place)?;
         if let (Some(rails), Errand::Order(order, _)) = (&self.rails, &one.errand)
             && let Order::Read { piece, .. } = order.as_ref()
         {
@@ -809,10 +925,10 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
     }
 
     /// Waits until the card is through with the first of these orders, and gives its desk back.
-    fn through(&self, line: &mut VecDeque<(usize, u32)>) -> Done<usize> {
+    fn through(&self, line: &mut VecDeque<(usize, u64)>) -> Done<usize> {
         let (desk, tick) = line.pop_front().expect("an order in line");
         until(self.card, &self.queue, tick)?;
-        self.answer(desk)?;
+        self.answer(&self.desks[desk].answer)?;
         Ok(desk)
     }
 
@@ -876,7 +992,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             }
         }
         if !self.ground.peers.is_empty() {
-            self.answer(0)?;
+            self.answer(&self.desks[0].answer)?;
         }
         let each = steps.iter().zip(times).map(|(step, mut times)| {
             times.sort();
@@ -921,9 +1037,22 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
     /// Includes completion receipts from ranks that do not interpret the answer.
     pub fn serve(mut self, errands: &Receiver<Errand>, mut tell: impl FnMut(Receipt)) -> Done {
         let mut last = Instant::now();
+        // A pass that may not go to the card yet.
+        let mut held = None;
         self.beat.again();
         loop {
-            match self.next(errands, last, true) {
+            self.part.thinks().map_err(Fault::refused)?;
+            let between = self.line.is_empty() && last.elapsed() < BETWEEN;
+            let carries = self.bank.carry(self.card, &self.ground, &mut self.part, between)?;
+            let next = match held.take() {
+                Some(errand) => Ok(errand),
+                None => self.next(errands, last, if carries { Rest::Short } else { Rest::Long }),
+            };
+            match next {
+                Ok(errand) if errand.reads() && mail::doubled(self.line.iter().filter_map(|one| one.state.mailbox())) => {
+                    self.beat.here(Instant::now());
+                    held = Some(errand);
+                }
                 Ok(errand) => {
                     self.start(errand)?;
                     last = Instant::now();
@@ -931,6 +1060,7 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
                 }
                 Err(TryRecvError::Disconnected) if self.line.is_empty() => {
                     if let Some(rails) = &self.rails { rails.drained()?; }
+                    self.bank.drain()?;
                     return Ok(());
                 }
                 Err(_) => (),
@@ -947,17 +1077,17 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
         }
     }
 
-    /// The next errand, if there is one and room for it. `quiet`: nothing else is on its way that this thread has to care for. Then it sleeps, until an errand comes or
-    /// the end of the first in line is near.
-    fn next<E>(&mut self, errands: &Receiver<E>, last: Instant, quiet: bool) -> Result<E, TryRecvError> {
+    /// The next errand, if there is one and room for it. If nothing else is on its way that this thread has to care for it sleeps, until an errand comes or the end of
+    /// the first in line is near.
+    fn next<E>(&mut self, errands: &Receiver<E>, last: Instant, may: Rest) -> Result<E, TryRecvError> {
         let now = Instant::now();
         self.beat.here(now);
         let head = self.line.front();
         let rest = match head {
-            Some(head) if quiet && head.end == End::Far => (head.begun + self.pace.quiet(&head.size)).saturating_duration_since(now).min(NAP),
+            Some(head) if head.end == End::Far => (head.begun + self.pace.quiet(&head.size)).saturating_duration_since(now).min(may.nap()),
             _ => Duration::ZERO,
         };
-        self.turn.looks_long(!quiet || head.is_some_and(|head| head.end == End::Unknown));
+        self.turn.looks_long(may == Rest::Never || head.is_some_and(|head| head.end == End::Unknown));
         if self.line.len() == AHEAD {
             if !rest.is_zero() {
                 std::thread::sleep(rest);
@@ -965,11 +1095,13 @@ impl<'id, P: Part> Runner<'_, 'id, P> {
             }
             return Err(TryRecvError::Empty);
         }
-        if quiet && self.line.is_empty() && now.saturating_duration_since(last) > AWAKE {
+        let idle = self.line.is_empty() && now.saturating_duration_since(last) > AWAKE;
+        if idle && may == Rest::Long {
             let errand = errands.recv().map_err(|_| TryRecvError::Disconnected);
             self.beat.again();
             return errand;
         }
+        let rest = if idle { may.nap() } else { rest };
         if rest.is_zero() {
             return errands.try_recv();
         }
@@ -1016,7 +1148,7 @@ fn name(step: &Step) -> &'static str {
 type Told = Option<Receipt>;
 
 /// Returns when the card has passed this tick.
-fn until(card: &Card, queue: &Queue, tick: u32) -> Done {
+fn until(card: &Card, queue: &Queue, tick: u64) -> Done {
     let start = Instant::now();
     while queue.passed() < tick {
         card.go_on()?;
@@ -1028,8 +1160,9 @@ fn until(card: &Card, queue: &Queue, tick: u32) -> Done {
     Ok(())
 }
 
-/// The pack's data part to its place on the card: some threads read and check blocks into pinned memory, this one has the card fetch them.
-fn load<'id>(card: &Card<'id>, queue: &Queue<'id>, pack: &Pack, weights: Place<'id>, mut suffix: Option<(usize, &mut [u8])>) -> Done {
+/// The pack's data part, but for what stays away, to its place on the card: some threads read and check blocks into pinned memory, this one has the card fetch them.
+/// `suffix`: from which byte of the data on the host has the end of it, and this rank's share of that.
+fn load<'id>(card: &Card<'id>, queue: &Queue<'id>, pack: &Pack, away: &Away, weights: Place<'id>, mut suffix: Option<(usize, &mut [u8])>) -> Done {
     const READERS: usize = 8;
     /// One the card fetches from, one that is full, one that is read into, for each reader.
     const BUFFERS: usize = 3 * READERS;
@@ -1042,8 +1175,9 @@ fn load<'id>(card: &Card<'id>, queue: &Queue<'id>, pack: &Pack, weights: Place<'
         let mut held = VecDeque::new();
         while let Some(block) = blocks.next() {
             let block = block?;
-            let mut bytes = block.bytes();
+            let mut end = (block.offset + block.bytes().len()) as u64;
             if let Some((start, dst)) = &mut suffix {
+                let bytes = block.bytes();
                 // Every rank still verifies every block. A block may straddle
                 // both the device boundary and an initial writer's range.
                 let lo = block.offset.max(*start);
@@ -1051,8 +1185,8 @@ fn load<'id>(card: &Card<'id>, queue: &Queue<'id>, pack: &Pack, weights: Place<'
                 if lo < hi {
                     dst[lo - *start..hi - *start].copy_from_slice(&bytes[lo - block.offset..hi - block.offset]);
                 }
-                let n = (weights.bytes() as usize).saturating_sub(block.offset).min(bytes.len());
-                if n == 0 {
+                end = end.min(weights.bytes());
+                if end <= block.offset as u64 {
                     // No more device copies will retire staging slots. The
                     // last tick covers every earlier fetch on this queue.
                     if let Some(&(tick, _)) = held.back() {
@@ -1061,11 +1195,15 @@ fn load<'id>(card: &Card<'id>, queue: &Queue<'id>, pack: &Pack, weights: Place<'
                     }
                     continue;
                 }
-                bytes = &bytes[..n];
             }
-            let from = pinned.part(bytes.as_ptr() as u64 - pinned.address(), bytes.len() as u64).expect("a block lies in the pinned memory");
-            let to = weights.part(block.offset as u64, bytes.len() as u64).ok_or_else(|| Fault::refused("the pack's data is longer than its place"));
-            let tick = to.and_then(|to| queue.copy(to, from)).and_then(|()| queue.tick()).inspect_err(|_| blocks.cancel())?;
+            let (begin, first) = (block.offset as u64, block.bytes().as_ptr() as u64 - pinned.address());
+            let brought = away.pieces(begin..end).try_for_each(|piece| {
+                let (to, bytes) = (away.place(&piece), piece.end - piece.start);
+                let from = pinned.part(first + piece.start - begin, bytes).expect("a block lies in the pinned memory");
+                let to = weights.part(to.start, bytes).ok_or_else(|| Fault::refused("the pack's data is longer than its place"))?;
+                queue.copy(to, from)
+            });
+            let tick = brought.and_then(|()| queue.tick()).inspect_err(|_| blocks.cancel())?;
             held.push_back((tick, block));
             if held.len() == READERS && let Some((tick, _block)) = held.pop_front() {
                 until(card, queue, tick).inspect_err(|_| blocks.cancel())?;

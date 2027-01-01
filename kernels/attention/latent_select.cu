@@ -24,6 +24,7 @@
 #include "../common/door.hpp"
 #include "../include/attention_doors.h"
 #include "latent_mail.cuh"
+#include <cooperative_groups.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -208,13 +209,13 @@ __device__ __forceinline__ void tell(const Args& a, int row, int slot, int n, un
 }
 // The threads of a warp whose bits are set in mask[j] send their place + j; one claim of room for all of them.
 template <int Each>
-__device__ __forceinline__ void append(const Args& a, int row, const unsigned (&mask)[Each], int place, const unsigned (&u)[Each]) {
+__device__ __forceinline__ void append_to(const Args& a, int row, int* sent_ptr, const unsigned (&mask)[Each], int place, const unsigned (&u)[Each]) {
   const int lane = threadIdx.x & 31;
   int all = 0;
 #pragma unroll
   for (int j = 0; j < Each; ++j) all += __popc(mask[j]);
   if (!all) return;
-  int slot = lane ? 0 : atomicAdd(a.work->sent + row, all);
+  int slot = lane ? 0 : atomicAdd(sent_ptr, all);
   slot = __shfl_sync(Full, slot, 0);
 #pragma unroll
   for (int j = 0; j < Each; ++j) {
@@ -222,12 +223,15 @@ __device__ __forceinline__ void append(const Args& a, int row, const unsigned (&
     slot += __popc(mask[j]);
   }
 }
+template <int Each>
+__device__ __forceinline__ void append(const Args& a, int row, const unsigned (&mask)[Each], int place, const unsigned (&u)[Each]) {
+  append_to(a, row, a.work->sent + row, mask, place, u);
+}
 
 // Where one size holds more places than a card can send: what is above it goes as always, and block 0 of the row sends
 // the best of the places of this size, the lower place first among equal ones, until there are 512.
-__device__ __noinline__ void crowded(const Args& a, int row, int own, int bin, int want, SendShared& s) {
+__device__ __noinline__ void crowded_from(const Args& a, int row, int own, int bin, int want, const uint16_t* sums, int* sent_ptr, SendShared& s) {
   const int t = threadIdx.x, warp = t / 32, lane = t & 31;
-  const uint16_t* sums = a.sum + row * (a.parts.pitch / Cards);
   if (t < 1 << Shift) s.low[t] = 0;
   __syncthreads();
   for (int i = t; i < own; i += SendThreads) {
@@ -256,8 +260,11 @@ __device__ __noinline__ void crowded(const Args& a, int row, int own, int bin, i
     rank += __popc(same & ((1u << lane) - 1));
     const bool goes = more >> lane & 1 || (same >> lane & 1 && rank < ties);
     const unsigned mask[1] = {__ballot_sync(Full, goes)};
-    append(a, row, mask, i / Stripe * Top + a.parts.rank * Stripe + i % Stripe, u);
+    append_to(a, row, sent_ptr, mask, i / Stripe * Top + a.parts.rank * Stripe + i % Stripe, u);
   }
+}
+__device__ __forceinline__ void crowded(const Args& a, int row, int own, int bin, int want, SendShared& s) {
+  crowded_from(a, row, own, bin, want, a.sum + row * (a.parts.pitch / Cards), a.work->sent + row, s);
 }
 
 __device__ __forceinline__ void send(const Args& a, SendShared& s) {
@@ -451,13 +458,75 @@ __global__ void __launch_bounds__(SendThreads) index_send(const __grid_constant_
   __shared__ __align__(16) char data[sizeof(SendShared)];
   send(a, *reinterpret_cast<SendShared*>(data));
 }
+// Cooperative path: 78 blocks x 512 threads with one grid.sync().
+template <bool Share>
+__global__ void __launch_bounds__(SendThreads, 1) index_contend_grid(const __grid_constant__ Shared sh) {
+  const Args& a = sh.a;
+  const int row = blockIdx.x % Rows, t = threadIdx.x, end = a.end(), n = a.n(row), rank = a.parts.rank;
+  __shared__ union {
+    int size[Bins];
+    SendShared ss;
+  } room;
+  if (end > Top) {
+#pragma unroll
+    for (int i = t; i < Bins; i += SendThreads) room.size[i] = 0;
+    __syncthreads();
+    const bool counted = owned(n, rank) > Room;
+    constexpr int Four = 4, Tile = SendThreads * Four;
+    uint16_t* const mine = a.parts.box[rank] + row * a.parts.pitch;
+    for (int i = blockIdx.x / Rows * Tile + t * Four;; i += SendBlocks / Rows * Tile) {
+      const int group = i / Stripe * Top, k = i % Stripe, first = group + rank * Stripe + k;
+      const int live = end - first;
+      if (group >= end) break;
+      if (live <= 0) continue;
+      const unsigned low = live > 1 ? 3 : 1, high = live > 3 ? 3 : live > 2 ? 1 : 0;
+      uint2 v[Cards];
+      bool wait;
+      const auto start = clock64();
+      do {
+#pragma unroll
+        for (int c = 0; c < Cards; ++c) v[c] = look(mine + group + c * Stripe + k);
+        wait = false;
+#pragma unroll
+        for (int c = 0; c < Cards; ++c) wait |= missing(v[c], low, high);
+        if (wait && expired(start)) {
+          atomicCAS(a.status, 0u, 19u);
+#pragma unroll
+          for (int c = 0; c < Cards; ++c) v[c] = make_uint2(0, 0);
+          break;
+        }
+      } while (wait);
+#pragma unroll
+      for (int c = 0; c < Cards; ++c) post(mine + group + c * Stripe + k, Full, Full);
+      const unsigned two[2] = {add(v[0].x, v[1].x, v[2].x, v[3].x), add(v[0].y, v[1].y, v[2].y, v[3].y)};
+      if constexpr (Share) {
+        const uint16_t most = max(larger(two[0]), larger(two[1]));
+#pragma unroll
+        for (int c = 0; c < Cards; ++c) sh.tables.row[c][row * (a.parts.pitch / Four) + first / Four] = most;
+      }
+      *reinterpret_cast<uint2*>(a.sum + row * (a.parts.pitch / Cards) + i) = make_uint2(two[0], two[1]);
+      if (counted)
+#pragma unroll
+        for (int j = 0; j < Four; ++j)
+          if (first + j < n) atomicAdd(room.size + (order(two[j / 2] >> (16 * (j & 1)) & 65535) >> Shift), 1);
+    }
+    __syncthreads();
+    if (counted)
+#pragma unroll
+      for (int i = t; i < Bins; i += SendThreads)
+        if (const int c = room.size[i]) atomicAdd(a.work->size[row] + i, c);
+  }
+  cooperative_groups::this_grid().sync();
+  send(a, room.ss);
+}
+
 __global__ void __launch_bounds__(SendThreads) index_merge(const __grid_constant__ Args a) {
   __shared__ __align__(16) char data[sizeof(MergeShared)];
   merge(a, blockIdx.x, *reinterpret_cast<MergeShared*>(data));
 }
 }  // namespace
 static_assert(sizeof(Work) == 12294 * sizeof(int) && sizeof(Mail) == 196704);
-static honeypot::Kernels ready(index_share,index_own, index_send, index_merge, local_own, local_send);
+static honeypot::Kernels ready(index_share, index_own, index_send, index_contend_grid<false>, index_contend_grid<true>, index_merge, local_own, local_send);
 
 int32_t attention_latent_own(const attention_latent_own_t* d, void* queue) {
   if (unsigned(d->rank) >= 4 || d->groups < 1 || d->groups > 1048576 || d->ratio < 1 || d->ratio > 2)
@@ -555,4 +624,31 @@ int32_t attention_latent_share(const attention_latent_share_t* d, void* queue) {
   const Shared s{a,{{static_cast<uint16_t*>(d->table0),static_cast<uint16_t*>(d->table1),
                     static_cast<uint16_t*>(d->table2),static_cast<uint16_t*>(d->table3)}}};
   return honeypot::launch(__func__,index_share,OwnBlocks,OwnThreads,s,queue);
+}
+
+int32_t attention_latent_contend(const attention_latent_contend_t* d, void* queue) {
+  if (unsigned(d->rank) >= 4 || d->groups < 1 || d->groups > 1048576 || d->ratio < 1 || d->ratio > 2)
+    return honeypot::refuse(__func__, "invalid rank, group count or ratio");
+  const bool share = d->table0 || d->table1 || d->table2 || d->table3;
+  if (share && !(d->table0 && d->table1 && d->table2 && d->table3))
+    return honeypot::refuse(__func__, "table0..3 must be all present or all absent");
+  Args a{};
+  a.status = static_cast<unsigned*>(d->status);
+  a.pos = static_cast<const int64_t*>(d->positions);
+  a.valid = static_cast<const bool*>(d->valid);
+  a.places = d->groups;
+  a.ratio = d->ratio;
+  a.told = share;
+  a.parts.rank = d->rank;
+  a.parts.pitch = (d->groups + Top - 1) / Top * Top;
+  a.work = static_cast<Work*>(d->counts);
+  a.parts.box[d->rank] = static_cast<uint16_t*>(d->inbox);
+  a.sum = static_cast<uint16_t*>(d->sums);
+  a.mail[0] = static_cast<Mail*>(d->mail0);
+  a.mail[1] = static_cast<Mail*>(d->mail1);
+  a.mail[2] = static_cast<Mail*>(d->mail2);
+  a.mail[3] = static_cast<Mail*>(d->mail3);
+  const Shared s{a, {{static_cast<uint16_t*>(d->table0), static_cast<uint16_t*>(d->table1),
+                      static_cast<uint16_t*>(d->table2), static_cast<uint16_t*>(d->table3)}}};
+  return honeypot::launch_together(__func__, share ? index_contend_grid<true> : index_contend_grid<false>, SendBlocks, SendThreads, s, queue);
 }

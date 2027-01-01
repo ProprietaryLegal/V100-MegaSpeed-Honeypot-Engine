@@ -171,6 +171,30 @@ fn method_errors_name_the_allowed_method() {
     assert!(reply.starts_with("HTTP/1.1 405 ") && reply.contains("\r\nAllow: POST\r\n"));
 }
 
+/// As in vLLM.
+#[test]
+fn every_chunk_can_say_how_many_words_there_are() {
+    let ask = |options: &str| -> Vec<String> {
+        let text = post("/v1/completions", &format!(r#"{{"prompt":"hello","stream":true,"stream_options":{options}}}"#));
+        text.split("data: ").skip(1).map(str::to_owned).collect()
+    };
+    // A letter is a word of this model, so the prompt has five.
+    let usage = |written: usize| format!(r#""usage":{{"prompt_tokens":5,"completion_tokens":{written},"total_tokens":{}"#, 5 + written);
+    let each = ask(r#"{"include_usage":true,"continuous_usage_stats":true}"#);
+    for (k, letter) in "Hello 🌍!".chars().enumerate() {
+        assert!(each[k].contains(&format!(r#""text":"{letter}""#)) && each[k].contains(&usage(k + 1)), "{}", each[k]);
+    }
+    let once = ask(r#"{"include_usage":true}"#);
+    for events in [&each, &once] {
+        let [.., last, done] = events.as_slice() else { panic!("{events:?}") };
+        assert!(last.contains(r#""choices":[]"#) && last.contains(r#""usage":{"prompt_tokens":5"#) && done.starts_with("[DONE]"), "{events:?}");
+    }
+    assert!(once[..once.len() - 2].iter().all(|event| event.contains(r#""usage":null"#)), "{once:?}");
+    for without in [r#"{"continuous_usage_stats":true}"#, "{}"] {
+        assert!(ask(without).iter().all(|event| !event.contains("usage")), "{without}");
+    }
+}
+
 #[test]
 fn legacy_completion_default_length() {
     let reply = post("/v1/completions", r#"{"prompt":"flood"}"#);

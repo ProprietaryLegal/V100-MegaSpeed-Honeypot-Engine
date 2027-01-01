@@ -7,6 +7,11 @@ use doors::{Spot, Use};
 /// Refuses numbers a door does not take, a place read that nobody wrote, and places of one launch that lie on each other while one of them is written.
 /// `given`: what holds something before the round begins, to the byte.
 pub fn audit(steps: &[Step], given: &[Spot]) -> Result<(), String> {
+    audit_of(steps, given, &[])
+}
+
+/// The same with arrays that a launch names whole though it comes only to these parts of them, by numbers that it reads.
+pub fn audit_of(steps: &[Step], given: &[Spot], wholes: &[(Spot, Vec<Spot>)]) -> Result<(), String> {
     let mut known = Known(vec![]);
     given.iter().for_each(|spot| known.add(*spot));
     for (number, step) in steps.iter().enumerate() {
@@ -18,6 +23,11 @@ pub fn audit(steps: &[Step], given: &[Spot]) -> Result<(), String> {
             Step::Copy { to, from } if to.bytes == from.bytes => ("copy", vec![(Use::In, "from", *from), (Use::Out, "to", *to)]),
             Step::Copy { to, from } => return Err(format!("step {number}: a copy of {} bytes into {}", from.bytes, to.bytes)),
         };
+        let parts = |(how, field, spot): (Use, &'static str, Spot)| match wholes.iter().find(|(whole, _)| *whole == spot) {
+            Some((_, parts)) => parts.iter().map(|part| (how, field, *part)).collect(),
+            None => vec![(how, field, spot)],
+        };
+        let touches: Vec<_> = touches.into_iter().flat_map(parts).collect();
         let wrong = |what: String| Err(format!("step {number}, {name}: {what}"));
         for (k, (how, field, spot)) in touches.iter().enumerate() {
             if let Some((_, other, _)) = touches[..k].iter().find(|(other, _, there)| (*how != Use::In || *other != Use::In) && spot.meets(*there)) {

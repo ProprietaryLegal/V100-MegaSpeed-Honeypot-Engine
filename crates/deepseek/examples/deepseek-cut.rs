@@ -380,9 +380,13 @@ impl Gpu<'_, '_> {
             result.extend(self.get(pre)?);
             return Ok(result);
         }
+        // greedy: no key and no temperature
+        let dice = area.part(5120 * 4, 16);
+        self.put(dice, &[0; 16])?;
         let make = |norm| draft::Verify {
             rows: 1,
             meta,
+            dice,
             wide: wide.from((n - 1) * 4 * H * 4),
             pre: pre.from((n - 1) * 16),
             words: ids.from((n - 1) * 4),
@@ -396,9 +400,6 @@ impl Gpu<'_, '_> {
         if let Some(folder) = env::var_os("DEEPSEEK_CUT_PLANES") {
             let norm = area.part(0, 5120 * 4);
             self.plane(Path::new(&folder), "norm", norm)?;
-            // greedy: no key and no temperature
-            let dice = area.part(5120 * 4, 16);
-            self.put(dice, &[0; 16])?;
             let mut out = vec![];
             deepseek::spark_verify(&mut out, make(norm), dice, hidden);
             for op in out {

@@ -27,6 +27,7 @@ pub struct Attention {
     nano_pass_asks: unsafe extern "C" fn(*const RawNanoPassAsks, Handle) -> i32,
     sparse_mqa: unsafe extern "C" fn(*const RawSparseMqa, Handle) -> i32,
     latent_ask: unsafe extern "C" fn(*const RawLatentAsk, Handle) -> i32,
+    latent_round_ask: unsafe extern "C" fn(*const RawLatentRoundAsk, Handle) -> i32,
     latent_prompt_ask: unsafe extern "C" fn(*const RawLatentPromptAsk, Handle) -> i32,
     latent_split: unsafe extern "C" fn(*const RawLatentSplit, Handle) -> i32,
     latent_query: unsafe extern "C" fn(*const RawLatentQuery, Handle) -> i32,
@@ -34,6 +35,12 @@ pub struct Attention {
     latent_groups: unsafe extern "C" fn(*const RawLatentGroups, Handle) -> i32,
     latent_back: unsafe extern "C" fn(*const RawLatentBack, Handle) -> i32,
     latent_engram: unsafe extern "C" fn(*const RawLatentEngram, Handle) -> i32,
+    eight_split: unsafe extern "C" fn(*const RawEightSplit, Handle) -> i32,
+    eight_solo: unsafe extern "C" fn(*const RawEightSolo, Handle) -> i32,
+    eight_query: unsafe extern "C" fn(*const RawEightQuery, Handle) -> i32,
+    eight_groups: unsafe extern "C" fn(*const RawEightGroups, Handle) -> i32,
+    eight_back: unsafe extern "C" fn(*const RawEightBack, Handle) -> i32,
+    eight_engram: unsafe extern "C" fn(*const RawEightEngram, Handle) -> i32,
     latent_pair: unsafe extern "C" fn(*const RawLatentPair, Handle) -> i32,
     latent_single: unsafe extern "C" fn(*const RawLatentSingle, Handle) -> i32,
     latent_prompt_pair: unsafe extern "C" fn(*const RawLatentPromptPair, Handle) -> i32,
@@ -44,7 +51,9 @@ pub struct Attention {
     latent_seek: unsafe extern "C" fn(*const RawLatentSeek, Handle) -> i32,
     latent_own: unsafe extern "C" fn(*const RawLatentOwn, Handle) -> i32,
     latent_send: unsafe extern "C" fn(*const RawLatentSend, Handle) -> i32,
+    latent_contend: unsafe extern "C" fn(*const RawLatentContend, Handle) -> i32,
     latent_best: unsafe extern "C" fn(*const RawLatentBest, Handle) -> i32,
+    latent_best_remap: unsafe extern "C" fn(*const RawLatentBestRemap, Handle) -> i32,
     latent_wide: unsafe extern "C" fn(*const RawLatentWide, Handle) -> i32,
     latent_norm128: unsafe extern "C" fn(*const RawLatentNorm128, Handle) -> i32,
     latent_norm512: unsafe extern "C" fn(*const RawLatentNorm512, Handle) -> i32,
@@ -80,17 +89,34 @@ pub struct Attention {
     latent_post: unsafe extern "C" fn(*const RawLatentPost, Handle) -> i32,
     latent_remap: unsafe extern "C" fn(*const RawLatentRemap, Handle) -> i32,
     latent_mixed: unsafe extern "C" fn(*const RawLatentMixed, Handle) -> i32,
+    eight_mixed: unsafe extern "C" fn(*const RawEightMixed, Handle) -> i32,
+    eight_near: unsafe extern "C" fn(*const RawEightNear, Handle) -> i32,
     latent_attend: unsafe extern "C" fn(*const RawLatentAttend, Handle) -> i32,
     latent_raw: unsafe extern "C" fn(*const RawLatentRaw, Handle) -> i32,
     latent_clock: unsafe extern "C" fn(*const RawLatentClock, Handle) -> i32,
+    eight_clock: unsafe extern "C" fn(*const RawEightClock, Handle) -> i32,
     latent_finish: unsafe extern "C" fn(*const RawLatentFinish, Handle) -> i32,
     latent_solo: unsafe extern "C" fn(*const RawLatentSolo, Handle) -> i32,
     latent_reset: unsafe extern "C" fn(*const RawLatentReset, Handle) -> i32,
     latent_append: unsafe extern "C" fn(*const RawLatentAppend, Handle) -> i32,
     latent_seek_mixed: unsafe extern "C" fn(*const RawLatentSeekMixed, Handle) -> i32,
     latent_index_clock: unsafe extern "C" fn(*const RawLatentIndexClock, Handle) -> i32,
+    eight_index_ask: unsafe extern "C" fn(*const RawEightIndexAsk, Handle) -> i32,
     latent_share: unsafe extern "C" fn(*const RawLatentShare, Handle) -> i32,
     latent_short: unsafe extern "C" fn(*const RawLatentShort, Handle) -> i32,
+    eight_seek_mixed: unsafe extern "C" fn(*const RawEightSeekMixed, Handle) -> i32,
+    eight_own: unsafe extern "C" fn(*const RawEightOwn, Handle) -> i32,
+    eight_share: unsafe extern "C" fn(*const RawEightShare, Handle) -> i32,
+    eight_send: unsafe extern "C" fn(*const RawEightSend, Handle) -> i32,
+    eight_contend: unsafe extern "C" fn(*const RawEightContend, Handle) -> i32,
+    eight_best: unsafe extern "C" fn(*const RawEightBest, Handle) -> i32,
+    eight_wide: unsafe extern "C" fn(*const RawEightWide, Handle) -> i32,
+    eight_short: unsafe extern "C" fn(*const RawEightShort, Handle) -> i32,
+    latent_clock_both: unsafe extern "C" fn(*const RawLatentClockBoth, Handle) -> i32,
+    latent_compress_pair: unsafe extern "C" fn(*const RawLatentCompressPair, Handle) -> i32,
+    latent_compress_single: unsafe extern "C" fn(*const RawLatentCompressSingle, Handle) -> i32,
+    eight_compress_pair: unsafe extern "C" fn(*const RawEightCompressPair, Handle) -> i32,
+    eight_compress_single: unsafe extern "C" fn(*const RawEightCompressSingle, Handle) -> i32,
     latent_prompt8: unsafe extern "C" fn(*const RawLatentPrompt8, Handle) -> i32,
     latent_prompt5: unsafe extern "C" fn(*const RawLatentPrompt5, Handle) -> i32,
     indexed_project: unsafe extern "C" fn(*const RawIndexedProject, Handle) -> i32,
@@ -129,7 +155,7 @@ impl Attention {
         let library = Library::own(&file(folder, "attention")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x3760ec0b561bde10)?;
+            fits("attention", library.entry::<unsafe extern "C" fn() -> u64>("attention_doors")?(), 0x78440fd391f54fc4)?;
             Ok(Self {
                 why: library.entry("attention_why")?,
                 ready: library.entry("attention_open")?,
@@ -152,6 +178,7 @@ impl Attention {
                 nano_pass_asks: library.entry("attention_nano_pass_asks")?,
                 sparse_mqa: library.entry("attention_sparse_mqa")?,
                 latent_ask: library.entry("attention_latent_ask")?,
+                latent_round_ask: library.entry("attention_latent_round_ask")?,
                 latent_prompt_ask: library.entry("attention_latent_prompt_ask")?,
                 latent_split: library.entry("attention_latent_split")?,
                 latent_query: library.entry("attention_latent_query")?,
@@ -159,6 +186,12 @@ impl Attention {
                 latent_groups: library.entry("attention_latent_groups")?,
                 latent_back: library.entry("attention_latent_back")?,
                 latent_engram: library.entry("attention_latent_engram")?,
+                eight_split: library.entry("attention_eight_split")?,
+                eight_solo: library.entry("attention_eight_solo")?,
+                eight_query: library.entry("attention_eight_query")?,
+                eight_groups: library.entry("attention_eight_groups")?,
+                eight_back: library.entry("attention_eight_back")?,
+                eight_engram: library.entry("attention_eight_engram")?,
                 latent_pair: library.entry("attention_latent_pair")?,
                 latent_single: library.entry("attention_latent_single")?,
                 latent_prompt_pair: library.entry("attention_latent_prompt_pair")?,
@@ -169,7 +202,9 @@ impl Attention {
                 latent_seek: library.entry("attention_latent_seek")?,
                 latent_own: library.entry("attention_latent_own")?,
                 latent_send: library.entry("attention_latent_send")?,
+                latent_contend: library.entry("attention_latent_contend")?,
                 latent_best: library.entry("attention_latent_best")?,
+                latent_best_remap: library.entry("attention_latent_best_remap")?,
                 latent_wide: library.entry("attention_latent_wide")?,
                 latent_norm128: library.entry("attention_latent_norm128")?,
                 latent_norm512: library.entry("attention_latent_norm512")?,
@@ -205,17 +240,34 @@ impl Attention {
                 latent_post: library.entry("attention_latent_post")?,
                 latent_remap: library.entry("attention_latent_remap")?,
                 latent_mixed: library.entry("attention_latent_mixed")?,
+                eight_mixed: library.entry("attention_eight_mixed")?,
+                eight_near: library.entry("attention_eight_near")?,
                 latent_attend: library.entry("attention_latent_attend")?,
                 latent_raw: library.entry("attention_latent_raw")?,
                 latent_clock: library.entry("attention_latent_clock")?,
+                eight_clock: library.entry("attention_eight_clock")?,
                 latent_finish: library.entry("attention_latent_finish")?,
                 latent_solo: library.entry("attention_latent_solo")?,
                 latent_reset: library.entry("attention_latent_reset")?,
                 latent_append: library.entry("attention_latent_append")?,
                 latent_seek_mixed: library.entry("attention_latent_seek_mixed")?,
                 latent_index_clock: library.entry("attention_latent_index_clock")?,
+                eight_index_ask: library.entry("attention_eight_index_ask")?,
                 latent_share: library.entry("attention_latent_share")?,
                 latent_short: library.entry("attention_latent_short")?,
+                eight_seek_mixed: library.entry("attention_eight_seek_mixed")?,
+                eight_own: library.entry("attention_eight_own")?,
+                eight_share: library.entry("attention_eight_share")?,
+                eight_send: library.entry("attention_eight_send")?,
+                eight_contend: library.entry("attention_eight_contend")?,
+                eight_best: library.entry("attention_eight_best")?,
+                eight_wide: library.entry("attention_eight_wide")?,
+                eight_short: library.entry("attention_eight_short")?,
+                latent_clock_both: library.entry("attention_latent_clock_both")?,
+                latent_compress_pair: library.entry("attention_latent_compress_pair")?,
+                latent_compress_single: library.entry("attention_latent_compress_single")?,
+                eight_compress_pair: library.entry("attention_eight_compress_pair")?,
+                eight_compress_single: library.entry("attention_eight_compress_single")?,
                 latent_prompt8: library.entry("attention_latent_prompt8")?,
                 latent_prompt5: library.entry("attention_latent_prompt5")?,
                 indexed_project: library.entry("attention_indexed_project")?,
@@ -3882,6 +3934,162 @@ impl LatentAsk {
     }
 }
 
+/// Index clock, eight local index heads and their weights in one launch (six rows)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatentRoundAsk {
+    /// 1..=6
+    pub rows: i32,
+    pub narrow: bool,
+    /// read: i32 [8], at a multiple of 4
+    pub meta: Spot,
+    /// read: half [rows][1280], at a multiple of 16
+    pub low: Spot,
+    /// read: half [1024][1280], at a multiple of 16
+    pub matrix: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: half [8][5120], at a multiple of 16
+    pub project: Spot,
+    /// written: u64 [6], at a multiple of 8
+    pub positions: Spot,
+    /// written: u8 [6], at a multiple of 16
+    pub valid: Spot,
+    /// written: u64 [4], at a multiple of 8
+    pub stats: Spot,
+    /// written: half [6][8][128], at a multiple of 16
+    pub query: Spot,
+    /// written: half [6][8], at a multiple of 16
+    pub weights: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawLatentRoundAsk {
+    rows: i32,
+    narrow: i32,
+    meta: u64,
+    low: u64,
+    matrix: u64,
+    hidden: u64,
+    project: u64,
+    positions: u64,
+    valid: u64,
+    stats: u64,
+    query: u64,
+    weights: u64,
+}
+const _: () = assert!(size_of::<RawLatentRoundAsk>() == 88 && std::mem::offset_of!(RawLatentRoundAsk, weights) == 80);
+
+impl LatentRoundAsk {
+    pub const NAME: &'static str = "attention_latent_round_ask";
+
+    /// So many bytes `meta` has; none if the numbers make no size.
+    pub fn meta_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `low` has; none if the numbers make no size.
+    pub fn low_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(1280)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(1024), whole(1280)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `project` has; none if the numbers make no size.
+    pub fn project_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(5120)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `stats` has; none if the numbers make no size.
+    pub fn stats_bytes() -> Option<u64> {
+        bytes(64, &[whole(4)])
+    }
+
+    /// So many bytes `query` has; none if the numbers make no size.
+    pub fn query_bytes() -> Option<u64> {
+        bytes(16, &[whole(6), whole(8), whole(128)])
+    }
+
+    /// So many bytes `weights` has; none if the numbers make no size.
+    pub fn weights_bytes() -> Option<u64> {
+        bytes(16, &[whole(6), whole(8)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=6)?;
+        self.meta.takes("meta", Self::meta_bytes(), 4)?;
+        self.low.takes("low", Self::low_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.project.takes("project", Self::project_bytes(), 16)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.stats.takes("stats", Self::stats_bytes(), 8)?;
+        self.query.takes("query", Self::query_bytes(), 16)?;
+        self.weights.takes("weights", Self::weights_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "meta", self.meta.first(Self::meta_bytes())),
+            (Use::In, "low", self.low.first(Self::low_bytes(self.rows))),
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+            (Use::In, "project", self.project.first(Self::project_bytes())),
+            (Use::Out, "positions", self.positions.first(Self::positions_bytes())),
+            (Use::Out, "valid", self.valid.first(Self::valid_bytes())),
+            (Use::Out, "stats", self.stats.first(Self::stats_bytes())),
+            (Use::Out, "query", self.query.first(Self::query_bytes())),
+            (Use::Out, "weights", self.weights.first(Self::weights_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawLatentRoundAsk> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawLatentRoundAsk {
+            rows: self.rows,
+            narrow: i32::from(self.narrow),
+            meta: ground.address(self.meta)?,
+            low: ground.address(self.low)?,
+            matrix: ground.address(self.matrix)?,
+            hidden: ground.address(self.hidden)?,
+            project: ground.address(self.project)?,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            stats: ground.address(self.stats)?,
+            query: ground.address(self.query)?,
+            weights: ground.address(self.weights)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.latent_round_ask)(&raw, queue) }, of.why)
+    }
+}
+
 /// Four 320-column query products, turn and MX4, forty weight splits
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LatentPromptAsk {
@@ -4841,6 +5049,809 @@ impl LatentEngram {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.latent_engram)(&raw, queue) }, of.why)
+    }
+}
+
+/// Quarter Q8 split projection and norm for up to eight rows
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightSplit {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=3
+    pub rank: i32,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u8 [1280][5120], at a multiple of 16
+    pub qa: Spot,
+    /// read: half [1280][160][2], at a multiple of 16
+    pub qa_scale: Spot,
+    /// read: u8 [512][5120], at a multiple of 16
+    pub kv: Spot,
+    /// read: half [512][160][2], at a multiple of 16
+    pub kv_scale: Spot,
+    /// read: f32 [1280], at a multiple of 4
+    pub norm: Spot,
+    /// read and written: u16 [8][1792], at a multiple of 16
+    pub box0: Spot,
+    /// read and written: u16 [8][1792], at a multiple of 16
+    pub box1: Spot,
+    /// read and written: u16 [8][1792], at a multiple of 16
+    pub box2: Spot,
+    /// read and written: u16 [8][1792], at a multiple of 16
+    pub box3: Spot,
+    /// written: half [8][1280], at a multiple of 16
+    pub low: Spot,
+    /// written: half [8][512], at a multiple of 16
+    pub raw: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightSplit {
+    status: u64,
+    rows: i32,
+    rank: i32,
+    hidden: u64,
+    qa: u64,
+    qa_scale: u64,
+    kv: u64,
+    kv_scale: u64,
+    norm: u64,
+    box0: u64,
+    box1: u64,
+    box2: u64,
+    box3: u64,
+    low: u64,
+    raw: u64,
+}
+const _: () = assert!(size_of::<RawEightSplit>() == 112 && std::mem::offset_of!(RawEightSplit, raw) == 104);
+
+impl EightSplit {
+    pub const NAME: &'static str = "attention_eight_split";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `qa` has; none if the numbers make no size.
+    pub fn qa_bytes() -> Option<u64> {
+        bytes(8, &[whole(1280), whole(5120)])
+    }
+
+    /// So many bytes `qa_scale` has; none if the numbers make no size.
+    pub fn qa_scale_bytes() -> Option<u64> {
+        bytes(16, &[whole(1280), whole(160), whole(2)])
+    }
+
+    /// So many bytes `kv` has; none if the numbers make no size.
+    pub fn kv_bytes() -> Option<u64> {
+        bytes(8, &[whole(512), whole(5120)])
+    }
+
+    /// So many bytes `kv_scale` has; none if the numbers make no size.
+    pub fn kv_scale_bytes() -> Option<u64> {
+        bytes(16, &[whole(512), whole(160), whole(2)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(1280)])
+    }
+
+    /// So many bytes `box0` has; none if the numbers make no size.
+    pub fn box0_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1792)])
+    }
+
+    /// So many bytes `box1` has; none if the numbers make no size.
+    pub fn box1_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1792)])
+    }
+
+    /// So many bytes `box2` has; none if the numbers make no size.
+    pub fn box2_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1792)])
+    }
+
+    /// So many bytes `box3` has; none if the numbers make no size.
+    pub fn box3_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1792)])
+    }
+
+    /// So many bytes `low` has; none if the numbers make no size.
+    pub fn low_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1280)])
+    }
+
+    /// So many bytes `raw` has; none if the numbers make no size.
+    pub fn raw_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(512)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("rank", &[self.rank], 0..=3)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.qa.takes("qa", Self::qa_bytes(), 16)?;
+        self.qa_scale.takes("qa_scale", Self::qa_scale_bytes(), 16)?;
+        self.kv.takes("kv", Self::kv_bytes(), 16)?;
+        self.kv_scale.takes("kv_scale", Self::kv_scale_bytes(), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 4)?;
+        self.box0.takes("box0", Self::box0_bytes(), 16)?;
+        self.box1.takes("box1", Self::box1_bytes(), 16)?;
+        self.box2.takes("box2", Self::box2_bytes(), 16)?;
+        self.box3.takes("box3", Self::box3_bytes(), 16)?;
+        self.low.takes("low", Self::low_bytes(), 16)?;
+        self.raw.takes("raw", Self::raw_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+            (Use::In, "qa", self.qa.first(Self::qa_bytes())),
+            (Use::In, "qa_scale", self.qa_scale.first(Self::qa_scale_bytes())),
+            (Use::In, "kv", self.kv.first(Self::kv_bytes())),
+            (Use::In, "kv_scale", self.kv_scale.first(Self::kv_scale_bytes())),
+            (Use::In, "norm", self.norm.first(Self::norm_bytes())),
+            (Use::InOut, "box0", self.box0.first(Self::box0_bytes())),
+            (Use::InOut, "box1", self.box1.first(Self::box1_bytes())),
+            (Use::InOut, "box2", self.box2.first(Self::box2_bytes())),
+            (Use::InOut, "box3", self.box3.first(Self::box3_bytes())),
+            (Use::Out, "low", self.low.first(Self::low_bytes())),
+            (Use::Out, "raw", self.raw.first(Self::raw_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightSplit> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightSplit {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            rank: self.rank,
+            hidden: ground.address(self.hidden)?,
+            qa: ground.address(self.qa)?,
+            qa_scale: ground.address(self.qa_scale)?,
+            kv: ground.address(self.kv)?,
+            kv_scale: ground.address(self.kv_scale)?,
+            norm: ground.address(self.norm)?,
+            box0: ground.address(self.box0)?,
+            box1: ground.address(self.box1)?,
+            box2: ground.address(self.box2)?,
+            box3: ground.address(self.box3)?,
+            low: ground.address(self.low)?,
+            raw: ground.address(self.raw)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_split)(&raw, queue) }, of.why)
+    }
+}
+
+/// All Q8 split tiles on one rank for up to eight rows, using a local box
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightSolo {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u8 [1280][5120], at a multiple of 16
+    pub qa: Spot,
+    /// read: half [1280][160][2], at a multiple of 16
+    pub qa_scale: Spot,
+    /// read: u8 [512][5120], at a multiple of 16
+    pub kv: Spot,
+    /// read: half [512][160][2], at a multiple of 16
+    pub kv_scale: Spot,
+    /// read: f32 [1280], at a multiple of 4
+    pub norm: Spot,
+    /// work space: u16 [8][1792], at a multiple of 16
+    pub work: Spot,
+    /// written: half [8][1280], at a multiple of 16
+    pub low: Spot,
+    /// written: half [8][512], at a multiple of 16
+    pub raw: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightSolo {
+    status: u64,
+    rows: i32,
+    hidden: u64,
+    qa: u64,
+    qa_scale: u64,
+    kv: u64,
+    kv_scale: u64,
+    norm: u64,
+    work: u64,
+    low: u64,
+    raw: u64,
+}
+const _: () = assert!(size_of::<RawEightSolo>() == 88 && std::mem::offset_of!(RawEightSolo, raw) == 80);
+
+impl EightSolo {
+    pub const NAME: &'static str = "attention_eight_solo";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `qa` has; none if the numbers make no size.
+    pub fn qa_bytes() -> Option<u64> {
+        bytes(8, &[whole(1280), whole(5120)])
+    }
+
+    /// So many bytes `qa_scale` has; none if the numbers make no size.
+    pub fn qa_scale_bytes() -> Option<u64> {
+        bytes(16, &[whole(1280), whole(160), whole(2)])
+    }
+
+    /// So many bytes `kv` has; none if the numbers make no size.
+    pub fn kv_bytes() -> Option<u64> {
+        bytes(8, &[whole(512), whole(5120)])
+    }
+
+    /// So many bytes `kv_scale` has; none if the numbers make no size.
+    pub fn kv_scale_bytes() -> Option<u64> {
+        bytes(16, &[whole(512), whole(160), whole(2)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(1280)])
+    }
+
+    /// So many bytes `work` has; none if the numbers make no size.
+    pub fn work_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1792)])
+    }
+
+    /// So many bytes `low` has; none if the numbers make no size.
+    pub fn low_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1280)])
+    }
+
+    /// So many bytes `raw` has; none if the numbers make no size.
+    pub fn raw_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(512)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.qa.takes("qa", Self::qa_bytes(), 16)?;
+        self.qa_scale.takes("qa_scale", Self::qa_scale_bytes(), 16)?;
+        self.kv.takes("kv", Self::kv_bytes(), 16)?;
+        self.kv_scale.takes("kv_scale", Self::kv_scale_bytes(), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 4)?;
+        self.work.takes("work", Self::work_bytes(), 16)?;
+        self.low.takes("low", Self::low_bytes(), 16)?;
+        self.raw.takes("raw", Self::raw_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+            (Use::In, "qa", self.qa.first(Self::qa_bytes())),
+            (Use::In, "qa_scale", self.qa_scale.first(Self::qa_scale_bytes())),
+            (Use::In, "kv", self.kv.first(Self::kv_bytes())),
+            (Use::In, "kv_scale", self.kv_scale.first(Self::kv_scale_bytes())),
+            (Use::In, "norm", self.norm.first(Self::norm_bytes())),
+            (Use::Work, "work", self.work.first(Self::work_bytes())),
+            (Use::Out, "low", self.low.first(Self::low_bytes())),
+            (Use::Out, "raw", self.raw.first(Self::raw_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightSolo> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightSolo {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            hidden: ground.address(self.hidden)?,
+            qa: ground.address(self.qa)?,
+            qa_scale: ground.address(self.qa_scale)?,
+            kv: ground.address(self.kv)?,
+            kv_scale: ground.address(self.kv_scale)?,
+            norm: ground.address(self.norm)?,
+            work: ground.address(self.work)?,
+            low: ground.address(self.low)?,
+            raw: ground.address(self.raw)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_solo)(&raw, queue) }, of.why)
+    }
+}
+
+/// Eight rows to 16 local heads
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightQuery {
+    /// read: half [8][1280], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u8 [8192][640], at a multiple of 16
+    pub codes0: Spot,
+    /// read: u32 [8192][40], at a multiple of 4
+    pub high0: Spot,
+    /// read: half [8192][40][2], at a multiple of 16
+    pub scale0: Spot,
+    /// written: half [8][8192], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightQuery {
+    hidden: u64,
+    codes0: u64,
+    high0: u64,
+    scale0: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawEightQuery>() == 40 && std::mem::offset_of!(RawEightQuery, output) == 32);
+
+impl EightQuery {
+    pub const NAME: &'static str = "attention_eight_query";
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(1280)])
+    }
+
+    /// So many bytes `codes0` has; none if the numbers make no size.
+    pub fn codes0_bytes() -> Option<u64> {
+        bytes(8, &[whole(8192), whole(640)])
+    }
+
+    /// So many bytes `high0` has; none if the numbers make no size.
+    pub fn high0_bytes() -> Option<u64> {
+        bytes(32, &[whole(8192), whole(40)])
+    }
+
+    /// So many bytes `scale0` has; none if the numbers make no size.
+    pub fn scale0_bytes() -> Option<u64> {
+        bytes(16, &[whole(8192), whole(40), whole(2)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(8192)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.hidden.takes("hidden", Self::hidden_bytes(), 16)?;
+        self.codes0.takes("codes0", Self::codes0_bytes(), 16)?;
+        self.high0.takes("high0", Self::high0_bytes(), 4)?;
+        self.scale0.takes("scale0", Self::scale0_bytes(), 16)?;
+        self.output.takes("output", Self::output_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes())),
+            (Use::In, "codes0", self.codes0.first(Self::codes0_bytes())),
+            (Use::In, "high0", self.high0.first(Self::high0_bytes())),
+            (Use::In, "scale0", self.scale0.first(Self::scale0_bytes())),
+            (Use::Out, "output", self.output.first(Self::output_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightQuery> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightQuery {
+            hidden: ground.address(self.hidden)?,
+            codes0: ground.address(self.codes0)?,
+            high0: ground.address(self.high0)?,
+            scale0: ground.address(self.scale0)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_query)(&raw, queue) }, of.why)
+    }
+}
+
+/// Two groups of eight heads in one launch, up to eight rows, with optional late hyper-connection coefficients on block 64
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightGroups {
+    /// 1..=8
+    pub rows: i32,
+    /// read: half [rows][8192], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u8 [1024][2048], at a multiple of 16
+    pub codes0: Spot,
+    /// read: u32 [1024][128], at a multiple of 4
+    pub high0: Spot,
+    /// read: half [1024][128][2], at a multiple of 16
+    pub scale0: Spot,
+    /// read: u8 [1024][2048], at a multiple of 16
+    pub codes1: Spot,
+    /// read: u32 [1024][128], at a multiple of 4
+    pub high1: Spot,
+    /// read: half [1024][128][2], at a multiple of 16
+    pub scale1: Spot,
+    /// written: half [8][2048], at a multiple of 16
+    pub output: Spot,
+    /// 0..=8
+    pub late: i32,
+    /// read: f32 [8][80][32], at a multiple of 16; may be missing
+    pub sums: Option<Spot>,
+    /// read: u8 [1976832], at a multiple of 256; may be missing
+    pub half: Option<Spot>,
+    /// written: f32 [late][4], at a multiple of 16; may be missing
+    pub pre: Option<Spot>,
+    /// written: f32 [late][20], at a multiple of 16; may be missing
+    pub mix: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightGroups {
+    rows: i32,
+    hidden: u64,
+    codes0: u64,
+    high0: u64,
+    scale0: u64,
+    codes1: u64,
+    high1: u64,
+    scale1: u64,
+    output: u64,
+    late: i32,
+    sums: u64,
+    half: u64,
+    pre: u64,
+    mix: u64,
+}
+const _: () = assert!(size_of::<RawEightGroups>() == 112 && std::mem::offset_of!(RawEightGroups, mix) == 104);
+
+impl EightGroups {
+    pub const NAME: &'static str = "attention_eight_groups";
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(8192)])
+    }
+
+    /// So many bytes `codes0` has; none if the numbers make no size.
+    pub fn codes0_bytes() -> Option<u64> {
+        bytes(8, &[whole(1024), whole(2048)])
+    }
+
+    /// So many bytes `high0` has; none if the numbers make no size.
+    pub fn high0_bytes() -> Option<u64> {
+        bytes(32, &[whole(1024), whole(128)])
+    }
+
+    /// So many bytes `scale0` has; none if the numbers make no size.
+    pub fn scale0_bytes() -> Option<u64> {
+        bytes(16, &[whole(1024), whole(128), whole(2)])
+    }
+
+    /// So many bytes `codes1` has; none if the numbers make no size.
+    pub fn codes1_bytes() -> Option<u64> {
+        bytes(8, &[whole(1024), whole(2048)])
+    }
+
+    /// So many bytes `high1` has; none if the numbers make no size.
+    pub fn high1_bytes() -> Option<u64> {
+        bytes(32, &[whole(1024), whole(128)])
+    }
+
+    /// So many bytes `scale1` has; none if the numbers make no size.
+    pub fn scale1_bytes() -> Option<u64> {
+        bytes(16, &[whole(1024), whole(128), whole(2)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(2048)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(80), whole(32)])
+    }
+
+    /// So many bytes `half` has; none if the numbers make no size.
+    pub fn half_bytes() -> Option<u64> {
+        bytes(8, &[whole(1976832)])
+    }
+
+    /// So many bytes `pre` has; none if the numbers make no size.
+    pub fn pre_bytes(late: i32) -> Option<u64> {
+        bytes(32, &[whole(late), whole(4)])
+    }
+
+    /// So many bytes `mix` has; none if the numbers make no size.
+    pub fn mix_bytes(late: i32) -> Option<u64> {
+        bytes(32, &[whole(late), whole(20)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=8)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.codes0.takes("codes0", Self::codes0_bytes(), 16)?;
+        self.high0.takes("high0", Self::high0_bytes(), 4)?;
+        self.scale0.takes("scale0", Self::scale0_bytes(), 16)?;
+        self.codes1.takes("codes1", Self::codes1_bytes(), 16)?;
+        self.high1.takes("high1", Self::high1_bytes(), 4)?;
+        self.scale1.takes("scale1", Self::scale1_bytes(), 16)?;
+        self.output.takes("output", Self::output_bytes(), 16)?;
+        range("late", &[self.late], 0..=8)?;
+        self.sums.map_or(Ok(()), |spot| spot.takes("sums", Self::sums_bytes(), 16))?;
+        self.half.map_or(Ok(()), |spot| spot.takes("half", Self::half_bytes(), 256))?;
+        self.pre.map_or(Ok(()), |spot| spot.takes("pre", Self::pre_bytes(self.late), 16))?;
+        self.mix.map_or(Ok(()), |spot| spot.takes("mix", Self::mix_bytes(self.late), 16))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "codes0", self.codes0.first(Self::codes0_bytes()))),
+            Some((Use::In, "high0", self.high0.first(Self::high0_bytes()))),
+            Some((Use::In, "scale0", self.scale0.first(Self::scale0_bytes()))),
+            Some((Use::In, "codes1", self.codes1.first(Self::codes1_bytes()))),
+            Some((Use::In, "high1", self.high1.first(Self::high1_bytes()))),
+            Some((Use::In, "scale1", self.scale1.first(Self::scale1_bytes()))),
+            Some((Use::Out, "output", self.output.first(Self::output_bytes()))),
+            self.sums.map(|spot| (Use::In, "sums", spot.first(Self::sums_bytes()))),
+            self.half.map(|spot| (Use::In, "half", spot.first(Self::half_bytes()))),
+            self.pre.map(|spot| (Use::Out, "pre", spot.first(Self::pre_bytes(self.late)))),
+            self.mix.map(|spot| (Use::Out, "mix", spot.first(Self::mix_bytes(self.late)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightGroups> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightGroups {
+            rows: self.rows,
+            hidden: ground.address(self.hidden)?,
+            codes0: ground.address(self.codes0)?,
+            high0: ground.address(self.high0)?,
+            scale0: ground.address(self.scale0)?,
+            codes1: ground.address(self.codes1)?,
+            high1: ground.address(self.high1)?,
+            scale1: ground.address(self.scale1)?,
+            output: ground.address(self.output)?,
+            late: self.late,
+            sums: self.sums.map_or(Ok(0), |spot| ground.address(spot))?,
+            half: self.half.map_or(Ok(0), |spot| ground.address(spot))?,
+            pre: self.pre.map_or(Ok(0), |spot| ground.address(spot))?,
+            mix: self.mix.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_groups)(&raw, queue) }, of.why)
+    }
+}
+
+/// Eight partial rows before the board sum
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightBack {
+    /// read: half [8][2048], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u8 [5120][1024], at a multiple of 16
+    pub codes0: Spot,
+    /// read: u32 [5120][64], at a multiple of 4
+    pub high0: Spot,
+    /// read: half [5120][64][2], at a multiple of 16
+    pub scale0: Spot,
+    /// written: half [8][5120], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightBack {
+    hidden: u64,
+    codes0: u64,
+    high0: u64,
+    scale0: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawEightBack>() == 40 && std::mem::offset_of!(RawEightBack, output) == 32);
+
+impl EightBack {
+    pub const NAME: &'static str = "attention_eight_back";
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(2048)])
+    }
+
+    /// So many bytes `codes0` has; none if the numbers make no size.
+    pub fn codes0_bytes() -> Option<u64> {
+        bytes(8, &[whole(5120), whole(1024)])
+    }
+
+    /// So many bytes `high0` has; none if the numbers make no size.
+    pub fn high0_bytes() -> Option<u64> {
+        bytes(32, &[whole(5120), whole(64)])
+    }
+
+    /// So many bytes `scale0` has; none if the numbers make no size.
+    pub fn scale0_bytes() -> Option<u64> {
+        bytes(16, &[whole(5120), whole(64), whole(2)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(5120)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.hidden.takes("hidden", Self::hidden_bytes(), 16)?;
+        self.codes0.takes("codes0", Self::codes0_bytes(), 16)?;
+        self.high0.takes("high0", Self::high0_bytes(), 4)?;
+        self.scale0.takes("scale0", Self::scale0_bytes(), 16)?;
+        self.output.takes("output", Self::output_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes())),
+            (Use::In, "codes0", self.codes0.first(Self::codes0_bytes())),
+            (Use::In, "high0", self.high0.first(Self::high0_bytes())),
+            (Use::In, "scale0", self.scale0.first(Self::scale0_bytes())),
+            (Use::Out, "output", self.output.first(Self::output_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightBack> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightBack {
+            hidden: ground.address(self.hidden)?,
+            codes0: ground.address(self.codes0)?,
+            high0: ground.address(self.high0)?,
+            scale0: ground.address(self.scale0)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_back)(&raw, queue) }, of.why)
+    }
+}
+
+/// This card's quarter of the four keys and the value of eight rows' Engram
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightEngram {
+    /// read: half [8][6144], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u8 [6400][3072], at a multiple of 16
+    pub codes0: Spot,
+    /// read: u32 [6400][192], at a multiple of 4
+    pub high0: Spot,
+    /// read: half [6400][192][2], at a multiple of 16
+    pub scale0: Spot,
+    /// written: half [8][6400], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightEngram {
+    hidden: u64,
+    codes0: u64,
+    high0: u64,
+    scale0: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawEightEngram>() == 40 && std::mem::offset_of!(RawEightEngram, output) == 32);
+
+impl EightEngram {
+    pub const NAME: &'static str = "attention_eight_engram";
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(6144)])
+    }
+
+    /// So many bytes `codes0` has; none if the numbers make no size.
+    pub fn codes0_bytes() -> Option<u64> {
+        bytes(8, &[whole(6400), whole(3072)])
+    }
+
+    /// So many bytes `high0` has; none if the numbers make no size.
+    pub fn high0_bytes() -> Option<u64> {
+        bytes(32, &[whole(6400), whole(192)])
+    }
+
+    /// So many bytes `scale0` has; none if the numbers make no size.
+    pub fn scale0_bytes() -> Option<u64> {
+        bytes(16, &[whole(6400), whole(192), whole(2)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(6400)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.hidden.takes("hidden", Self::hidden_bytes(), 16)?;
+        self.codes0.takes("codes0", Self::codes0_bytes(), 16)?;
+        self.high0.takes("high0", Self::high0_bytes(), 4)?;
+        self.scale0.takes("scale0", Self::scale0_bytes(), 16)?;
+        self.output.takes("output", Self::output_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes())),
+            (Use::In, "codes0", self.codes0.first(Self::codes0_bytes())),
+            (Use::In, "high0", self.high0.first(Self::high0_bytes())),
+            (Use::In, "scale0", self.scale0.first(Self::scale0_bytes())),
+            (Use::Out, "output", self.output.first(Self::output_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightEngram> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightEngram {
+            hidden: ground.address(self.hidden)?,
+            codes0: ground.address(self.codes0)?,
+            high0: ground.address(self.high0)?,
+            scale0: ground.address(self.scale0)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_engram)(&raw, queue) }, of.why)
     }
 }
 
@@ -6225,6 +7236,213 @@ impl LatentSend {
     }
 }
 
+/// Sum the four ranks, optionally share tables, and send at most 1024 local contenders per row, six rows, in one launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatentContend {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=1048576
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    /// read: u64 [6], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [6], at a multiple of 16
+    pub valid: Spot,
+    /// read and written: u16 [6][up(groups, 512)], at a multiple of 16
+    pub inbox: Spot,
+    /// read and written: i32 [12294], at a multiple of 4
+    pub counts: Spot,
+    /// work space: u16 [6][up(groups, 512) / 4], at a multiple of 16
+    pub sums: Spot,
+    /// read and written: u8 [196704], at a multiple of 16
+    pub mail0: Spot,
+    /// read and written: u8 [196704], at a multiple of 16
+    pub mail1: Spot,
+    /// read and written: u8 [196704], at a multiple of 16
+    pub mail2: Spot,
+    /// read and written: u8 [196704], at a multiple of 16
+    pub mail3: Spot,
+    /// written: u16 [6][up(groups, 512) / 4], at a multiple of 16; may be missing
+    pub table0: Option<Spot>,
+    /// written: u16 [6][up(groups, 512) / 4], at a multiple of 16; may be missing
+    pub table1: Option<Spot>,
+    /// written: u16 [6][up(groups, 512) / 4], at a multiple of 16; may be missing
+    pub table2: Option<Spot>,
+    /// written: u16 [6][up(groups, 512) / 4], at a multiple of 16; may be missing
+    pub table3: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawLatentContend {
+    status: u64,
+    rank: i32,
+    groups: i32,
+    ratio: i32,
+    positions: u64,
+    valid: u64,
+    inbox: u64,
+    counts: u64,
+    sums: u64,
+    mail0: u64,
+    mail1: u64,
+    mail2: u64,
+    mail3: u64,
+    table0: u64,
+    table1: u64,
+    table2: u64,
+    table3: u64,
+}
+const _: () = assert!(size_of::<RawLatentContend>() == 128 && std::mem::offset_of!(RawLatentContend, table3) == 120);
+
+impl LatentContend {
+    pub const NAME: &'static str = "attention_latent_contend";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `inbox` has; none if the numbers make no size.
+    pub fn inbox_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(6), up(whole(groups), whole(512))])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(12294)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(6), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `mail0` has; none if the numbers make no size.
+    pub fn mail0_bytes() -> Option<u64> {
+        bytes(8, &[whole(196704)])
+    }
+
+    /// So many bytes `mail1` has; none if the numbers make no size.
+    pub fn mail1_bytes() -> Option<u64> {
+        bytes(8, &[whole(196704)])
+    }
+
+    /// So many bytes `mail2` has; none if the numbers make no size.
+    pub fn mail2_bytes() -> Option<u64> {
+        bytes(8, &[whole(196704)])
+    }
+
+    /// So many bytes `mail3` has; none if the numbers make no size.
+    pub fn mail3_bytes() -> Option<u64> {
+        bytes(8, &[whole(196704)])
+    }
+
+    /// So many bytes `table0` has; none if the numbers make no size.
+    pub fn table0_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(6), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table1` has; none if the numbers make no size.
+    pub fn table1_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(6), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table2` has; none if the numbers make no size.
+    pub fn table2_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(6), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table3` has; none if the numbers make no size.
+    pub fn table3_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(6), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rank", &[self.rank], 0..=3)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.inbox.takes("inbox", Self::inbox_bytes(self.groups), 16)?;
+        self.counts.takes("counts", Self::counts_bytes(), 4)?;
+        self.sums.takes("sums", Self::sums_bytes(self.groups), 16)?;
+        self.mail0.takes("mail0", Self::mail0_bytes(), 16)?;
+        self.mail1.takes("mail1", Self::mail1_bytes(), 16)?;
+        self.mail2.takes("mail2", Self::mail2_bytes(), 16)?;
+        self.mail3.takes("mail3", Self::mail3_bytes(), 16)?;
+        self.table0.map_or(Ok(()), |spot| spot.takes("table0", Self::table0_bytes(self.groups), 16))?;
+        self.table1.map_or(Ok(()), |spot| spot.takes("table1", Self::table1_bytes(self.groups), 16))?;
+        self.table2.map_or(Ok(()), |spot| spot.takes("table2", Self::table2_bytes(self.groups), 16))?;
+        self.table3.map_or(Ok(()), |spot| spot.takes("table3", Self::table3_bytes(self.groups), 16))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "positions", self.positions.first(Self::positions_bytes()))),
+            Some((Use::In, "valid", self.valid.first(Self::valid_bytes()))),
+            Some((Use::InOut, "inbox", self.inbox.first(Self::inbox_bytes(self.groups)))),
+            Some((Use::InOut, "counts", self.counts.first(Self::counts_bytes()))),
+            Some((Use::Work, "sums", self.sums.first(Self::sums_bytes(self.groups)))),
+            Some((Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes()))),
+            Some((Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes()))),
+            Some((Use::InOut, "mail2", self.mail2.first(Self::mail2_bytes()))),
+            Some((Use::InOut, "mail3", self.mail3.first(Self::mail3_bytes()))),
+            self.table0.map(|spot| (Use::Out, "table0", spot.first(Self::table0_bytes(self.groups)))),
+            self.table1.map(|spot| (Use::Out, "table1", spot.first(Self::table1_bytes(self.groups)))),
+            self.table2.map(|spot| (Use::Out, "table2", spot.first(Self::table2_bytes(self.groups)))),
+            self.table3.map(|spot| (Use::Out, "table3", spot.first(Self::table3_bytes(self.groups)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawLatentContend> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawLatentContend {
+            status: ground.address(self.status)?,
+            rank: self.rank,
+            groups: self.groups,
+            ratio: self.ratio,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            inbox: ground.address(self.inbox)?,
+            counts: ground.address(self.counts)?,
+            sums: ground.address(self.sums)?,
+            mail0: ground.address(self.mail0)?,
+            mail1: ground.address(self.mail1)?,
+            mail2: ground.address(self.mail2)?,
+            mail3: ground.address(self.mail3)?,
+            table0: self.table0.map_or(Ok(0), |spot| ground.address(spot))?,
+            table1: self.table1.map_or(Ok(0), |spot| ground.address(spot))?,
+            table2: self.table2.map_or(Ok(0), |spot| ground.address(spot))?,
+            table3: self.table3.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.latent_contend)(&raw, queue) }, of.why)
+    }
+}
+
 /// Select 512 by score then lower id and return in position order
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LatentBest {
@@ -6325,6 +7543,125 @@ impl LatentBest {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.latent_best)(&raw, queue) }, of.why)
+    }
+}
+
+/// Select 512 by score then lower id, return in position order, and remap through layer 20 blocks
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatentBestRemap {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=6
+    pub rows: i32,
+    /// 1..=16384
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    /// read: u64 [6], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [6], at a multiple of 16
+    pub valid: Spot,
+    /// read and written: u8 [196704], at a multiple of 16
+    pub mail: Spot,
+    /// read: i32 [rows][2048], at a multiple of 4
+    pub blocks: Spot,
+    /// written: i32 [6][512], at a multiple of 4
+    pub chosen: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawLatentBestRemap {
+    status: u64,
+    rows: i32,
+    groups: i32,
+    ratio: i32,
+    positions: u64,
+    valid: u64,
+    mail: u64,
+    blocks: u64,
+    chosen: u64,
+}
+const _: () = assert!(size_of::<RawLatentBestRemap>() == 64 && std::mem::offset_of!(RawLatentBestRemap, chosen) == 56);
+
+impl LatentBestRemap {
+    pub const NAME: &'static str = "attention_latent_best_remap";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(8, &[whole(196704)])
+    }
+
+    /// So many bytes `blocks` has; none if the numbers make no size.
+    pub fn blocks_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `chosen` has; none if the numbers make no size.
+    pub fn chosen_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(512)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=6)?;
+        range("groups", &[self.groups], 1..=16384)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.blocks.takes("blocks", Self::blocks_bytes(self.rows), 4)?;
+        self.chosen.takes("chosen", Self::chosen_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "positions", self.positions.first(Self::positions_bytes())),
+            (Use::In, "valid", self.valid.first(Self::valid_bytes())),
+            (Use::InOut, "mail", self.mail.first(Self::mail_bytes())),
+            (Use::In, "blocks", self.blocks.first(Self::blocks_bytes(self.rows))),
+            (Use::Out, "chosen", self.chosen.first(Self::chosen_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawLatentBestRemap> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawLatentBestRemap {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            groups: self.groups,
+            ratio: self.ratio,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            mail: ground.address(self.mail)?,
+            blocks: ground.address(self.blocks)?,
+            chosen: ground.address(self.chosen)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.latent_best_remap)(&raw, queue) }, of.why)
     }
 }
 
@@ -10412,6 +11749,684 @@ impl LatentMixed {
     }
 }
 
+/// Interleaved index, window and compressed keys, up to eight rows of up to four chats in one launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightMixed {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=6
+    pub counts: [i32; 4],
+    /// 1..=1048576
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    /// read: half [rows][16][512], at a multiple of 16
+    pub query: Spot,
+    /// read: half [rows][512], at a multiple of 16
+    pub raw: Spot,
+    /// read: f32 [512], at a multiple of 16
+    pub norm: Spot,
+    /// read: f32 [16], at a multiple of 4
+    pub sink: Spot,
+    /// read: i32 [rows][512], at a multiple of 4
+    pub chosen: Spot,
+    /// read and written: half [256][512], at a multiple of 16
+    pub ring0: Spot,
+    /// read and written: half [256][512], at a multiple of 16; may be missing
+    pub ring1: Option<Spot>,
+    /// read and written: half [256][512], at a multiple of 16; may be missing
+    pub ring2: Option<Spot>,
+    /// read and written: half [256][512], at a multiple of 16; may be missing
+    pub ring3: Option<Spot>,
+    /// read: u64 [6], at a multiple of 8
+    pub positions0: Spot,
+    /// read: u64 [6], at a multiple of 8; may be missing
+    pub positions1: Option<Spot>,
+    /// read: u64 [6], at a multiple of 8; may be missing
+    pub positions2: Option<Spot>,
+    /// read: u64 [6], at a multiple of 8; may be missing
+    pub positions3: Option<Spot>,
+    /// read: u8 [6], at a multiple of 16
+    pub valid0: Spot,
+    /// read: u8 [6], at a multiple of 16; may be missing
+    pub valid1: Option<Spot>,
+    /// read: u8 [6], at a multiple of 16; may be missing
+    pub valid2: Option<Spot>,
+    /// read: u8 [6], at a multiple of 16; may be missing
+    pub valid3: Option<Spot>,
+    /// read: f32 [6][64], at a multiple of 16
+    pub angles0: Spot,
+    /// read: f32 [6][64], at a multiple of 16; may be missing
+    pub angles1: Option<Spot>,
+    /// read: f32 [6][64], at a multiple of 16; may be missing
+    pub angles2: Option<Spot>,
+    /// read: f32 [6][64], at a multiple of 16; may be missing
+    pub angles3: Option<Spot>,
+    /// read: u8 [groups][356], at a multiple of 4
+    pub cache0: Spot,
+    /// read: u8 [groups][356], at a multiple of 4; may be missing
+    pub cache1: Option<Spot>,
+    /// read: u8 [groups][356], at a multiple of 4; may be missing
+    pub cache2: Option<Spot>,
+    /// read: u8 [groups][356], at a multiple of 4; may be missing
+    pub cache3: Option<Spot>,
+    /// read and written: u32 [8][16][640], at a multiple of 16
+    pub scores: Spot,
+    /// read and written: u32 [8][2][4], at a multiple of 4
+    pub taken: Spot,
+    /// read: half [512], at a multiple of 16
+    pub zero: Spot,
+    /// written: half [8][16][512], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightMixed {
+    status: u64,
+    rows: i32,
+    counts: [i32; 4],
+    groups: i32,
+    ratio: i32,
+    query: u64,
+    raw: u64,
+    norm: u64,
+    sink: u64,
+    chosen: u64,
+    ring0: u64,
+    ring1: u64,
+    ring2: u64,
+    ring3: u64,
+    positions0: u64,
+    positions1: u64,
+    positions2: u64,
+    positions3: u64,
+    valid0: u64,
+    valid1: u64,
+    valid2: u64,
+    valid3: u64,
+    angles0: u64,
+    angles1: u64,
+    angles2: u64,
+    angles3: u64,
+    cache0: u64,
+    cache1: u64,
+    cache2: u64,
+    cache3: u64,
+    scores: u64,
+    taken: u64,
+    zero: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawEightMixed>() == 272 && std::mem::offset_of!(RawEightMixed, output) == 264);
+
+impl EightMixed {
+    pub const NAME: &'static str = "attention_eight_mixed";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `query` has; none if the numbers make no size.
+    pub fn query_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(16), whole(512)])
+    }
+
+    /// So many bytes `raw` has; none if the numbers make no size.
+    pub fn raw_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(512)])
+    }
+
+    /// So many bytes `sink` has; none if the numbers make no size.
+    pub fn sink_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `chosen` has; none if the numbers make no size.
+    pub fn chosen_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `ring0` has; none if the numbers make no size.
+    pub fn ring0_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(512)])
+    }
+
+    /// So many bytes `ring1` has; none if the numbers make no size.
+    pub fn ring1_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(512)])
+    }
+
+    /// So many bytes `ring2` has; none if the numbers make no size.
+    pub fn ring2_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(512)])
+    }
+
+    /// So many bytes `ring3` has; none if the numbers make no size.
+    pub fn ring3_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(512)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `positions2` has; none if the numbers make no size.
+    pub fn positions2_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `positions3` has; none if the numbers make no size.
+    pub fn positions3_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `valid0` has; none if the numbers make no size.
+    pub fn valid0_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `valid1` has; none if the numbers make no size.
+    pub fn valid1_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `valid2` has; none if the numbers make no size.
+    pub fn valid2_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `valid3` has; none if the numbers make no size.
+    pub fn valid3_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `angles0` has; none if the numbers make no size.
+    pub fn angles0_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `angles1` has; none if the numbers make no size.
+    pub fn angles1_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `angles2` has; none if the numbers make no size.
+    pub fn angles2_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `angles3` has; none if the numbers make no size.
+    pub fn angles3_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `cache0` has; none if the numbers make no size.
+    pub fn cache0_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `cache1` has; none if the numbers make no size.
+    pub fn cache1_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `cache2` has; none if the numbers make no size.
+    pub fn cache2_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `cache3` has; none if the numbers make no size.
+    pub fn cache3_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `scores` has; none if the numbers make no size.
+    pub fn scores_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(16), whole(640)])
+    }
+
+    /// So many bytes `taken` has; none if the numbers make no size.
+    pub fn taken_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(2), whole(4)])
+    }
+
+    /// So many bytes `zero` has; none if the numbers make no size.
+    pub fn zero_bytes() -> Option<u64> {
+        bytes(16, &[whole(512)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(16), whole(512)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("counts", &self.counts, 0..=6)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.query.takes("query", Self::query_bytes(self.rows), 16)?;
+        self.raw.takes("raw", Self::raw_bytes(self.rows), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.sink.takes("sink", Self::sink_bytes(), 4)?;
+        self.chosen.takes("chosen", Self::chosen_bytes(self.rows), 4)?;
+        self.ring0.takes("ring0", Self::ring0_bytes(), 16)?;
+        self.ring1.map_or(Ok(()), |spot| spot.takes("ring1", Self::ring1_bytes(), 16))?;
+        self.ring2.map_or(Ok(()), |spot| spot.takes("ring2", Self::ring2_bytes(), 16))?;
+        self.ring3.map_or(Ok(()), |spot| spot.takes("ring3", Self::ring3_bytes(), 16))?;
+        self.positions0.takes("positions0", Self::positions0_bytes(), 8)?;
+        self.positions1.map_or(Ok(()), |spot| spot.takes("positions1", Self::positions1_bytes(), 8))?;
+        self.positions2.map_or(Ok(()), |spot| spot.takes("positions2", Self::positions2_bytes(), 8))?;
+        self.positions3.map_or(Ok(()), |spot| spot.takes("positions3", Self::positions3_bytes(), 8))?;
+        self.valid0.takes("valid0", Self::valid0_bytes(), 16)?;
+        self.valid1.map_or(Ok(()), |spot| spot.takes("valid1", Self::valid1_bytes(), 16))?;
+        self.valid2.map_or(Ok(()), |spot| spot.takes("valid2", Self::valid2_bytes(), 16))?;
+        self.valid3.map_or(Ok(()), |spot| spot.takes("valid3", Self::valid3_bytes(), 16))?;
+        self.angles0.takes("angles0", Self::angles0_bytes(), 16)?;
+        self.angles1.map_or(Ok(()), |spot| spot.takes("angles1", Self::angles1_bytes(), 16))?;
+        self.angles2.map_or(Ok(()), |spot| spot.takes("angles2", Self::angles2_bytes(), 16))?;
+        self.angles3.map_or(Ok(()), |spot| spot.takes("angles3", Self::angles3_bytes(), 16))?;
+        self.cache0.takes("cache0", Self::cache0_bytes(self.groups), 4)?;
+        self.cache1.map_or(Ok(()), |spot| spot.takes("cache1", Self::cache1_bytes(self.groups), 4))?;
+        self.cache2.map_or(Ok(()), |spot| spot.takes("cache2", Self::cache2_bytes(self.groups), 4))?;
+        self.cache3.map_or(Ok(()), |spot| spot.takes("cache3", Self::cache3_bytes(self.groups), 4))?;
+        self.scores.takes("scores", Self::scores_bytes(), 16)?;
+        self.taken.takes("taken", Self::taken_bytes(), 4)?;
+        self.zero.takes("zero", Self::zero_bytes(), 16)?;
+        self.output.takes("output", Self::output_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "query", self.query.first(Self::query_bytes(self.rows)))),
+            Some((Use::In, "raw", self.raw.first(Self::raw_bytes(self.rows)))),
+            Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
+            Some((Use::In, "sink", self.sink.first(Self::sink_bytes()))),
+            Some((Use::In, "chosen", self.chosen.first(Self::chosen_bytes(self.rows)))),
+            Some((Use::InOut, "ring0", self.ring0.first(Self::ring0_bytes()))),
+            self.ring1.map(|spot| (Use::InOut, "ring1", spot.first(Self::ring1_bytes()))),
+            self.ring2.map(|spot| (Use::InOut, "ring2", spot.first(Self::ring2_bytes()))),
+            self.ring3.map(|spot| (Use::InOut, "ring3", spot.first(Self::ring3_bytes()))),
+            Some((Use::In, "positions0", self.positions0.first(Self::positions0_bytes()))),
+            self.positions1.map(|spot| (Use::In, "positions1", spot.first(Self::positions1_bytes()))),
+            self.positions2.map(|spot| (Use::In, "positions2", spot.first(Self::positions2_bytes()))),
+            self.positions3.map(|spot| (Use::In, "positions3", spot.first(Self::positions3_bytes()))),
+            Some((Use::In, "valid0", self.valid0.first(Self::valid0_bytes()))),
+            self.valid1.map(|spot| (Use::In, "valid1", spot.first(Self::valid1_bytes()))),
+            self.valid2.map(|spot| (Use::In, "valid2", spot.first(Self::valid2_bytes()))),
+            self.valid3.map(|spot| (Use::In, "valid3", spot.first(Self::valid3_bytes()))),
+            Some((Use::In, "angles0", self.angles0.first(Self::angles0_bytes()))),
+            self.angles1.map(|spot| (Use::In, "angles1", spot.first(Self::angles1_bytes()))),
+            self.angles2.map(|spot| (Use::In, "angles2", spot.first(Self::angles2_bytes()))),
+            self.angles3.map(|spot| (Use::In, "angles3", spot.first(Self::angles3_bytes()))),
+            Some((Use::In, "cache0", self.cache0.first(Self::cache0_bytes(self.groups)))),
+            self.cache1.map(|spot| (Use::In, "cache1", spot.first(Self::cache1_bytes(self.groups)))),
+            self.cache2.map(|spot| (Use::In, "cache2", spot.first(Self::cache2_bytes(self.groups)))),
+            self.cache3.map(|spot| (Use::In, "cache3", spot.first(Self::cache3_bytes(self.groups)))),
+            Some((Use::InOut, "scores", self.scores.first(Self::scores_bytes()))),
+            Some((Use::InOut, "taken", self.taken.first(Self::taken_bytes()))),
+            Some((Use::In, "zero", self.zero.first(Self::zero_bytes()))),
+            Some((Use::Out, "output", self.output.first(Self::output_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightMixed> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightMixed {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            counts: self.counts,
+            groups: self.groups,
+            ratio: self.ratio,
+            query: ground.address(self.query)?,
+            raw: ground.address(self.raw)?,
+            norm: ground.address(self.norm)?,
+            sink: ground.address(self.sink)?,
+            chosen: ground.address(self.chosen)?,
+            ring0: ground.address(self.ring0)?,
+            ring1: self.ring1.map_or(Ok(0), |spot| ground.address(spot))?,
+            ring2: self.ring2.map_or(Ok(0), |spot| ground.address(spot))?,
+            ring3: self.ring3.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions0: ground.address(self.positions0)?,
+            positions1: self.positions1.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions2: self.positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions3: self.positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            valid0: ground.address(self.valid0)?,
+            valid1: self.valid1.map_or(Ok(0), |spot| ground.address(spot))?,
+            valid2: self.valid2.map_or(Ok(0), |spot| ground.address(spot))?,
+            valid3: self.valid3.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles0: ground.address(self.angles0)?,
+            angles1: self.angles1.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles2: self.angles2.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles3: self.angles3.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache0: ground.address(self.cache0)?,
+            cache1: self.cache1.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache2: self.cache2.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache3: self.cache3.map_or(Ok(0), |spot| ground.address(spot))?,
+            scores: ground.address(self.scores)?,
+            taken: ground.address(self.taken)?,
+            zero: ground.address(self.zero)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_mixed)(&raw, queue) }, of.why)
+    }
+}
+
+/// Window keys of layers 0 and 1, up to eight rows of up to four chats in one launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightNear {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=6
+    pub counts: [i32; 4],
+    /// read: half [rows][16][512], at a multiple of 16
+    pub query: Spot,
+    /// read: half [rows][512], at a multiple of 16
+    pub raw: Spot,
+    /// read: f32 [512], at a multiple of 16
+    pub norm: Spot,
+    /// read: f32 [16], at a multiple of 4
+    pub sink: Spot,
+    /// read and written: half [256][512], at a multiple of 16
+    pub ring0: Spot,
+    /// read and written: half [256][512], at a multiple of 16; may be missing
+    pub ring1: Option<Spot>,
+    /// read and written: half [256][512], at a multiple of 16; may be missing
+    pub ring2: Option<Spot>,
+    /// read and written: half [256][512], at a multiple of 16; may be missing
+    pub ring3: Option<Spot>,
+    /// read: u64 [6], at a multiple of 8
+    pub positions0: Spot,
+    /// read: u64 [6], at a multiple of 8; may be missing
+    pub positions1: Option<Spot>,
+    /// read: u64 [6], at a multiple of 8; may be missing
+    pub positions2: Option<Spot>,
+    /// read: u64 [6], at a multiple of 8; may be missing
+    pub positions3: Option<Spot>,
+    /// read: u8 [6], at a multiple of 16
+    pub valid0: Spot,
+    /// read: u8 [6], at a multiple of 16; may be missing
+    pub valid1: Option<Spot>,
+    /// read: u8 [6], at a multiple of 16; may be missing
+    pub valid2: Option<Spot>,
+    /// read: u8 [6], at a multiple of 16; may be missing
+    pub valid3: Option<Spot>,
+    /// read: f32 [6][64], at a multiple of 16
+    pub angles0: Spot,
+    /// read: f32 [6][64], at a multiple of 16; may be missing
+    pub angles1: Option<Spot>,
+    /// read: f32 [6][64], at a multiple of 16; may be missing
+    pub angles2: Option<Spot>,
+    /// read: f32 [6][64], at a multiple of 16; may be missing
+    pub angles3: Option<Spot>,
+    /// written: half [8][16][512], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightNear {
+    status: u64,
+    rows: i32,
+    counts: [i32; 4],
+    query: u64,
+    raw: u64,
+    norm: u64,
+    sink: u64,
+    ring0: u64,
+    ring1: u64,
+    ring2: u64,
+    ring3: u64,
+    positions0: u64,
+    positions1: u64,
+    positions2: u64,
+    positions3: u64,
+    valid0: u64,
+    valid1: u64,
+    valid2: u64,
+    valid3: u64,
+    angles0: u64,
+    angles1: u64,
+    angles2: u64,
+    angles3: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawEightNear>() == 200 && std::mem::offset_of!(RawEightNear, output) == 192);
+
+impl EightNear {
+    pub const NAME: &'static str = "attention_eight_near";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `query` has; none if the numbers make no size.
+    pub fn query_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(16), whole(512)])
+    }
+
+    /// So many bytes `raw` has; none if the numbers make no size.
+    pub fn raw_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(512)])
+    }
+
+    /// So many bytes `sink` has; none if the numbers make no size.
+    pub fn sink_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `ring0` has; none if the numbers make no size.
+    pub fn ring0_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(512)])
+    }
+
+    /// So many bytes `ring1` has; none if the numbers make no size.
+    pub fn ring1_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(512)])
+    }
+
+    /// So many bytes `ring2` has; none if the numbers make no size.
+    pub fn ring2_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(512)])
+    }
+
+    /// So many bytes `ring3` has; none if the numbers make no size.
+    pub fn ring3_bytes() -> Option<u64> {
+        bytes(16, &[whole(256), whole(512)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `positions2` has; none if the numbers make no size.
+    pub fn positions2_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `positions3` has; none if the numbers make no size.
+    pub fn positions3_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `valid0` has; none if the numbers make no size.
+    pub fn valid0_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `valid1` has; none if the numbers make no size.
+    pub fn valid1_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `valid2` has; none if the numbers make no size.
+    pub fn valid2_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `valid3` has; none if the numbers make no size.
+    pub fn valid3_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `angles0` has; none if the numbers make no size.
+    pub fn angles0_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `angles1` has; none if the numbers make no size.
+    pub fn angles1_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `angles2` has; none if the numbers make no size.
+    pub fn angles2_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `angles3` has; none if the numbers make no size.
+    pub fn angles3_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(16), whole(512)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("counts", &self.counts, 0..=6)?;
+        self.query.takes("query", Self::query_bytes(self.rows), 16)?;
+        self.raw.takes("raw", Self::raw_bytes(self.rows), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.sink.takes("sink", Self::sink_bytes(), 4)?;
+        self.ring0.takes("ring0", Self::ring0_bytes(), 16)?;
+        self.ring1.map_or(Ok(()), |spot| spot.takes("ring1", Self::ring1_bytes(), 16))?;
+        self.ring2.map_or(Ok(()), |spot| spot.takes("ring2", Self::ring2_bytes(), 16))?;
+        self.ring3.map_or(Ok(()), |spot| spot.takes("ring3", Self::ring3_bytes(), 16))?;
+        self.positions0.takes("positions0", Self::positions0_bytes(), 8)?;
+        self.positions1.map_or(Ok(()), |spot| spot.takes("positions1", Self::positions1_bytes(), 8))?;
+        self.positions2.map_or(Ok(()), |spot| spot.takes("positions2", Self::positions2_bytes(), 8))?;
+        self.positions3.map_or(Ok(()), |spot| spot.takes("positions3", Self::positions3_bytes(), 8))?;
+        self.valid0.takes("valid0", Self::valid0_bytes(), 16)?;
+        self.valid1.map_or(Ok(()), |spot| spot.takes("valid1", Self::valid1_bytes(), 16))?;
+        self.valid2.map_or(Ok(()), |spot| spot.takes("valid2", Self::valid2_bytes(), 16))?;
+        self.valid3.map_or(Ok(()), |spot| spot.takes("valid3", Self::valid3_bytes(), 16))?;
+        self.angles0.takes("angles0", Self::angles0_bytes(), 16)?;
+        self.angles1.map_or(Ok(()), |spot| spot.takes("angles1", Self::angles1_bytes(), 16))?;
+        self.angles2.map_or(Ok(()), |spot| spot.takes("angles2", Self::angles2_bytes(), 16))?;
+        self.angles3.map_or(Ok(()), |spot| spot.takes("angles3", Self::angles3_bytes(), 16))?;
+        self.output.takes("output", Self::output_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "query", self.query.first(Self::query_bytes(self.rows)))),
+            Some((Use::In, "raw", self.raw.first(Self::raw_bytes(self.rows)))),
+            Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
+            Some((Use::In, "sink", self.sink.first(Self::sink_bytes()))),
+            Some((Use::InOut, "ring0", self.ring0.first(Self::ring0_bytes()))),
+            self.ring1.map(|spot| (Use::InOut, "ring1", spot.first(Self::ring1_bytes()))),
+            self.ring2.map(|spot| (Use::InOut, "ring2", spot.first(Self::ring2_bytes()))),
+            self.ring3.map(|spot| (Use::InOut, "ring3", spot.first(Self::ring3_bytes()))),
+            Some((Use::In, "positions0", self.positions0.first(Self::positions0_bytes()))),
+            self.positions1.map(|spot| (Use::In, "positions1", spot.first(Self::positions1_bytes()))),
+            self.positions2.map(|spot| (Use::In, "positions2", spot.first(Self::positions2_bytes()))),
+            self.positions3.map(|spot| (Use::In, "positions3", spot.first(Self::positions3_bytes()))),
+            Some((Use::In, "valid0", self.valid0.first(Self::valid0_bytes()))),
+            self.valid1.map(|spot| (Use::In, "valid1", spot.first(Self::valid1_bytes()))),
+            self.valid2.map(|spot| (Use::In, "valid2", spot.first(Self::valid2_bytes()))),
+            self.valid3.map(|spot| (Use::In, "valid3", spot.first(Self::valid3_bytes()))),
+            Some((Use::In, "angles0", self.angles0.first(Self::angles0_bytes()))),
+            self.angles1.map(|spot| (Use::In, "angles1", spot.first(Self::angles1_bytes()))),
+            self.angles2.map(|spot| (Use::In, "angles2", spot.first(Self::angles2_bytes()))),
+            self.angles3.map(|spot| (Use::In, "angles3", spot.first(Self::angles3_bytes()))),
+            Some((Use::Out, "output", self.output.first(Self::output_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightNear> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightNear {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            counts: self.counts,
+            query: ground.address(self.query)?,
+            raw: ground.address(self.raw)?,
+            norm: ground.address(self.norm)?,
+            sink: ground.address(self.sink)?,
+            ring0: ground.address(self.ring0)?,
+            ring1: self.ring1.map_or(Ok(0), |spot| ground.address(spot))?,
+            ring2: self.ring2.map_or(Ok(0), |spot| ground.address(spot))?,
+            ring3: self.ring3.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions0: ground.address(self.positions0)?,
+            positions1: self.positions1.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions2: self.positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions3: self.positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            valid0: ground.address(self.valid0)?,
+            valid1: self.valid1.map_or(Ok(0), |spot| ground.address(spot))?,
+            valid2: self.valid2.map_or(Ok(0), |spot| ground.address(spot))?,
+            valid3: self.valid3.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles0: ground.address(self.angles0)?,
+            angles1: self.angles1.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles2: self.angles2.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles3: self.angles3.map_or(Ok(0), |spot| ground.address(spot))?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_near)(&raw, queue) }, of.why)
+    }
+}
+
 /// In one launch latent_mixed and both output products behind it, whose weights come while it reads
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LatentAttend {
@@ -11045,6 +13060,360 @@ impl LatentClock {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.latent_clock)(&raw, queue) }, of.why)
+    }
+}
+
+/// Absolute row positions and turns for up to four chats in one launch (indexed, and optionally non-indexed)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightClock {
+    /// 0..=6
+    pub counts: [i32; 4],
+    pub both: bool,
+    /// read: i32 [8], at a multiple of 4
+    pub meta0: Spot,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta1: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta2: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta3: Option<Spot>,
+    /// written: u64 [6], at a multiple of 8
+    pub positions0: Spot,
+    /// written: u64 [6], at a multiple of 8; may be missing
+    pub positions1: Option<Spot>,
+    /// written: u64 [6], at a multiple of 8; may be missing
+    pub positions2: Option<Spot>,
+    /// written: u64 [6], at a multiple of 8; may be missing
+    pub positions3: Option<Spot>,
+    /// written: u8 [6], at a multiple of 16
+    pub valid0: Spot,
+    /// written: u8 [6], at a multiple of 16; may be missing
+    pub valid1: Option<Spot>,
+    /// written: u8 [6], at a multiple of 16; may be missing
+    pub valid2: Option<Spot>,
+    /// written: u8 [6], at a multiple of 16; may be missing
+    pub valid3: Option<Spot>,
+    /// written: f32 [6][64], at a multiple of 16
+    pub angles0: Spot,
+    /// written: f32 [6][64], at a multiple of 16; may be missing
+    pub angles1: Option<Spot>,
+    /// written: f32 [6][64], at a multiple of 16; may be missing
+    pub angles2: Option<Spot>,
+    /// written: f32 [6][64], at a multiple of 16; may be missing
+    pub angles3: Option<Spot>,
+    /// written: u64 [6], at a multiple of 8; may be missing
+    pub near_positions0: Option<Spot>,
+    /// written: u64 [6], at a multiple of 8; may be missing
+    pub near_positions1: Option<Spot>,
+    /// written: u64 [6], at a multiple of 8; may be missing
+    pub near_positions2: Option<Spot>,
+    /// written: u64 [6], at a multiple of 8; may be missing
+    pub near_positions3: Option<Spot>,
+    /// written: u8 [6], at a multiple of 16; may be missing
+    pub near_valid0: Option<Spot>,
+    /// written: u8 [6], at a multiple of 16; may be missing
+    pub near_valid1: Option<Spot>,
+    /// written: u8 [6], at a multiple of 16; may be missing
+    pub near_valid2: Option<Spot>,
+    /// written: u8 [6], at a multiple of 16; may be missing
+    pub near_valid3: Option<Spot>,
+    /// written: f32 [6][64], at a multiple of 16; may be missing
+    pub near_angles0: Option<Spot>,
+    /// written: f32 [6][64], at a multiple of 16; may be missing
+    pub near_angles1: Option<Spot>,
+    /// written: f32 [6][64], at a multiple of 16; may be missing
+    pub near_angles2: Option<Spot>,
+    /// written: f32 [6][64], at a multiple of 16; may be missing
+    pub near_angles3: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightClock {
+    counts: [i32; 4],
+    both: i32,
+    meta0: u64,
+    meta1: u64,
+    meta2: u64,
+    meta3: u64,
+    positions0: u64,
+    positions1: u64,
+    positions2: u64,
+    positions3: u64,
+    valid0: u64,
+    valid1: u64,
+    valid2: u64,
+    valid3: u64,
+    angles0: u64,
+    angles1: u64,
+    angles2: u64,
+    angles3: u64,
+    near_positions0: u64,
+    near_positions1: u64,
+    near_positions2: u64,
+    near_positions3: u64,
+    near_valid0: u64,
+    near_valid1: u64,
+    near_valid2: u64,
+    near_valid3: u64,
+    near_angles0: u64,
+    near_angles1: u64,
+    near_angles2: u64,
+    near_angles3: u64,
+}
+const _: () = assert!(size_of::<RawEightClock>() == 248 && std::mem::offset_of!(RawEightClock, near_angles3) == 240);
+
+impl EightClock {
+    pub const NAME: &'static str = "attention_eight_clock";
+
+    /// So many bytes `meta0` has; none if the numbers make no size.
+    pub fn meta0_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta1` has; none if the numbers make no size.
+    pub fn meta1_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta2` has; none if the numbers make no size.
+    pub fn meta2_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta3` has; none if the numbers make no size.
+    pub fn meta3_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `positions2` has; none if the numbers make no size.
+    pub fn positions2_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `positions3` has; none if the numbers make no size.
+    pub fn positions3_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `valid0` has; none if the numbers make no size.
+    pub fn valid0_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `valid1` has; none if the numbers make no size.
+    pub fn valid1_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `valid2` has; none if the numbers make no size.
+    pub fn valid2_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `valid3` has; none if the numbers make no size.
+    pub fn valid3_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `angles0` has; none if the numbers make no size.
+    pub fn angles0_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `angles1` has; none if the numbers make no size.
+    pub fn angles1_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `angles2` has; none if the numbers make no size.
+    pub fn angles2_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `angles3` has; none if the numbers make no size.
+    pub fn angles3_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `near_positions0` has; none if the numbers make no size.
+    pub fn near_positions0_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `near_positions1` has; none if the numbers make no size.
+    pub fn near_positions1_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `near_positions2` has; none if the numbers make no size.
+    pub fn near_positions2_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `near_positions3` has; none if the numbers make no size.
+    pub fn near_positions3_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `near_valid0` has; none if the numbers make no size.
+    pub fn near_valid0_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `near_valid1` has; none if the numbers make no size.
+    pub fn near_valid1_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `near_valid2` has; none if the numbers make no size.
+    pub fn near_valid2_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `near_valid3` has; none if the numbers make no size.
+    pub fn near_valid3_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `near_angles0` has; none if the numbers make no size.
+    pub fn near_angles0_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `near_angles1` has; none if the numbers make no size.
+    pub fn near_angles1_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `near_angles2` has; none if the numbers make no size.
+    pub fn near_angles2_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `near_angles3` has; none if the numbers make no size.
+    pub fn near_angles3_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("counts", &self.counts, 0..=6)?;
+        self.meta0.takes("meta0", Self::meta0_bytes(), 4)?;
+        self.meta1.map_or(Ok(()), |spot| spot.takes("meta1", Self::meta1_bytes(), 4))?;
+        self.meta2.map_or(Ok(()), |spot| spot.takes("meta2", Self::meta2_bytes(), 4))?;
+        self.meta3.map_or(Ok(()), |spot| spot.takes("meta3", Self::meta3_bytes(), 4))?;
+        self.positions0.takes("positions0", Self::positions0_bytes(), 8)?;
+        self.positions1.map_or(Ok(()), |spot| spot.takes("positions1", Self::positions1_bytes(), 8))?;
+        self.positions2.map_or(Ok(()), |spot| spot.takes("positions2", Self::positions2_bytes(), 8))?;
+        self.positions3.map_or(Ok(()), |spot| spot.takes("positions3", Self::positions3_bytes(), 8))?;
+        self.valid0.takes("valid0", Self::valid0_bytes(), 16)?;
+        self.valid1.map_or(Ok(()), |spot| spot.takes("valid1", Self::valid1_bytes(), 16))?;
+        self.valid2.map_or(Ok(()), |spot| spot.takes("valid2", Self::valid2_bytes(), 16))?;
+        self.valid3.map_or(Ok(()), |spot| spot.takes("valid3", Self::valid3_bytes(), 16))?;
+        self.angles0.takes("angles0", Self::angles0_bytes(), 16)?;
+        self.angles1.map_or(Ok(()), |spot| spot.takes("angles1", Self::angles1_bytes(), 16))?;
+        self.angles2.map_or(Ok(()), |spot| spot.takes("angles2", Self::angles2_bytes(), 16))?;
+        self.angles3.map_or(Ok(()), |spot| spot.takes("angles3", Self::angles3_bytes(), 16))?;
+        self.near_positions0.map_or(Ok(()), |spot| spot.takes("near_positions0", Self::near_positions0_bytes(), 8))?;
+        self.near_positions1.map_or(Ok(()), |spot| spot.takes("near_positions1", Self::near_positions1_bytes(), 8))?;
+        self.near_positions2.map_or(Ok(()), |spot| spot.takes("near_positions2", Self::near_positions2_bytes(), 8))?;
+        self.near_positions3.map_or(Ok(()), |spot| spot.takes("near_positions3", Self::near_positions3_bytes(), 8))?;
+        self.near_valid0.map_or(Ok(()), |spot| spot.takes("near_valid0", Self::near_valid0_bytes(), 16))?;
+        self.near_valid1.map_or(Ok(()), |spot| spot.takes("near_valid1", Self::near_valid1_bytes(), 16))?;
+        self.near_valid2.map_or(Ok(()), |spot| spot.takes("near_valid2", Self::near_valid2_bytes(), 16))?;
+        self.near_valid3.map_or(Ok(()), |spot| spot.takes("near_valid3", Self::near_valid3_bytes(), 16))?;
+        self.near_angles0.map_or(Ok(()), |spot| spot.takes("near_angles0", Self::near_angles0_bytes(), 16))?;
+        self.near_angles1.map_or(Ok(()), |spot| spot.takes("near_angles1", Self::near_angles1_bytes(), 16))?;
+        self.near_angles2.map_or(Ok(()), |spot| spot.takes("near_angles2", Self::near_angles2_bytes(), 16))?;
+        self.near_angles3.map_or(Ok(()), |spot| spot.takes("near_angles3", Self::near_angles3_bytes(), 16))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::In, "meta0", self.meta0.first(Self::meta0_bytes()))),
+            self.meta1.map(|spot| (Use::In, "meta1", spot.first(Self::meta1_bytes()))),
+            self.meta2.map(|spot| (Use::In, "meta2", spot.first(Self::meta2_bytes()))),
+            self.meta3.map(|spot| (Use::In, "meta3", spot.first(Self::meta3_bytes()))),
+            Some((Use::Out, "positions0", self.positions0.first(Self::positions0_bytes()))),
+            self.positions1.map(|spot| (Use::Out, "positions1", spot.first(Self::positions1_bytes()))),
+            self.positions2.map(|spot| (Use::Out, "positions2", spot.first(Self::positions2_bytes()))),
+            self.positions3.map(|spot| (Use::Out, "positions3", spot.first(Self::positions3_bytes()))),
+            Some((Use::Out, "valid0", self.valid0.first(Self::valid0_bytes()))),
+            self.valid1.map(|spot| (Use::Out, "valid1", spot.first(Self::valid1_bytes()))),
+            self.valid2.map(|spot| (Use::Out, "valid2", spot.first(Self::valid2_bytes()))),
+            self.valid3.map(|spot| (Use::Out, "valid3", spot.first(Self::valid3_bytes()))),
+            Some((Use::Out, "angles0", self.angles0.first(Self::angles0_bytes()))),
+            self.angles1.map(|spot| (Use::Out, "angles1", spot.first(Self::angles1_bytes()))),
+            self.angles2.map(|spot| (Use::Out, "angles2", spot.first(Self::angles2_bytes()))),
+            self.angles3.map(|spot| (Use::Out, "angles3", spot.first(Self::angles3_bytes()))),
+            self.near_positions0.map(|spot| (Use::Out, "near_positions0", spot.first(Self::near_positions0_bytes()))),
+            self.near_positions1.map(|spot| (Use::Out, "near_positions1", spot.first(Self::near_positions1_bytes()))),
+            self.near_positions2.map(|spot| (Use::Out, "near_positions2", spot.first(Self::near_positions2_bytes()))),
+            self.near_positions3.map(|spot| (Use::Out, "near_positions3", spot.first(Self::near_positions3_bytes()))),
+            self.near_valid0.map(|spot| (Use::Out, "near_valid0", spot.first(Self::near_valid0_bytes()))),
+            self.near_valid1.map(|spot| (Use::Out, "near_valid1", spot.first(Self::near_valid1_bytes()))),
+            self.near_valid2.map(|spot| (Use::Out, "near_valid2", spot.first(Self::near_valid2_bytes()))),
+            self.near_valid3.map(|spot| (Use::Out, "near_valid3", spot.first(Self::near_valid3_bytes()))),
+            self.near_angles0.map(|spot| (Use::Out, "near_angles0", spot.first(Self::near_angles0_bytes()))),
+            self.near_angles1.map(|spot| (Use::Out, "near_angles1", spot.first(Self::near_angles1_bytes()))),
+            self.near_angles2.map(|spot| (Use::Out, "near_angles2", spot.first(Self::near_angles2_bytes()))),
+            self.near_angles3.map(|spot| (Use::Out, "near_angles3", spot.first(Self::near_angles3_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightClock> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightClock {
+            counts: self.counts,
+            both: i32::from(self.both),
+            meta0: ground.address(self.meta0)?,
+            meta1: self.meta1.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta2: self.meta2.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta3: self.meta3.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions0: ground.address(self.positions0)?,
+            positions1: self.positions1.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions2: self.positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions3: self.positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            valid0: ground.address(self.valid0)?,
+            valid1: self.valid1.map_or(Ok(0), |spot| ground.address(spot))?,
+            valid2: self.valid2.map_or(Ok(0), |spot| ground.address(spot))?,
+            valid3: self.valid3.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles0: ground.address(self.angles0)?,
+            angles1: self.angles1.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles2: self.angles2.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles3: self.angles3.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_positions0: self.near_positions0.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_positions1: self.near_positions1.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_positions2: self.near_positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_positions3: self.near_positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_valid0: self.near_valid0.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_valid1: self.near_valid1.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_valid2: self.near_valid2.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_valid3: self.near_valid3.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_angles0: self.near_angles0.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_angles1: self.near_angles1.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_angles2: self.near_angles2.map_or(Ok(0), |spot| ground.address(spot))?,
+            near_angles3: self.near_angles3.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_clock)(&raw, queue) }, of.why)
     }
 }
 
@@ -11944,6 +14313,200 @@ impl LatentIndexClock {
     }
 }
 
+/// Index clock, queries, and head weights for up to eight rows of up to four chats in one launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightIndexAsk {
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=6
+    pub counts: [i32; 4],
+    pub narrow: bool,
+    /// read: i32 [8], at a multiple of 4
+    pub meta0: Spot,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta1: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta2: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta3: Option<Spot>,
+    /// read: half [rows][1280], at a multiple of 16
+    pub low: Spot,
+    /// read: half [1024][1280], at a multiple of 16
+    pub matrix: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: half [8][5120], at a multiple of 16
+    pub project: Spot,
+    /// written: u64 [8], at a multiple of 8
+    pub positions: Spot,
+    /// written: u8 [8], at a multiple of 16
+    pub valid: Spot,
+    /// written: u64 [4], at a multiple of 8
+    pub stats: Spot,
+    /// written: half [8][8][128], at a multiple of 16
+    pub query: Spot,
+    /// written: half [8][8], at a multiple of 16
+    pub weights: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightIndexAsk {
+    rows: i32,
+    counts: [i32; 4],
+    narrow: i32,
+    meta0: u64,
+    meta1: u64,
+    meta2: u64,
+    meta3: u64,
+    low: u64,
+    matrix: u64,
+    hidden: u64,
+    project: u64,
+    positions: u64,
+    valid: u64,
+    stats: u64,
+    query: u64,
+    weights: u64,
+}
+const _: () = assert!(size_of::<RawEightIndexAsk>() == 128 && std::mem::offset_of!(RawEightIndexAsk, weights) == 120);
+
+impl EightIndexAsk {
+    pub const NAME: &'static str = "attention_eight_index_ask";
+
+    /// So many bytes `meta0` has; none if the numbers make no size.
+    pub fn meta0_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta1` has; none if the numbers make no size.
+    pub fn meta1_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta2` has; none if the numbers make no size.
+    pub fn meta2_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta3` has; none if the numbers make no size.
+    pub fn meta3_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `low` has; none if the numbers make no size.
+    pub fn low_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(1280)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(1024), whole(1280)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `project` has; none if the numbers make no size.
+    pub fn project_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(5120)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(8)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(8)])
+    }
+
+    /// So many bytes `stats` has; none if the numbers make no size.
+    pub fn stats_bytes() -> Option<u64> {
+        bytes(64, &[whole(4)])
+    }
+
+    /// So many bytes `query` has; none if the numbers make no size.
+    pub fn query_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(8), whole(128)])
+    }
+
+    /// So many bytes `weights` has; none if the numbers make no size.
+    pub fn weights_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(8)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=8)?;
+        range("counts", &self.counts, 0..=6)?;
+        self.meta0.takes("meta0", Self::meta0_bytes(), 4)?;
+        self.meta1.map_or(Ok(()), |spot| spot.takes("meta1", Self::meta1_bytes(), 4))?;
+        self.meta2.map_or(Ok(()), |spot| spot.takes("meta2", Self::meta2_bytes(), 4))?;
+        self.meta3.map_or(Ok(()), |spot| spot.takes("meta3", Self::meta3_bytes(), 4))?;
+        self.low.takes("low", Self::low_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.project.takes("project", Self::project_bytes(), 16)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.stats.takes("stats", Self::stats_bytes(), 8)?;
+        self.query.takes("query", Self::query_bytes(), 16)?;
+        self.weights.takes("weights", Self::weights_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::In, "meta0", self.meta0.first(Self::meta0_bytes()))),
+            self.meta1.map(|spot| (Use::In, "meta1", spot.first(Self::meta1_bytes()))),
+            self.meta2.map(|spot| (Use::In, "meta2", spot.first(Self::meta2_bytes()))),
+            self.meta3.map(|spot| (Use::In, "meta3", spot.first(Self::meta3_bytes()))),
+            Some((Use::In, "low", self.low.first(Self::low_bytes(self.rows)))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "project", self.project.first(Self::project_bytes()))),
+            Some((Use::Out, "positions", self.positions.first(Self::positions_bytes()))),
+            Some((Use::Out, "valid", self.valid.first(Self::valid_bytes()))),
+            Some((Use::Out, "stats", self.stats.first(Self::stats_bytes()))),
+            Some((Use::Out, "query", self.query.first(Self::query_bytes()))),
+            Some((Use::Out, "weights", self.weights.first(Self::weights_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightIndexAsk> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightIndexAsk {
+            rows: self.rows,
+            counts: self.counts,
+            narrow: i32::from(self.narrow),
+            meta0: ground.address(self.meta0)?,
+            meta1: self.meta1.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta2: self.meta2.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta3: self.meta3.map_or(Ok(0), |spot| ground.address(spot))?,
+            low: ground.address(self.low)?,
+            matrix: ground.address(self.matrix)?,
+            hidden: ground.address(self.hidden)?,
+            project: ground.address(self.project)?,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            stats: ground.address(self.stats)?,
+            query: ground.address(self.query)?,
+            weights: ground.address(self.weights)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_index_ask)(&raw, queue) }, of.why)
+    }
+}
+
 /// Layer 20 OWN6 tells all four cards the largest of each four neighbouring sums, as the block search orders them
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LatentShare {
@@ -12196,6 +14759,2400 @@ impl LatentShort {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.latent_short)(&raw, queue) }, of.why)
+    }
+}
+
+/// Score eight heads and post striped partials for up to four chats and eight rows, proportional to each chat's length
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightSeekMixed {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=6
+    pub counts_chat: [i32; 4],
+    /// 1..=1048576
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    /// read: u64 [8], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [8], at a multiple of 16
+    pub valid: Spot,
+    /// read: half [8][8][128], at a multiple of 16
+    pub query: Spot,
+    /// read: half [8][8], at a multiple of 16
+    pub weights: Spot,
+    /// 1..=1048576
+    pub capacity: i32,
+    /// read: u8 [capacity][356], at a multiple of 16
+    pub cache0: Spot,
+    /// read: u8 [capacity][356], at a multiple of 16; may be missing
+    pub cache1: Option<Spot>,
+    /// read: u8 [capacity][356], at a multiple of 16; may be missing
+    pub cache2: Option<Spot>,
+    /// read: u8 [capacity][356], at a multiple of 16; may be missing
+    pub cache3: Option<Spot>,
+    /// read: i32 [rows][2048], at a multiple of 4; may be missing
+    pub blocks: Option<Spot>,
+    /// read and written: u16 [8][up(groups, 512)], at a multiple of 16
+    pub box0: Spot,
+    /// read and written: u16 [8][up(groups, 512)], at a multiple of 16
+    pub box1: Spot,
+    /// read and written: u16 [8][up(groups, 512)], at a multiple of 16
+    pub box2: Spot,
+    /// read and written: u16 [8][up(groups, 512)], at a multiple of 16
+    pub box3: Spot,
+    /// read and written: u64 [4], at a multiple of 8
+    pub stats: Spot,
+    /// written: i32 [16392], at a multiple of 4
+    pub counts: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightSeekMixed {
+    status: u64,
+    rank: i32,
+    rows: i32,
+    counts_chat: [i32; 4],
+    groups: i32,
+    ratio: i32,
+    positions: u64,
+    valid: u64,
+    query: u64,
+    weights: u64,
+    capacity: i32,
+    cache0: u64,
+    cache1: u64,
+    cache2: u64,
+    cache3: u64,
+    blocks: u64,
+    box0: u64,
+    box1: u64,
+    box2: u64,
+    box3: u64,
+    stats: u64,
+    counts: u64,
+}
+const _: () = assert!(size_of::<RawEightSeekMixed>() == 168 && std::mem::offset_of!(RawEightSeekMixed, counts) == 160);
+
+impl EightSeekMixed {
+    pub const NAME: &'static str = "attention_eight_seek_mixed";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(8)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(8)])
+    }
+
+    /// So many bytes `query` has; none if the numbers make no size.
+    pub fn query_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(8), whole(128)])
+    }
+
+    /// So many bytes `weights` has; none if the numbers make no size.
+    pub fn weights_bytes() -> Option<u64> {
+        bytes(16, &[whole(8), whole(8)])
+    }
+
+    /// So many bytes `cache0` has; none if the numbers make no size.
+    pub fn cache0_bytes(capacity: i32) -> Option<u64> {
+        bytes(8, &[whole(capacity), whole(356)])
+    }
+
+    /// So many bytes `cache1` has; none if the numbers make no size.
+    pub fn cache1_bytes(capacity: i32) -> Option<u64> {
+        bytes(8, &[whole(capacity), whole(356)])
+    }
+
+    /// So many bytes `cache2` has; none if the numbers make no size.
+    pub fn cache2_bytes(capacity: i32) -> Option<u64> {
+        bytes(8, &[whole(capacity), whole(356)])
+    }
+
+    /// So many bytes `cache3` has; none if the numbers make no size.
+    pub fn cache3_bytes(capacity: i32) -> Option<u64> {
+        bytes(8, &[whole(capacity), whole(356)])
+    }
+
+    /// So many bytes `blocks` has; none if the numbers make no size.
+    pub fn blocks_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `box0` has; none if the numbers make no size.
+    pub fn box0_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), up(whole(groups), whole(512))])
+    }
+
+    /// So many bytes `box1` has; none if the numbers make no size.
+    pub fn box1_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), up(whole(groups), whole(512))])
+    }
+
+    /// So many bytes `box2` has; none if the numbers make no size.
+    pub fn box2_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), up(whole(groups), whole(512))])
+    }
+
+    /// So many bytes `box3` has; none if the numbers make no size.
+    pub fn box3_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), up(whole(groups), whole(512))])
+    }
+
+    /// So many bytes `stats` has; none if the numbers make no size.
+    pub fn stats_bytes() -> Option<u64> {
+        bytes(64, &[whole(4)])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(16392)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("counts_chat", &self.counts_chat, 0..=6)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.query.takes("query", Self::query_bytes(), 16)?;
+        self.weights.takes("weights", Self::weights_bytes(), 16)?;
+        range("capacity", &[self.capacity], 1..=1048576)?;
+        self.cache0.takes("cache0", Self::cache0_bytes(self.capacity), 16)?;
+        self.cache1.map_or(Ok(()), |spot| spot.takes("cache1", Self::cache1_bytes(self.capacity), 16))?;
+        self.cache2.map_or(Ok(()), |spot| spot.takes("cache2", Self::cache2_bytes(self.capacity), 16))?;
+        self.cache3.map_or(Ok(()), |spot| spot.takes("cache3", Self::cache3_bytes(self.capacity), 16))?;
+        self.blocks.map_or(Ok(()), |spot| spot.takes("blocks", Self::blocks_bytes(self.rows), 4))?;
+        self.box0.takes("box0", Self::box0_bytes(self.groups), 16)?;
+        self.box1.takes("box1", Self::box1_bytes(self.groups), 16)?;
+        self.box2.takes("box2", Self::box2_bytes(self.groups), 16)?;
+        self.box3.takes("box3", Self::box3_bytes(self.groups), 16)?;
+        self.stats.takes("stats", Self::stats_bytes(), 8)?;
+        self.counts.takes("counts", Self::counts_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "positions", self.positions.first(Self::positions_bytes()))),
+            Some((Use::In, "valid", self.valid.first(Self::valid_bytes()))),
+            Some((Use::In, "query", self.query.first(Self::query_bytes()))),
+            Some((Use::In, "weights", self.weights.first(Self::weights_bytes()))),
+            Some((Use::In, "cache0", self.cache0.first(Self::cache0_bytes(self.capacity)))),
+            self.cache1.map(|spot| (Use::In, "cache1", spot.first(Self::cache1_bytes(self.capacity)))),
+            self.cache2.map(|spot| (Use::In, "cache2", spot.first(Self::cache2_bytes(self.capacity)))),
+            self.cache3.map(|spot| (Use::In, "cache3", spot.first(Self::cache3_bytes(self.capacity)))),
+            self.blocks.map(|spot| (Use::In, "blocks", spot.first(Self::blocks_bytes(self.rows)))),
+            Some((Use::InOut, "box0", self.box0.first(Self::box0_bytes(self.groups)))),
+            Some((Use::InOut, "box1", self.box1.first(Self::box1_bytes(self.groups)))),
+            Some((Use::InOut, "box2", self.box2.first(Self::box2_bytes(self.groups)))),
+            Some((Use::InOut, "box3", self.box3.first(Self::box3_bytes(self.groups)))),
+            Some((Use::InOut, "stats", self.stats.first(Self::stats_bytes()))),
+            Some((Use::Out, "counts", self.counts.first(Self::counts_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightSeekMixed> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightSeekMixed {
+            status: ground.address(self.status)?,
+            rank: self.rank,
+            rows: self.rows,
+            counts_chat: self.counts_chat,
+            groups: self.groups,
+            ratio: self.ratio,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            query: ground.address(self.query)?,
+            weights: ground.address(self.weights)?,
+            capacity: self.capacity,
+            cache0: ground.address(self.cache0)?,
+            cache1: self.cache1.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache2: self.cache2.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache3: self.cache3.map_or(Ok(0), |spot| ground.address(spot))?,
+            blocks: self.blocks.map_or(Ok(0), |spot| ground.address(spot))?,
+            box0: ground.address(self.box0)?,
+            box1: ground.address(self.box1)?,
+            box2: ground.address(self.box2)?,
+            box3: ground.address(self.box3)?,
+            stats: ground.address(self.stats)?,
+            counts: ground.address(self.counts)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_seek_mixed)(&raw, queue) }, of.why)
+    }
+}
+
+/// Sum four cards' striped partials for this rank's quarter, up to eight rows of up to four chats
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightOwn {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=6
+    pub counts_chat: [i32; 4],
+    /// 1..=1048576
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    /// read: u64 [8], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [8], at a multiple of 16
+    pub valid: Spot,
+    /// read and written: u16 [8][up(groups, 512)], at a multiple of 16
+    pub inbox: Spot,
+    /// read and written: i32 [16392], at a multiple of 4
+    pub counts: Spot,
+    /// written: u16 [8][up(groups, 512) / 4], at a multiple of 16
+    pub sums: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightOwn {
+    status: u64,
+    rank: i32,
+    rows: i32,
+    counts_chat: [i32; 4],
+    groups: i32,
+    ratio: i32,
+    positions: u64,
+    valid: u64,
+    inbox: u64,
+    counts: u64,
+    sums: u64,
+}
+const _: () = assert!(size_of::<RawEightOwn>() == 80 && std::mem::offset_of!(RawEightOwn, sums) == 72);
+
+impl EightOwn {
+    pub const NAME: &'static str = "attention_eight_own";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(8)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(8)])
+    }
+
+    /// So many bytes `inbox` has; none if the numbers make no size.
+    pub fn inbox_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), up(whole(groups), whole(512))])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(16392)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("counts_chat", &self.counts_chat, 0..=6)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.inbox.takes("inbox", Self::inbox_bytes(self.groups), 16)?;
+        self.counts.takes("counts", Self::counts_bytes(), 4)?;
+        self.sums.takes("sums", Self::sums_bytes(self.groups), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "positions", self.positions.first(Self::positions_bytes())),
+            (Use::In, "valid", self.valid.first(Self::valid_bytes())),
+            (Use::InOut, "inbox", self.inbox.first(Self::inbox_bytes(self.groups))),
+            (Use::InOut, "counts", self.counts.first(Self::counts_bytes())),
+            (Use::Out, "sums", self.sums.first(Self::sums_bytes(self.groups))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightOwn> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightOwn {
+            status: ground.address(self.status)?,
+            rank: self.rank,
+            rows: self.rows,
+            counts_chat: self.counts_chat,
+            groups: self.groups,
+            ratio: self.ratio,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            inbox: ground.address(self.inbox)?,
+            counts: ground.address(self.counts)?,
+            sums: ground.address(self.sums)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_own)(&raw, queue) }, of.why)
+    }
+}
+
+/// Layer 20 eight_own plus four-neighbour score maxima to all four cards, up to eight rows
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightShare {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=6
+    pub counts_chat: [i32; 4],
+    /// 1..=1048576
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    /// read: u64 [8], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [8], at a multiple of 16
+    pub valid: Spot,
+    /// read and written: u16 [8][up(groups, 512)], at a multiple of 16
+    pub inbox: Spot,
+    /// read and written: i32 [16392], at a multiple of 4
+    pub counts: Spot,
+    /// written: u16 [8][up(groups, 512) / 4], at a multiple of 16
+    pub sums: Spot,
+    /// read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16
+    pub table0: Spot,
+    /// read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16
+    pub table1: Spot,
+    /// read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16
+    pub table2: Spot,
+    /// read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16
+    pub table3: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightShare {
+    status: u64,
+    rank: i32,
+    rows: i32,
+    counts_chat: [i32; 4],
+    groups: i32,
+    ratio: i32,
+    positions: u64,
+    valid: u64,
+    inbox: u64,
+    counts: u64,
+    sums: u64,
+    table0: u64,
+    table1: u64,
+    table2: u64,
+    table3: u64,
+}
+const _: () = assert!(size_of::<RawEightShare>() == 112 && std::mem::offset_of!(RawEightShare, table3) == 104);
+
+impl EightShare {
+    pub const NAME: &'static str = "attention_eight_share";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(8)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(8)])
+    }
+
+    /// So many bytes `inbox` has; none if the numbers make no size.
+    pub fn inbox_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), up(whole(groups), whole(512))])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(16392)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table0` has; none if the numbers make no size.
+    pub fn table0_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table1` has; none if the numbers make no size.
+    pub fn table1_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table2` has; none if the numbers make no size.
+    pub fn table2_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table3` has; none if the numbers make no size.
+    pub fn table3_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("counts_chat", &self.counts_chat, 0..=6)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.inbox.takes("inbox", Self::inbox_bytes(self.groups), 16)?;
+        self.counts.takes("counts", Self::counts_bytes(), 4)?;
+        self.sums.takes("sums", Self::sums_bytes(self.groups), 16)?;
+        self.table0.takes("table0", Self::table0_bytes(self.groups), 16)?;
+        self.table1.takes("table1", Self::table1_bytes(self.groups), 16)?;
+        self.table2.takes("table2", Self::table2_bytes(self.groups), 16)?;
+        self.table3.takes("table3", Self::table3_bytes(self.groups), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "positions", self.positions.first(Self::positions_bytes())),
+            (Use::In, "valid", self.valid.first(Self::valid_bytes())),
+            (Use::InOut, "inbox", self.inbox.first(Self::inbox_bytes(self.groups))),
+            (Use::InOut, "counts", self.counts.first(Self::counts_bytes())),
+            (Use::Out, "sums", self.sums.first(Self::sums_bytes(self.groups))),
+            (Use::InOut, "table0", self.table0.first(Self::table0_bytes(self.groups))),
+            (Use::InOut, "table1", self.table1.first(Self::table1_bytes(self.groups))),
+            (Use::InOut, "table2", self.table2.first(Self::table2_bytes(self.groups))),
+            (Use::InOut, "table3", self.table3.first(Self::table3_bytes(self.groups))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightShare> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightShare {
+            status: ground.address(self.status)?,
+            rank: self.rank,
+            rows: self.rows,
+            counts_chat: self.counts_chat,
+            groups: self.groups,
+            ratio: self.ratio,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            inbox: ground.address(self.inbox)?,
+            counts: ground.address(self.counts)?,
+            sums: ground.address(self.sums)?,
+            table0: ground.address(self.table0)?,
+            table1: ground.address(self.table1)?,
+            table2: ground.address(self.table2)?,
+            table3: ground.address(self.table3)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_share)(&raw, queue) }, of.why)
+    }
+}
+
+/// Post this rank's top-512 candidates into all four cards' 8-row mailboxes
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightSend {
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=8
+    pub rows: i32,
+    /// 1..=1048576
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    pub told: bool,
+    /// read: u64 [8], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [8], at a multiple of 16
+    pub valid: Spot,
+    /// read: u16 [8][up(groups, 512) / 4], at a multiple of 16
+    pub sums: Spot,
+    /// read and written: i32 [16392], at a multiple of 4
+    pub counts: Spot,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail0: Spot,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail1: Spot,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail2: Spot,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail3: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightSend {
+    rank: i32,
+    rows: i32,
+    groups: i32,
+    ratio: i32,
+    told: i32,
+    positions: u64,
+    valid: u64,
+    sums: u64,
+    counts: u64,
+    mail0: u64,
+    mail1: u64,
+    mail2: u64,
+    mail3: u64,
+}
+const _: () = assert!(size_of::<RawEightSend>() == 88 && std::mem::offset_of!(RawEightSend, mail3) == 80);
+
+impl EightSend {
+    pub const NAME: &'static str = "attention_eight_send";
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(8)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(8)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(16392)])
+    }
+
+    /// So many bytes `mail0` has; none if the numbers make no size.
+    pub fn mail0_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// So many bytes `mail1` has; none if the numbers make no size.
+    pub fn mail1_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// So many bytes `mail2` has; none if the numbers make no size.
+    pub fn mail2_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// So many bytes `mail3` has; none if the numbers make no size.
+    pub fn mail3_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.sums.takes("sums", Self::sums_bytes(self.groups), 16)?;
+        self.counts.takes("counts", Self::counts_bytes(), 4)?;
+        self.mail0.takes("mail0", Self::mail0_bytes(), 16)?;
+        self.mail1.takes("mail1", Self::mail1_bytes(), 16)?;
+        self.mail2.takes("mail2", Self::mail2_bytes(), 16)?;
+        self.mail3.takes("mail3", Self::mail3_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "positions", self.positions.first(Self::positions_bytes())),
+            (Use::In, "valid", self.valid.first(Self::valid_bytes())),
+            (Use::In, "sums", self.sums.first(Self::sums_bytes(self.groups))),
+            (Use::InOut, "counts", self.counts.first(Self::counts_bytes())),
+            (Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes())),
+            (Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes())),
+            (Use::InOut, "mail2", self.mail2.first(Self::mail2_bytes())),
+            (Use::InOut, "mail3", self.mail3.first(Self::mail3_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightSend> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightSend {
+            rank: self.rank,
+            rows: self.rows,
+            groups: self.groups,
+            ratio: self.ratio,
+            told: i32::from(self.told),
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            sums: ground.address(self.sums)?,
+            counts: ground.address(self.counts)?,
+            mail0: ground.address(self.mail0)?,
+            mail1: ground.address(self.mail1)?,
+            mail2: ground.address(self.mail2)?,
+            mail3: ground.address(self.mail3)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_send)(&raw, queue) }, of.why)
+    }
+}
+
+/// Fused eight_own/share + eight_send in one 80-block cooperative launch, up to eight rows of up to four chats
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightContend {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=6
+    pub counts_chat: [i32; 4],
+    /// 1..=1048576
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    /// read: u64 [8], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [8], at a multiple of 16
+    pub valid: Spot,
+    /// read and written: u16 [8][up(groups, 512)], at a multiple of 16
+    pub inbox: Spot,
+    /// read and written: i32 [16392], at a multiple of 4
+    pub counts: Spot,
+    /// work space: u16 [8][up(groups, 512) / 4], at a multiple of 16
+    pub sums: Spot,
+    /// read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16; may be missing
+    pub table0: Option<Spot>,
+    /// read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16; may be missing
+    pub table1: Option<Spot>,
+    /// read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16; may be missing
+    pub table2: Option<Spot>,
+    /// read and written: u16 [8][up(groups, 512) / 4], at a multiple of 16; may be missing
+    pub table3: Option<Spot>,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail0: Spot,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail1: Spot,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail2: Spot,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail3: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightContend {
+    status: u64,
+    rank: i32,
+    rows: i32,
+    counts_chat: [i32; 4],
+    groups: i32,
+    ratio: i32,
+    positions: u64,
+    valid: u64,
+    inbox: u64,
+    counts: u64,
+    sums: u64,
+    table0: u64,
+    table1: u64,
+    table2: u64,
+    table3: u64,
+    mail0: u64,
+    mail1: u64,
+    mail2: u64,
+    mail3: u64,
+}
+const _: () = assert!(size_of::<RawEightContend>() == 144 && std::mem::offset_of!(RawEightContend, mail3) == 136);
+
+impl EightContend {
+    pub const NAME: &'static str = "attention_eight_contend";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(8)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(8)])
+    }
+
+    /// So many bytes `inbox` has; none if the numbers make no size.
+    pub fn inbox_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), up(whole(groups), whole(512))])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(16392)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table0` has; none if the numbers make no size.
+    pub fn table0_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table1` has; none if the numbers make no size.
+    pub fn table1_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table2` has; none if the numbers make no size.
+    pub fn table2_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `table3` has; none if the numbers make no size.
+    pub fn table3_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `mail0` has; none if the numbers make no size.
+    pub fn mail0_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// So many bytes `mail1` has; none if the numbers make no size.
+    pub fn mail1_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// So many bytes `mail2` has; none if the numbers make no size.
+    pub fn mail2_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// So many bytes `mail3` has; none if the numbers make no size.
+    pub fn mail3_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("counts_chat", &self.counts_chat, 0..=6)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.inbox.takes("inbox", Self::inbox_bytes(self.groups), 16)?;
+        self.counts.takes("counts", Self::counts_bytes(), 4)?;
+        self.sums.takes("sums", Self::sums_bytes(self.groups), 16)?;
+        self.table0.map_or(Ok(()), |spot| spot.takes("table0", Self::table0_bytes(self.groups), 16))?;
+        self.table1.map_or(Ok(()), |spot| spot.takes("table1", Self::table1_bytes(self.groups), 16))?;
+        self.table2.map_or(Ok(()), |spot| spot.takes("table2", Self::table2_bytes(self.groups), 16))?;
+        self.table3.map_or(Ok(()), |spot| spot.takes("table3", Self::table3_bytes(self.groups), 16))?;
+        self.mail0.takes("mail0", Self::mail0_bytes(), 16)?;
+        self.mail1.takes("mail1", Self::mail1_bytes(), 16)?;
+        self.mail2.takes("mail2", Self::mail2_bytes(), 16)?;
+        self.mail3.takes("mail3", Self::mail3_bytes(), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "positions", self.positions.first(Self::positions_bytes()))),
+            Some((Use::In, "valid", self.valid.first(Self::valid_bytes()))),
+            Some((Use::InOut, "inbox", self.inbox.first(Self::inbox_bytes(self.groups)))),
+            Some((Use::InOut, "counts", self.counts.first(Self::counts_bytes()))),
+            Some((Use::Work, "sums", self.sums.first(Self::sums_bytes(self.groups)))),
+            self.table0.map(|spot| (Use::InOut, "table0", spot.first(Self::table0_bytes(self.groups)))),
+            self.table1.map(|spot| (Use::InOut, "table1", spot.first(Self::table1_bytes(self.groups)))),
+            self.table2.map(|spot| (Use::InOut, "table2", spot.first(Self::table2_bytes(self.groups)))),
+            self.table3.map(|spot| (Use::InOut, "table3", spot.first(Self::table3_bytes(self.groups)))),
+            Some((Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes()))),
+            Some((Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes()))),
+            Some((Use::InOut, "mail2", self.mail2.first(Self::mail2_bytes()))),
+            Some((Use::InOut, "mail3", self.mail3.first(Self::mail3_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightContend> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightContend {
+            status: ground.address(self.status)?,
+            rank: self.rank,
+            rows: self.rows,
+            counts_chat: self.counts_chat,
+            groups: self.groups,
+            ratio: self.ratio,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            inbox: ground.address(self.inbox)?,
+            counts: ground.address(self.counts)?,
+            sums: ground.address(self.sums)?,
+            table0: self.table0.map_or(Ok(0), |spot| ground.address(spot))?,
+            table1: self.table1.map_or(Ok(0), |spot| ground.address(spot))?,
+            table2: self.table2.map_or(Ok(0), |spot| ground.address(spot))?,
+            table3: self.table3.map_or(Ok(0), |spot| ground.address(spot))?,
+            mail0: ground.address(self.mail0)?,
+            mail1: ground.address(self.mail1)?,
+            mail2: ground.address(self.mail2)?,
+            mail3: ground.address(self.mail3)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_contend)(&raw, queue) }, of.why)
+    }
+}
+
+/// Select ascending top-512 places from 8-row mailbox (<= 524800 groups), with optional block remap
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightBest {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// 1..=524800
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    /// read: u64 [8], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [8], at a multiple of 16
+    pub valid: Spot,
+    /// read: i32 [rows][2048], at a multiple of 4; may be missing
+    pub blocks: Option<Spot>,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail: Spot,
+    /// written: i32 [rows][512], at a multiple of 4
+    pub chosen: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightBest {
+    status: u64,
+    rows: i32,
+    groups: i32,
+    ratio: i32,
+    positions: u64,
+    valid: u64,
+    blocks: u64,
+    mail: u64,
+    chosen: u64,
+}
+const _: () = assert!(size_of::<RawEightBest>() == 64 && std::mem::offset_of!(RawEightBest, chosen) == 56);
+
+impl EightBest {
+    pub const NAME: &'static str = "attention_eight_best";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(8)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(8)])
+    }
+
+    /// So many bytes `blocks` has; none if the numbers make no size.
+    pub fn blocks_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// So many bytes `chosen` has; none if the numbers make no size.
+    pub fn chosen_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(512)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("groups", &[self.groups], 1..=524800)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.blocks.map_or(Ok(()), |spot| spot.takes("blocks", Self::blocks_bytes(self.rows), 4))?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.chosen.takes("chosen", Self::chosen_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "positions", self.positions.first(Self::positions_bytes()))),
+            Some((Use::In, "valid", self.valid.first(Self::valid_bytes()))),
+            self.blocks.map(|spot| (Use::In, "blocks", spot.first(Self::blocks_bytes(self.rows)))),
+            Some((Use::InOut, "mail", self.mail.first(Self::mail_bytes()))),
+            Some((Use::Out, "chosen", self.chosen.first(Self::chosen_bytes(self.rows)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightBest> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightBest {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            groups: self.groups,
+            ratio: self.ratio,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            blocks: self.blocks.map_or(Ok(0), |spot| ground.address(spot))?,
+            mail: ground.address(self.mail)?,
+            chosen: ground.address(self.chosen)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_best)(&raw, queue) }, of.why)
+    }
+}
+
+/// Select ascending top-512 places from 8-row mailbox (> 524800 groups), with optional block remap
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightWide {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// 524801..=1048576
+    pub groups: i32,
+    /// 1..=2
+    pub ratio: i32,
+    /// read: u64 [8], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [8], at a multiple of 16
+    pub valid: Spot,
+    /// read: i32 [rows][2048], at a multiple of 4; may be missing
+    pub blocks: Option<Spot>,
+    /// read and written: u8 [262272], at a multiple of 16
+    pub mail: Spot,
+    /// written: i32 [rows][512], at a multiple of 4
+    pub chosen: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightWide {
+    status: u64,
+    rows: i32,
+    groups: i32,
+    ratio: i32,
+    positions: u64,
+    valid: u64,
+    blocks: u64,
+    mail: u64,
+    chosen: u64,
+}
+const _: () = assert!(size_of::<RawEightWide>() == 64 && std::mem::offset_of!(RawEightWide, chosen) == 56);
+
+impl EightWide {
+    pub const NAME: &'static str = "attention_eight_wide";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(8)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(8)])
+    }
+
+    /// So many bytes `blocks` has; none if the numbers make no size.
+    pub fn blocks_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(2048)])
+    }
+
+    /// So many bytes `mail` has; none if the numbers make no size.
+    pub fn mail_bytes() -> Option<u64> {
+        bytes(8, &[whole(262272)])
+    }
+
+    /// So many bytes `chosen` has; none if the numbers make no size.
+    pub fn chosen_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(512)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("groups", &[self.groups], 524801..=1048576)?;
+        range("ratio", &[self.ratio], 1..=2)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.blocks.map_or(Ok(()), |spot| spot.takes("blocks", Self::blocks_bytes(self.rows), 4))?;
+        self.mail.takes("mail", Self::mail_bytes(), 16)?;
+        self.chosen.takes("chosen", Self::chosen_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "positions", self.positions.first(Self::positions_bytes()))),
+            Some((Use::In, "valid", self.valid.first(Self::valid_bytes()))),
+            self.blocks.map(|spot| (Use::In, "blocks", spot.first(Self::blocks_bytes(self.rows)))),
+            Some((Use::InOut, "mail", self.mail.first(Self::mail_bytes()))),
+            Some((Use::Out, "chosen", self.chosen.first(Self::chosen_bytes(self.rows)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightWide> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightWide {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            groups: self.groups,
+            ratio: self.ratio,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            blocks: self.blocks.map_or(Ok(0), |spot| ground.address(spot))?,
+            mail: ground.address(self.mail)?,
+            chosen: ground.address(self.chosen)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_wide)(&raw, queue) }, of.why)
+    }
+}
+
+/// Layer 20 top-2048 block shortlist from eight_share tables, up to eight rows
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightShort {
+    /// 1..=8
+    pub rows: i32,
+    /// 1..=1048576
+    pub groups: i32,
+    /// read: u64 [8], at a multiple of 8
+    pub positions: Spot,
+    /// read: u8 [8], at a multiple of 16
+    pub valid: Spot,
+    /// read: u16 [8][up(groups, 512) / 4], at a multiple of 4
+    pub fours: Spot,
+    /// written: i32 [rows][2048], at a multiple of 4
+    pub blocks: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightShort {
+    rows: i32,
+    groups: i32,
+    positions: u64,
+    valid: u64,
+    fours: u64,
+    blocks: u64,
+}
+const _: () = assert!(size_of::<RawEightShort>() == 40 && std::mem::offset_of!(RawEightShort, blocks) == 32);
+
+impl EightShort {
+    pub const NAME: &'static str = "attention_eight_short";
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes() -> Option<u64> {
+        bytes(64, &[whole(8)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes() -> Option<u64> {
+        bytes(8, &[whole(8)])
+    }
+
+    /// So many bytes `fours` has; none if the numbers make no size.
+    pub fn fours_bytes(groups: i32) -> Option<u64> {
+        bytes(16, &[whole(8), over(up(whole(groups), whole(512)), whole(4))])
+    }
+
+    /// So many bytes `blocks` has; none if the numbers make no size.
+    pub fn blocks_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(2048)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=8)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        self.positions.takes("positions", Self::positions_bytes(), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(), 16)?;
+        self.fours.takes("fours", Self::fours_bytes(self.groups), 4)?;
+        self.blocks.takes("blocks", Self::blocks_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "positions", self.positions.first(Self::positions_bytes())),
+            (Use::In, "valid", self.valid.first(Self::valid_bytes())),
+            (Use::In, "fours", self.fours.first(Self::fours_bytes(self.groups))),
+            (Use::Out, "blocks", self.blocks.first(Self::blocks_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightShort> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightShort {
+            rows: self.rows,
+            groups: self.groups,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            fours: ground.address(self.fours)?,
+            blocks: ground.address(self.blocks)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_short)(&raw, queue) }, of.why)
+    }
+}
+
+/// Both near (indexed=false) and indexed (indexed=true) clocks in one launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatentClockBoth {
+    /// 1..=6
+    pub rows: i32,
+    /// 0..=4091
+    pub first: i32,
+    /// read: i32 [8], at a multiple of 4
+    pub meta: Spot,
+    /// written: u64 [6], at a multiple of 8
+    pub positions0: Spot,
+    /// written: u8 [6], at a multiple of 16
+    pub valid0: Spot,
+    /// written: f32 [6][64], at a multiple of 4
+    pub angles0: Spot,
+    /// written: u64 [6], at a multiple of 8
+    pub positions1: Spot,
+    /// written: u8 [6], at a multiple of 16
+    pub valid1: Spot,
+    /// written: f32 [6][64], at a multiple of 4
+    pub angles1: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawLatentClockBoth {
+    rows: i32,
+    first: i32,
+    meta: u64,
+    positions0: u64,
+    valid0: u64,
+    angles0: u64,
+    positions1: u64,
+    valid1: u64,
+    angles1: u64,
+}
+const _: () = assert!(size_of::<RawLatentClockBoth>() == 64 && std::mem::offset_of!(RawLatentClockBoth, angles1) == 56);
+
+impl LatentClockBoth {
+    pub const NAME: &'static str = "attention_latent_clock_both";
+
+    /// So many bytes `meta` has; none if the numbers make no size.
+    pub fn meta_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `valid0` has; none if the numbers make no size.
+    pub fn valid0_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `angles0` has; none if the numbers make no size.
+    pub fn angles0_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `valid1` has; none if the numbers make no size.
+    pub fn valid1_bytes() -> Option<u64> {
+        bytes(8, &[whole(6)])
+    }
+
+    /// So many bytes `angles1` has; none if the numbers make no size.
+    pub fn angles1_bytes() -> Option<u64> {
+        bytes(32, &[whole(6), whole(64)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=6)?;
+        range("first", &[self.first], 0..=4091)?;
+        self.meta.takes("meta", Self::meta_bytes(), 4)?;
+        self.positions0.takes("positions0", Self::positions0_bytes(), 8)?;
+        self.valid0.takes("valid0", Self::valid0_bytes(), 16)?;
+        self.angles0.takes("angles0", Self::angles0_bytes(), 4)?;
+        self.positions1.takes("positions1", Self::positions1_bytes(), 8)?;
+        self.valid1.takes("valid1", Self::valid1_bytes(), 16)?;
+        self.angles1.takes("angles1", Self::angles1_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "meta", self.meta.first(Self::meta_bytes())),
+            (Use::Out, "positions0", self.positions0.first(Self::positions0_bytes())),
+            (Use::Out, "valid0", self.valid0.first(Self::valid0_bytes())),
+            (Use::Out, "angles0", self.angles0.first(Self::angles0_bytes())),
+            (Use::Out, "positions1", self.positions1.first(Self::positions1_bytes())),
+            (Use::Out, "valid1", self.valid1.first(Self::valid1_bytes())),
+            (Use::Out, "angles1", self.angles1.first(Self::angles1_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawLatentClockBoth> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawLatentClockBoth {
+            rows: self.rows,
+            first: self.first,
+            meta: ground.address(self.meta)?,
+            positions0: ground.address(self.positions0)?,
+            valid0: ground.address(self.valid0)?,
+            angles0: ground.address(self.angles0)?,
+            positions1: ground.address(self.positions1)?,
+            valid1: ground.address(self.valid1)?,
+            angles1: ground.address(self.angles1)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.latent_clock_both)(&raw, queue) }, of.why)
+    }
+}
+
+/// Paired round key compressor: latent_reset + latent_pair + latent_append in one launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatentCompressPair {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// 1..=1048576
+    pub groups: i32,
+    /// read: i32 [8], at a multiple of 4
+    pub meta: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u16 [64][2][8][2][320][8], at a multiple of 16
+    pub matrix: Spot,
+    /// read: f32 [512], at a multiple of 16
+    pub norm: Spot,
+    /// read: f32 [128], at a multiple of 16
+    pub key_norm: Spot,
+    /// read: f32 [8][4][16][32][4], at a multiple of 16
+    pub wk: Spot,
+    /// read and written: f32 [256][2][512], at a multiple of 16
+    pub tails: Spot,
+    /// read and written: u8 [groups][356], at a multiple of 16
+    pub cache: Spot,
+    /// work space: u8 [up(rows, 6) / 6][26144], at a multiple of 16
+    pub state: Spot,
+    /// work space: u64 [rows], at a multiple of 8
+    pub positions: Spot,
+    /// work space: u8 [rows], at a multiple of 16
+    pub valid: Spot,
+    /// work space: f32 [rows + 1][64], at a multiple of 4
+    pub angles: Spot,
+    /// work space: f32 [2][512], at a multiple of 16
+    pub partial: Spot,
+    /// written: half [rows][512], at a multiple of 16
+    pub compact: Spot,
+    /// written: half [rows][128], at a multiple of 16
+    pub turned: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawLatentCompressPair {
+    status: u64,
+    rows: i32,
+    groups: i32,
+    meta: u64,
+    hidden: u64,
+    matrix: u64,
+    norm: u64,
+    key_norm: u64,
+    wk: u64,
+    tails: u64,
+    cache: u64,
+    state: u64,
+    positions: u64,
+    valid: u64,
+    angles: u64,
+    partial: u64,
+    compact: u64,
+    turned: u64,
+}
+const _: () = assert!(size_of::<RawLatentCompressPair>() == 136 && std::mem::offset_of!(RawLatentCompressPair, turned) == 128);
+
+impl LatentCompressPair {
+    pub const NAME: &'static str = "attention_latent_compress_pair";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `meta` has; none if the numbers make no size.
+    pub fn meta_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(64), whole(2), whole(8), whole(2), whole(320), whole(8)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(512)])
+    }
+
+    /// So many bytes `key_norm` has; none if the numbers make no size.
+    pub fn key_norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(128)])
+    }
+
+    /// So many bytes `wk` has; none if the numbers make no size.
+    pub fn wk_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(4), whole(16), whole(32), whole(4)])
+    }
+
+    /// So many bytes `tails` has; none if the numbers make no size.
+    pub fn tails_bytes() -> Option<u64> {
+        bytes(32, &[whole(256), whole(2), whole(512)])
+    }
+
+    /// So many bytes `cache` has; none if the numbers make no size.
+    pub fn cache_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[over(up(whole(rows), whole(6)), whole(6)), whole(26144)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes(rows: i32) -> Option<u64> {
+        bytes(64, &[whole(rows)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[whole(rows)])
+    }
+
+    /// So many bytes `angles` has; none if the numbers make no size.
+    pub fn angles_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[plus(whole(rows), whole(1)), whole(64)])
+    }
+
+    /// So many bytes `partial` has; none if the numbers make no size.
+    pub fn partial_bytes() -> Option<u64> {
+        bytes(32, &[whole(2), whole(512)])
+    }
+
+    /// So many bytes `compact` has; none if the numbers make no size.
+    pub fn compact_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `turned` has; none if the numbers make no size.
+    pub fn turned_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(128)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        self.meta.takes("meta", Self::meta_bytes(), 4)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.key_norm.takes("key_norm", Self::key_norm_bytes(), 16)?;
+        self.wk.takes("wk", Self::wk_bytes(), 16)?;
+        self.tails.takes("tails", Self::tails_bytes(), 16)?;
+        self.cache.takes("cache", Self::cache_bytes(self.groups), 16)?;
+        self.state.takes("state", Self::state_bytes(self.rows), 16)?;
+        self.positions.takes("positions", Self::positions_bytes(self.rows), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(self.rows), 16)?;
+        self.angles.takes("angles", Self::angles_bytes(self.rows), 4)?;
+        self.partial.takes("partial", Self::partial_bytes(), 16)?;
+        self.compact.takes("compact", Self::compact_bytes(self.rows), 16)?;
+        self.turned.takes("turned", Self::turned_bytes(self.rows), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "meta", self.meta.first(Self::meta_bytes())),
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+            (Use::In, "norm", self.norm.first(Self::norm_bytes())),
+            (Use::In, "key_norm", self.key_norm.first(Self::key_norm_bytes())),
+            (Use::In, "wk", self.wk.first(Self::wk_bytes())),
+            (Use::InOut, "tails", self.tails.first(Self::tails_bytes())),
+            (Use::InOut, "cache", self.cache.first(Self::cache_bytes(self.groups))),
+            (Use::Work, "state", self.state.first(Self::state_bytes(self.rows))),
+            (Use::Work, "positions", self.positions.first(Self::positions_bytes(self.rows))),
+            (Use::Work, "valid", self.valid.first(Self::valid_bytes(self.rows))),
+            (Use::Work, "angles", self.angles.first(Self::angles_bytes(self.rows))),
+            (Use::Work, "partial", self.partial.first(Self::partial_bytes())),
+            (Use::Out, "compact", self.compact.first(Self::compact_bytes(self.rows))),
+            (Use::Out, "turned", self.turned.first(Self::turned_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawLatentCompressPair> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawLatentCompressPair {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            groups: self.groups,
+            meta: ground.address(self.meta)?,
+            hidden: ground.address(self.hidden)?,
+            matrix: ground.address(self.matrix)?,
+            norm: ground.address(self.norm)?,
+            key_norm: ground.address(self.key_norm)?,
+            wk: ground.address(self.wk)?,
+            tails: ground.address(self.tails)?,
+            cache: ground.address(self.cache)?,
+            state: ground.address(self.state)?,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            angles: ground.address(self.angles)?,
+            partial: ground.address(self.partial)?,
+            compact: ground.address(self.compact)?,
+            turned: ground.address(self.turned)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.latent_compress_pair)(&raw, queue) }, of.why)
+    }
+}
+
+/// Single round key compressor: latent_reset + latent_single + latent_append in one launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LatentCompressSingle {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// 1..=1048576
+    pub groups: i32,
+    /// read: i32 [8], at a multiple of 4
+    pub meta: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: half [512][5120], at a multiple of 16
+    pub matrix: Spot,
+    /// read: f32 [512], at a multiple of 16
+    pub norm: Spot,
+    /// read: f32 [128], at a multiple of 16
+    pub key_norm: Spot,
+    /// read: f32 [8][4][16][32][4], at a multiple of 16
+    pub wk: Spot,
+    /// read and written: u8 [groups][356], at a multiple of 16
+    pub cache: Spot,
+    /// work space: u8 [up(rows, 6) / 6][26144], at a multiple of 16
+    pub state: Spot,
+    /// work space: u64 [rows], at a multiple of 8
+    pub positions: Spot,
+    /// work space: u8 [rows], at a multiple of 16
+    pub valid: Spot,
+    /// work space: f32 [rows + 1][64], at a multiple of 4
+    pub angles: Spot,
+    /// written: half [rows][512], at a multiple of 16
+    pub compact: Spot,
+    /// written: half [rows][128], at a multiple of 16
+    pub turned: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawLatentCompressSingle {
+    status: u64,
+    rows: i32,
+    groups: i32,
+    meta: u64,
+    hidden: u64,
+    matrix: u64,
+    norm: u64,
+    key_norm: u64,
+    wk: u64,
+    cache: u64,
+    state: u64,
+    positions: u64,
+    valid: u64,
+    angles: u64,
+    compact: u64,
+    turned: u64,
+}
+const _: () = assert!(size_of::<RawLatentCompressSingle>() == 120 && std::mem::offset_of!(RawLatentCompressSingle, turned) == 112);
+
+impl LatentCompressSingle {
+    pub const NAME: &'static str = "attention_latent_compress_single";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `meta` has; none if the numbers make no size.
+    pub fn meta_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(512), whole(5120)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(512)])
+    }
+
+    /// So many bytes `key_norm` has; none if the numbers make no size.
+    pub fn key_norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(128)])
+    }
+
+    /// So many bytes `wk` has; none if the numbers make no size.
+    pub fn wk_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(4), whole(16), whole(32), whole(4)])
+    }
+
+    /// So many bytes `cache` has; none if the numbers make no size.
+    pub fn cache_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[over(up(whole(rows), whole(6)), whole(6)), whole(26144)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes(rows: i32) -> Option<u64> {
+        bytes(64, &[whole(rows)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[whole(rows)])
+    }
+
+    /// So many bytes `angles` has; none if the numbers make no size.
+    pub fn angles_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[plus(whole(rows), whole(1)), whole(64)])
+    }
+
+    /// So many bytes `compact` has; none if the numbers make no size.
+    pub fn compact_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `turned` has; none if the numbers make no size.
+    pub fn turned_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(128)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        self.meta.takes("meta", Self::meta_bytes(), 4)?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.key_norm.takes("key_norm", Self::key_norm_bytes(), 16)?;
+        self.wk.takes("wk", Self::wk_bytes(), 16)?;
+        self.cache.takes("cache", Self::cache_bytes(self.groups), 16)?;
+        self.state.takes("state", Self::state_bytes(self.rows), 16)?;
+        self.positions.takes("positions", Self::positions_bytes(self.rows), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(self.rows), 16)?;
+        self.angles.takes("angles", Self::angles_bytes(self.rows), 4)?;
+        self.compact.takes("compact", Self::compact_bytes(self.rows), 16)?;
+        self.turned.takes("turned", Self::turned_bytes(self.rows), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::InOut, "status", self.status.first(Self::status_bytes())),
+            (Use::In, "meta", self.meta.first(Self::meta_bytes())),
+            (Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows))),
+            (Use::In, "matrix", self.matrix.first(Self::matrix_bytes())),
+            (Use::In, "norm", self.norm.first(Self::norm_bytes())),
+            (Use::In, "key_norm", self.key_norm.first(Self::key_norm_bytes())),
+            (Use::In, "wk", self.wk.first(Self::wk_bytes())),
+            (Use::InOut, "cache", self.cache.first(Self::cache_bytes(self.groups))),
+            (Use::Work, "state", self.state.first(Self::state_bytes(self.rows))),
+            (Use::Work, "positions", self.positions.first(Self::positions_bytes(self.rows))),
+            (Use::Work, "valid", self.valid.first(Self::valid_bytes(self.rows))),
+            (Use::Work, "angles", self.angles.first(Self::angles_bytes(self.rows))),
+            (Use::Out, "compact", self.compact.first(Self::compact_bytes(self.rows))),
+            (Use::Out, "turned", self.turned.first(Self::turned_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawLatentCompressSingle> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawLatentCompressSingle {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            groups: self.groups,
+            meta: ground.address(self.meta)?,
+            hidden: ground.address(self.hidden)?,
+            matrix: ground.address(self.matrix)?,
+            norm: ground.address(self.norm)?,
+            key_norm: ground.address(self.key_norm)?,
+            wk: ground.address(self.wk)?,
+            cache: ground.address(self.cache)?,
+            state: ground.address(self.state)?,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            angles: ground.address(self.angles)?,
+            compact: ground.address(self.compact)?,
+            turned: ground.address(self.turned)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.latent_compress_single)(&raw, queue) }, of.why)
+    }
+}
+
+/// Multi-chat paired round key compressor (1..=4 chats, 1..=8 rows) in one launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightCompressPair {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=8
+    pub counts: [i32; 4],
+    /// 1..=1048576
+    pub groups: i32,
+    /// read: i32 [8], at a multiple of 4
+    pub meta0: Spot,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta1: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta2: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta3: Option<Spot>,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: u16 [64][2][8][2][320][8], at a multiple of 16
+    pub matrix: Spot,
+    /// read: f32 [512], at a multiple of 16
+    pub norm: Spot,
+    /// read: f32 [128], at a multiple of 16
+    pub key_norm: Spot,
+    /// read: f32 [8][4][16][32][4], at a multiple of 16
+    pub wk: Spot,
+    /// read and written: f32 [256][2][512], at a multiple of 16
+    pub tails0: Spot,
+    /// read and written: f32 [256][2][512], at a multiple of 16; may be missing
+    pub tails1: Option<Spot>,
+    /// read and written: f32 [256][2][512], at a multiple of 16; may be missing
+    pub tails2: Option<Spot>,
+    /// read and written: f32 [256][2][512], at a multiple of 16; may be missing
+    pub tails3: Option<Spot>,
+    /// read and written: u8 [groups][356], at a multiple of 16
+    pub cache0: Spot,
+    /// read and written: u8 [groups][356], at a multiple of 16; may be missing
+    pub cache1: Option<Spot>,
+    /// read and written: u8 [groups][356], at a multiple of 16; may be missing
+    pub cache2: Option<Spot>,
+    /// read and written: u8 [groups][356], at a multiple of 16; may be missing
+    pub cache3: Option<Spot>,
+    /// work space: u8 [up(rows, 6) / 6][26144], at a multiple of 16
+    pub state: Spot,
+    /// work space: u64 [rows], at a multiple of 8
+    pub positions: Spot,
+    /// work space: u8 [rows], at a multiple of 16
+    pub valid: Spot,
+    /// work space: f32 [4][9][64], at a multiple of 4
+    pub angles: Spot,
+    /// work space: f32 [4][2][512], at a multiple of 16
+    pub partial: Spot,
+    /// written: half [rows][512], at a multiple of 16
+    pub compact: Spot,
+    /// written: half [rows][128], at a multiple of 16
+    pub turned: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightCompressPair {
+    status: u64,
+    rows: i32,
+    counts: [i32; 4],
+    groups: i32,
+    meta0: u64,
+    meta1: u64,
+    meta2: u64,
+    meta3: u64,
+    hidden: u64,
+    matrix: u64,
+    norm: u64,
+    key_norm: u64,
+    wk: u64,
+    tails0: u64,
+    tails1: u64,
+    tails2: u64,
+    tails3: u64,
+    cache0: u64,
+    cache1: u64,
+    cache2: u64,
+    cache3: u64,
+    state: u64,
+    positions: u64,
+    valid: u64,
+    angles: u64,
+    partial: u64,
+    compact: u64,
+    turned: u64,
+}
+const _: () = assert!(size_of::<RawEightCompressPair>() == 224 && std::mem::offset_of!(RawEightCompressPair, turned) == 216);
+
+impl EightCompressPair {
+    pub const NAME: &'static str = "attention_eight_compress_pair";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `meta0` has; none if the numbers make no size.
+    pub fn meta0_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta1` has; none if the numbers make no size.
+    pub fn meta1_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta2` has; none if the numbers make no size.
+    pub fn meta2_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta3` has; none if the numbers make no size.
+    pub fn meta3_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(64), whole(2), whole(8), whole(2), whole(320), whole(8)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(512)])
+    }
+
+    /// So many bytes `key_norm` has; none if the numbers make no size.
+    pub fn key_norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(128)])
+    }
+
+    /// So many bytes `wk` has; none if the numbers make no size.
+    pub fn wk_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(4), whole(16), whole(32), whole(4)])
+    }
+
+    /// So many bytes `tails0` has; none if the numbers make no size.
+    pub fn tails0_bytes() -> Option<u64> {
+        bytes(32, &[whole(256), whole(2), whole(512)])
+    }
+
+    /// So many bytes `tails1` has; none if the numbers make no size.
+    pub fn tails1_bytes() -> Option<u64> {
+        bytes(32, &[whole(256), whole(2), whole(512)])
+    }
+
+    /// So many bytes `tails2` has; none if the numbers make no size.
+    pub fn tails2_bytes() -> Option<u64> {
+        bytes(32, &[whole(256), whole(2), whole(512)])
+    }
+
+    /// So many bytes `tails3` has; none if the numbers make no size.
+    pub fn tails3_bytes() -> Option<u64> {
+        bytes(32, &[whole(256), whole(2), whole(512)])
+    }
+
+    /// So many bytes `cache0` has; none if the numbers make no size.
+    pub fn cache0_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `cache1` has; none if the numbers make no size.
+    pub fn cache1_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `cache2` has; none if the numbers make no size.
+    pub fn cache2_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `cache3` has; none if the numbers make no size.
+    pub fn cache3_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[over(up(whole(rows), whole(6)), whole(6)), whole(26144)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes(rows: i32) -> Option<u64> {
+        bytes(64, &[whole(rows)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[whole(rows)])
+    }
+
+    /// So many bytes `angles` has; none if the numbers make no size.
+    pub fn angles_bytes() -> Option<u64> {
+        bytes(32, &[whole(4), whole(9), whole(64)])
+    }
+
+    /// So many bytes `partial` has; none if the numbers make no size.
+    pub fn partial_bytes() -> Option<u64> {
+        bytes(32, &[whole(4), whole(2), whole(512)])
+    }
+
+    /// So many bytes `compact` has; none if the numbers make no size.
+    pub fn compact_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `turned` has; none if the numbers make no size.
+    pub fn turned_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(128)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("counts", &self.counts, 0..=8)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        self.meta0.takes("meta0", Self::meta0_bytes(), 4)?;
+        self.meta1.map_or(Ok(()), |spot| spot.takes("meta1", Self::meta1_bytes(), 4))?;
+        self.meta2.map_or(Ok(()), |spot| spot.takes("meta2", Self::meta2_bytes(), 4))?;
+        self.meta3.map_or(Ok(()), |spot| spot.takes("meta3", Self::meta3_bytes(), 4))?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.key_norm.takes("key_norm", Self::key_norm_bytes(), 16)?;
+        self.wk.takes("wk", Self::wk_bytes(), 16)?;
+        self.tails0.takes("tails0", Self::tails0_bytes(), 16)?;
+        self.tails1.map_or(Ok(()), |spot| spot.takes("tails1", Self::tails1_bytes(), 16))?;
+        self.tails2.map_or(Ok(()), |spot| spot.takes("tails2", Self::tails2_bytes(), 16))?;
+        self.tails3.map_or(Ok(()), |spot| spot.takes("tails3", Self::tails3_bytes(), 16))?;
+        self.cache0.takes("cache0", Self::cache0_bytes(self.groups), 16)?;
+        self.cache1.map_or(Ok(()), |spot| spot.takes("cache1", Self::cache1_bytes(self.groups), 16))?;
+        self.cache2.map_or(Ok(()), |spot| spot.takes("cache2", Self::cache2_bytes(self.groups), 16))?;
+        self.cache3.map_or(Ok(()), |spot| spot.takes("cache3", Self::cache3_bytes(self.groups), 16))?;
+        self.state.takes("state", Self::state_bytes(self.rows), 16)?;
+        self.positions.takes("positions", Self::positions_bytes(self.rows), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(self.rows), 16)?;
+        self.angles.takes("angles", Self::angles_bytes(), 4)?;
+        self.partial.takes("partial", Self::partial_bytes(), 16)?;
+        self.compact.takes("compact", Self::compact_bytes(self.rows), 16)?;
+        self.turned.takes("turned", Self::turned_bytes(self.rows), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "meta0", self.meta0.first(Self::meta0_bytes()))),
+            self.meta1.map(|spot| (Use::In, "meta1", spot.first(Self::meta1_bytes()))),
+            self.meta2.map(|spot| (Use::In, "meta2", spot.first(Self::meta2_bytes()))),
+            self.meta3.map(|spot| (Use::In, "meta3", spot.first(Self::meta3_bytes()))),
+            Some((Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
+            Some((Use::In, "key_norm", self.key_norm.first(Self::key_norm_bytes()))),
+            Some((Use::In, "wk", self.wk.first(Self::wk_bytes()))),
+            Some((Use::InOut, "tails0", self.tails0.first(Self::tails0_bytes()))),
+            self.tails1.map(|spot| (Use::InOut, "tails1", spot.first(Self::tails1_bytes()))),
+            self.tails2.map(|spot| (Use::InOut, "tails2", spot.first(Self::tails2_bytes()))),
+            self.tails3.map(|spot| (Use::InOut, "tails3", spot.first(Self::tails3_bytes()))),
+            Some((Use::InOut, "cache0", self.cache0.first(Self::cache0_bytes(self.groups)))),
+            self.cache1.map(|spot| (Use::InOut, "cache1", spot.first(Self::cache1_bytes(self.groups)))),
+            self.cache2.map(|spot| (Use::InOut, "cache2", spot.first(Self::cache2_bytes(self.groups)))),
+            self.cache3.map(|spot| (Use::InOut, "cache3", spot.first(Self::cache3_bytes(self.groups)))),
+            Some((Use::Work, "state", self.state.first(Self::state_bytes(self.rows)))),
+            Some((Use::Work, "positions", self.positions.first(Self::positions_bytes(self.rows)))),
+            Some((Use::Work, "valid", self.valid.first(Self::valid_bytes(self.rows)))),
+            Some((Use::Work, "angles", self.angles.first(Self::angles_bytes()))),
+            Some((Use::Work, "partial", self.partial.first(Self::partial_bytes()))),
+            Some((Use::Out, "compact", self.compact.first(Self::compact_bytes(self.rows)))),
+            Some((Use::Out, "turned", self.turned.first(Self::turned_bytes(self.rows)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightCompressPair> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightCompressPair {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            counts: self.counts,
+            groups: self.groups,
+            meta0: ground.address(self.meta0)?,
+            meta1: self.meta1.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta2: self.meta2.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta3: self.meta3.map_or(Ok(0), |spot| ground.address(spot))?,
+            hidden: ground.address(self.hidden)?,
+            matrix: ground.address(self.matrix)?,
+            norm: ground.address(self.norm)?,
+            key_norm: ground.address(self.key_norm)?,
+            wk: ground.address(self.wk)?,
+            tails0: ground.address(self.tails0)?,
+            tails1: self.tails1.map_or(Ok(0), |spot| ground.address(spot))?,
+            tails2: self.tails2.map_or(Ok(0), |spot| ground.address(spot))?,
+            tails3: self.tails3.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache0: ground.address(self.cache0)?,
+            cache1: self.cache1.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache2: self.cache2.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache3: self.cache3.map_or(Ok(0), |spot| ground.address(spot))?,
+            state: ground.address(self.state)?,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            angles: ground.address(self.angles)?,
+            partial: ground.address(self.partial)?,
+            compact: ground.address(self.compact)?,
+            turned: ground.address(self.turned)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_compress_pair)(&raw, queue) }, of.why)
+    }
+}
+
+/// Multi-chat single round key compressor (1..=4 chats, 1..=8 rows) in one launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EightCompressSingle {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 1..=8
+    pub rows: i32,
+    /// 0..=8
+    pub counts: [i32; 4],
+    /// 1..=1048576
+    pub groups: i32,
+    /// read: i32 [8], at a multiple of 4
+    pub meta0: Spot,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta1: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta2: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta3: Option<Spot>,
+    /// read: half [rows][5120], at a multiple of 16
+    pub hidden: Spot,
+    /// read: half [512][5120], at a multiple of 16
+    pub matrix: Spot,
+    /// read: f32 [512], at a multiple of 16
+    pub norm: Spot,
+    /// read: f32 [128], at a multiple of 16
+    pub key_norm: Spot,
+    /// read: f32 [8][4][16][32][4], at a multiple of 16
+    pub wk: Spot,
+    /// read and written: u8 [groups][356], at a multiple of 16
+    pub cache0: Spot,
+    /// read and written: u8 [groups][356], at a multiple of 16; may be missing
+    pub cache1: Option<Spot>,
+    /// read and written: u8 [groups][356], at a multiple of 16; may be missing
+    pub cache2: Option<Spot>,
+    /// read and written: u8 [groups][356], at a multiple of 16; may be missing
+    pub cache3: Option<Spot>,
+    /// work space: u8 [up(rows, 6) / 6][26144], at a multiple of 16
+    pub state: Spot,
+    /// work space: u64 [rows], at a multiple of 8
+    pub positions: Spot,
+    /// work space: u8 [rows], at a multiple of 16
+    pub valid: Spot,
+    /// work space: f32 [4][9][64], at a multiple of 4
+    pub angles: Spot,
+    /// written: half [rows][512], at a multiple of 16
+    pub compact: Spot,
+    /// written: half [rows][128], at a multiple of 16
+    pub turned: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawEightCompressSingle {
+    status: u64,
+    rows: i32,
+    counts: [i32; 4],
+    groups: i32,
+    meta0: u64,
+    meta1: u64,
+    meta2: u64,
+    meta3: u64,
+    hidden: u64,
+    matrix: u64,
+    norm: u64,
+    key_norm: u64,
+    wk: u64,
+    cache0: u64,
+    cache1: u64,
+    cache2: u64,
+    cache3: u64,
+    state: u64,
+    positions: u64,
+    valid: u64,
+    angles: u64,
+    compact: u64,
+    turned: u64,
+}
+const _: () = assert!(size_of::<RawEightCompressSingle>() == 184 && std::mem::offset_of!(RawEightCompressSingle, turned) == 176);
+
+impl EightCompressSingle {
+    pub const NAME: &'static str = "attention_eight_compress_single";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `meta0` has; none if the numbers make no size.
+    pub fn meta0_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta1` has; none if the numbers make no size.
+    pub fn meta1_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta2` has; none if the numbers make no size.
+    pub fn meta2_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta3` has; none if the numbers make no size.
+    pub fn meta3_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(512), whole(5120)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(512)])
+    }
+
+    /// So many bytes `key_norm` has; none if the numbers make no size.
+    pub fn key_norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(128)])
+    }
+
+    /// So many bytes `wk` has; none if the numbers make no size.
+    pub fn wk_bytes() -> Option<u64> {
+        bytes(32, &[whole(8), whole(4), whole(16), whole(32), whole(4)])
+    }
+
+    /// So many bytes `cache0` has; none if the numbers make no size.
+    pub fn cache0_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `cache1` has; none if the numbers make no size.
+    pub fn cache1_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `cache2` has; none if the numbers make no size.
+    pub fn cache2_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `cache3` has; none if the numbers make no size.
+    pub fn cache3_bytes(groups: i32) -> Option<u64> {
+        bytes(8, &[whole(groups), whole(356)])
+    }
+
+    /// So many bytes `state` has; none if the numbers make no size.
+    pub fn state_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[over(up(whole(rows), whole(6)), whole(6)), whole(26144)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes(rows: i32) -> Option<u64> {
+        bytes(64, &[whole(rows)])
+    }
+
+    /// So many bytes `valid` has; none if the numbers make no size.
+    pub fn valid_bytes(rows: i32) -> Option<u64> {
+        bytes(8, &[whole(rows)])
+    }
+
+    /// So many bytes `angles` has; none if the numbers make no size.
+    pub fn angles_bytes() -> Option<u64> {
+        bytes(32, &[whole(4), whole(9), whole(64)])
+    }
+
+    /// So many bytes `compact` has; none if the numbers make no size.
+    pub fn compact_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(512)])
+    }
+
+    /// So many bytes `turned` has; none if the numbers make no size.
+    pub fn turned_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(128)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rows", &[self.rows], 1..=8)?;
+        range("counts", &self.counts, 0..=8)?;
+        range("groups", &[self.groups], 1..=1048576)?;
+        self.meta0.takes("meta0", Self::meta0_bytes(), 4)?;
+        self.meta1.map_or(Ok(()), |spot| spot.takes("meta1", Self::meta1_bytes(), 4))?;
+        self.meta2.map_or(Ok(()), |spot| spot.takes("meta2", Self::meta2_bytes(), 4))?;
+        self.meta3.map_or(Ok(()), |spot| spot.takes("meta3", Self::meta3_bytes(), 4))?;
+        self.hidden.takes("hidden", Self::hidden_bytes(self.rows), 16)?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.key_norm.takes("key_norm", Self::key_norm_bytes(), 16)?;
+        self.wk.takes("wk", Self::wk_bytes(), 16)?;
+        self.cache0.takes("cache0", Self::cache0_bytes(self.groups), 16)?;
+        self.cache1.map_or(Ok(()), |spot| spot.takes("cache1", Self::cache1_bytes(self.groups), 16))?;
+        self.cache2.map_or(Ok(()), |spot| spot.takes("cache2", Self::cache2_bytes(self.groups), 16))?;
+        self.cache3.map_or(Ok(()), |spot| spot.takes("cache3", Self::cache3_bytes(self.groups), 16))?;
+        self.state.takes("state", Self::state_bytes(self.rows), 16)?;
+        self.positions.takes("positions", Self::positions_bytes(self.rows), 8)?;
+        self.valid.takes("valid", Self::valid_bytes(self.rows), 16)?;
+        self.angles.takes("angles", Self::angles_bytes(), 4)?;
+        self.compact.takes("compact", Self::compact_bytes(self.rows), 16)?;
+        self.turned.takes("turned", Self::turned_bytes(self.rows), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::In, "meta0", self.meta0.first(Self::meta0_bytes()))),
+            self.meta1.map(|spot| (Use::In, "meta1", spot.first(Self::meta1_bytes()))),
+            self.meta2.map(|spot| (Use::In, "meta2", spot.first(Self::meta2_bytes()))),
+            self.meta3.map(|spot| (Use::In, "meta3", spot.first(Self::meta3_bytes()))),
+            Some((Use::In, "hidden", self.hidden.first(Self::hidden_bytes(self.rows)))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
+            Some((Use::In, "key_norm", self.key_norm.first(Self::key_norm_bytes()))),
+            Some((Use::In, "wk", self.wk.first(Self::wk_bytes()))),
+            Some((Use::InOut, "cache0", self.cache0.first(Self::cache0_bytes(self.groups)))),
+            self.cache1.map(|spot| (Use::InOut, "cache1", spot.first(Self::cache1_bytes(self.groups)))),
+            self.cache2.map(|spot| (Use::InOut, "cache2", spot.first(Self::cache2_bytes(self.groups)))),
+            self.cache3.map(|spot| (Use::InOut, "cache3", spot.first(Self::cache3_bytes(self.groups)))),
+            Some((Use::Work, "state", self.state.first(Self::state_bytes(self.rows)))),
+            Some((Use::Work, "positions", self.positions.first(Self::positions_bytes(self.rows)))),
+            Some((Use::Work, "valid", self.valid.first(Self::valid_bytes(self.rows)))),
+            Some((Use::Work, "angles", self.angles.first(Self::angles_bytes()))),
+            Some((Use::Out, "compact", self.compact.first(Self::compact_bytes(self.rows)))),
+            Some((Use::Out, "turned", self.turned.first(Self::turned_bytes(self.rows)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawEightCompressSingle> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawEightCompressSingle {
+            status: ground.address(self.status)?,
+            rows: self.rows,
+            counts: self.counts,
+            groups: self.groups,
+            meta0: ground.address(self.meta0)?,
+            meta1: self.meta1.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta2: self.meta2.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta3: self.meta3.map_or(Ok(0), |spot| ground.address(spot))?,
+            hidden: ground.address(self.hidden)?,
+            matrix: ground.address(self.matrix)?,
+            norm: ground.address(self.norm)?,
+            key_norm: ground.address(self.key_norm)?,
+            wk: ground.address(self.wk)?,
+            cache0: ground.address(self.cache0)?,
+            cache1: self.cache1.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache2: self.cache2.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache3: self.cache3.map_or(Ok(0), |spot| ground.address(spot))?,
+            state: ground.address(self.state)?,
+            positions: ground.address(self.positions)?,
+            valid: ground.address(self.valid)?,
+            angles: ground.address(self.angles)?,
+            compact: ground.address(self.compact)?,
+            turned: ground.address(self.turned)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Attention, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.eight_compress_single)(&raw, queue) }, of.why)
     }
 }
 

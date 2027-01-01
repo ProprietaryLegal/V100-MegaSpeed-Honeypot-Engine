@@ -478,3 +478,38 @@ fn idle_probe_leaves_every_chat_untouched() {
     }
     assert!(failed.is_empty(), "idle probe touched bytes read by later Nano orders:\n{}", failed.join("\n"));
 }
+
+#[test]
+fn nano_fit_covers_runner_block_bytes() {
+    let heads = heads_for(4);
+    let refs: Vec<_> = heads.iter().collect();
+    let family = Nano::read(&refs).unwrap();
+    let wishes = Wishes {
+        chats: Some(1),
+        longest: Some(Pos(4096)),
+        pass: Some(Rows(512)),
+        ..Wishes::default()
+    };
+    let wide = family.fit(32 << 30, &wishes).unwrap();
+    let max_here = wide.parts.iter().map(|p| p.plan().here).max().unwrap();
+    let max_block = wide
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(r, p)| runner::probe::block_bytes(p, r, 4).unwrap())
+        .max()
+        .unwrap();
+    assert!(max_block > max_here, "expected probe tail + 2 MiB rounding to exceed plan.here");
+    assert!(family.fit(max_here, &wishes).is_err(), "Nano::fit must refuse room smaller than block_bytes");
+    let exact = family.fit(max_block, &wishes).unwrap();
+    assert_eq!(exact.batching.common, wide.batching.common);
+
+    // With unspecified longest, a tight room just above fixed must still keep block_bytes <= room.
+    let flex = Wishes { longest: None, ..wishes };
+    let flex_wide = family.fit(32 << 30, &flex).unwrap();
+    let flex_here = flex_wide.parts.iter().map(|p| p.plan().here).max().unwrap();
+    let tight = family.fit(flex_here, &flex).unwrap();
+    for (r, p) in tight.parts.iter().enumerate() {
+        assert!(runner::probe::block_bytes(p, r, 4).unwrap() <= flex_here);
+    }
+}

@@ -5,13 +5,13 @@ use super::*;
 use std::{ffi::CStr, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Path {
+pub enum Path {
     Local,
     Switch,
     Closed,
 }
 
-pub(super) fn path(cards: usize, a: usize, b: usize) -> Path {
+pub fn path(cards: usize, a: usize, b: usize) -> Path {
     if a / 4 == b / 4 {
         Path::Local
     } else if cards == 12 && a < 8 && a ^ 4 == b {
@@ -66,7 +66,7 @@ impl<'id> Card<'id> {
 pub struct Passes {
     rank: usize,
     arrivals: Meeting<u64>,
-    offers: Meeting<Offer>,
+    offers: Meeting<Offer<Recorded>>,
     records: Meeting<Recorded>,
     boundary: Meeting<()>,
     pub(super) row: LastRow,
@@ -96,14 +96,14 @@ impl Passes {
     pub fn ranks(&self) -> usize { self.arrivals.take.len() }
 
     pub fn sent(&self, to: usize, bank: u64) -> Done {
-        if to != self.rank + 4 || to >= self.ranks() {
+        if !units::may_send(self.ranks(), units::Wire::Stage, self.rank, to) {
             return Err(Fault::refused(format!("invalid outgoing rail {} to {to}", self.rank)));
         }
         self.arrivals.give[to].send(bank).map_err(|_| Fault::refused(format!("lost card {to} on pass send")))
     }
 
     pub fn receive(&self, from: usize, bank: u64) -> Done {
-        if Some(from) != self.rank.checked_sub(4) {
+        if !units::may_send(self.ranks(), units::Wire::Stage, from, self.rank) {
             return Err(Fault::refused(format!("invalid incoming rail {from} to {}", self.rank)));
         }
         let got = self.take(from)?;
@@ -150,75 +150,226 @@ impl Packet {
             Self::Stage { bank, .. } | Self::Shuttle { bank, .. } => bank,
         }
     }
+
+    pub fn wire(self) -> units::Wire {
+        match self {
+            Self::Stage { .. } => units::Wire::Stage,
+            Self::Shuttle { .. } => units::Wire::Shuttle,
+        }
+    }
 }
 
-struct Offer {
+/// One startup bank and three parked chunks for a stage, plus
+/// the three rotating questions or answers on the X/P edge.
+const SLOTS: usize = 7;
+
+struct Offer<E> {
     packet: Packet,
-    ready: Recorded,
-    release: Sender<Recorded>,
+    ready: E,
+    release: Sender<E>,
 }
 
-struct Pending {
+struct Pending<E> {
     piece: u64,
-    release: Receiver<Recorded>,
+    release: Receiver<E>,
 }
 
-struct Slot<'id> {
+struct SlotState<E> {
     key: Cell<Option<(usize, u64)>>,
-    event: Event<'id>,
-    pending: RefCell<Option<Pending>>,
+    pending: RefCell<Option<Pending<E>>>,
+}
+
+impl<E> SlotState<E> {
+    fn empty() -> Self {
+        Self { key: Cell::new(None), pending: RefCell::new(None) }
+    }
+}
+
+struct WireCore<E> {
+    out: [SlotState<E>; SLOTS],
+    incoming: [SlotState<E>; SLOTS],
+    piece: u64,
+}
+
+struct Link<'a, E> {
+    rank: usize,
+    offers: &'a Meeting<Offer<E>>,
+    row: &'a LastRow,
+    limit: Duration,
+}
+
+impl<E> WireCore<E> {
+    fn new() -> Self {
+        Self {
+            out: std::array::from_fn(|_| SlotState::empty()),
+            incoming: std::array::from_fn(|_| SlotState::empty()),
+            piece: 0,
+        }
+    }
+
+    fn slot_index(&self, cards: usize, rank: usize, peer: usize, packet: Packet, sending: bool) -> Done<usize> {
+        check_pass(cards, rank, peer, packet, sending)?;
+        let slots = if sending { &self.out } else { &self.incoming };
+        let key = Some((peer, packet.bank()));
+        if let Some(index) = slots.iter().position(|s| s.key.get() == key) {
+            return Ok(index);
+        }
+        let index = slots.iter().position(|s| s.key.get().is_none())
+            .ok_or_else(|| Fault::refused(format!("too many banks on card {rank} at {packet:?}")))?;
+        slots[index].key.set(key);
+        Ok(index)
+    }
+
+    fn begin(&mut self, piece: u64) {
+        self.piece = piece;
+    }
+
+    fn through(&self, row: &LastRow, limit: Duration, piece: u64, mut follow: impl FnMut(E) -> Done) -> Done {
+        let start = Instant::now();
+        for slot in &self.out {
+            if let Some(pending) = slot.pending.borrow_mut().take_if(|p| p.piece <= piece) {
+                let (peer, bank) = slot.key.get().expect("pending bank");
+                let released = inside("a wait for the last release of a rail", || wait(&pending.release, row, start, limit))
+                    .map_err(|e| Fault::refused(format!("card {peer} never released bank {bank} for piece {}: {e}", pending.piece)))?;
+                follow(released)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn drain(&self, row: &LastRow, limit: Duration, follow: impl FnMut(E) -> Done) -> Done {
+        self.through(row, limit, self.piece, follow)
+    }
+
+    fn put(
+        &self,
+        link: Link<'_, E>,
+        peer: usize,
+        packet: Packet,
+        mut follow: impl FnMut(E) -> Done,
+        write: impl FnOnce(usize) -> Done<E>,
+    ) -> Done {
+        let index = self.slot_index(link.offers.take.len(), link.rank, peer, packet, true)?;
+        let slot = &self.out[index];
+        if let Some(pending) = slot.pending.take() {
+            let released = inside("a wait for the release of a rail", || wait(&pending.release, link.row, Instant::now(), link.limit))
+                .map_err(|e| Fault::refused(format!("card {peer} did not release {packet:?}: {e}")))?;
+            follow(released)?;
+        }
+        let ready = write(index)?;
+        let (release, rx) = channel();
+        link.offers.give[peer].send(Offer { packet, ready, release })
+            .map_err(|_| Fault::refused(format!("lost card {peer} sending {packet:?}")))?;
+        slot.pending.replace(Some(Pending { piece: self.piece, release: rx }));
+        Ok(())
+    }
+
+    fn take(
+        &self,
+        link: Link<'_, E>,
+        peer: usize,
+        packet: Packet,
+        mut follow: impl FnMut(E) -> Done,
+        read: impl FnOnce(usize) -> Done<E>,
+    ) -> Done {
+        let index = self.slot_index(link.offers.take.len(), link.rank, peer, packet, false)?;
+        let offer = inside("a wait for another card's packet", || wait(&link.offers.take[peer], link.row, Instant::now(), link.limit))
+            .map_err(|e| Fault::refused(format!("waiting for {packet:?} from card {peer}: {e}")))?;
+        if offer.packet != packet {
+            return Err(Fault::refused(format!("card {peer} sent {:?}, expected {packet:?}", offer.packet)));
+        }
+        follow(offer.ready)?;
+        let released = read(index)?;
+        offer.release.send(released)
+            .map_err(|_| Fault::refused(format!("lost card {peer} releasing {packet:?}")))
+    }
+
+    fn used_slots(&self, sending: bool) -> usize {
+        let slots = if sending { &self.out } else { &self.incoming };
+        slots.iter().filter(|s| s.key.get().is_some()).count()
+    }
+}
+
+/// Pure host-side wire endpoint sharing the exact slot-table, FIFO offer,
+/// and release/drain protocol of [`Crossings`] without needing CUDA events.
+pub struct Wire {
+    rank: usize,
+    offers: Meeting<Offer<()>>,
+    row: LastRow,
+    limit: Duration,
+    core: WireCore<()>,
+}
+
+pub fn wires(cards: usize, limit: Duration) -> Vec<Wire> {
+    meetings(cards)
+        .into_iter()
+        .enumerate()
+        .map(|(rank, offers)| Wire { rank, offers, row: LastRow::default(), limit, core: WireCore::new() })
+        .collect()
+}
+
+impl Wire {
+    pub fn rank(&self) -> usize { self.rank }
+
+    pub fn begin(&mut self, piece: u64) {
+        self.core.begin(piece);
+    }
+
+    pub fn put(&self, peer: usize, packet: Packet) -> Done {
+        let link = Link { rank: self.rank, offers: &self.offers, row: &self.row, limit: self.limit };
+        self.core.put(link, peer, packet, |_| Ok(()), |_| Ok(()))
+    }
+
+    pub fn take(&self, peer: usize, packet: Packet) -> Done {
+        let link = Link { rank: self.rank, offers: &self.offers, row: &self.row, limit: self.limit };
+        self.core.take(link, peer, packet, |_| Ok(()), |_| Ok(()))
+    }
+
+    pub fn through(&self, piece: u64) -> Done {
+        self.core.through(&self.row, self.limit, piece, |_| Ok(()))
+    }
+
+    pub fn drain(&self) -> Done {
+        self.core.drain(&self.row, self.limit, |_| Ok(()))
+    }
+
+    pub fn used_slots(&self, sending: bool) -> usize {
+        self.core.used_slots(sending)
+    }
 }
 
 pub struct Crossings<'id> {
     pub passes: Passes,
-    out: Vec<Slot<'id>>,
-    incoming: Vec<Slot<'id>>,
+    core: WireCore<Recorded>,
+    out: Vec<Event<'id>>,
+    incoming: Vec<Event<'id>>,
     join: [Event<'id>; 2],
     next: Cell<usize>,
-    piece: u64,
 }
 
 impl Passes {
     pub fn connect<'id>(self, card: &Card<'id>) -> Done<Crossings<'id>> {
-        // One startup bank and three parked chunks for a stage, plus
-        // the three rotating questions or answers on the X/P edge.
-        let slots = || (0..7).map(|_| Ok(Slot {
-            key: Cell::new(None),
-            event: card.event()?,
-            pending: RefCell::new(None),
-        })).collect::<Done<_>>();
+        let events = || (0..SLOTS).map(|_| card.event()).collect::<Done<_>>();
         Ok(Crossings {
-            passes: self, out: slots()?, incoming: slots()?,
-            join: [card.event()?, card.event()?], next: Cell::new(0), piece: 0,
+            passes: self,
+            core: WireCore::new(),
+            out: events()?,
+            incoming: events()?,
+            join: [card.event()?, card.event()?],
+            next: Cell::new(0),
         })
     }
 }
 
-impl<'id> Crossings<'id> {
-    fn slot(&self, peer: usize, packet: Packet, sending: bool) -> Done<&Slot<'id>> {
-        let rank = self.passes.rank;
-        let (a, b) = if sending { (rank, peer) } else { (peer, rank) };
-        let valid = peer < self.passes.ranks() && match packet {
-            Packet::Stage { .. } => a + 4 == b,
-            // A Muse pair consists of the two ends of one pinned rail.
-            // No peer mapping is opened between their devices.
-            Packet::Shuttle { .. } if self.passes.ranks() == 2 => a ^ 1 == b,
-            Packet::Shuttle { .. } => a ^ 8 == b,
-        };
-        if !valid {
-            return Err(Fault::refused(format!("invalid pass {a} to {b} for {packet:?}")));
-        }
-        let slots = if sending { &self.out } else { &self.incoming };
-        let key = Some((peer, packet.bank()));
-        if let Some(slot) = slots.iter().find(|s| s.key.get() == key) {
-            return Ok(slot);
-        }
-        let slot = slots.iter().find(|s| s.key.get().is_none())
-            .ok_or_else(|| Fault::refused(format!("too many banks on card {rank} at {packet:?}")))?;
-        slot.key.set(key);
-        Ok(slot)
+pub fn check_pass(cards: usize, rank: usize, peer: usize, packet: Packet, sending: bool) -> Done {
+    let (a, b) = if sending { (rank, peer) } else { (peer, rank) };
+    if !units::may_send(cards, packet.wire(), a, b) {
+        return Err(Fault::refused(format!("invalid pass {a} to {b} for {packet:?}")));
     }
+    Ok(())
+}
 
+impl<'id> Crossings<'id> {
     /// Every rank records before it receives. Before reusing event n at
     /// n+2, all peers have issued n+1, hence installed their waits for n.
     /// No participant has to reach the end of its device work here.
@@ -241,62 +392,42 @@ impl<'id> Crossings<'id> {
 
     /// Piece numbers increase in issue order. Startup is piece zero.
     pub fn begin(&mut self, piece: u64) {
-        self.piece = piece;
+        self.core.begin(piece);
     }
 
     /// At a drained pipeline there must be a reader for every published
     /// bank, including the last use of banks that will never rotate again.
     pub fn drain(&self, out: &Queue<'id>) -> Done {
-        self.through(out, self.piece)
+        self.core.drain(&self.passes.row, START, |released| out.follow(released))
     }
 
     /// A whole read may return before the next one has a reader. Confirm
     /// its own releases and any earlier parts. Reused banks have already
     /// consumed their previous release in put.
     pub fn through(&self, out: &Queue<'id>, piece: u64) -> Done {
-        let start = Instant::now();
-        for slot in &self.out {
-            if let Some(pending) = slot.pending.borrow_mut().take_if(|p| p.piece <= piece) {
-                let (peer, bank) = slot.key.get().expect("pending bank");
-                let released = inside("a wait for the last release of a rail", || wait(&pending.release, &self.passes.row, start, START))
-                    .map_err(|e| Fault::refused(format!("card {peer} never released bank {bank} for piece {}: {e}", pending.piece)))?;
-                out.follow(released)?;
-            }
-        }
-        Ok(())
+        self.core.through(&self.passes.row, START, piece, |released| out.follow(released))
     }
 
     /// One receipt per publication. Re-recording ready requires the reader's
     /// release, which it records only AFTER submitting its wait on ready.
     pub fn put(&self, q: &Queue<'id>, peer: usize, packet: Packet, write: impl FnOnce() -> Done) -> Done {
-        let slot = self.slot(peer, packet, true)?;
-        if let Some(pending) = slot.pending.take() {
-            let released = inside("a wait for the release of a rail", || wait(&pending.release, &self.passes.row, Instant::now(), START))
-                .map_err(|e| Fault::refused(format!("card {peer} did not release {packet:?}: {e}")))?;
-            q.follow(released)?;
-        }
-        write()?;
-        let ready = q.record(&slot.event)?;
-        let (release, rx) = channel();
-        self.passes.offers.give[peer].send(Offer { packet, ready, release })
-            .map_err(|_| Fault::refused(format!("lost card {peer} sending {packet:?}")))?;
-        slot.pending.replace(Some(Pending { piece: self.piece, release: rx }));
-        Ok(())
+        let link = Link { rank: self.passes.rank, offers: &self.passes.offers, row: &self.passes.row, limit: START };
+        self.core.put(
+            link, peer, packet,
+            |released| q.follow(released),
+            |slot| { write()?; q.record(&self.out[slot]) },
+        )
     }
 
     /// Receiving the next publication proves the previous release was
     /// already waited on. No host needs to poll either device.
     pub fn take(&self, q: &Queue<'id>, peer: usize, packet: Packet, read: impl FnOnce() -> Done) -> Done {
-        let slot = self.slot(peer, packet, false)?;
-        let offer = inside("a wait for another card's packet", || wait(&self.passes.offers.take[peer], &self.passes.row, Instant::now(), START))
-            .map_err(|e| Fault::refused(format!("waiting for {packet:?} from card {peer}: {e}")))?;
-        if offer.packet != packet {
-            return Err(Fault::refused(format!("card {peer} sent {:?}, expected {packet:?}", offer.packet)));
-        }
-        q.follow(offer.ready)?;
-        read()?;
-        offer.release.send(q.record(&slot.event)?)
-            .map_err(|_| Fault::refused(format!("lost card {peer} releasing {packet:?}")))
+        let link = Link { rank: self.passes.rank, offers: &self.passes.offers, row: &self.passes.row, limit: START };
+        self.core.take(
+            link, peer, packet,
+            |ready| q.follow(ready),
+            |slot| { read()?; q.record(&self.incoming[slot]) },
+        )
     }
 }
 

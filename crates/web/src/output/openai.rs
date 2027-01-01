@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::{Block, Destination, Finish, Format, Head, Reply, Wire};
+use super::{Block, Destination, Finish, Format, Head, Reply, Usage, Wire};
 use json::{Perhaps, Value, object};
 use std::io;
 
@@ -13,7 +13,7 @@ fn reason(end: &Finish) -> &'static str {
 
 impl Reply {
     pub(super) fn delta(&mut self, wire: &mut Wire, delta: Value) -> io::Result<()> {
-        let usage = matches!(self.dest, Destination::OpenAi { usage: true });
+        let usage = if let Destination::OpenAi { usage } = self.dest { usage } else { Usage::Nowhere };
         self.head.chunk(wire, delta, Value::Null, usage)
     }
 
@@ -72,16 +72,21 @@ impl Head {
         if self.format == Format::Plain { Value::from("") } else { object! {} }
     }
 
-    fn chunk(&mut self, wire: &mut Wire, delta: Value, finish: Value, usage: bool) -> io::Result<()> {
+    fn chunk(&mut self, wire: &mut Wire, delta: Value, finish: Value, usage: Usage) -> io::Result<()> {
         let key = if self.format == Format::Plain { "text" } else { "delta" };
         let last = finish != Value::Null;
         let choice = object! { "index" => 0, key => delta, "logprobs" => Value::Null, "finish_reason" => finish };
-        wire.event(None, self.envelope(vec![choice], true, last, usage.then_some(Value::Null)))
+        let usage = match usage {
+            Usage::Nowhere => None,
+            Usage::AtTheEnd => Some(Value::Null),
+            Usage::Everywhere => Some(self.usage()),
+        };
+        wire.event(None, self.envelope(vec![choice], true, last, usage))
     }
 
-    pub(super) fn completion_end(&mut self, wire: &mut Wire, end: &Finish, usage: bool) -> io::Result<()> {
+    pub(super) fn completion_end(&mut self, wire: &mut Wire, end: &Finish, usage: Usage) -> io::Result<()> {
         self.chunk(wire, self.nothing(), reason(end).into(), usage)?;
-        if usage {
+        if usage != Usage::Nowhere {
             wire.event(None, self.envelope(vec![], true, true, Some(self.usage())))?;
         }
         wire.last(None, "[DONE]")

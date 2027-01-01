@@ -131,7 +131,7 @@ __global__ void forward(Send a) {
   a.ids = static_cast<const int*>(a.ids) + skipped * 6;
   a.gains = static_cast<const float*>(a.gains) + skipped * 6;
   a.rows = static_cast<const unsigned*>(a.selected)[E];
-  host_experts::send(a, a.gains, at, 1);
+  host_experts::send(a, a.gains, at);
 }
 
 __global__ void add(Sum a) {

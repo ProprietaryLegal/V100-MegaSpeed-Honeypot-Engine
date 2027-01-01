@@ -314,7 +314,7 @@ impl Default for EngramChoice {
 }
 
 // Host memory beyond the planned tables, experts and stages:
-// - BASE (2 GiB): board-0 letter desks (4 * 3 * ~50.5 MiB), prompt row shelf (6 * 24.7 MiB),
+// - BASE (2 GiB): board-0 letter desks (4 * 4 * ~50.5 MiB), prompt row shelf (6 * 24.7 MiB),
 //   binary, tokenizer, HTTP, kernel slabs, active pages and host-expert page tables.
 // - PER_CARD (320 MiB): permanent weight-load staging (96 MiB) plus CUDA context, kernel modules,
 //   queues, events and non-board-0 desks (~224 MiB).
@@ -530,11 +530,15 @@ mod tests {
     fn reserve_covers_every_measured_host_peak() {
         // Measured memory beyond planned tables + experts + stages (anon + shmem + kernel, no reclaimable file cache):
         // - 4 cards, 1 chat (2026-12-30): 3.30 GiB (3,543,348,019 B)
+        // - 8 cards EXL3, 1 chat (2026-12-31): 11.72 GB held - 9.23 GB planned = 2.49 GB
+        // - 8 cards EXL3, 3 chats (2026-12-31): 12.30 GB held - 9.23 GB planned = 3.07 GB
         // - 12 cards, 1 chat (2026-12-31): 13.87 GB held - 8.155 GB planned = 5.715 GB
         // - 12 cards, 4 chats (2026-12-31): 14.24 GB held - 8.155 GB planned = 6.085 GB
         // - 12 cards, 8 chats (2026-12-31): 15.00 GB held - 8.155 GB planned = 6.845 GB
         let measured = [
             ("4 cards, 1 chat", 4usize, 12usize, 3_543_348_019u64),
+            ("8 cards EXL3, 1 chat", 8, 12, 2_490_000_000),
+            ("8 cards EXL3, 3 chats", 8, 36, 3_070_000_000),
             ("12 cards, 1 chat", 12, 13, 5_715_000_000),
             ("12 cards, 4 chats", 12, 52, 6_085_000_000),
             ("12 cards, 8 chats", 12, 104, 6_845_000_000),
@@ -564,20 +568,35 @@ mod tests {
         let f12 = DeepSeek::with_planes(sizes).unwrap();
         let fit12 = f12.fit(32 << 30, &Wishes { longest: Some(Pos(524_288)), chats: Some(8), ..Wishes::default() }).unwrap();
         assert_eq!(f12.recorded_rounds(8), fit12.parts[0].recorded().len());
-        assert_eq!(f12.recorded_rounds(1), 13);
+        assert_eq!(f12.recorded_rounds(1), 17);
         let stages12 = f12.host_bytes().next_multiple_of(4096);
         let r12 = reserve(12, f12.recorded_rounds(8)).unwrap();
         let locked: u64 = PUBLISHED.iter().map(|s| s.next_multiple_of(PAGE as u64)).sum();
         let drive12 = drive::BYTES as u64 + MAP + stages12 + r12;
         let mem12 = locked + MAP + stages12 + r12;
-        // 12 cards 8 chats: reserve 8.88 GB, drive total 17.04 GB, memory total 213.69 GB
-        assert_eq!(format!("{:.2}", stages12 as f64 / 1e9), "1.73");
-        assert_eq!(format!("{:.2}", r12 as f64 / 1e9), "8.88");
-        assert_eq!(format!("{:.2}", drive12 as f64 / 1e9), "17.04");
-        assert_eq!(format!("{:.2}", mem12 as f64 / 1e9), "213.69");
-        // 12 cards 1 chat: reserve 7.45 GB, drive total 15.61 GB
+        // 12 cards 8 chats (138 recorded rounds including 7-8 row wide copies and 2 multi-chat parities): reserve 9.42 GB, drive total 17.61 GB, memory total 214.26 GB
+        assert_eq!(format!("{:.2}", stages12 as f64 / 1e9), "1.77");
+        assert_eq!(format!("{:.2}", r12 as f64 / 1e9), "9.42");
+        assert_eq!(format!("{:.2}", drive12 as f64 / 1e9), "17.61");
+        assert_eq!(format!("{:.2}", mem12 as f64 / 1e9), "214.26");
+        // 12 cards 1 chat: reserve 7.52 GB, drive total 15.71 GB
         let r12_1 = reserve(12, f12.recorded_rounds(1)).unwrap();
-        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + stages12 + r12_1) as f64 / 1e9), "15.61");
+        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + stages12 + r12_1) as f64 / 1e9), "15.71");
+
+        // 8 cards EXL3 (3 chats, script default)
+        let f8_exl3 = DeepSeek::with_exl3(sizes, |rank| {
+            pack::deepseek::Stage::of(rank).unwrap().layers()
+                .map(|i| (i, pack::deepseek::LayerExl3 { native: 150, held: 234, tr_words: 160_000_000 }))
+                .collect()
+        }).unwrap();
+        let fit8_exl3 = f8_exl3.fit(32_290 << 20, &Wishes { longest: Some(Pos(524_288)), chats: Some(3), ..Wishes::default() }).unwrap();
+        assert_eq!(f8_exl3.recorded_rounds(3), fit8_exl3.parts[0].recorded().len());
+        let stages8_exl3 = f8_exl3.host_bytes().next_multiple_of(4096);
+        let r8 = reserve(8, f8_exl3.recorded_rounds(3)).unwrap();
+        assert_eq!(format!("{:.2}", stages8_exl3 as f64 / 1e9), "3.09");
+        assert_eq!(format!("{:.2}", r8 as f64 / 1e9), "6.43");
+        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + stages8_exl3 + r8) as f64 / 1e9), "15.94");
+        assert_eq!(format!("{:.2}", (locked + MAP + stages8_exl3 + r8) as f64 / 1e9), "212.59");
 
         // 4 cards and 8 cards with host experts: take host_bytes() directly from DeepSeek::read, never hand-coded numbers.
         let sizes_parsed = crate::Sizes::read(sizes).unwrap();
@@ -595,24 +614,26 @@ mod tests {
         let experts = ROUTED as u64;
         assert_eq!(format!("{:.2}", experts as f64 / 1e9), "288.78");
         let f4 = make(4);
-        let stages4 = f4.host_bytes().next_multiple_of(4096);
-        let r4 = reserve(4, f4.recorded_rounds(1)).unwrap();
+        let stages4_on = f4.host_bytes().next_multiple_of(4096);
+        let stages4_off = f4.with_processor(false).unwrap().host_bytes().next_multiple_of(4096);
+        let r4 = reserve(4, make(4).recorded_rounds(1)).unwrap();
         assert_eq!(format!("{:.2}", r4 as f64 / 1e9), "4.63");
-        assert_eq!(format!("{:.2}", stages4 as f64 / 1e9), "0.00");
-        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + experts + stages4 + r4) as f64 / 1e9), "299.83");
-        assert_eq!(format!("{:.2}", (locked + MAP + experts + stages4 + r4) as f64 / 1e9), "496.48");
+        assert_eq!(format!("{:.2}", stages4_on as f64 / 1e9), "1.41");
+        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + experts + stages4_on + r4) as f64 / 1e9), "301.24");
+        assert_eq!(format!("{:.2}", (locked + MAP + experts + stages4_on + r4) as f64 / 1e9), "497.89");
+        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + experts + stages4_off + r4) as f64 / 1e9), "301.15");
+        assert_eq!(format!("{:.2}", (locked + MAP + experts + stages4_off + r4) as f64 / 1e9), "497.80");
 
         let f8 = make(8);
         let stages8_on = f8.host_bytes().next_multiple_of(4096);
         let stages8_off = f8.with_processor(false).unwrap().host_bytes().next_multiple_of(4096);
         let r8 = reserve(8, make(8).recorded_rounds(3)).unwrap();
         assert_eq!(format!("{:.2}", r8 as f64 / 1e9), "6.28");
-        assert_eq!(format!("{:.2}", stages8_on as f64 / 1e9), "1.66");
-        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + experts + stages8_on + r8) as f64 / 1e9), "303.14");
-        assert_eq!(format!("{:.2}", (locked + MAP + experts + stages8_on + r8) as f64 / 1e9), "499.79");
-        assert_eq!(format!("{:.2}", stages8_off as f64 / 1e9), "1.48");
-        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + experts + stages8_off + r8) as f64 / 1e9), "302.97");
-        assert_eq!(format!("{:.2}", (locked + MAP + experts + stages8_off + r8) as f64 / 1e9), "499.62");
+        assert_eq!(format!("{:.2}", stages8_on as f64 / 1e9), "3.02");
+        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + experts + stages8_on + r8) as f64 / 1e9), "304.50");
+        assert_eq!(format!("{:.2}", (locked + MAP + experts + stages8_on + r8) as f64 / 1e9), "501.15");
+        assert_eq!(format!("{:.2}", (drive::BYTES as u64 + MAP + experts + stages8_off + r8) as f64 / 1e9), "304.32");
+        assert_eq!(format!("{:.2}", (locked + MAP + experts + stages8_off + r8) as f64 / 1e9), "500.97");
     }
 
     struct FakeSys {
@@ -1049,15 +1070,38 @@ mod tests {
                     (format!("{:.2} GB", mem as f64 / 1e9).as_str(), format!("{:.2} GB", drv as f64 / 1e9).as_str()),
                     "crates/deepseek/README.md {cards}-card row disagrees with check: {rrow}"
                 );
-            }
-            if cards == 8 {
                 let off_stages = fam.with_processor(false).unwrap().host_bytes().next_multiple_of(4096);
                 let off_mem = locked + MAP + experts + off_stages + res;
                 let off_drv = drive::BYTES as u64 + MAP + experts + off_stages + res;
                 let pair = format!("{:.2} / {:.2} GB", off_mem as f64 / 1e9, off_drv as f64 / 1e9);
-                assert!(doc.contains(&pair), "docs/deepseek-engram.md missing --processor off pair '{pair}'");
+                assert!(doc.contains(&pair), "docs/deepseek-engram.md missing {cards}-card --processor off pair '{pair}'");
             }
         }
+        // Also verify the 8-card EXL3 row in docs/deepseek-engram.md against DeepSeek::host_bytes().
+        let f8_exl3 = DeepSeek::with_exl3(sizes_obj, |rank| {
+            pack::deepseek::Stage::of(rank)
+                .unwrap()
+                .layers()
+                .map(|i| (i, pack::deepseek::LayerExl3 { native: 150, held: 234, tr_words: 160_000_000 }))
+                .collect()
+        })
+        .unwrap();
+        let stages = f8_exl3.host_bytes().next_multiple_of(4096);
+        let res = reserve(8, f8_exl3.recorded_rounds(3)).unwrap();
+        let mem = locked + MAP + stages + res;
+        let drv = drive::BYTES as u64 + MAP + stages + res;
+        let row = doc.lines().find(|l| l.starts_with("| 8 V100s (EXL3) |")).expect("missing 8-card EXL3 row");
+        let cols: Vec<&str> = row.split('|').map(str::trim).filter(|c| !c.is_empty()).collect();
+        assert_eq!(
+            (cols[3], cols[4], cols[5], cols[6]),
+            (
+                format!("{:.2}", stages as f64 / 1e9).as_str(),
+                format!("{:.2}", res as f64 / 1e9).as_str(),
+                format!("{:.2}", mem as f64 / 1e9).as_str(),
+                format!("{:.2}", drv as f64 / 1e9).as_str(),
+            ),
+            "8-card EXL3 row in docs/deepseek-engram.md disagrees with host_bytes(): {row}"
+        );
     }
 
     #[test]

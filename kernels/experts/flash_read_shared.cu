@@ -100,13 +100,18 @@ __global__ void __launch_bounds__(256) ffn_sum(Join a) {
     out = static_cast<uint2*>(honeypot::links::destination(a, to));
     if (!out) return;
   }
+  const auto* ids = static_cast<const int*>(a.ids);
+  const auto* places = static_cast<const int*>(a.places);
   const int col = blockIdx.x * 256 + threadIdx.x;
   uint2 terms[Top];
   float w[Top];
 #pragma unroll
   for (int j = 0; j < Top; ++j) {
-    terms[j] = __ldg(down + (token * Top + j) * (H / 4) + col);
-    w[j] = weights[token * Top + j];
+    const int pick = token * Top + j;
+    const int id = (places && ids) ? ids[pick] : 0;
+    const bool skip = places && ids && unsigned(id) < 384u && places[id] < 0;
+    terms[j] = skip ? make_uint2(0, 0) : __ldg(down + size_t(pick) * (H / 4) + col);
+    w[j] = skip ? 0.f : weights[pick];
   }
   const uint2 s = __ldg(shared + token * (H / 4) + col);
   float acc[4] = {};

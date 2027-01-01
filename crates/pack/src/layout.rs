@@ -104,6 +104,10 @@ enum Origin<'a> {
     Held(Vec<u8>),
     /// Made whole when its first block is written; whoever needs another block of it waits.
     Made { bundle: Bundle, lane: usize, from: Published<'a>, bytes: OnceLock<std::result::Result<Vec<u8>, String>> },
+    /// Four-part EXL3 bank streamed from its validated safetensors file.
+    Exl3Bank(crate::deepseek::exl3::BankFile),
+    /// Resident native quarters (`words.rs`) streamed from the original checkpoint.
+    Exl3Native(crate::deepseek::exl3::NativeLayer<'a>),
 }
 
 struct Cut<'a> {
@@ -149,6 +153,12 @@ impl<'a> Piece<'a> {
     }
     pub fn made(weight: Weight, bundle: Bundle, lane: usize, from: Published<'a>) -> Self {
         Self { weight, origin: Origin::Made { bundle, lane, from, bytes: OnceLock::new() } }
+    }
+    pub fn exl3_bank(weight: Weight, bank: crate::deepseek::exl3::BankFile) -> Self {
+        Self { weight, origin: Origin::Exl3Bank(bank) }
+    }
+    pub fn exl3_native(weight: Weight, native: crate::deepseek::exl3::NativeLayer<'a>) -> Self {
+        Self { weight, origin: Origin::Exl3Native(native) }
     }
     pub fn mxfp8(weight: Weight, source: Tensor<'a>, scales: Tensor<'a>) -> Self {
         whole(weight, source, Transform::MxFp8(scales))
@@ -206,6 +216,8 @@ impl<'a> Piece<'a> {
                 dst[..part.len()].copy_from_slice(part);
                 Ok(())
             }
+            Origin::Exl3Bank(bank) => bank.fill(offset, dst),
+            Origin::Exl3Native(native) => native.fill(offset, dst, scratch),
         }
     }
 }

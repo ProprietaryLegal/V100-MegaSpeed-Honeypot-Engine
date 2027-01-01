@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* The library gives this number back from experts_doors(): the engine refuses one that was built for other doors. */
-#define EXPERTS_DOORS 0xcc24e0425ce09135ull
+#define EXPERTS_DOORS 0x1e0bf7de64e99ba0ull
 
 #ifdef __cplusplus
 extern "C" {
@@ -350,9 +350,9 @@ typedef struct experts_six_moe_t {
   void* pre; /* written: f32 [rows][4], at a multiple of 16 */
   void* mix; /* written: f32 [rows][20], at a multiple of 16 */
   const void* up; /* read: u8 [384][1152][2560], at a multiple of 8 */
-  const void* up_scale; /* read: u8 [384][1152][160], at a multiple of 16 */
+  const void* up_scale; /* read: u64 [384][36][8][32], at a multiple of 8. twenty scales in a word: placed.cuh */
   const void* down; /* read: u8 [384][5120][288], at a multiple of 8 */
-  const void* down_scale; /* read: u8 [384][5120][18], at a multiple of 16 */
+  const void* down_scale; /* read: u64 [384][160][32], at a multiple of 8 */
   const void* codes0; /* read: u8 [576][2560], at a multiple of 16. the shared expert's gate, then its up, in planes as attention.latent_query has them */
   const void* high0; /* read: u32 [576][160], at a multiple of 16 */
   const void* scale0; /* read: half [576][160][2], at a multiple of 16 */
@@ -387,6 +387,55 @@ DOORS_CHECK(sizeof(experts_six_balance_t) == 40, "layout");
 DOORS_CHECK(offsetof(experts_six_balance_t, mix) == 32, "layout");
 int32_t experts_six_balance(const experts_six_balance_t* d, void* queue);
 
+/* Router, choice, plan and experts of a multi-chat round of up to eight rows in one launch */
+typedef struct experts_eight_moe_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 1..=8 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* router; /* read: u8 [384][5120][2], at a multiple of 16 */
+  const void* bias; /* read: f32 [384], at a multiple of 16 */
+  const void* sums; /* read: f32 [8][80][32], at a multiple of 16 */
+  const void* half; /* read: u8 [1976832], at a multiple of 256 */
+  void* pre; /* written: f32 [rows][4], at a multiple of 16 */
+  void* mix; /* written: f32 [rows][20], at a multiple of 16 */
+  const void* up; /* read: u8 [384][1152][2560], at a multiple of 8 */
+  const void* up_scale; /* read: u64 [384][36][8][32], at a multiple of 8. twenty scales in a word: placed.cuh */
+  const void* down; /* read: u8 [384][5120][288], at a multiple of 8 */
+  const void* down_scale; /* read: u64 [384][160][32], at a multiple of 8 */
+  const void* codes0; /* read: u8 [576][2560], at a multiple of 16 */
+  const void* high0; /* read: u32 [576][160], at a multiple of 16 */
+  const void* scale0; /* read: half [576][160][2], at a multiple of 16 */
+  const void* codes1; /* read: u8 [576][2560], at a multiple of 16 */
+  const void* high1; /* read: u32 [576][160], at a multiple of 16 */
+  const void* scale1; /* read: half [576][160][2], at a multiple of 16 */
+  const void* low; /* read: u32 [160][18][32][4], at a multiple of 16 */
+  const void* step; /* read: f32 [160][18][32][2], at a multiple of 8 */
+  const void* top; /* read: u32 [160][18][32], at a multiple of 4 */
+  void* scores; /* written: f32 [5][8][384], at a multiple of 16 */
+  void* weights; /* written: f32 [rows][6], at a multiple of 4 */
+  void* ids; /* written: i32 [rows][6], at a multiple of 4 */
+  void* jobs; /* written: u32 [49][4], at a multiple of 16 */
+  void* work; /* read and written: u32 [64], at a multiple of 4 */
+  void* middle; /* written: half [56][1152], at a multiple of 4 */
+  void* routes; /* written: half [rows * 6][5120], at a multiple of 4 */
+  void* shared; /* written: half [rows][5120], at a multiple of 4 */
+} experts_eight_moe_t;
+DOORS_CHECK(sizeof(experts_eight_moe_t) == 240, "layout");
+DOORS_CHECK(offsetof(experts_eight_moe_t, shared) == 232, "layout");
+int32_t experts_eight_moe(const experts_eight_moe_t* d, void* queue);
+
+/* The coefficients that links.eight_settle left, for up to eight rows */
+typedef struct experts_eight_balance_t {
+  int32_t rows; /* 1..=8 */
+  const void* sums; /* read: f32 [8][80][32], at a multiple of 16 */
+  const void* half; /* read: u8 [1976832], at a multiple of 256 */
+  void* pre; /* written: f32 [rows][4], at a multiple of 16 */
+  void* mix; /* written: f32 [rows][20], at a multiple of 16 */
+} experts_eight_balance_t;
+DOORS_CHECK(sizeof(experts_eight_balance_t) == 40, "layout");
+DOORS_CHECK(offsetof(experts_eight_balance_t, mix) == 32, "layout");
+int32_t experts_eight_balance(const experts_eight_balance_t* d, void* queue);
+
 /* DeepSeek read, 32 or 40 rows per tile, unweighted routes */
 typedef struct experts_flash_read_t {
   void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
@@ -394,9 +443,9 @@ typedef struct experts_flash_read_t {
   const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
   const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
   const void* gate; /* read: u8 [384][1152][2560], at a multiple of 8 */
-  const void* gate_scale; /* read: u8 [384][1152][160], at a multiple of 16 */
+  const void* gate_scale; /* read: u64 [384][36][8][32], at a multiple of 8. twenty scales in a word: placed.cuh */
   const void* down; /* read: u8 [384][5120][288], at a multiple of 8 */
-  const void* down_scale; /* read: u8 [384][5120][18], at a multiple of 16 */
+  const void* down_scale; /* read: u64 [384][160][32], at a multiple of 8 */
   void* plan; /* written: u32 [1153][4], at a multiple of 16 */
   void* order; /* written: u16 [rows][6], at a multiple of 16 */
   void* mid; /* written: half [rows * 6][576], at a multiple of 16 */
@@ -434,9 +483,11 @@ typedef struct experts_flash_join_t {
   const void* gains; /* read: f32 [rows][6], at a multiple of 4 */
   const void* shared; /* read: half [rows][5120], at a multiple of 8 */
   void* output; /* written: half [rows][5120], at a multiple of 8 */
+  const void* ids; /* read: i32 [rows][6], at a multiple of 4; may be missing */
+  const void* places; /* read: i32 [384], at a multiple of 4; may be missing. when present, routes with places[id] < 0 are skipped (computed by EXL3) */
 } experts_flash_join_t;
-DOORS_CHECK(sizeof(experts_flash_join_t) == 40, "layout");
-DOORS_CHECK(offsetof(experts_flash_join_t, output) == 32, "layout");
+DOORS_CHECK(sizeof(experts_flash_join_t) == 56, "layout");
+DOORS_CHECK(offsetof(experts_flash_join_t, places) == 48, "layout");
 int32_t experts_flash_join(const experts_flash_join_t* d, void* queue);
 
 /* Join the six routes and the shared part directly into the receivers' slots */
@@ -453,9 +504,11 @@ typedef struct experts_flash_join_post_t {
   const void* gains; /* read: f32 [rows][6], at a multiple of 4 */
   const void* shared; /* read: half [rows][5120], at a multiple of 8 */
   void* output; /* written: half [up(rows, 4) / 4][5120], at a multiple of 16 */
+  const void* ids; /* read: i32 [rows][6], at a multiple of 4; may be missing */
+  const void* places; /* read: i32 [384], at a multiple of 4; may be missing. when present, routes with places[id] < 0 are skipped (computed by EXL3) */
 } experts_flash_join_post_t;
-DOORS_CHECK(sizeof(experts_flash_join_post_t) == 80, "layout");
-DOORS_CHECK(offsetof(experts_flash_join_post_t, output) == 72, "layout");
+DOORS_CHECK(sizeof(experts_flash_join_post_t) == 96, "layout");
+DOORS_CHECK(offsetof(experts_flash_join_post_t, places) == 88, "layout");
 int32_t experts_flash_join_post(const experts_flash_join_post_t* d, void* queue);
 
 /* Group the winning slots and compute this rank's shared expert inputs */
@@ -644,9 +697,9 @@ typedef struct experts_placed_six_t {
   void* pre; /* written: f32 [rows][4], at a multiple of 16 */
   void* mix; /* written: f32 [rows][20], at a multiple of 16 */
   const void* up; /* read: u8 [384][1152][2560], at a multiple of 8 */
-  const void* up_scale; /* read: u8 [384][1152][160], at a multiple of 16 */
+  const void* up_scale; /* read: u64 [384][36][8][32], at a multiple of 8. twenty scales in a word: placed.cuh */
   const void* down; /* read: u8 [384][5120][288], at a multiple of 8 */
-  const void* down_scale; /* read: u8 [384][5120][18], at a multiple of 16 */
+  const void* down_scale; /* read: u64 [384][160][32], at a multiple of 8 */
   const void* codes0; /* read: u8 [576][2560], at a multiple of 16. the shared expert's gate, then its up, in planes as attention.latent_query has them */
   const void* high0; /* read: u32 [576][160], at a multiple of 16 */
   const void* scale0; /* read: half [576][160][2], at a multiple of 16 */
@@ -664,10 +717,10 @@ typedef struct experts_placed_six_t {
   void* middle; /* written: half [42][1152], at a multiple of 4. a route's 576 gates, then what they pass on, in the jobs' order; from 36 on the shared expert's rows */
   void* routes; /* written: half [rows * 6][5120], at a multiple of 4. not yet weighted */
   void* shared; /* written: half [rows][5120], at a multiple of 4 */
-  int32_t slots; /* 1..=384 */
-  const void* places; /* read: i32 [384], at a multiple of 4. -1 selects the original quarter, otherwise a local slot */
-  const void* cache; /* read: u8 [slots][4700160], at a multiple of 16. up codes, up scales, down codes, down scales */
-  void* carried; /* written: u8 [36][4700160], at a multiple of 16. only the missing jobs, indexed by first route in sorted order */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
+  const void* places; /* read: i32 [384], at a multiple of 4. -1 selects the original quarter, otherwise a place of the pool */
+  const void* cache; /* read: u8 [slots][4538368], at a multiple of 16. a place holds a quarter whole: up codes, up scales, down codes, down scales */
+  void* carried; /* written: u8 [36][4538368], at a multiple of 16. only the missing jobs, indexed by first route in sorted order */
 } experts_placed_six_t;
 DOORS_CHECK(sizeof(experts_placed_six_t) == 272, "layout");
 DOORS_CHECK(offsetof(experts_placed_six_t, carried) == 264, "layout");
@@ -680,16 +733,16 @@ typedef struct experts_placed_read_t {
   const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
   const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
   const void* gate; /* read: u8 [384][1152][2560], at a multiple of 8 */
-  const void* gate_scale; /* read: u8 [384][1152][160], at a multiple of 16 */
+  const void* gate_scale; /* read: u64 [384][36][8][32], at a multiple of 8. twenty scales in a word: placed.cuh */
   const void* down; /* read: u8 [384][5120][288], at a multiple of 8 */
-  const void* down_scale; /* read: u8 [384][5120][18], at a multiple of 16 */
+  const void* down_scale; /* read: u64 [384][160][32], at a multiple of 8 */
   void* plan; /* written: u32 [1153][4], at a multiple of 16 */
   void* order; /* written: u16 [rows][6], at a multiple of 16 */
   void* mid; /* written: half [rows * 6][576], at a multiple of 16 */
   void* output; /* written: half [rows * 6][5120], at a multiple of 8 */
-  int32_t slots; /* 1..=384 */
-  const void* places; /* read: i32 [384], at a multiple of 4. -1 selects the original quarter, otherwise a local slot */
-  const void* cache; /* read: u8 [slots][4700160], at a multiple of 16. up codes, up scales, down codes, down scales */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
+  const void* places; /* read: i32 [384], at a multiple of 4. -1 selects the original quarter, otherwise a place of the pool */
+  const void* cache; /* read: u8 [slots][4538368], at a multiple of 16. a place holds a quarter whole: up codes, up scales, down codes, down scales */
 } experts_placed_read_t;
 DOORS_CHECK(sizeof(experts_placed_read_t) == 120, "layout");
 DOORS_CHECK(offsetof(experts_placed_read_t, cache) == 112, "layout");
@@ -700,15 +753,15 @@ typedef struct experts_keep_t {
   void* status; /* read and written: u32 [1], at a multiple of 4 */
   int32_t rows; /* 1..=33252. all the pieces of one layer: eight full ones, and the 512 to 515 rows that end a prompt */
   const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
-  int32_t slots; /* 1..=384 */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
   void* places; /* read and written: i32 [384], at a multiple of 4 */
   void* history; /* read and written: u32 [384], at a multiple of 4. per expert, one use adds 65536, retained fraction 1021/1024 per row */
   void* moves; /* work space: u32 [385][4], at a multiple of 16. count then one move per replaced slot */
-  void* cache; /* read and written: u8 [slots][4700160], at a multiple of 16 */
+  void* cache; /* read and written: u8 [slots][4538368], at a multiple of 16 */
   const void* up; /* read: u8 [384][1152][2560], at a multiple of 8 */
-  const void* up_scale; /* read: u8 [384][1152][160], at a multiple of 16 */
+  const void* up_scale; /* read: u64 [384][36][8][32], at a multiple of 8. twenty scales in a word: placed.cuh */
   const void* down; /* read: u8 [384][5120][288], at a multiple of 8 */
-  const void* down_scale; /* read: u8 [384][5120][18], at a multiple of 16 */
+  const void* down_scale; /* read: u64 [384][160][32], at a multiple of 8 */
 } experts_keep_t;
 DOORS_CHECK(sizeof(experts_keep_t) == 96, "layout");
 DOORS_CHECK(offsetof(experts_keep_t, down_scale) == 88, "layout");
@@ -719,41 +772,33 @@ typedef struct experts_keep_six_t {
   void* status; /* read and written: u32 [1], at a multiple of 4 */
   int32_t rows; /* 1..=6 */
   const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
-  int32_t slots; /* 1..=384 */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
   void* places; /* read and written: i32 [384], at a multiple of 4 */
   void* history; /* read and written: u32 [384], at a multiple of 4 */
   void* moves; /* work space: u32 [385][4], at a multiple of 16 */
-  void* cache; /* read and written: u8 [slots][4700160], at a multiple of 16 */
-  const void* carried; /* read: u8 [36][4700160], at a multiple of 16 */
+  void* cache; /* read and written: u8 [slots][4538368], at a multiple of 16 */
+  const void* carried; /* read: u8 [36][4538368], at a multiple of 16 */
 } experts_keep_six_t;
 DOORS_CHECK(sizeof(experts_keep_six_t) == 72, "layout");
 DOORS_CHECK(offsetof(experts_keep_six_t, carried) == 64, "layout");
 int32_t experts_keep_six(const experts_keep_six_t* d, void* queue);
 
-/* Bring the missing 1214 quarters once for all the pieces of one layer */
-typedef struct experts_gather_cold_t {
-  void* status; /* read and written: u32 [1], at a multiple of 4 */
-  int32_t rows; /* 14..=33252 */
-  const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
-  int32_t slots; /* 1..=384 */
-  const void* places; /* read: i32 [384], at a multiple of 4 */
-  const void* gate; /* read: u8 [384][1152][2560], at a multiple of 8 */
-  const void* gate_scale; /* read: u8 [384][1152][160], at a multiple of 8 */
-  const void* down; /* read: u8 [384][5120][288], at a multiple of 8 */
-  const void* down_scale; /* read: u8 [384][5120][18], at a multiple of 8 */
-  void* requested; /* written: u32 [384], at a multiple of 4 */
-  void* panel; /* written: u8 [384][4700160], at a multiple of 16 */
-} experts_gather_cold_t;
-DOORS_CHECK(sizeof(experts_gather_cold_t) == 88, "layout");
-DOORS_CHECK(offsetof(experts_gather_cold_t, panel) == 80, "layout");
-int32_t experts_gather_cold(const experts_gather_cold_t* d, void* queue);
+/* Take the lent places from the experts that a card has put there while it read */
+typedef struct experts_forget_t {
+  int32_t count; /* 384..=15360. 384 a layer */
+  int32_t own; /* 1..=15360. the lent places have the numbers before this one */
+  void* places; /* read and written: i32 [count], at a multiple of 4. whoever lies there is nowhere from now on */
+} experts_forget_t;
+DOORS_CHECK(sizeof(experts_forget_t) == 16, "layout");
+DOORS_CHECK(offsetof(experts_forget_t, places) == 8, "layout");
+int32_t experts_forget(const experts_forget_t* d, void* queue);
 
 /* Time sixteen expert quarters from the pinned planes during board warm-up */
 typedef struct experts_time_read_t {
   int32_t rank; /* 0..=3 */
-  const void* source; /* read: u8 [16][4700160], at a multiple of 16 */
+  const void* source; /* read: u8 [16][4538368], at a multiple of 16 */
   void* ticks; /* work space: u64 [1], at a multiple of 8 */
-  void* copy; /* written: u8 [16][4700160], at a multiple of 16 */
+  void* copy; /* written: u8 [16][4538368], at a multiple of 16 */
   void* times; /* read and written: u32 [4], at a multiple of 4. microseconds for one quarter, one writer per rank */
 } experts_time_read_t;
 DOORS_CHECK(sizeof(experts_time_read_t) == 40, "layout");
@@ -781,52 +826,22 @@ typedef struct experts_prefetch_read_t {
   const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
   const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
   const void* gate; /* read: u8 [384][1152][2560], at a multiple of 8 */
-  const void* gate_scale; /* read: u8 [384][1152][160], at a multiple of 16 */
+  const void* gate_scale; /* read: u64 [384][36][8][32], at a multiple of 8. twenty scales in a word: placed.cuh */
   const void* down; /* read: u8 [384][5120][288], at a multiple of 8 */
-  const void* down_scale; /* read: u8 [384][5120][18], at a multiple of 16 */
+  const void* down_scale; /* read: u64 [384][160][32], at a multiple of 8 */
   void* plan; /* written: u32 [1153][4], at a multiple of 16 */
   void* order; /* written: u16 [rows][6], at a multiple of 16 */
   void* mid; /* written: half [rows * 6][576], at a multiple of 16 */
   void* output; /* written: half [rows * 6][5120], at a multiple of 8 */
-  int32_t slots; /* 1..=384 */
-  void* places; /* read and written: i32 [384], at a multiple of 4. -1 selects the original quarter, otherwise a local slot */
-  void* cache; /* read and written: u8 [slots][4700160], at a multiple of 16. up codes, up scales, down codes, down scales */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
+  void* places; /* read and written: i32 [384], at a multiple of 4. -1 selects the original quarter, otherwise a place of the pool */
+  void* cache; /* read and written: u8 [slots][4538368], at a multiple of 16. a place holds a quarter whole: up codes, up scales, down codes, down scales */
   void* history; /* read and written: u32 [384], at a multiple of 4 */
   const void* selected; /* read: u32 [386], at a multiple of 4; may be missing. zero the processor's routes, count every visit */
 } experts_prefetch_read_t;
 DOORS_CHECK(sizeof(experts_prefetch_read_t) == 136, "layout");
 DOORS_CHECK(offsetof(experts_prefetch_read_t, selected) == 128, "layout");
 int32_t experts_prefetch_read(const experts_prefetch_read_t* d, void* queue);
-
-/* Use the current cold bank while filling the other one for the following layer */
-typedef struct experts_ahead_read_t {
-  void* status; /* read and written: u32 [1], at a multiple of 4 */
-  int32_t rows; /* 7..=4092 */
-  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
-  const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
-  void* plan; /* written: u32 [1153][4], at a multiple of 16 */
-  void* order; /* written: u16 [rows][6], at a multiple of 16 */
-  void* mid; /* written: half [rows * 6][576], at a multiple of 16 */
-  void* output; /* written: half [rows * 6][5120], at a multiple of 8 */
-  int32_t slots; /* 193..=383 */
-  void* places; /* read and written: i32 [384], at a multiple of 4 */
-  void* cache; /* read and written: u8 [slots][4700160], at a multiple of 16 */
-  void* history; /* read and written: u32 [384], at a multiple of 4 */
-  int32_t layer; /* 0..=19 */
-  int32_t index; /* 0..=8 */
-  int32_t pieces; /* 2..=9 */
-  int32_t group_rows; /* 14..=33252 */
-  const void* group_ids; /* read: i32 [group_rows][6], at a multiple of 4 */
-  const void* source; /* read: u8 [384][4700160], at a multiple of 16 */
-  int32_t width; /* 1..=191 */
-  void* tables; /* read and written: i32 [2][640], at a multiple of 16 */
-  void* pool; /* read and written: u8 [2][width][4700160], at a multiple of 16 */
-  const void* future_places; /* read: i32 [384], at a multiple of 4; may be missing */
-  const void* future; /* read: u8 [384][4700160], at a multiple of 16; may be missing */
-} experts_ahead_read_t;
-DOORS_CHECK(sizeof(experts_ahead_read_t) == 168, "layout");
-DOORS_CHECK(offsetof(experts_ahead_read_t, future) == 160, "layout");
-int32_t experts_ahead_read(const experts_ahead_read_t* d, void* queue);
 
 /* Split the remaining misses, optionally forecast the next bank */
 typedef struct experts_split_sweep_t {
@@ -877,110 +892,132 @@ DOORS_CHECK(sizeof(experts_sweep_sum_t) == 48, "layout");
 DOORS_CHECK(offsetof(experts_sweep_sum_t, sum) == 40, "layout");
 int32_t experts_sweep_sum(const experts_sweep_sum_t* d, void* queue);
 
-/* All routed experts of one layer, in consecutive piece order */
-typedef struct experts_sweep_t {
-  void* status; /* read and written: u32 [1], at a multiple of 4 */
-  int32_t rows; /* 14..=33252 */
-  void* hidden; /* read and written: half [rows][5120], at a multiple of 16. input, then weighted routes rounded before the shared expert */
-  const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
-  const void* gains; /* read: f32 [rows][6], at a multiple of 4 */
-  void* plan; /* work space: u32 [5760][4], at a multiple of 16 */
-  void* order; /* written: u32 [rows][6], at a multiple of 16 */
-  void* mid; /* work space: half [rows * 6][576], at a multiple of 16 */
-  void* band; /* work space: half [rows * 6][256], at a multiple of 16 */
-  int32_t slots; /* 193..=383 */
-  void* places; /* read and written: i32 [384], at a multiple of 4 */
-  void* cache; /* read and written: u8 [slots][4700160], at a multiple of 16 */
-  void* history; /* read and written: u32 [384], at a multiple of 4 */
-  int32_t layer; /* 0..=19 */
-  const void* source; /* read: u8 [384][4700160], at a multiple of 16 */
-  int32_t width; /* 1..=191 */
-  void* tables; /* read and written: i32 [2][640], at a multiple of 16 */
-  void* pool; /* read and written: u8 [2][width][4700160], at a multiple of 16 */
-  const void* future_places; /* read: i32 [384], at a multiple of 4; may be missing */
-  const void* future; /* read: u8 [384][4700160], at a multiple of 16; may be missing */
-  const void* selected; /* read: u32 [770], at a multiple of 4; may be missing */
-} experts_sweep_t;
-DOORS_CHECK(sizeof(experts_sweep_t) == 168, "layout");
-DOORS_CHECK(offsetof(experts_sweep_t, selected) == 160, "layout");
-int32_t experts_sweep(const experts_sweep_t* d, void* queue);
-
-/* Bring the last third of the missing quarters alongside attention */
-typedef struct experts_sweep_pull_t {
-  void* status; /* read and written: u32 [1], at a multiple of 4 */
-  int32_t layer; /* 1..=19 */
-  int32_t start; /* 0..=33251 */
-  int32_t rows; /* 7..=4092 */
-  int32_t total; /* 14..=33252 */
-  const void* source; /* read: u8 [384][4700160], at a multiple of 16 */
-  int32_t width; /* 1..=191 */
-  void* tables; /* read and written: i32 [2][640], at a multiple of 16 */
-  void* pool; /* read and written: u8 [2][width][4700160], at a multiple of 16 */
-} experts_sweep_pull_t;
-DOORS_CHECK(sizeof(experts_sweep_pull_t) == 56, "layout");
-DOORS_CHECK(offsetof(experts_sweep_pull_t, pool) == 48, "layout");
-int32_t experts_sweep_pull(const experts_sweep_pull_t* d, void* queue);
-
 /* Give places to the experts that the routed rows miss, then to those the next rows are likely to miss */
 typedef struct experts_bank_choose_t {
   void* status; /* read and written: u32 [1], at a multiple of 4 */
   int32_t layer; /* 0..=39 */
-  int32_t piece; /* 0..=8. its attention is about to start */
+  int32_t piece; /* 0..=8. its attention is about to start. 0: the layer's first choice, what was sent for it already stays */
   int32_t rows; /* 8..=33252. of all pieces */
-  int32_t first; /* 0..=33251. the rows from here to `routed` were routed since the piece before */
+  int32_t first; /* 0..=33251. the rows from here to `routed` were routed since the choice before */
   int32_t routed; /* 0..=33252 */
   const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
-  int32_t slots; /* 1..=384 */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
   const void* places; /* read: i32 [384], at a multiple of 4 */
   const void* history; /* read: u32 [384], at a multiple of 4 */
   int32_t quota; /* 0..=384. so many at most */
   int32_t width; /* 1..=384 */
-  void* table; /* read and written: i32 [8460], at a multiple of 16. bank.cuh, Table */
+  void* table; /* read and written: i32 [2312], at a multiple of 16. bank.cuh, Table */
+  void* arrivals; /* written: i32 [770], at a multiple of 8. how many, nothing, then expert and place of each */
 } experts_bank_choose_t;
-DOORS_CHECK(sizeof(experts_bank_choose_t) == 80, "layout");
-DOORS_CHECK(offsetof(experts_bank_choose_t, table) == 72, "layout");
+DOORS_CHECK(sizeof(experts_bank_choose_t) == 88, "layout");
+DOORS_CHECK(offsetof(experts_bank_choose_t, arrivals) == 80, "layout");
 int32_t experts_bank_choose(const experts_bank_choose_t* d, void* queue);
 
-/* Bring what was chosen for this piece, on a queue beside its attention */
+/* Fill a borrowed layer's places from its current directory */
+typedef struct experts_refill_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t layer; /* 9..=39 */
+  int32_t slots; /* 1..=15360 */
+  const void* source; /* read: u8 [384][4538368], at a multiple of 16 */
+  const void* places; /* read: i32 [384], at a multiple of 4 */
+  void* cache; /* read and written: u8 [slots][4538368], at a multiple of 16 */
+} experts_refill_t;
+DOORS_CHECK(sizeof(experts_refill_t) == 40, "layout");
+DOORS_CHECK(offsetof(experts_refill_t, cache) == 32, "layout");
+int32_t experts_refill(const experts_refill_t* d, void* queue);
+
+/* Bring arrivals. The runner has the copy engine do it, on a queue beside the main one */
 typedef struct experts_bank_bring_t {
   void* status; /* read and written: u32 [1], at a multiple of 4 */
-  int32_t layer; /* 0..=39 */
-  int32_t piece; /* 0..=8 */
-  const void* source; /* read: u8 [384][4700160], at a multiple of 16 */
+  int32_t half; /* 0..=2. 0: up, 1: down, 2: both */
+  int32_t behind; /* 0..=1. 1: their places are free when all that stands before this in the main queue is done, 0: when they were chosen */
+  const void* source; /* read: u8 [384][4538368], at a multiple of 16. up codes, up scales, down codes, down scales */
   int32_t width; /* 1..=384 */
-  const void* table; /* read: i32 [8460], at a multiple of 16 */
-  void* pool; /* read and written: u8 [width][4700160], at a multiple of 16. up codes, up scales, down codes, down scales */
+  const void* arrivals; /* read: i32 [770], at a multiple of 8 */
+  void* pool; /* read and written: u8 [width][4538368], at a multiple of 16. the same four planes */
 } experts_bank_bring_t;
 DOORS_CHECK(sizeof(experts_bank_bring_t) == 48, "layout");
 DOORS_CHECK(offsetof(experts_bank_bring_t, pool) == 40, "layout");
 int32_t experts_bank_bring(const experts_bank_bring_t* d, void* queue);
 
-/* All routed experts of one layer: those that are there beside the last arrivals, then the arrivals */
-typedef struct experts_bank_sweep_t {
+/* What a layer's rows still miss after the last routing, and the tiles of its products */
+typedef struct experts_bank_rest_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t layer; /* 0..=39 */
+  int32_t rows; /* 8..=33252 */
+  int32_t first; /* 0..=33251. the rows from here on were routed since the choice before */
+  const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
+  const void* places; /* read: i32 [384], at a multiple of 4 */
+  const void* history; /* read: u32 [384], at a multiple of 4 */
+  int32_t width; /* 1..=384 */
+  void* table; /* read and written: i32 [2312], at a multiple of 16 */
+  void* arrivals; /* written: i32 [770], at a multiple of 8. the last ones */
+  const void* selected; /* read: u32 [384], at a multiple of 4; may be missing. not zero: the processor computes this expert's rows */
+  void* plan; /* written: u32 [5760][4], at a multiple of 16 */
+  void* order; /* written: u32 [rows][6], at a multiple of 16 */
+} experts_bank_rest_t;
+DOORS_CHECK(sizeof(experts_bank_rest_t) == 104, "layout");
+DOORS_CHECK(offsetof(experts_bank_rest_t, order) == 96, "layout");
+int32_t experts_bank_rest(const experts_bank_rest_t* d, void* queue);
+
+/* The first products of the experts that are there, or of the last arrivals */
+typedef struct experts_bank_gate_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t late; /* 0..=1 */
+  int32_t rows; /* 8..=33252 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  void* plan; /* read and written: u32 [5760][4], at a multiple of 16 */
+  const void* order; /* read: u32 [rows][6], at a multiple of 16 */
+  void* mid; /* read and written: half [rows * 6][576], at a multiple of 16 */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
+  const void* cache; /* read: u8 [slots][4538368], at a multiple of 16 */
+  int32_t width; /* 1..=384 */
+  const void* pool; /* read: u8 [width][4538368], at a multiple of 16 */
+} experts_bank_gate_t;
+DOORS_CHECK(sizeof(experts_bank_gate_t) == 80, "layout");
+DOORS_CHECK(offsetof(experts_bank_gate_t, pool) == 72, "layout");
+int32_t experts_bank_gate(const experts_bank_gate_t* d, void* queue);
+
+/* The second products of all, in bands of columns, and the weighted sum of every row */
+typedef struct experts_bank_down_t {
   void* status; /* read and written: u32 [1], at a multiple of 4 */
   int32_t rows; /* 8..=33252 */
-  int32_t first; /* 0..=33251. the rows from here on were routed since the last piece's choice */
-  void* hidden; /* read and written: half [rows][5120], at a multiple of 16. input, then weighted routes rounded before the shared expert */
+  void* hidden; /* written: half [rows][5120], at a multiple of 16. weighted routes, rounded before the shared expert */
   const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
   const void* gains; /* read: f32 [rows][6], at a multiple of 4 */
-  void* plan; /* work space: u32 [5760][4], at a multiple of 16 */
-  void* order; /* written: u32 [rows][6], at a multiple of 16 */
-  void* mid; /* work space: half [rows * 6][576], at a multiple of 16 */
+  void* plan; /* read and written: u32 [5760][4], at a multiple of 16 */
+  const void* order; /* read: u32 [rows][6], at a multiple of 16 */
+  const void* mid; /* read: half [rows * 6][576], at a multiple of 16 */
   void* band; /* work space: half [rows * 6][256], at a multiple of 16 */
-  int32_t slots; /* 1..=384 */
-  void* places; /* read and written: i32 [384], at a multiple of 4 */
-  void* cache; /* read and written: u8 [slots][4700160], at a multiple of 16 */
-  void* history; /* read and written: u32 [384], at a multiple of 4 */
-  int32_t layer; /* 0..=39 */
-  const void* source; /* read: u8 [384][4700160], at a multiple of 16 */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
+  const void* cache; /* read: u8 [slots][4538368], at a multiple of 16 */
   int32_t width; /* 1..=384 */
-  void* table; /* read and written: i32 [8460], at a multiple of 16 */
-  void* pool; /* read and written: u8 [width][4700160], at a multiple of 16 */
-  const void* selected; /* read: u32 [384], at a multiple of 4; may be missing. not zero: the processor computes this expert's rows */
-} experts_bank_sweep_t;
-DOORS_CHECK(sizeof(experts_bank_sweep_t) == 152, "layout");
-DOORS_CHECK(offsetof(experts_bank_sweep_t, selected) == 144, "layout");
-int32_t experts_bank_sweep(const experts_bank_sweep_t* d, void* queue);
+  const void* pool; /* read: u8 [width][4538368], at a multiple of 16 */
+  const void* selected; /* read: u32 [384], at a multiple of 4; may be missing */
+} experts_bank_down_t;
+DOORS_CHECK(sizeof(experts_bank_down_t) == 112, "layout");
+DOORS_CHECK(offsetof(experts_bank_down_t, selected) == 104, "layout");
+int32_t experts_bank_down(const experts_bank_down_t* d, void* queue);
+
+/* The keeper takes over arrivals: up behind the first products, down behind the second ones */
+typedef struct experts_bank_keep_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t half; /* 0..=1 */
+  int32_t rows; /* 8..=33252 */
+  const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
+  void* places; /* read and written: i32 [384], at a multiple of 4 */
+  void* cache; /* read and written: u8 [slots][4538368], at a multiple of 16 */
+  void* history; /* read and written: u32 [384], at a multiple of 4 */
+  int32_t width; /* 1..=384 */
+  void* table; /* read and written: i32 [2312], at a multiple of 16 */
+  const void* pool; /* read: u8 [width][4538368], at a multiple of 16 */
+  const void* selected; /* read: u32 [384], at a multiple of 4; may be missing */
+} experts_bank_keep_t;
+DOORS_CHECK(sizeof(experts_bank_keep_t) == 88, "layout");
+DOORS_CHECK(offsetof(experts_bank_keep_t, selected) == 80, "layout");
+int32_t experts_bank_keep(const experts_bank_keep_t* d, void* queue);
 
 /* Add the shared expert to the rounded routes and post the four quarters */
 typedef struct experts_sweep_post_t {
@@ -1012,9 +1049,9 @@ typedef struct experts_host_six_t {
   void* pre; /* written: f32 [rows][4], at a multiple of 16 */
   void* mix; /* written: f32 [rows][20], at a multiple of 16 */
   const void* up; /* read: u8 [384][1152][2560], at a multiple of 8 */
-  const void* up_scale; /* read: u8 [384][1152][160], at a multiple of 16 */
+  const void* up_scale; /* read: u64 [384][36][8][32], at a multiple of 8. twenty scales in a word: placed.cuh */
   const void* down; /* read: u8 [384][5120][288], at a multiple of 8 */
-  const void* down_scale; /* read: u8 [384][5120][18], at a multiple of 16 */
+  const void* down_scale; /* read: u64 [384][160][32], at a multiple of 8 */
   const void* codes0; /* read: u8 [576][2560], at a multiple of 16. the shared expert's gate, then its up, in planes as attention.latent_query has them */
   const void* high0; /* read: u32 [576][160], at a multiple of 16 */
   const void* scale0; /* read: half [576][160][2], at a multiple of 16 */
@@ -1032,15 +1069,18 @@ typedef struct experts_host_six_t {
   void* middle; /* written: half [42][1152], at a multiple of 4. a route's 576 gates, then what they pass on, in the jobs' order; from 36 on the shared expert's rows */
   void* routes; /* written: half [rows * 6][5120], at a multiple of 4. not yet weighted */
   void* shared; /* written: half [rows][5120], at a multiple of 4 */
-  int32_t slots; /* 1..=384 */
-  const void* places; /* read: i32 [384], at a multiple of 4. -1 selects the original quarter, otherwise a local slot */
-  const void* cache; /* read: u8 [slots][4700160], at a multiple of 16. up codes, up scales, down codes, down scales */
+  int32_t slots; /* 1..=15360. places of the pool that all layers share */
+  const void* places; /* read: i32 [384], at a multiple of 4. -1 selects the original quarter, otherwise a place of the pool */
+  const void* cache; /* read: u8 [slots][4538368], at a multiple of 16. a place holds a quarter whole: up codes, up scales, down codes, down scales */
   int32_t layer; /* 0..=39 */
-  void* mail; /* read and written: u32 [22020096], at a multiple of 16; may be missing */
-  void* selected; /* work space: u32 [386], at a multiple of 4 */
+  int32_t rank; /* 0..=3 */
+  void* mail; /* read and written: u32 [22020096], at a multiple of 16. each card writes its quarter of the rows there, the first one the routes and what its layer chose */
+  const void* turn; /* read: u32 [1], at a multiple of 4. the round's own number */
+  const void* shares; /* read: u8 [12], at a multiple of 16. by the kind of a layer (host.cuh, kind_of): so many quarters of a tile the cards compute for every expert without a place */
+  void* asked; /* written: u32 [4], at a multiple of 16. for links.host_settle: a bit for each route without a result here, then one for each that the processor is asked */
 } experts_host_six_t;
-DOORS_CHECK(sizeof(experts_host_six_t) == 288, "layout");
-DOORS_CHECK(offsetof(experts_host_six_t, selected) == 280, "layout");
+DOORS_CHECK(sizeof(experts_host_six_t) == 304, "layout");
+DOORS_CHECK(offsetof(experts_host_six_t, asked) == 296, "layout");
 int32_t experts_host_six(const experts_host_six_t* d, void* queue);
 
 /* Send selected routes to the processor, one outstanding request per board */
@@ -1071,6 +1111,138 @@ typedef struct experts_host_sum_t {
 DOORS_CHECK(sizeof(experts_host_sum_t) == 56, "layout");
 DOORS_CHECK(offsetof(experts_host_sum_t, sum) == 48, "layout");
 int32_t experts_host_sum(const experts_host_sum_t* d, void* queue);
+
+/* Four-part EXL3 experts for a read of 7 to 4,092 rows, writing or adding weighted partial sums */
+typedef struct experts_exl3_read_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4 */
+  int32_t rows; /* 7..=4092 */
+  int32_t held; /* 1..=384 */
+  int32_t words; /* 1..=536870912 */
+  int32_t add; /* 0..=1. 0: write partial sums, 1: add into existing output (e.g. shared expert) */
+  int32_t slots; /* 8448..=24552. max EXL3 route slots per wave that fit in scratch */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
+  const void* gains; /* read: f32 [rows][6], at a multiple of 4 */
+  const void* local; /* read: i32 [384], at a multiple of 16 */
+  const void* blocks; /* read: i32 [held], at a multiple of 16 */
+  const void* bits; /* read: i32 [2][held], at a multiple of 16 */
+  const void* off; /* read: u64 [3][held], at a multiple of 16 */
+  const void* scales; /* read: half [3][held][5760], at a multiple of 16 */
+  const void* tr; /* read: u32 [words], at a multiple of 16 */
+  void* scratch; /* work space: u8 [524288 + (min((rows * 6), slots) * 21760)], at a multiple of 16 */
+  void* output; /* read and written: half [rows][5120], at a multiple of 8 */
+} experts_exl3_read_t;
+DOORS_CHECK(sizeof(experts_exl3_read_t) == 120, "layout");
+DOORS_CHECK(offsetof(experts_exl3_read_t, output) == 112, "layout");
+int32_t experts_exl3_read(const experts_exl3_read_t* d, void* queue);
+
+/* Read the resident native subset of a mixed layer by directory (EXL3 routes skipped by join) */
+typedef struct experts_mixed_read_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
+  int32_t rows; /* 7..=4092 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* ids; /* read: i32 [rows][6], at a multiple of 4 */
+  void* plan; /* written: u32 [1153][4], at a multiple of 16 */
+  void* order; /* written: u16 [rows][6], at a multiple of 16 */
+  void* mid; /* written: half [rows * 6][576], at a multiple of 16 */
+  void* output; /* written: half [rows * 6][5120], at a multiple of 8 */
+  int32_t slots; /* 1..=384 */
+  const void* places; /* read: i32 [384], at a multiple of 4. -1: expert lies in EXL3, otherwise slot in cache */
+  const void* cache; /* read: u8 [slots][4538368], at a multiple of 16. resident native quarters in words.rs form */
+} experts_mixed_read_t;
+DOORS_CHECK(sizeof(experts_mixed_read_t) == 88, "layout");
+DOORS_CHECK(offsetof(experts_mixed_read_t, cache) == 80, "layout");
+int32_t experts_mixed_read(const experts_mixed_read_t* d, void* queue);
+
+/* Six-row router, shared expert, resident native and four-part EXL3 experts in one crew of 160 blocks */
+typedef struct experts_crew_six_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
+  int32_t rows; /* 1..=6 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* router; /* read: u8 [384][5120][2], at a multiple of 16 */
+  const void* bias; /* read: f32 [384], at a multiple of 16 */
+  const void* sums; /* read: f32 [6][80][32], at a multiple of 16 */
+  const void* half; /* read: u8 [1976832], at a multiple of 256 */
+  void* pre; /* written: f32 [rows][4], at a multiple of 16 */
+  void* mix; /* written: f32 [rows][20], at a multiple of 16 */
+  const void* codes0; /* read: u8 [576][2560], at a multiple of 16. the shared expert's gate, then its up */
+  const void* high0; /* read: u32 [576][160], at a multiple of 16 */
+  const void* scale0; /* read: half [576][160][2], at a multiple of 16 */
+  const void* codes1; /* read: u8 [576][2560], at a multiple of 16 */
+  const void* high1; /* read: u32 [576][160], at a multiple of 16 */
+  const void* scale1; /* read: half [576][160][2], at a multiple of 16 */
+  const void* low; /* read: u32 [160][18][32][4], at a multiple of 16. its third matrix */
+  const void* step; /* read: f32 [160][18][32][2], at a multiple of 8 */
+  const void* top; /* read: u32 [160][18][32], at a multiple of 4 */
+  void* scores; /* written: f32 [5][6][384], at a multiple of 16 */
+  void* weights; /* written: f32 [rows][6], at a multiple of 4 */
+  void* ids; /* written: i32 [rows][6], at a multiple of 4 */
+  void* jobs; /* written: u32 [37][4], at a multiple of 16 */
+  void* work; /* read and written: u32 [64], at a multiple of 4. zero before and after */
+  void* middle; /* written: half [42][1152], at a multiple of 4 */
+  void* routes; /* written: half [rows * 6][5120], at a multiple of 8. native and EXL3 routes written; missing routes untouched */
+  void* shared; /* written: half [rows][5120], at a multiple of 4 */
+  int32_t slots; /* 1..=384. resident native quarters of this layer */
+  const void* places; /* read: i32 [384], at a multiple of 4. -1: expert lies in EXL3, otherwise slot in cache */
+  const void* cache; /* read: u8 [slots][4538368], at a multiple of 16. resident native quarters in words.rs form */
+  int32_t held; /* 1..=384. EXL3 experts held on this card */
+  int32_t words; /* 1..=536870912 */
+  const void* local; /* read: i32 [384], at a multiple of 16. -1: expert is native, otherwise slot in EXL3 bank */
+  const void* blocks; /* read: i32 [held], at a multiple of 16 */
+  const void* bits; /* read: i32 [2][held], at a multiple of 16 */
+  const void* off; /* read: u64 [3][held], at a multiple of 16 */
+  const void* scales; /* read: half [3][held][5760], at a multiple of 16 */
+  const void* tr; /* read: u32 [words], at a multiple of 16 */
+  void* scratch; /* work space: u8 [2048 + ((rows * 6) * 42240)], at a multiple of 16 */
+} experts_crew_six_t;
+DOORS_CHECK(sizeof(experts_crew_six_t) == 296, "layout");
+DOORS_CHECK(offsetof(experts_crew_six_t, scratch) == 288, "layout");
+int32_t experts_crew_six(const experts_crew_six_t* d, void* queue);
+
+/* Eight-row router, shared expert, resident native and four-part EXL3 experts in one crew of 160 blocks */
+typedef struct experts_crew_eight_t {
+  void* status; /* read and written: u32 [1], at a multiple of 4. first fault in this rank's exchange header */
+  int32_t rows; /* 1..=8 */
+  const void* hidden; /* read: half [rows][5120], at a multiple of 16 */
+  const void* router; /* read: u8 [384][5120][2], at a multiple of 16 */
+  const void* bias; /* read: f32 [384], at a multiple of 16 */
+  const void* sums; /* read: f32 [8][80][32], at a multiple of 16 */
+  const void* half; /* read: u8 [1976832], at a multiple of 256 */
+  void* pre; /* written: f32 [rows][4], at a multiple of 16 */
+  void* mix; /* written: f32 [rows][20], at a multiple of 16 */
+  const void* codes0; /* read: u8 [576][2560], at a multiple of 16. the shared expert's gate, then its up */
+  const void* high0; /* read: u32 [576][160], at a multiple of 16 */
+  const void* scale0; /* read: half [576][160][2], at a multiple of 16 */
+  const void* codes1; /* read: u8 [576][2560], at a multiple of 16 */
+  const void* high1; /* read: u32 [576][160], at a multiple of 16 */
+  const void* scale1; /* read: half [576][160][2], at a multiple of 16 */
+  const void* low; /* read: u32 [160][18][32][4], at a multiple of 16. its third matrix */
+  const void* step; /* read: f32 [160][18][32][2], at a multiple of 8 */
+  const void* top; /* read: u32 [160][18][32], at a multiple of 4 */
+  void* scores; /* written: f32 [5][8][384], at a multiple of 16 */
+  void* weights; /* written: f32 [rows][6], at a multiple of 4 */
+  void* ids; /* written: i32 [rows][6], at a multiple of 4 */
+  void* jobs; /* written: u32 [49][4], at a multiple of 16 */
+  void* work; /* read and written: u32 [64], at a multiple of 4. zero before and after */
+  void* middle; /* written: half [56][1152], at a multiple of 4 */
+  void* routes; /* written: half [rows * 6][5120], at a multiple of 8. native and EXL3 routes written; missing routes untouched */
+  void* shared; /* written: half [rows][5120], at a multiple of 4 */
+  int32_t slots; /* 1..=384. resident native quarters of this layer */
+  const void* places; /* read: i32 [384], at a multiple of 4. -1: expert lies in EXL3, otherwise slot in cache */
+  const void* cache; /* read: u8 [slots][4538368], at a multiple of 16. resident native quarters in words.rs form */
+  int32_t held; /* 1..=384. EXL3 experts held on this card */
+  int32_t words; /* 1..=536870912 */
+  const void* local; /* read: i32 [384], at a multiple of 16. -1: expert is native, otherwise slot in EXL3 bank */
+  const void* blocks; /* read: i32 [held], at a multiple of 16 */
+  const void* bits; /* read: i32 [2][held], at a multiple of 16 */
+  const void* off; /* read: u64 [3][held], at a multiple of 16 */
+  const void* scales; /* read: half [3][held][5760], at a multiple of 16 */
+  const void* tr; /* read: u32 [words], at a multiple of 16 */
+  void* scratch; /* work space: u8 [2048 + ((rows * 6) * 42240)], at a multiple of 16 */
+} experts_crew_eight_t;
+DOORS_CHECK(sizeof(experts_crew_eight_t) == 296, "layout");
+DOORS_CHECK(offsetof(experts_crew_eight_t, scratch) == 288, "layout");
+int32_t experts_crew_eight(const experts_crew_eight_t* d, void* queue);
 
 #undef DOORS_CHECK
 #ifdef __cplusplus

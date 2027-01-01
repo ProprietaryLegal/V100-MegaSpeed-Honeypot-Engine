@@ -88,7 +88,7 @@ impl Reservations {
 struct Pending {
     order: Arc<Transfer>,
     runs: VecDeque<Run>,
-    tick: Option<u32>,
+    tick: Option<u64>,
     watch: watch::Round,
 }
 
@@ -283,7 +283,7 @@ impl<P: Part> StoredRunner<'_, '_, P> {
                 last = Instant::now();
             }
             let copies = self.lanes.iter().any(|l| l.pending.is_some());
-            match self.runner.next(errands, last, !copies) {
+            match self.runner.next(errands, last, if copies { Rest::Never } else { Rest::Long }) {
                 Ok(errand) => {
                     let copies = |lanes: &[Lane; 2]| usize::from(lanes[0].pending.is_some()) + 2 * usize::from(lanes[1].pending.is_some());
                     match &errand {

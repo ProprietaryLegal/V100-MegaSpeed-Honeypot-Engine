@@ -112,36 +112,42 @@ struct Asked {
   }
 };
 template <int J>
-__device__ __forceinline__ void eight(Tile& sum, const uint4* rows, unsigned low, unsigned high, const Scale& scale) {
-  const uint4 x = __ldg(rows + J * Lines);
+__device__ __forceinline__ void eight(Tile& sum, uint4 x, unsigned low, unsigned high, const Scale& scale) {
   const auto number = [&](unsigned codes) { return as_bits(scale.numbers(codes)); };
   sum.add_row_column(make_uint2(x.x, x.y), make_uint2(number(codes<J, 0>(low, high)), number(codes<J, 1>(low, high))));
   sum.add_row_column(make_uint2(x.z, x.w), make_uint2(number(codes<J, 2>(low, high)), number(codes<J, 3>(low, high))));
 }
 __global__ void __launch_bounds__(Panel) scan(const __grid_constant__ draft_spark_scan_t a) {
-  constexpr int Ahead = 2;
   const int lane = threadIdx.x;
   const Seat seat(lane);
   const uint4* rows = at<uint4>(a.input) + seat.line;
   const Block* blocks = at<Block>(a.panel) + blockIdx.x * Pairs;
-  Asked b[Ahead];
-#pragma unroll
-  for (int i = 0; i < Ahead; ++i) b[i].ask(blocks[i], lane);
+  Asked cur;
+  cur.ask(blocks[0], lane);
   Tile sum;
   sum.clear();
 #pragma unroll 1
   for (int g = 0; g < Pairs; ++g) {
-    const Asked now = b[0];
-#pragma unroll
-    for (int i = 0; i + 1 < Ahead; ++i) b[i] = b[i + 1];
-    if (g + Ahead < Pairs) b[Ahead - 1].ask(blocks[g + Ahead], lane);
-#pragma unroll
-    for (int h = 0; h < 2; ++h) {
-      const Scale scale(now.scale >> 8 * h & 255);
-      const unsigned high = h ? now.high.y : now.high.x;
-      const uint4 *from = rows + (g * 8 + h * 4) * Lines, low = now.low[h];
-      eight<0>(sum, from, low.x, high, scale), eight<1>(sum, from, low.y, high, scale), eight<2>(sum, from, low.z, high, scale), eight<3>(sum, from, low.w, high, scale);
+    // Request L1/L2 input vectors before the next HBM panel block so inputs do not wait behind HBM weights.
+    const uint4* from0 = rows + (g * 8) * Lines;
+    const uint4 x0 = __ldg(from0), x1 = __ldg(from0 + Lines), x2 = __ldg(from0 + 2 * Lines), x3 = __ldg(from0 + 3 * Lines);
+    const uint4* from1 = from0 + 4 * Lines;
+    const uint4 x4 = __ldg(from1), x5 = __ldg(from1 + Lines), x6 = __ldg(from1 + 2 * Lines), x7 = __ldg(from1 + 3 * Lines);
+    Asked next;
+    if (g + 1 < Pairs) next.ask(blocks[g + 1], lane);
+    {
+      const Scale scale(cur.scale & 255);
+      const unsigned high = cur.high.x;
+      const uint4 low = cur.low[0];
+      eight<0>(sum, x0, low.x, high, scale), eight<1>(sum, x1, low.y, high, scale), eight<2>(sum, x2, low.z, high, scale), eight<3>(sum, x3, low.w, high, scale);
     }
+    {
+      const Scale scale(cur.scale >> 8 & 255);
+      const unsigned high = cur.high.y;
+      const uint4 low = cur.low[1];
+      eight<0>(sum, x4, low.x, high, scale), eight<1>(sum, x5, low.y, high, scale), eight<2>(sum, x6, low.z, high, scale), eight<3>(sum, x7, low.w, high, scale);
+    }
+    cur = next;
   }
   float2 v[4] = {{sum.v0, sum.v1}, {sum.v2, sum.v3}, {sum.v4, sum.v5}, {sum.v6, sum.v7}};
 #pragma unroll
@@ -153,7 +159,71 @@ __global__ void __launch_bounds__(Panel) scan(const __grid_constant__ draft_spar
   }
 }
 
-Kernels brought(turn, fit, settle, scan);
+template <int J, int Bands>
+__device__ __forceinline__ void eight_many(Tile (&sum)[Bands], const uint4* base, unsigned low, unsigned high, const Scale& scale) {
+  constexpr int BandVecs = (Inputs / 8) * Lines;
+  const auto number = [&](unsigned c) { return as_bits(scale.numbers(c)); };
+  const uint2 w0 = make_uint2(number(codes<J, 0>(low, high)), number(codes<J, 1>(low, high)));
+  const uint2 w1 = make_uint2(number(codes<J, 2>(low, high)), number(codes<J, 3>(low, high)));
+#pragma unroll
+  for (int b = 0; b < Bands; ++b) {
+    const uint4 x = __ldg(base + b * BandVecs);
+    sum[b].add_row_column(make_uint2(x.x, x.y), w0);
+    sum[b].add_row_column(make_uint2(x.z, x.w), w1);
+  }
+}
+
+template <int Bands>
+__global__ void __launch_bounds__(Panel) scan_many(const __grid_constant__ draft_spark_scan_many_t a) {
+  const int lane = threadIdx.x;
+  const Seat seat(lane);
+  const uint4* const rows = at<uint4>(a.input) + seat.line;
+  const Block* const blocks = at<Block>(a.panel) + blockIdx.x * Pairs;
+  Asked cur;
+  cur.ask(blocks[0], lane);
+  Tile sum[Bands];
+#pragma unroll
+  for (int b = 0; b < Bands; ++b) sum[b].clear();
+#pragma unroll 1
+  for (int g = 0; g < Pairs; ++g) {
+    Asked next;
+    if (g + 1 < Pairs) next.ask(blocks[g + 1], lane);
+    const uint4* const from0 = rows + (g * 8) * Lines;
+    {
+      const Scale scale(cur.scale & 255);
+      const unsigned high = cur.high.x;
+      const uint4 low = cur.low[0];
+      eight_many<0>(sum, from0, low.x, high, scale);
+      eight_many<1>(sum, from0 + Lines, low.y, high, scale);
+      eight_many<2>(sum, from0 + 2 * Lines, low.z, high, scale);
+      eight_many<3>(sum, from0 + 3 * Lines, low.w, high, scale);
+    }
+    const uint4* const from1 = from0 + 4 * Lines;
+    {
+      const Scale scale(cur.scale >> 8 & 255);
+      const unsigned high = cur.high.y;
+      const uint4 low = cur.low[1];
+      eight_many<0>(sum, from1, low.x, high, scale);
+      eight_many<1>(sum, from1 + Lines, low.y, high, scale);
+      eight_many<2>(sum, from1 + 2 * Lines, low.z, high, scale);
+      eight_many<3>(sum, from1 + 3 * Lines, low.w, high, scale);
+    }
+    cur = next;
+  }
+#pragma unroll
+  for (int b = 0; b < Bands; ++b) {
+    float2 v[4] = {{sum[b].v0, sum[b].v1}, {sum[b].v2, sum[b].v3}, {sum[b].v4, sum[b].v5}, {sum[b].v6, sum[b].v7}};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const int line = b * Lines + seat.row + 2 * (i & 1), word = blockIdx.x * Panel + seat.column + 4 * (i >> 1);
+      if (word == a.barred) v[i].x = -INFINITY;
+      if (word + 1 == a.barred) v[i].y = -INFINITY;
+      if (line < a.rows) *reinterpret_cast<half2*>(at<half>(a.output) + line * Words + word) = __float22half2_rn(v[i]);
+    }
+  }
+}
+
+Kernels brought(turn, fit, settle, scan, scan_many<1>, scan_many<2>, scan_many<3>);
 }  // namespace
 
 int32_t draft_spark_panel(const draft_spark_panel_t* d, void* queue) {
@@ -162,3 +232,8 @@ int32_t draft_spark_panel(const draft_spark_panel_t* d, void* queue) {
   return launch(__func__, settle, 640, 256, *d, queue);
 }
 int32_t draft_spark_scan(const draft_spark_scan_t* d, void* queue) { return launch(__func__, scan, Tiles, Panel, *d, queue); }
+int32_t draft_spark_scan_many(const draft_spark_scan_many_t* d, void* queue) {
+  if (d->rows < 1 || d->rows > 24) return refuse(__func__, "rows must lie in 1..=24");
+  auto kernel = d->rows <= 8 ? scan_many<1> : d->rows <= 16 ? scan_many<2> : scan_many<3>;
+  return launch(__func__, kernel, Tiles, Panel, *d, queue);
+}

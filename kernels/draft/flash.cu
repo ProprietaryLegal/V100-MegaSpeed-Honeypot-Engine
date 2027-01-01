@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "../common/rotary.cuh"
 #include "../include/draft_doors.h"
+#include "note.cuh"
+#include "spark_pick.cuh"
 
 namespace {
 using namespace honeypot::flash;
@@ -26,14 +28,20 @@ __global__ void score(Head a) {
     if(lead()) ptr<float>(a.logits)[r*V+id]=v;
   }
 }
-__device__ int best(const float* x) {
+__device__ int best(const float* x, const void* dice, int64_t pos) {
   __shared__ float values[N];
   __shared__ int ids[N];
+  const int* d=ptr<int>(dice);
+  const float temperature=__int_as_float(d[2]);
+  const bool noisy=temperature>0.f;
+  const int64_t key=int64_t(uint64_t(uint32_t(d[0])) | (uint64_t(uint32_t(d[1]))<<32));
+  const uint32_t seed=noisy?row_seed(key,pos+1):0u;
   int t=threadIdx.x, id=t;
   float maximum=-INFINITY;
   for(int j=t;j<V;j+=N) {
     float s=x[j];
     if(!isfinite(s)) { maximum=INFINITY; id=-1; }
+    else if(noisy) { s=__fadd_rn(s/temperature, keyed_noise(seed, uint32_t(j))); }
     if(s>maximum) { maximum=s; id=j; }
   }
   values[t]=maximum; ids[t]=id; __syncthreads();
@@ -54,7 +62,8 @@ __global__ void accept(draft_verify_t a) {
   if(t<14) out[t]=t<2?meta[4+t]:-1;
   __syncthreads();
   for(int r=0;r<a.rows;r++) {
-    id=best(ptr<float>(a.logits)+r*V);
+    const int64_t pos=int64_t(meta[1])+meta[7]-a.rows+r;
+    id=best(ptr<float>(a.logits)+r*V, a.dice, pos);
     if(id<0) { keep=0; id=0; break; }
     if(!t) out[3+r]=id;
     keep++;
@@ -99,7 +108,8 @@ __global__ void mark(Draw a) {
   if(lead()) ptr<float>(a.logits)[a.row*V+j]+=s;
 }
 __global__ void draw(Draw a) {
-  int id=best(ptr<float>(a.logits)+a.row*V), prev=previous(a);
+  const int64_t pos=int64_t(ptr<int>(a.meta)[1])+a.row;
+  int id=best(ptr<float>(a.logits)+a.row*V, a.dice, pos), prev=previous(a);
   const auto* emb=ptr<Byte>(a.matrix)+2*H;
   const auto* w=emb+V*1024;
   float v=0;
@@ -177,6 +187,28 @@ __global__ void confirm(draft_spark_confirm_t a) {
   if(t<8) ptr<int>(a.following)[t]=t==1?m[1]+m[7]-a.rows+n:t==7?5:m[t];
   if(t<5) ptr<int>(a.noise)[t]=t?128799:int(ids[n-1]);
 }
+__global__ void confirm_wide(draft_spark_confirm_wide_t a) {
+  const int t=threadIdx.x;
+  const int n0=*ptr<int>(a.kept0), n1=*ptr<int>(a.kept1);
+  const int* m=ptr<int>(a.meta);
+  auto* ids0=ptr<uint64_t>(a.tokens0);
+  auto* ids1=ptr<uint64_t>(a.tokens1);
+  int* out0=ptr<int>(a.report);
+  int* out1=out0+14;
+  // Nonfinite in slice 0 (n0==0) is sticky; nonfinite in slice 1 matters only when slice 0 crosses the seam.
+  const bool seam=(n0==6) && (int(ids0[5])==ptr<int>(a.drafts)[6]);
+  const bool ok1=n1>0;
+  const int k0=(seam && !ok1)?0:n0;
+  const int total=(seam && ok1)?(6+n1):k0;
+  const int last=(seam && ok1)?int(ids1[n1-1]):(k0>0?int(ids0[k0-1]):0);
+  if(t<14) {
+    out0[t]=t<2?m[t+4]:t==2?k0:t<3+k0?int(ids0[t-3]):-1;
+    const int r1=(seam && ok1)?n1:0;
+    out1[t]=t<2?m[t+4]:t==2?(seam?n1:0):t<3+r1?int(ids1[t-3]):-1;
+  }
+  if(t<8) ptr<int>(a.following)[t]=t==1?m[1]+total:t==7?5:m[t];
+  if(t<5) ptr<int>(a.noise)[t]=t?128799:last;
+}
 __global__ void flat(draft_spark_flat_t a) {
   int t=threadIdx.x+N*blockIdx.x,r=t/H;
   const int* m=ptr<int>(a.meta);
@@ -189,17 +221,13 @@ __global__ void flat(draft_spark_flat_t a) {
 __global__ void note(draft_spark_note_t a) {
   int t=threadIdx.x;
   if(t<5) {
-    float value=ptr<float>(a.trust)[t+5];
-    auto id=ptr<uint64_t>(a.tokens)[t];
-    // The chain writes all ones for a guess that is not worth its row, so also for every one from the first certainty on that is no number: -2 tells the host.
-    // The words of a round never hang on a guess. A guess that counts and has no certainty, or is no word, does not come from that chain.
-    const bool none=id==~0ull,number=isfinite(value);
-    if(!none&&(!number||id>=V)) atomicExch(ptr<int>(a.report)+2,0);
-    ptr<int>(a.report)[9+t]=none&&!number?-2:int(id);
+    const float value=ptr<float>(a.trust)[t+5];
+    const uint64_t id=ptr<uint64_t>(a.tokens)[t];
+    ptr<int>(a.report)[9+t]=honeypot::draft::pack_draft_word(id,value,V,ptr<int>(a.report));
     ptr<float>(a.confidence)[t]=value;
   }
 }
-honeypot::Kernels adapters(stamp,confirm,flat,note);
+honeypot::Kernels adapters(stamp,confirm,confirm_wide,flat,note);
 }
 int32_t draft_spark_stamp(const draft_spark_stamp_t* d,void* q) {
   int n=d->rows*32;
@@ -207,6 +235,10 @@ int32_t draft_spark_stamp(const draft_spark_stamp_t* d,void* q) {
 }
 int32_t draft_spark_confirm(const draft_spark_confirm_t* d,void* q) {
   return honeypot::launch(__func__,confirm,1,32,*d,q);
+}
+int32_t draft_spark_confirm_wide(const draft_spark_confirm_wide_t* d,void* q) {
+  if(d->rows<7 || d->rows>8) return honeypot::refuse(__func__,"rows must be 7 or 8");
+  return honeypot::launch(__func__,confirm_wide,1,32,*d,q);
 }
 int32_t draft_spark_flat(const draft_spark_flat_t* d,void* q) {
   if(bool(d->wide)!=bool(d->hidden)||bool(d->pre)!=bool(d->hidden)) return honeypot::refuse(__func__,"rows to collapse, or none");

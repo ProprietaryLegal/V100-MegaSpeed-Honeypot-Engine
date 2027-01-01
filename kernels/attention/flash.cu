@@ -314,7 +314,21 @@ __global__ void index_clock(attention_latent_index_clock_t a) {
   float* angle=ptr<float>(a.angles)+r*64;
   sincosf(p*f,angle+32+k,angle+k);
 }
-honeypot::Kernels brought(index_clock,raw_norm,prepare,native_groups,frame,remap,project,normalize_inputs,project_q,turn,raw,compress,tails,index_projection,select_keys,read_heads,group_out,result);
+__global__ void prepare_both(attention_latent_clock_both_t a) {
+  const bool indexed = blockIdx.x >= 2;
+  const int t = (blockIdx.x & 1) * N + threadIdx.x;
+  if (t >= 192) return;
+  const int r = t / 32, i = t % 32, p = ptr<int>(a.meta)[1] + a.first + r;
+  if (!i) {
+    ptr<uint64_t>(indexed ? a.positions1 : a.positions0)[r] = p;
+    ptr<Byte>(indexed ? a.valid1 : a.valid0)[r] = r < a.rows;
+  }
+  float theta = p * powf(indexed ? 160000.f : 10000.f, -i / 32.f);
+  if (indexed) theta *= 1.f - 0.9375f * fminf(1.f, fmaxf(0.f, (i - 15) * .1f));
+  float* turns = ptr<float>(indexed ? a.angles1 : a.angles0) + 64 * r;
+  sincosf(theta, turns + 32 + i, turns + i);
+}
+honeypot::Kernels brought(index_clock,raw_norm,prepare,prepare_both,native_groups,frame,remap,project,normalize_inputs,project_q,turn,raw,compress,tails,index_projection,select_keys,read_heads,group_out,result);
 } // namespace
 
 int32_t attention_latent(const attention_latent_t* d,void* q) {
@@ -369,6 +383,9 @@ int32_t attention_latent_clock(const attention_latent_clock_t* d,void* q) {
   if(!d->scores!=!d->taken||!d->scores!=!d->made||(d->scores&&!d->indexed))
     return honeypot::refuse(__func__,"all three scratch banks or none, and none without picks");
   return honeypot::launch(__func__,prepare,d->scores?480:2,N,*d,q);
+}
+int32_t attention_latent_clock_both(const attention_latent_clock_both_t* d, void* q) {
+  return honeypot::launch(__func__, prepare_both, 4, N, *d, q);
 }
 int32_t attention_latent_finish(const attention_latent_finish_t* d,void* q) {
   if(d->span!=256+plane(2048,4096)+plane(H,2048)) return honeypot::refuse(__func__,"output extent");

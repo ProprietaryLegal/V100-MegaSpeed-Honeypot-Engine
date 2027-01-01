@@ -38,5 +38,37 @@ __device__ __forceinline__ void chain(float (&c)[8], const half* a, const half* 
   }
 }
 
+// Pipelined chain: double-buffers 16 places (Ahead=2) and requests activations `a` BEFORE weights `b`.
+// Exact same MMA step order (k = 0, 4, 8, ...), bit-for-bit identical to `chain`.
+template <int Places>
+__device__ __forceinline__ void chain_pipe(float (&c)[8], const half* a, const half* b) {
+  constexpr int Ahead = 2;
+  static_assert(Places % (Ahead * Load) == 0);
+  uint4 pa[Ahead], pb[Ahead], na[Ahead], nb[Ahead];
+#pragma unroll
+  for (int i = 0; i < Ahead; ++i) pa[i] = __ldg(reinterpret_cast<const uint4*>(a) + i);
+#pragma unroll
+  for (int i = 0; i < Ahead; ++i) pb[i] = __ldg(reinterpret_cast<const uint4*>(b) + i);
+#pragma unroll 1
+  for (int k = 0; k < Places; k += Ahead * Load) {
+    const int kn = k + Ahead * Load;
+    if (kn < Places) {
+#pragma unroll
+      for (int i = 0; i < Ahead; ++i) na[i] = __ldg(reinterpret_cast<const uint4*>(a + kn) + i);
+#pragma unroll
+      for (int i = 0; i < Ahead; ++i) nb[i] = __ldg(reinterpret_cast<const uint4*>(b + kn) + i);
+    }
+#pragma unroll
+    for (int i = 0; i < Ahead; ++i) {
+      mma(c, make_uint2(pa[i].x, pa[i].y), make_uint2(pb[i].x, pb[i].y));
+      mma(c, make_uint2(pa[i].z, pa[i].w), make_uint2(pb[i].z, pb[i].w));
+    }
+    if (kn < Places) {
+#pragma unroll
+      for (int i = 0; i < Ahead; ++i) pa[i] = na[i], pb[i] = nb[i];
+    }
+  }
+}
+
 __device__ __forceinline__ float rounded(float v) { return __half2float(__float2half_rn(v)); }
 }  // namespace

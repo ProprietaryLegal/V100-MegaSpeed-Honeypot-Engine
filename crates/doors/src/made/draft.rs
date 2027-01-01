@@ -41,10 +41,13 @@ pub struct Draft {
     spark_verify: unsafe extern "C" fn(*const RawSparkVerify, Handle) -> i32,
     spark_verify_four: unsafe extern "C" fn(*const RawSparkVerifyFour, Handle) -> i32,
     spark_attend: unsafe extern "C" fn(*const RawSparkAttend, Handle) -> i32,
+    spark_attend_many: unsafe extern "C" fn(*const RawSparkAttendMany, Handle) -> i32,
     spark_context: unsafe extern "C" fn(*const RawSparkContext, Handle) -> i32,
+    spark_context_many: unsafe extern "C" fn(*const RawSparkContextMany, Handle) -> i32,
     spark_head: unsafe extern "C" fn(*const RawSparkHead, Handle) -> i32,
     spark_chain: unsafe extern "C" fn(*const RawSparkChain, Handle) -> i32,
     spark_chain_four: unsafe extern "C" fn(*const RawSparkChainFour, Handle) -> i32,
+    spark_chain_four_many: unsafe extern "C" fn(*const RawSparkChainFourMany, Handle) -> i32,
     spark_draw: unsafe extern "C" fn(*const RawSparkDraw, Handle) -> i32,
     spark_weigh: unsafe extern "C" fn(*const RawSparkWeigh, Handle) -> i32,
     spark_last: unsafe extern "C" fn(*const RawSparkLast, Handle) -> i32,
@@ -52,9 +55,13 @@ pub struct Draft {
     spark_weigh_four: unsafe extern "C" fn(*const RawSparkWeighFour, Handle) -> i32,
     spark_last_four: unsafe extern "C" fn(*const RawSparkLastFour, Handle) -> i32,
     spark_open: unsafe extern "C" fn(*const RawSparkOpen, Handle) -> i32,
+    spark_open_many: unsafe extern "C" fn(*const RawSparkOpenMany, Handle) -> i32,
     spark_up: unsafe extern "C" fn(*const RawSparkUp, Handle) -> i32,
+    spark_up_many: unsafe extern "C" fn(*const RawSparkUpMany, Handle) -> i32,
     spark_down: unsafe extern "C" fn(*const RawSparkDown, Handle) -> i32,
+    spark_down_many: unsafe extern "C" fn(*const RawSparkDownMany, Handle) -> i32,
     spark_settle: unsafe extern "C" fn(*const RawSparkSettle, Handle) -> i32,
+    spark_settle_many: unsafe extern "C" fn(*const RawSparkSettleMany, Handle) -> i32,
     verify: unsafe extern "C" fn(*const RawVerify, Handle) -> i32,
     context: unsafe extern "C" fn(*const RawContext, Handle) -> i32,
     markov: unsafe extern "C" fn(*const RawMarkov, Handle) -> i32,
@@ -70,12 +77,19 @@ pub struct Draft {
     chain: unsafe extern "C" fn(*const RawChain, Handle) -> i32,
     spark_stamp: unsafe extern "C" fn(*const RawSparkStamp, Handle) -> i32,
     spark_confirm: unsafe extern "C" fn(*const RawSparkConfirm, Handle) -> i32,
+    spark_confirm_wide: unsafe extern "C" fn(*const RawSparkConfirmWide, Handle) -> i32,
     spark_flat: unsafe extern "C" fn(*const RawSparkFlat, Handle) -> i32,
     spark_note: unsafe extern "C" fn(*const RawSparkNote, Handle) -> i32,
     spark_logits: unsafe extern "C" fn(*const RawSparkLogits, Handle) -> i32,
     spark_panel: unsafe extern "C" fn(*const RawSparkPanel, Handle) -> i32,
     spark_scan: unsafe extern "C" fn(*const RawSparkScan, Handle) -> i32,
     spark_sift: unsafe extern "C" fn(*const RawSparkSift, Handle) -> i32,
+    spark_flat_head: unsafe extern "C" fn(*const RawSparkFlatHead, Handle) -> i32,
+    spark_flat_head_multi: unsafe extern "C" fn(*const RawSparkFlatHeadMulti, Handle) -> i32,
+    spark_scan_many: unsafe extern "C" fn(*const RawSparkScanMany, Handle) -> i32,
+    spark_chain_head_multi: unsafe extern "C" fn(*const RawSparkChainHeadMulti, Handle) -> i32,
+    spark_sift_confirm: unsafe extern "C" fn(*const RawSparkSiftConfirm, Handle) -> i32,
+    spark_sift_confirm_many: unsafe extern "C" fn(*const RawSparkSiftConfirmMany, Handle) -> i32,
     nano_keys: unsafe extern "C" fn(*const RawNanoKeys, Handle) -> i32,
     nano_search: unsafe extern "C" fn(*const RawNanoSearch, Handle) -> i32,
     qwen_screen: unsafe extern "C" fn(*const RawQwenScreen, Handle) -> i32,
@@ -89,7 +103,7 @@ impl Draft {
         let library = Library::own(&file(folder, "draft")?)?;
         // SAFETY: every library of ours has these entries with these signatures; the fingerprint covers all others.
         unsafe {
-            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x482f5abbe33b663d)?;
+            fits("draft", library.entry::<unsafe extern "C" fn() -> u64>("draft_doors")?(), 0x1fdf8dbddf124c64)?;
             Ok(Self {
                 why: library.entry("draft_why")?,
                 ready: library.entry("draft_open")?,
@@ -126,10 +140,13 @@ impl Draft {
                 spark_verify: library.entry("draft_spark_verify")?,
                 spark_verify_four: library.entry("draft_spark_verify_four")?,
                 spark_attend: library.entry("draft_spark_attend")?,
+                spark_attend_many: library.entry("draft_spark_attend_many")?,
                 spark_context: library.entry("draft_spark_context")?,
+                spark_context_many: library.entry("draft_spark_context_many")?,
                 spark_head: library.entry("draft_spark_head")?,
                 spark_chain: library.entry("draft_spark_chain")?,
                 spark_chain_four: library.entry("draft_spark_chain_four")?,
+                spark_chain_four_many: library.entry("draft_spark_chain_four_many")?,
                 spark_draw: library.entry("draft_spark_draw")?,
                 spark_weigh: library.entry("draft_spark_weigh")?,
                 spark_last: library.entry("draft_spark_last")?,
@@ -137,9 +154,13 @@ impl Draft {
                 spark_weigh_four: library.entry("draft_spark_weigh_four")?,
                 spark_last_four: library.entry("draft_spark_last_four")?,
                 spark_open: library.entry("draft_spark_open")?,
+                spark_open_many: library.entry("draft_spark_open_many")?,
                 spark_up: library.entry("draft_spark_up")?,
+                spark_up_many: library.entry("draft_spark_up_many")?,
                 spark_down: library.entry("draft_spark_down")?,
+                spark_down_many: library.entry("draft_spark_down_many")?,
                 spark_settle: library.entry("draft_spark_settle")?,
+                spark_settle_many: library.entry("draft_spark_settle_many")?,
                 verify: library.entry("draft_verify")?,
                 context: library.entry("draft_context")?,
                 markov: library.entry("draft_markov")?,
@@ -155,12 +176,19 @@ impl Draft {
                 chain: library.entry("draft_chain")?,
                 spark_stamp: library.entry("draft_spark_stamp")?,
                 spark_confirm: library.entry("draft_spark_confirm")?,
+                spark_confirm_wide: library.entry("draft_spark_confirm_wide")?,
                 spark_flat: library.entry("draft_spark_flat")?,
                 spark_note: library.entry("draft_spark_note")?,
                 spark_logits: library.entry("draft_spark_logits")?,
                 spark_panel: library.entry("draft_spark_panel")?,
                 spark_scan: library.entry("draft_spark_scan")?,
                 spark_sift: library.entry("draft_spark_sift")?,
+                spark_flat_head: library.entry("draft_spark_flat_head")?,
+                spark_flat_head_multi: library.entry("draft_spark_flat_head_multi")?,
+                spark_scan_many: library.entry("draft_spark_scan_many")?,
+                spark_chain_head_multi: library.entry("draft_spark_chain_head_multi")?,
+                spark_sift_confirm: library.entry("draft_spark_sift_confirm")?,
+                spark_sift_confirm_many: library.entry("draft_spark_sift_confirm_many")?,
                 nano_keys: library.entry("draft_nano_keys")?,
                 nano_search: library.entry("draft_nano_search")?,
                 qwen_screen: library.entry("draft_qwen_screen")?,
@@ -4131,6 +4159,614 @@ impl SparkAttend {
     }
 }
 
+/// Two to four chats (10, 15, or 20 draft rows) in one cooperative launch, reading the five attention matrices once
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkAttendMany {
+    /// 2..=4
+    pub chats: i32,
+    /// 1..=1048576
+    pub block: i32,
+    /// 1..=1048576
+    pub pages: i32,
+    /// read: u8 [40][320][32][16], at a multiple of 16
+    pub qa: Spot,
+    /// read: u8 [40][160], at a multiple of 16
+    pub qa_scale: Spot,
+    /// read: u8 [16][320][32][16], at a multiple of 16
+    pub kv: Spot,
+    /// read: u8 [16][160], at a multiple of 16
+    pub kv_scale: Spot,
+    /// read: u8 [256][80][32][16], at a multiple of 16
+    pub qb: Spot,
+    /// read: u8 [256][40], at a multiple of 16
+    pub qb_scale: Spot,
+    /// read: u8 [32][256][32][16], at a multiple of 16
+    pub oa0: Spot,
+    /// read: u8 [32][128], at a multiple of 16
+    pub oa0_scale: Spot,
+    /// read: u8 [32][256][32][16], at a multiple of 16
+    pub oa1: Spot,
+    /// read: u8 [32][128], at a multiple of 16
+    pub oa1_scale: Spot,
+    /// read: u8 [160][128][32][16], at a multiple of 16
+    pub ob: Spot,
+    /// read: u8 [160][64], at a multiple of 16
+    pub ob_scale: Spot,
+    /// read: half [chats * 5][5120], at a multiple of 16
+    pub input: Spot,
+    /// read: f32 [1280], at a multiple of 4
+    pub qnorm: Spot,
+    /// read: f32 [512], at a multiple of 4
+    pub knorm: Spot,
+    /// read: u64 [5], at a multiple of 8
+    pub positions0: Spot,
+    /// read: u64 [5], at a multiple of 8
+    pub positions1: Spot,
+    /// read: u64 [5], at a multiple of 8; may be missing
+    pub positions2: Option<Spot>,
+    /// read: u64 [5], at a multiple of 8; may be missing
+    pub positions3: Option<Spot>,
+    /// read: u64 [5], at a multiple of 8
+    pub slots0: Spot,
+    /// read: u64 [5], at a multiple of 8
+    pub slots1: Spot,
+    /// read: u64 [5], at a multiple of 8; may be missing
+    pub slots2: Option<Spot>,
+    /// read: u64 [5], at a multiple of 8; may be missing
+    pub slots3: Option<Spot>,
+    /// read: f32 [5][64], at a multiple of 4
+    pub angles0: Spot,
+    /// read: f32 [5][64], at a multiple of 4
+    pub angles1: Spot,
+    /// read: f32 [5][64], at a multiple of 4; may be missing
+    pub angles2: Option<Spot>,
+    /// read: f32 [5][64], at a multiple of 4; may be missing
+    pub angles3: Option<Spot>,
+    /// read and written: half [pages][block][512], at a multiple of 16
+    pub cache0: Spot,
+    /// read and written: half [pages][block][512], at a multiple of 16
+    pub cache1: Spot,
+    /// read and written: half [pages][block][512], at a multiple of 16; may be missing
+    pub cache2: Option<Spot>,
+    /// read and written: half [pages][block][512], at a multiple of 16; may be missing
+    pub cache3: Option<Spot>,
+    /// read: i32 [up(1048576, block) / block], at a multiple of 4
+    pub table0: Spot,
+    /// read: i32 [up(1048576, block) / block], at a multiple of 4
+    pub table1: Spot,
+    /// read: i32 [up(1048576, block) / block], at a multiple of 4; may be missing
+    pub table2: Option<Spot>,
+    /// read: i32 [up(1048576, block) / block], at a multiple of 4; may be missing
+    pub table3: Option<Spot>,
+    /// read: f32 [16], at a multiple of 4
+    pub sink: Spot,
+    /// work space: half [chats * 5][1280], at a multiple of 16
+    pub low: Spot,
+    /// work space: half [chats * 5][512], at a multiple of 16
+    pub raw: Spot,
+    /// work space: half [chats * 5][512], at a multiple of 16
+    pub keys: Spot,
+    /// work space: half [chats * 5][8192], at a multiple of 16
+    pub query: Spot,
+    /// work space: half [chats * 5][8192], at a multiple of 16
+    pub seen: Spot,
+    /// work space: half [chats * 5][2048], at a multiple of 16
+    pub mid: Spot,
+    /// work space: f32 [chats * 5][64], at a multiple of 4
+    pub turn: Spot,
+    /// work space: f32 [chats * 5][16][4][160], at a multiple of 4
+    pub scores: Spot,
+    /// read and written: u32 [1], at a multiple of 4
+    pub arrived: Spot,
+    /// written: half [chats * 5][5120], at a multiple of 16
+    pub output: Spot,
+    /// 0..=20
+    pub late: i32,
+    /// read: f32 [chats * 5][80][32], at a multiple of 16; may be missing
+    pub sums: Option<Spot>,
+    /// read: u8 [1976832], at a multiple of 256; may be missing
+    pub half: Option<Spot>,
+    /// written: f32 [late][4], at a multiple of 16; may be missing
+    pub pre: Option<Spot>,
+    /// written: f32 [late][20], at a multiple of 16; may be missing
+    pub mix: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkAttendMany {
+    chats: i32,
+    block: i32,
+    pages: i32,
+    qa: u64,
+    qa_scale: u64,
+    kv: u64,
+    kv_scale: u64,
+    qb: u64,
+    qb_scale: u64,
+    oa0: u64,
+    oa0_scale: u64,
+    oa1: u64,
+    oa1_scale: u64,
+    ob: u64,
+    ob_scale: u64,
+    input: u64,
+    qnorm: u64,
+    knorm: u64,
+    positions0: u64,
+    positions1: u64,
+    positions2: u64,
+    positions3: u64,
+    slots0: u64,
+    slots1: u64,
+    slots2: u64,
+    slots3: u64,
+    angles0: u64,
+    angles1: u64,
+    angles2: u64,
+    angles3: u64,
+    cache0: u64,
+    cache1: u64,
+    cache2: u64,
+    cache3: u64,
+    table0: u64,
+    table1: u64,
+    table2: u64,
+    table3: u64,
+    sink: u64,
+    low: u64,
+    raw: u64,
+    keys: u64,
+    query: u64,
+    seen: u64,
+    mid: u64,
+    turn: u64,
+    scores: u64,
+    arrived: u64,
+    output: u64,
+    late: i32,
+    sums: u64,
+    half: u64,
+    pre: u64,
+    mix: u64,
+}
+const _: () = assert!(size_of::<RawSparkAttendMany>() == 424 && std::mem::offset_of!(RawSparkAttendMany, mix) == 416);
+
+impl SparkAttendMany {
+    pub const NAME: &'static str = "draft_spark_attend_many";
+
+    /// So many bytes `qa` has; none if the numbers make no size.
+    pub fn qa_bytes() -> Option<u64> {
+        bytes(8, &[whole(40), whole(320), whole(32), whole(16)])
+    }
+
+    /// So many bytes `qa_scale` has; none if the numbers make no size.
+    pub fn qa_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(40), whole(160)])
+    }
+
+    /// So many bytes `kv` has; none if the numbers make no size.
+    pub fn kv_bytes() -> Option<u64> {
+        bytes(8, &[whole(16), whole(320), whole(32), whole(16)])
+    }
+
+    /// So many bytes `kv_scale` has; none if the numbers make no size.
+    pub fn kv_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(16), whole(160)])
+    }
+
+    /// So many bytes `qb` has; none if the numbers make no size.
+    pub fn qb_bytes() -> Option<u64> {
+        bytes(8, &[whole(256), whole(80), whole(32), whole(16)])
+    }
+
+    /// So many bytes `qb_scale` has; none if the numbers make no size.
+    pub fn qb_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(256), whole(40)])
+    }
+
+    /// So many bytes `oa0` has; none if the numbers make no size.
+    pub fn oa0_bytes() -> Option<u64> {
+        bytes(8, &[whole(32), whole(256), whole(32), whole(16)])
+    }
+
+    /// So many bytes `oa0_scale` has; none if the numbers make no size.
+    pub fn oa0_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(32), whole(128)])
+    }
+
+    /// So many bytes `oa1` has; none if the numbers make no size.
+    pub fn oa1_bytes() -> Option<u64> {
+        bytes(8, &[whole(32), whole(256), whole(32), whole(16)])
+    }
+
+    /// So many bytes `oa1_scale` has; none if the numbers make no size.
+    pub fn oa1_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(32), whole(128)])
+    }
+
+    /// So many bytes `ob` has; none if the numbers make no size.
+    pub fn ob_bytes() -> Option<u64> {
+        bytes(8, &[whole(160), whole(128), whole(32), whole(16)])
+    }
+
+    /// So many bytes `ob_scale` has; none if the numbers make no size.
+    pub fn ob_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(160), whole(64)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(5)), whole(5120)])
+    }
+
+    /// So many bytes `qnorm` has; none if the numbers make no size.
+    pub fn qnorm_bytes() -> Option<u64> {
+        bytes(32, &[whole(1280)])
+    }
+
+    /// So many bytes `knorm` has; none if the numbers make no size.
+    pub fn knorm_bytes() -> Option<u64> {
+        bytes(32, &[whole(512)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `positions2` has; none if the numbers make no size.
+    pub fn positions2_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `positions3` has; none if the numbers make no size.
+    pub fn positions3_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `slots0` has; none if the numbers make no size.
+    pub fn slots0_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `slots1` has; none if the numbers make no size.
+    pub fn slots1_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `slots2` has; none if the numbers make no size.
+    pub fn slots2_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `slots3` has; none if the numbers make no size.
+    pub fn slots3_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `angles0` has; none if the numbers make no size.
+    pub fn angles0_bytes() -> Option<u64> {
+        bytes(32, &[whole(5), whole(64)])
+    }
+
+    /// So many bytes `angles1` has; none if the numbers make no size.
+    pub fn angles1_bytes() -> Option<u64> {
+        bytes(32, &[whole(5), whole(64)])
+    }
+
+    /// So many bytes `angles2` has; none if the numbers make no size.
+    pub fn angles2_bytes() -> Option<u64> {
+        bytes(32, &[whole(5), whole(64)])
+    }
+
+    /// So many bytes `angles3` has; none if the numbers make no size.
+    pub fn angles3_bytes() -> Option<u64> {
+        bytes(32, &[whole(5), whole(64)])
+    }
+
+    /// So many bytes `cache0` has; none if the numbers make no size.
+    pub fn cache0_bytes(pages: i32, block: i32) -> Option<u64> {
+        bytes(16, &[whole(pages), whole(block), whole(512)])
+    }
+
+    /// So many bytes `cache1` has; none if the numbers make no size.
+    pub fn cache1_bytes(pages: i32, block: i32) -> Option<u64> {
+        bytes(16, &[whole(pages), whole(block), whole(512)])
+    }
+
+    /// So many bytes `cache2` has; none if the numbers make no size.
+    pub fn cache2_bytes(pages: i32, block: i32) -> Option<u64> {
+        bytes(16, &[whole(pages), whole(block), whole(512)])
+    }
+
+    /// So many bytes `cache3` has; none if the numbers make no size.
+    pub fn cache3_bytes(pages: i32, block: i32) -> Option<u64> {
+        bytes(16, &[whole(pages), whole(block), whole(512)])
+    }
+
+    /// So many bytes `table0` has; none if the numbers make no size.
+    pub fn table0_bytes(block: i32) -> Option<u64> {
+        bytes(32, &[over(up(whole(1048576), whole(block)), whole(block))])
+    }
+
+    /// So many bytes `table1` has; none if the numbers make no size.
+    pub fn table1_bytes(block: i32) -> Option<u64> {
+        bytes(32, &[over(up(whole(1048576), whole(block)), whole(block))])
+    }
+
+    /// So many bytes `table2` has; none if the numbers make no size.
+    pub fn table2_bytes(block: i32) -> Option<u64> {
+        bytes(32, &[over(up(whole(1048576), whole(block)), whole(block))])
+    }
+
+    /// So many bytes `table3` has; none if the numbers make no size.
+    pub fn table3_bytes(block: i32) -> Option<u64> {
+        bytes(32, &[over(up(whole(1048576), whole(block)), whole(block))])
+    }
+
+    /// So many bytes `sink` has; none if the numbers make no size.
+    pub fn sink_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `low` has; none if the numbers make no size.
+    pub fn low_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(5)), whole(1280)])
+    }
+
+    /// So many bytes `raw` has; none if the numbers make no size.
+    pub fn raw_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(5)), whole(512)])
+    }
+
+    /// So many bytes `keys` has; none if the numbers make no size.
+    pub fn keys_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(5)), whole(512)])
+    }
+
+    /// So many bytes `query` has; none if the numbers make no size.
+    pub fn query_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(5)), whole(8192)])
+    }
+
+    /// So many bytes `seen` has; none if the numbers make no size.
+    pub fn seen_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(5)), whole(8192)])
+    }
+
+    /// So many bytes `mid` has; none if the numbers make no size.
+    pub fn mid_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(5)), whole(2048)])
+    }
+
+    /// So many bytes `turn` has; none if the numbers make no size.
+    pub fn turn_bytes(chats: i32) -> Option<u64> {
+        bytes(32, &[times(whole(chats), whole(5)), whole(64)])
+    }
+
+    /// So many bytes `scores` has; none if the numbers make no size.
+    pub fn scores_bytes(chats: i32) -> Option<u64> {
+        bytes(32, &[times(whole(chats), whole(5)), whole(16), whole(4), whole(160)])
+    }
+
+    /// So many bytes `arrived` has; none if the numbers make no size.
+    pub fn arrived_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(5)), whole(5120)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(chats: i32) -> Option<u64> {
+        bytes(32, &[times(whole(chats), whole(5)), whole(80), whole(32)])
+    }
+
+    /// So many bytes `half` has; none if the numbers make no size.
+    pub fn half_bytes() -> Option<u64> {
+        bytes(8, &[whole(1976832)])
+    }
+
+    /// So many bytes `pre` has; none if the numbers make no size.
+    pub fn pre_bytes(late: i32) -> Option<u64> {
+        bytes(32, &[whole(late), whole(4)])
+    }
+
+    /// So many bytes `mix` has; none if the numbers make no size.
+    pub fn mix_bytes(late: i32) -> Option<u64> {
+        bytes(32, &[whole(late), whole(20)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("chats", &[self.chats], 2..=4)?;
+        range("block", &[self.block], 1..=1048576)?;
+        range("pages", &[self.pages], 1..=1048576)?;
+        self.qa.takes("qa", Self::qa_bytes(), 16)?;
+        self.qa_scale.takes("qa_scale", Self::qa_scale_bytes(), 16)?;
+        self.kv.takes("kv", Self::kv_bytes(), 16)?;
+        self.kv_scale.takes("kv_scale", Self::kv_scale_bytes(), 16)?;
+        self.qb.takes("qb", Self::qb_bytes(), 16)?;
+        self.qb_scale.takes("qb_scale", Self::qb_scale_bytes(), 16)?;
+        self.oa0.takes("oa0", Self::oa0_bytes(), 16)?;
+        self.oa0_scale.takes("oa0_scale", Self::oa0_scale_bytes(), 16)?;
+        self.oa1.takes("oa1", Self::oa1_bytes(), 16)?;
+        self.oa1_scale.takes("oa1_scale", Self::oa1_scale_bytes(), 16)?;
+        self.ob.takes("ob", Self::ob_bytes(), 16)?;
+        self.ob_scale.takes("ob_scale", Self::ob_scale_bytes(), 16)?;
+        self.input.takes("input", Self::input_bytes(self.chats), 16)?;
+        self.qnorm.takes("qnorm", Self::qnorm_bytes(), 4)?;
+        self.knorm.takes("knorm", Self::knorm_bytes(), 4)?;
+        self.positions0.takes("positions0", Self::positions0_bytes(), 8)?;
+        self.positions1.takes("positions1", Self::positions1_bytes(), 8)?;
+        self.positions2.map_or(Ok(()), |spot| spot.takes("positions2", Self::positions2_bytes(), 8))?;
+        self.positions3.map_or(Ok(()), |spot| spot.takes("positions3", Self::positions3_bytes(), 8))?;
+        self.slots0.takes("slots0", Self::slots0_bytes(), 8)?;
+        self.slots1.takes("slots1", Self::slots1_bytes(), 8)?;
+        self.slots2.map_or(Ok(()), |spot| spot.takes("slots2", Self::slots2_bytes(), 8))?;
+        self.slots3.map_or(Ok(()), |spot| spot.takes("slots3", Self::slots3_bytes(), 8))?;
+        self.angles0.takes("angles0", Self::angles0_bytes(), 4)?;
+        self.angles1.takes("angles1", Self::angles1_bytes(), 4)?;
+        self.angles2.map_or(Ok(()), |spot| spot.takes("angles2", Self::angles2_bytes(), 4))?;
+        self.angles3.map_or(Ok(()), |spot| spot.takes("angles3", Self::angles3_bytes(), 4))?;
+        self.cache0.takes("cache0", Self::cache0_bytes(self.pages, self.block), 16)?;
+        self.cache1.takes("cache1", Self::cache1_bytes(self.pages, self.block), 16)?;
+        self.cache2.map_or(Ok(()), |spot| spot.takes("cache2", Self::cache2_bytes(self.pages, self.block), 16))?;
+        self.cache3.map_or(Ok(()), |spot| spot.takes("cache3", Self::cache3_bytes(self.pages, self.block), 16))?;
+        self.table0.takes("table0", Self::table0_bytes(self.block), 4)?;
+        self.table1.takes("table1", Self::table1_bytes(self.block), 4)?;
+        self.table2.map_or(Ok(()), |spot| spot.takes("table2", Self::table2_bytes(self.block), 4))?;
+        self.table3.map_or(Ok(()), |spot| spot.takes("table3", Self::table3_bytes(self.block), 4))?;
+        self.sink.takes("sink", Self::sink_bytes(), 4)?;
+        self.low.takes("low", Self::low_bytes(self.chats), 16)?;
+        self.raw.takes("raw", Self::raw_bytes(self.chats), 16)?;
+        self.keys.takes("keys", Self::keys_bytes(self.chats), 16)?;
+        self.query.takes("query", Self::query_bytes(self.chats), 16)?;
+        self.seen.takes("seen", Self::seen_bytes(self.chats), 16)?;
+        self.mid.takes("mid", Self::mid_bytes(self.chats), 16)?;
+        self.turn.takes("turn", Self::turn_bytes(self.chats), 4)?;
+        self.scores.takes("scores", Self::scores_bytes(self.chats), 4)?;
+        self.arrived.takes("arrived", Self::arrived_bytes(), 4)?;
+        self.output.takes("output", Self::output_bytes(self.chats), 16)?;
+        range("late", &[self.late], 0..=20)?;
+        self.sums.map_or(Ok(()), |spot| spot.takes("sums", Self::sums_bytes(self.chats), 16))?;
+        self.half.map_or(Ok(()), |spot| spot.takes("half", Self::half_bytes(), 256))?;
+        self.pre.map_or(Ok(()), |spot| spot.takes("pre", Self::pre_bytes(self.late), 16))?;
+        self.mix.map_or(Ok(()), |spot| spot.takes("mix", Self::mix_bytes(self.late), 16))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::In, "qa", self.qa.first(Self::qa_bytes()))),
+            Some((Use::In, "qa_scale", self.qa_scale.first(Self::qa_scale_bytes()))),
+            Some((Use::In, "kv", self.kv.first(Self::kv_bytes()))),
+            Some((Use::In, "kv_scale", self.kv_scale.first(Self::kv_scale_bytes()))),
+            Some((Use::In, "qb", self.qb.first(Self::qb_bytes()))),
+            Some((Use::In, "qb_scale", self.qb_scale.first(Self::qb_scale_bytes()))),
+            Some((Use::In, "oa0", self.oa0.first(Self::oa0_bytes()))),
+            Some((Use::In, "oa0_scale", self.oa0_scale.first(Self::oa0_scale_bytes()))),
+            Some((Use::In, "oa1", self.oa1.first(Self::oa1_bytes()))),
+            Some((Use::In, "oa1_scale", self.oa1_scale.first(Self::oa1_scale_bytes()))),
+            Some((Use::In, "ob", self.ob.first(Self::ob_bytes()))),
+            Some((Use::In, "ob_scale", self.ob_scale.first(Self::ob_scale_bytes()))),
+            Some((Use::In, "input", self.input.first(Self::input_bytes(self.chats)))),
+            Some((Use::In, "qnorm", self.qnorm.first(Self::qnorm_bytes()))),
+            Some((Use::In, "knorm", self.knorm.first(Self::knorm_bytes()))),
+            Some((Use::In, "positions0", self.positions0.first(Self::positions0_bytes()))),
+            Some((Use::In, "positions1", self.positions1.first(Self::positions1_bytes()))),
+            self.positions2.map(|spot| (Use::In, "positions2", spot.first(Self::positions2_bytes()))),
+            self.positions3.map(|spot| (Use::In, "positions3", spot.first(Self::positions3_bytes()))),
+            Some((Use::In, "slots0", self.slots0.first(Self::slots0_bytes()))),
+            Some((Use::In, "slots1", self.slots1.first(Self::slots1_bytes()))),
+            self.slots2.map(|spot| (Use::In, "slots2", spot.first(Self::slots2_bytes()))),
+            self.slots3.map(|spot| (Use::In, "slots3", spot.first(Self::slots3_bytes()))),
+            Some((Use::In, "angles0", self.angles0.first(Self::angles0_bytes()))),
+            Some((Use::In, "angles1", self.angles1.first(Self::angles1_bytes()))),
+            self.angles2.map(|spot| (Use::In, "angles2", spot.first(Self::angles2_bytes()))),
+            self.angles3.map(|spot| (Use::In, "angles3", spot.first(Self::angles3_bytes()))),
+            Some((Use::InOut, "cache0", self.cache0.first(Self::cache0_bytes(self.pages, self.block)))),
+            Some((Use::InOut, "cache1", self.cache1.first(Self::cache1_bytes(self.pages, self.block)))),
+            self.cache2.map(|spot| (Use::InOut, "cache2", spot.first(Self::cache2_bytes(self.pages, self.block)))),
+            self.cache3.map(|spot| (Use::InOut, "cache3", spot.first(Self::cache3_bytes(self.pages, self.block)))),
+            Some((Use::In, "table0", self.table0.first(Self::table0_bytes(self.block)))),
+            Some((Use::In, "table1", self.table1.first(Self::table1_bytes(self.block)))),
+            self.table2.map(|spot| (Use::In, "table2", spot.first(Self::table2_bytes(self.block)))),
+            self.table3.map(|spot| (Use::In, "table3", spot.first(Self::table3_bytes(self.block)))),
+            Some((Use::In, "sink", self.sink.first(Self::sink_bytes()))),
+            Some((Use::Work, "low", self.low.first(Self::low_bytes(self.chats)))),
+            Some((Use::Work, "raw", self.raw.first(Self::raw_bytes(self.chats)))),
+            Some((Use::Work, "keys", self.keys.first(Self::keys_bytes(self.chats)))),
+            Some((Use::Work, "query", self.query.first(Self::query_bytes(self.chats)))),
+            Some((Use::Work, "seen", self.seen.first(Self::seen_bytes(self.chats)))),
+            Some((Use::Work, "mid", self.mid.first(Self::mid_bytes(self.chats)))),
+            Some((Use::Work, "turn", self.turn.first(Self::turn_bytes(self.chats)))),
+            Some((Use::Work, "scores", self.scores.first(Self::scores_bytes(self.chats)))),
+            Some((Use::InOut, "arrived", self.arrived.first(Self::arrived_bytes()))),
+            Some((Use::Out, "output", self.output.first(Self::output_bytes(self.chats)))),
+            self.sums.map(|spot| (Use::In, "sums", spot.first(Self::sums_bytes(self.chats)))),
+            self.half.map(|spot| (Use::In, "half", spot.first(Self::half_bytes()))),
+            self.pre.map(|spot| (Use::Out, "pre", spot.first(Self::pre_bytes(self.late)))),
+            self.mix.map(|spot| (Use::Out, "mix", spot.first(Self::mix_bytes(self.late)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkAttendMany> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkAttendMany {
+            chats: self.chats,
+            block: self.block,
+            pages: self.pages,
+            qa: ground.address(self.qa)?,
+            qa_scale: ground.address(self.qa_scale)?,
+            kv: ground.address(self.kv)?,
+            kv_scale: ground.address(self.kv_scale)?,
+            qb: ground.address(self.qb)?,
+            qb_scale: ground.address(self.qb_scale)?,
+            oa0: ground.address(self.oa0)?,
+            oa0_scale: ground.address(self.oa0_scale)?,
+            oa1: ground.address(self.oa1)?,
+            oa1_scale: ground.address(self.oa1_scale)?,
+            ob: ground.address(self.ob)?,
+            ob_scale: ground.address(self.ob_scale)?,
+            input: ground.address(self.input)?,
+            qnorm: ground.address(self.qnorm)?,
+            knorm: ground.address(self.knorm)?,
+            positions0: ground.address(self.positions0)?,
+            positions1: ground.address(self.positions1)?,
+            positions2: self.positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions3: self.positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            slots0: ground.address(self.slots0)?,
+            slots1: ground.address(self.slots1)?,
+            slots2: self.slots2.map_or(Ok(0), |spot| ground.address(spot))?,
+            slots3: self.slots3.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles0: ground.address(self.angles0)?,
+            angles1: ground.address(self.angles1)?,
+            angles2: self.angles2.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles3: self.angles3.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache0: ground.address(self.cache0)?,
+            cache1: ground.address(self.cache1)?,
+            cache2: self.cache2.map_or(Ok(0), |spot| ground.address(spot))?,
+            cache3: self.cache3.map_or(Ok(0), |spot| ground.address(spot))?,
+            table0: ground.address(self.table0)?,
+            table1: ground.address(self.table1)?,
+            table2: self.table2.map_or(Ok(0), |spot| ground.address(spot))?,
+            table3: self.table3.map_or(Ok(0), |spot| ground.address(spot))?,
+            sink: ground.address(self.sink)?,
+            low: ground.address(self.low)?,
+            raw: ground.address(self.raw)?,
+            keys: ground.address(self.keys)?,
+            query: ground.address(self.query)?,
+            seen: ground.address(self.seen)?,
+            mid: ground.address(self.mid)?,
+            turn: ground.address(self.turn)?,
+            scores: ground.address(self.scores)?,
+            arrived: ground.address(self.arrived)?,
+            output: ground.address(self.output)?,
+            late: self.late,
+            sums: self.sums.map_or(Ok(0), |spot| ground.address(spot))?,
+            half: self.half.map_or(Ok(0), |spot| ground.address(spot))?,
+            pre: self.pre.map_or(Ok(0), |spot| ground.address(spot))?,
+            mix: self.mix.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_attend_many)(&raw, queue) }, of.why)
+    }
+}
+
 /// Three context caches, contiguous prefix of a prompt or round
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SparkContext {
@@ -4292,6 +4928,327 @@ impl SparkContext {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.spark_context)(&raw, queue) }, of.why)
+    }
+}
+
+/// Multi-chat three context caches (2..=4 chats, total rows <= 8) reading the 47.2 MB context matrix once
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkContextMany {
+    /// 2..=4
+    pub chats: i32,
+    /// 2..=8
+    pub rows: i32,
+    /// 1..=6
+    pub rows0: i32,
+    /// 1..=6
+    pub rows1: i32,
+    /// 0..=6
+    pub rows2: i32,
+    /// 0..=6
+    pub rows3: i32,
+    /// read: half [rows][5120], at a multiple of 16
+    pub tap0: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub tap1: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub tap2: Spot,
+    /// read: i32 [1], at a multiple of 4
+    pub kept0: Spot,
+    /// read: i32 [1], at a multiple of 4
+    pub kept1: Spot,
+    /// read: i32 [1], at a multiple of 4; may be missing
+    pub kept2: Option<Spot>,
+    /// read: i32 [1], at a multiple of 4; may be missing
+    pub kept3: Option<Spot>,
+    /// read: u64 [rows0], at a multiple of 8
+    pub positions0: Spot,
+    /// read: u64 [rows1], at a multiple of 8
+    pub positions1: Spot,
+    /// read: u64 [rows2], at a multiple of 8; may be missing
+    pub positions2: Option<Spot>,
+    /// read: u64 [rows3], at a multiple of 8; may be missing
+    pub positions3: Option<Spot>,
+    /// read: half [3][3][16][640][32][8], at a multiple of 16
+    pub matrix: Spot,
+    /// read: f32 [3][512], at a multiple of 4
+    pub norm: Spot,
+    /// read: f32 [rows0][64], at a multiple of 4
+    pub angles0: Spot,
+    /// read: f32 [rows1][64], at a multiple of 4
+    pub angles1: Spot,
+    /// read: f32 [rows2][64], at a multiple of 4; may be missing
+    pub angles2: Option<Spot>,
+    /// read: f32 [rows3][64], at a multiple of 4; may be missing
+    pub angles3: Option<Spot>,
+    /// read and written: half [3][256][512], at a multiple of 16
+    pub ring0: Spot,
+    /// read and written: half [3][256][512], at a multiple of 16
+    pub ring1: Spot,
+    /// read and written: half [3][256][512], at a multiple of 16; may be missing
+    pub ring2: Option<Spot>,
+    /// read and written: half [3][256][512], at a multiple of 16; may be missing
+    pub ring3: Option<Spot>,
+    /// work space: f32 [3][3][8][512], at a multiple of 4
+    pub sums: Spot,
+    /// read and written: i32 [3], at a multiple of 4. zero before and after
+    pub arrived: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkContextMany {
+    chats: i32,
+    rows: i32,
+    rows0: i32,
+    rows1: i32,
+    rows2: i32,
+    rows3: i32,
+    tap0: u64,
+    tap1: u64,
+    tap2: u64,
+    kept0: u64,
+    kept1: u64,
+    kept2: u64,
+    kept3: u64,
+    positions0: u64,
+    positions1: u64,
+    positions2: u64,
+    positions3: u64,
+    matrix: u64,
+    norm: u64,
+    angles0: u64,
+    angles1: u64,
+    angles2: u64,
+    angles3: u64,
+    ring0: u64,
+    ring1: u64,
+    ring2: u64,
+    ring3: u64,
+    sums: u64,
+    arrived: u64,
+}
+const _: () = assert!(size_of::<RawSparkContextMany>() == 208 && std::mem::offset_of!(RawSparkContextMany, arrived) == 200);
+
+impl SparkContextMany {
+    pub const NAME: &'static str = "draft_spark_context_many";
+
+    /// So many bytes `tap0` has; none if the numbers make no size.
+    pub fn tap0_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `tap1` has; none if the numbers make no size.
+    pub fn tap1_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `tap2` has; none if the numbers make no size.
+    pub fn tap2_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `kept0` has; none if the numbers make no size.
+    pub fn kept0_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `kept1` has; none if the numbers make no size.
+    pub fn kept1_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `kept2` has; none if the numbers make no size.
+    pub fn kept2_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `kept3` has; none if the numbers make no size.
+    pub fn kept3_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes(rows0: i32) -> Option<u64> {
+        bytes(64, &[whole(rows0)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes(rows1: i32) -> Option<u64> {
+        bytes(64, &[whole(rows1)])
+    }
+
+    /// So many bytes `positions2` has; none if the numbers make no size.
+    pub fn positions2_bytes(rows2: i32) -> Option<u64> {
+        bytes(64, &[whole(rows2)])
+    }
+
+    /// So many bytes `positions3` has; none if the numbers make no size.
+    pub fn positions3_bytes(rows3: i32) -> Option<u64> {
+        bytes(64, &[whole(rows3)])
+    }
+
+    /// So many bytes `matrix` has; none if the numbers make no size.
+    pub fn matrix_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(3), whole(16), whole(640), whole(32), whole(8)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(3), whole(512)])
+    }
+
+    /// So many bytes `angles0` has; none if the numbers make no size.
+    pub fn angles0_bytes(rows0: i32) -> Option<u64> {
+        bytes(32, &[whole(rows0), whole(64)])
+    }
+
+    /// So many bytes `angles1` has; none if the numbers make no size.
+    pub fn angles1_bytes(rows1: i32) -> Option<u64> {
+        bytes(32, &[whole(rows1), whole(64)])
+    }
+
+    /// So many bytes `angles2` has; none if the numbers make no size.
+    pub fn angles2_bytes(rows2: i32) -> Option<u64> {
+        bytes(32, &[whole(rows2), whole(64)])
+    }
+
+    /// So many bytes `angles3` has; none if the numbers make no size.
+    pub fn angles3_bytes(rows3: i32) -> Option<u64> {
+        bytes(32, &[whole(rows3), whole(64)])
+    }
+
+    /// So many bytes `ring0` has; none if the numbers make no size.
+    pub fn ring0_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(256), whole(512)])
+    }
+
+    /// So many bytes `ring1` has; none if the numbers make no size.
+    pub fn ring1_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(256), whole(512)])
+    }
+
+    /// So many bytes `ring2` has; none if the numbers make no size.
+    pub fn ring2_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(256), whole(512)])
+    }
+
+    /// So many bytes `ring3` has; none if the numbers make no size.
+    pub fn ring3_bytes() -> Option<u64> {
+        bytes(16, &[whole(3), whole(256), whole(512)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes() -> Option<u64> {
+        bytes(32, &[whole(3), whole(3), whole(8), whole(512)])
+    }
+
+    /// So many bytes `arrived` has; none if the numbers make no size.
+    pub fn arrived_bytes() -> Option<u64> {
+        bytes(32, &[whole(3)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("chats", &[self.chats], 2..=4)?;
+        range("rows", &[self.rows], 2..=8)?;
+        range("rows0", &[self.rows0], 1..=6)?;
+        range("rows1", &[self.rows1], 1..=6)?;
+        range("rows2", &[self.rows2], 0..=6)?;
+        range("rows3", &[self.rows3], 0..=6)?;
+        self.tap0.takes("tap0", Self::tap0_bytes(self.rows), 16)?;
+        self.tap1.takes("tap1", Self::tap1_bytes(self.rows), 16)?;
+        self.tap2.takes("tap2", Self::tap2_bytes(self.rows), 16)?;
+        self.kept0.takes("kept0", Self::kept0_bytes(), 4)?;
+        self.kept1.takes("kept1", Self::kept1_bytes(), 4)?;
+        self.kept2.map_or(Ok(()), |spot| spot.takes("kept2", Self::kept2_bytes(), 4))?;
+        self.kept3.map_or(Ok(()), |spot| spot.takes("kept3", Self::kept3_bytes(), 4))?;
+        self.positions0.takes("positions0", Self::positions0_bytes(self.rows0), 8)?;
+        self.positions1.takes("positions1", Self::positions1_bytes(self.rows1), 8)?;
+        self.positions2.map_or(Ok(()), |spot| spot.takes("positions2", Self::positions2_bytes(self.rows2), 8))?;
+        self.positions3.map_or(Ok(()), |spot| spot.takes("positions3", Self::positions3_bytes(self.rows3), 8))?;
+        self.matrix.takes("matrix", Self::matrix_bytes(), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 4)?;
+        self.angles0.takes("angles0", Self::angles0_bytes(self.rows0), 4)?;
+        self.angles1.takes("angles1", Self::angles1_bytes(self.rows1), 4)?;
+        self.angles2.map_or(Ok(()), |spot| spot.takes("angles2", Self::angles2_bytes(self.rows2), 4))?;
+        self.angles3.map_or(Ok(()), |spot| spot.takes("angles3", Self::angles3_bytes(self.rows3), 4))?;
+        self.ring0.takes("ring0", Self::ring0_bytes(), 16)?;
+        self.ring1.takes("ring1", Self::ring1_bytes(), 16)?;
+        self.ring2.map_or(Ok(()), |spot| spot.takes("ring2", Self::ring2_bytes(), 16))?;
+        self.ring3.map_or(Ok(()), |spot| spot.takes("ring3", Self::ring3_bytes(), 16))?;
+        self.sums.takes("sums", Self::sums_bytes(), 4)?;
+        self.arrived.takes("arrived", Self::arrived_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::In, "tap0", self.tap0.first(Self::tap0_bytes(self.rows)))),
+            Some((Use::In, "tap1", self.tap1.first(Self::tap1_bytes(self.rows)))),
+            Some((Use::In, "tap2", self.tap2.first(Self::tap2_bytes(self.rows)))),
+            Some((Use::In, "kept0", self.kept0.first(Self::kept0_bytes()))),
+            Some((Use::In, "kept1", self.kept1.first(Self::kept1_bytes()))),
+            self.kept2.map(|spot| (Use::In, "kept2", spot.first(Self::kept2_bytes()))),
+            self.kept3.map(|spot| (Use::In, "kept3", spot.first(Self::kept3_bytes()))),
+            Some((Use::In, "positions0", self.positions0.first(Self::positions0_bytes(self.rows0)))),
+            Some((Use::In, "positions1", self.positions1.first(Self::positions1_bytes(self.rows1)))),
+            self.positions2.map(|spot| (Use::In, "positions2", spot.first(Self::positions2_bytes(self.rows2)))),
+            self.positions3.map(|spot| (Use::In, "positions3", spot.first(Self::positions3_bytes(self.rows3)))),
+            Some((Use::In, "matrix", self.matrix.first(Self::matrix_bytes()))),
+            Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
+            Some((Use::In, "angles0", self.angles0.first(Self::angles0_bytes(self.rows0)))),
+            Some((Use::In, "angles1", self.angles1.first(Self::angles1_bytes(self.rows1)))),
+            self.angles2.map(|spot| (Use::In, "angles2", spot.first(Self::angles2_bytes(self.rows2)))),
+            self.angles3.map(|spot| (Use::In, "angles3", spot.first(Self::angles3_bytes(self.rows3)))),
+            Some((Use::InOut, "ring0", self.ring0.first(Self::ring0_bytes()))),
+            Some((Use::InOut, "ring1", self.ring1.first(Self::ring1_bytes()))),
+            self.ring2.map(|spot| (Use::InOut, "ring2", spot.first(Self::ring2_bytes()))),
+            self.ring3.map(|spot| (Use::InOut, "ring3", spot.first(Self::ring3_bytes()))),
+            Some((Use::Work, "sums", self.sums.first(Self::sums_bytes()))),
+            Some((Use::InOut, "arrived", self.arrived.first(Self::arrived_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkContextMany> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkContextMany {
+            chats: self.chats,
+            rows: self.rows,
+            rows0: self.rows0,
+            rows1: self.rows1,
+            rows2: self.rows2,
+            rows3: self.rows3,
+            tap0: ground.address(self.tap0)?,
+            tap1: ground.address(self.tap1)?,
+            tap2: ground.address(self.tap2)?,
+            kept0: ground.address(self.kept0)?,
+            kept1: ground.address(self.kept1)?,
+            kept2: self.kept2.map_or(Ok(0), |spot| ground.address(spot))?,
+            kept3: self.kept3.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions0: ground.address(self.positions0)?,
+            positions1: ground.address(self.positions1)?,
+            positions2: self.positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions3: self.positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            matrix: ground.address(self.matrix)?,
+            norm: ground.address(self.norm)?,
+            angles0: ground.address(self.angles0)?,
+            angles1: ground.address(self.angles1)?,
+            angles2: self.angles2.map_or(Ok(0), |spot| ground.address(spot))?,
+            angles3: self.angles3.map_or(Ok(0), |spot| ground.address(spot))?,
+            ring0: ground.address(self.ring0)?,
+            ring1: ground.address(self.ring1)?,
+            ring2: self.ring2.map_or(Ok(0), |spot| ground.address(spot))?,
+            ring3: self.ring3.map_or(Ok(0), |spot| ground.address(spot))?,
+            sums: ground.address(self.sums)?,
+            arrived: ground.address(self.arrived)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_context_many)(&raw, queue) }, of.why)
     }
 }
 
@@ -4950,6 +5907,431 @@ impl SparkChainFour {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.spark_chain_four)(&raw, queue) }, of.why)
+    }
+}
+
+/// Multi-chat DRAFT_TOKENS (2..=4 chats) with optional fused spark_note in one TP4 launch, reading the Q4 table once per step and exchanging all chats together
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkChainFourMany {
+    /// 2..=4
+    pub chats: i32,
+    /// 0..=3
+    pub rank: i32,
+    /// read and written: u8 [1040], at a multiple of 16
+    pub box0: Spot,
+    /// read and written: u8 [1040], at a multiple of 16
+    pub box1: Spot,
+    /// read and written: u8 [1040], at a multiple of 16
+    pub box2: Spot,
+    /// read and written: u8 [1040], at a multiple of 16
+    pub box3: Spot,
+    pub dead: i32,
+    /// read: half [chats * 5][32320], at a multiple of 16
+    pub logits: Spot,
+    /// read: u8 [32320][128], at a multiple of 16
+    pub code: Spot,
+    /// read: f32 [32320][4], at a multiple of 4
+    pub bounds: Spot,
+    /// read: u16 [32320][256], at a multiple of 16
+    pub markov: Spot,
+    /// read: half [129280][256], at a multiple of 16
+    pub embed: Spot,
+    /// read: f32 [129280][4], at a multiple of 4
+    pub token: Spot,
+    /// read: f32 [129280], at a multiple of 4
+    pub error: Spot,
+    /// read and written: i32 [16], at a multiple of 16. anchor64, key64, temp, row_cost, floor[5], arrived, flag[2], pad
+    pub control0: Spot,
+    /// read and written: i32 [16], at a multiple of 16
+    pub control1: Spot,
+    /// read and written: i32 [16], at a multiple of 16; may be missing
+    pub control2: Option<Spot>,
+    /// read and written: i32 [16], at a multiple of 16; may be missing
+    pub control3: Option<Spot>,
+    /// read: u64 [5], at a multiple of 8
+    pub positions0: Spot,
+    /// read: u64 [5], at a multiple of 8
+    pub positions1: Spot,
+    /// read: u64 [5], at a multiple of 8; may be missing
+    pub positions2: Option<Spot>,
+    /// read: u64 [5], at a multiple of 8; may be missing
+    pub positions3: Option<Spot>,
+    /// work space: i32 [43][2], at a multiple of 4
+    pub best: Spot,
+    /// written: u64 [5], at a multiple of 8
+    pub tokens0: Spot,
+    /// written: u64 [5], at a multiple of 8
+    pub tokens1: Spot,
+    /// written: u64 [5], at a multiple of 8; may be missing
+    pub tokens2: Option<Spot>,
+    /// written: u64 [5], at a multiple of 8; may be missing
+    pub tokens3: Option<Spot>,
+    /// read and written: f32 [10], at a multiple of 16
+    pub trust0: Spot,
+    /// read and written: f32 [10], at a multiple of 16
+    pub trust1: Spot,
+    /// read and written: f32 [10], at a multiple of 16; may be missing
+    pub trust2: Option<Spot>,
+    /// read and written: f32 [10], at a multiple of 16; may be missing
+    pub trust3: Option<Spot>,
+    /// read: f32 [256], at a multiple of 4
+    pub trust_embed: Spot,
+    /// read and written: i32 [14], at a multiple of 4; may be missing
+    pub report0: Option<Spot>,
+    /// read and written: i32 [14], at a multiple of 4; may be missing
+    pub report1: Option<Spot>,
+    /// read and written: i32 [14], at a multiple of 4; may be missing
+    pub report2: Option<Spot>,
+    /// read and written: i32 [14], at a multiple of 4; may be missing
+    pub report3: Option<Spot>,
+    /// written: f32 [5], at a multiple of 4; may be missing
+    pub confidence: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkChainFourMany {
+    chats: i32,
+    rank: i32,
+    box0: u64,
+    box1: u64,
+    box2: u64,
+    box3: u64,
+    dead: i32,
+    logits: u64,
+    code: u64,
+    bounds: u64,
+    markov: u64,
+    embed: u64,
+    token: u64,
+    error: u64,
+    control0: u64,
+    control1: u64,
+    control2: u64,
+    control3: u64,
+    positions0: u64,
+    positions1: u64,
+    positions2: u64,
+    positions3: u64,
+    best: u64,
+    tokens0: u64,
+    tokens1: u64,
+    tokens2: u64,
+    tokens3: u64,
+    trust0: u64,
+    trust1: u64,
+    trust2: u64,
+    trust3: u64,
+    trust_embed: u64,
+    report0: u64,
+    report1: u64,
+    report2: u64,
+    report3: u64,
+    confidence: u64,
+}
+const _: () = assert!(size_of::<RawSparkChainFourMany>() == 288 && std::mem::offset_of!(RawSparkChainFourMany, confidence) == 280);
+
+impl SparkChainFourMany {
+    pub const NAME: &'static str = "draft_spark_chain_four_many";
+
+    /// So many bytes `box0` has; none if the numbers make no size.
+    pub fn box0_bytes() -> Option<u64> {
+        bytes(8, &[whole(1040)])
+    }
+
+    /// So many bytes `box1` has; none if the numbers make no size.
+    pub fn box1_bytes() -> Option<u64> {
+        bytes(8, &[whole(1040)])
+    }
+
+    /// So many bytes `box2` has; none if the numbers make no size.
+    pub fn box2_bytes() -> Option<u64> {
+        bytes(8, &[whole(1040)])
+    }
+
+    /// So many bytes `box3` has; none if the numbers make no size.
+    pub fn box3_bytes() -> Option<u64> {
+        bytes(8, &[whole(1040)])
+    }
+
+    /// So many bytes `logits` has; none if the numbers make no size.
+    pub fn logits_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[times(whole(chats), whole(5)), whole(32320)])
+    }
+
+    /// So many bytes `code` has; none if the numbers make no size.
+    pub fn code_bytes() -> Option<u64> {
+        bytes(8, &[whole(32320), whole(128)])
+    }
+
+    /// So many bytes `bounds` has; none if the numbers make no size.
+    pub fn bounds_bytes() -> Option<u64> {
+        bytes(32, &[whole(32320), whole(4)])
+    }
+
+    /// So many bytes `markov` has; none if the numbers make no size.
+    pub fn markov_bytes() -> Option<u64> {
+        bytes(16, &[whole(32320), whole(256)])
+    }
+
+    /// So many bytes `embed` has; none if the numbers make no size.
+    pub fn embed_bytes() -> Option<u64> {
+        bytes(16, &[whole(129280), whole(256)])
+    }
+
+    /// So many bytes `token` has; none if the numbers make no size.
+    pub fn token_bytes() -> Option<u64> {
+        bytes(32, &[whole(129280), whole(4)])
+    }
+
+    /// So many bytes `error` has; none if the numbers make no size.
+    pub fn error_bytes() -> Option<u64> {
+        bytes(32, &[whole(129280)])
+    }
+
+    /// So many bytes `control0` has; none if the numbers make no size.
+    pub fn control0_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control1` has; none if the numbers make no size.
+    pub fn control1_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control2` has; none if the numbers make no size.
+    pub fn control2_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control3` has; none if the numbers make no size.
+    pub fn control3_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `positions2` has; none if the numbers make no size.
+    pub fn positions2_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `positions3` has; none if the numbers make no size.
+    pub fn positions3_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `best` has; none if the numbers make no size.
+    pub fn best_bytes() -> Option<u64> {
+        bytes(32, &[whole(43), whole(2)])
+    }
+
+    /// So many bytes `tokens0` has; none if the numbers make no size.
+    pub fn tokens0_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `tokens1` has; none if the numbers make no size.
+    pub fn tokens1_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `tokens2` has; none if the numbers make no size.
+    pub fn tokens2_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `tokens3` has; none if the numbers make no size.
+    pub fn tokens3_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `trust0` has; none if the numbers make no size.
+    pub fn trust0_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust1` has; none if the numbers make no size.
+    pub fn trust1_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust2` has; none if the numbers make no size.
+    pub fn trust2_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust3` has; none if the numbers make no size.
+    pub fn trust3_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust_embed` has; none if the numbers make no size.
+    pub fn trust_embed_bytes() -> Option<u64> {
+        bytes(32, &[whole(256)])
+    }
+
+    /// So many bytes `report0` has; none if the numbers make no size.
+    pub fn report0_bytes() -> Option<u64> {
+        bytes(32, &[whole(14)])
+    }
+
+    /// So many bytes `report1` has; none if the numbers make no size.
+    pub fn report1_bytes() -> Option<u64> {
+        bytes(32, &[whole(14)])
+    }
+
+    /// So many bytes `report2` has; none if the numbers make no size.
+    pub fn report2_bytes() -> Option<u64> {
+        bytes(32, &[whole(14)])
+    }
+
+    /// So many bytes `report3` has; none if the numbers make no size.
+    pub fn report3_bytes() -> Option<u64> {
+        bytes(32, &[whole(14)])
+    }
+
+    /// So many bytes `confidence` has; none if the numbers make no size.
+    pub fn confidence_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("chats", &[self.chats], 2..=4)?;
+        range("rank", &[self.rank], 0..=3)?;
+        self.box0.takes("box0", Self::box0_bytes(), 16)?;
+        self.box1.takes("box1", Self::box1_bytes(), 16)?;
+        self.box2.takes("box2", Self::box2_bytes(), 16)?;
+        self.box3.takes("box3", Self::box3_bytes(), 16)?;
+        self.logits.takes("logits", Self::logits_bytes(self.chats), 16)?;
+        self.code.takes("code", Self::code_bytes(), 16)?;
+        self.bounds.takes("bounds", Self::bounds_bytes(), 4)?;
+        self.markov.takes("markov", Self::markov_bytes(), 16)?;
+        self.embed.takes("embed", Self::embed_bytes(), 16)?;
+        self.token.takes("token", Self::token_bytes(), 4)?;
+        self.error.takes("error", Self::error_bytes(), 4)?;
+        self.control0.takes("control0", Self::control0_bytes(), 16)?;
+        self.control1.takes("control1", Self::control1_bytes(), 16)?;
+        self.control2.map_or(Ok(()), |spot| spot.takes("control2", Self::control2_bytes(), 16))?;
+        self.control3.map_or(Ok(()), |spot| spot.takes("control3", Self::control3_bytes(), 16))?;
+        self.positions0.takes("positions0", Self::positions0_bytes(), 8)?;
+        self.positions1.takes("positions1", Self::positions1_bytes(), 8)?;
+        self.positions2.map_or(Ok(()), |spot| spot.takes("positions2", Self::positions2_bytes(), 8))?;
+        self.positions3.map_or(Ok(()), |spot| spot.takes("positions3", Self::positions3_bytes(), 8))?;
+        self.best.takes("best", Self::best_bytes(), 4)?;
+        self.tokens0.takes("tokens0", Self::tokens0_bytes(), 8)?;
+        self.tokens1.takes("tokens1", Self::tokens1_bytes(), 8)?;
+        self.tokens2.map_or(Ok(()), |spot| spot.takes("tokens2", Self::tokens2_bytes(), 8))?;
+        self.tokens3.map_or(Ok(()), |spot| spot.takes("tokens3", Self::tokens3_bytes(), 8))?;
+        self.trust0.takes("trust0", Self::trust0_bytes(), 16)?;
+        self.trust1.takes("trust1", Self::trust1_bytes(), 16)?;
+        self.trust2.map_or(Ok(()), |spot| spot.takes("trust2", Self::trust2_bytes(), 16))?;
+        self.trust3.map_or(Ok(()), |spot| spot.takes("trust3", Self::trust3_bytes(), 16))?;
+        self.trust_embed.takes("trust_embed", Self::trust_embed_bytes(), 4)?;
+        self.report0.map_or(Ok(()), |spot| spot.takes("report0", Self::report0_bytes(), 4))?;
+        self.report1.map_or(Ok(()), |spot| spot.takes("report1", Self::report1_bytes(), 4))?;
+        self.report2.map_or(Ok(()), |spot| spot.takes("report2", Self::report2_bytes(), 4))?;
+        self.report3.map_or(Ok(()), |spot| spot.takes("report3", Self::report3_bytes(), 4))?;
+        self.confidence.map_or(Ok(()), |spot| spot.takes("confidence", Self::confidence_bytes(), 4))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "box0", self.box0.first(Self::box0_bytes()))),
+            Some((Use::InOut, "box1", self.box1.first(Self::box1_bytes()))),
+            Some((Use::InOut, "box2", self.box2.first(Self::box2_bytes()))),
+            Some((Use::InOut, "box3", self.box3.first(Self::box3_bytes()))),
+            Some((Use::In, "logits", self.logits.first(Self::logits_bytes(self.chats)))),
+            Some((Use::In, "code", self.code.first(Self::code_bytes()))),
+            Some((Use::In, "bounds", self.bounds.first(Self::bounds_bytes()))),
+            Some((Use::In, "markov", self.markov.first(Self::markov_bytes()))),
+            Some((Use::In, "embed", self.embed.first(Self::embed_bytes()))),
+            Some((Use::In, "token", self.token.first(Self::token_bytes()))),
+            Some((Use::In, "error", self.error.first(Self::error_bytes()))),
+            Some((Use::InOut, "control0", self.control0.first(Self::control0_bytes()))),
+            Some((Use::InOut, "control1", self.control1.first(Self::control1_bytes()))),
+            self.control2.map(|spot| (Use::InOut, "control2", spot.first(Self::control2_bytes()))),
+            self.control3.map(|spot| (Use::InOut, "control3", spot.first(Self::control3_bytes()))),
+            Some((Use::In, "positions0", self.positions0.first(Self::positions0_bytes()))),
+            Some((Use::In, "positions1", self.positions1.first(Self::positions1_bytes()))),
+            self.positions2.map(|spot| (Use::In, "positions2", spot.first(Self::positions2_bytes()))),
+            self.positions3.map(|spot| (Use::In, "positions3", spot.first(Self::positions3_bytes()))),
+            Some((Use::Work, "best", self.best.first(Self::best_bytes()))),
+            Some((Use::Out, "tokens0", self.tokens0.first(Self::tokens0_bytes()))),
+            Some((Use::Out, "tokens1", self.tokens1.first(Self::tokens1_bytes()))),
+            self.tokens2.map(|spot| (Use::Out, "tokens2", spot.first(Self::tokens2_bytes()))),
+            self.tokens3.map(|spot| (Use::Out, "tokens3", spot.first(Self::tokens3_bytes()))),
+            Some((Use::InOut, "trust0", self.trust0.first(Self::trust0_bytes()))),
+            Some((Use::InOut, "trust1", self.trust1.first(Self::trust1_bytes()))),
+            self.trust2.map(|spot| (Use::InOut, "trust2", spot.first(Self::trust2_bytes()))),
+            self.trust3.map(|spot| (Use::InOut, "trust3", spot.first(Self::trust3_bytes()))),
+            Some((Use::In, "trust_embed", self.trust_embed.first(Self::trust_embed_bytes()))),
+            self.report0.map(|spot| (Use::InOut, "report0", spot.first(Self::report0_bytes()))),
+            self.report1.map(|spot| (Use::InOut, "report1", spot.first(Self::report1_bytes()))),
+            self.report2.map(|spot| (Use::InOut, "report2", spot.first(Self::report2_bytes()))),
+            self.report3.map(|spot| (Use::InOut, "report3", spot.first(Self::report3_bytes()))),
+            self.confidence.map(|spot| (Use::Out, "confidence", spot.first(Self::confidence_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkChainFourMany> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkChainFourMany {
+            chats: self.chats,
+            rank: self.rank,
+            box0: ground.address(self.box0)?,
+            box1: ground.address(self.box1)?,
+            box2: ground.address(self.box2)?,
+            box3: ground.address(self.box3)?,
+            dead: self.dead,
+            logits: ground.address(self.logits)?,
+            code: ground.address(self.code)?,
+            bounds: ground.address(self.bounds)?,
+            markov: ground.address(self.markov)?,
+            embed: ground.address(self.embed)?,
+            token: ground.address(self.token)?,
+            error: ground.address(self.error)?,
+            control0: ground.address(self.control0)?,
+            control1: ground.address(self.control1)?,
+            control2: self.control2.map_or(Ok(0), |spot| ground.address(spot))?,
+            control3: self.control3.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions0: ground.address(self.positions0)?,
+            positions1: ground.address(self.positions1)?,
+            positions2: self.positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions3: self.positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            best: ground.address(self.best)?,
+            tokens0: ground.address(self.tokens0)?,
+            tokens1: ground.address(self.tokens1)?,
+            tokens2: self.tokens2.map_or(Ok(0), |spot| ground.address(spot))?,
+            tokens3: self.tokens3.map_or(Ok(0), |spot| ground.address(spot))?,
+            trust0: ground.address(self.trust0)?,
+            trust1: ground.address(self.trust1)?,
+            trust2: self.trust2.map_or(Ok(0), |spot| ground.address(spot))?,
+            trust3: self.trust3.map_or(Ok(0), |spot| ground.address(spot))?,
+            trust_embed: ground.address(self.trust_embed)?,
+            report0: self.report0.map_or(Ok(0), |spot| ground.address(spot))?,
+            report1: self.report1.map_or(Ok(0), |spot| ground.address(spot))?,
+            report2: self.report2.map_or(Ok(0), |spot| ground.address(spot))?,
+            report3: self.report3.map_or(Ok(0), |spot| ground.address(spot))?,
+            confidence: self.confidence.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_chain_four_many)(&raw, queue) }, of.why)
     }
 }
 
@@ -6465,14 +7847,262 @@ impl SparkOpen {
     }
 }
 
+/// Route 10, 15, or 20 multi-chat guesses and project shared gate/up in one launch, grouping shared experts across chats
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkOpenMany {
+    /// 10..=20
+    pub rows: i32,
+    /// read: u8 [18][320][32][16], at a multiple of 16
+    pub gate: Spot,
+    /// read: u8 [18][160], at a multiple of 16
+    pub gate_scale: Spot,
+    /// read: u8 [18][320][32][16], at a multiple of 16
+    pub up: Spot,
+    /// read: u8 [18][160], at a multiple of 16
+    pub up_scale: Spot,
+    /// read: half [rows][5120], at a multiple of 16
+    pub input: Spot,
+    /// read: f32 [128][5120], at a multiple of 4
+    pub router: Spot,
+    /// read: f32 [128], at a multiple of 4
+    pub bias: Spot,
+    /// written: half [rows][1152], at a multiple of 16
+    pub both: Spot,
+    /// written: f32 [rows][128], at a multiple of 4
+    pub logits: Spot,
+    /// written: f32 [rows][3], at a multiple of 4
+    pub probs: Spot,
+    /// written: i32 [rows * 3], at a multiple of 4
+    pub perm: Spot,
+    /// written: i32 [rows * 3], at a multiple of 4
+    pub ids: Spot,
+    /// written: i32 [(rows * 3) + 1], at a multiple of 4
+    pub off: Spot,
+    /// read and written: i32 [1], at a multiple of 4
+    pub count: Spot,
+    /// 0..=20
+    pub late: i32,
+    /// read: f32 [rows][80][32], at a multiple of 16; may be missing
+    pub sums: Option<Spot>,
+    /// read: u8 [1976832], at a multiple of 256; may be missing
+    pub half: Option<Spot>,
+    /// written: f32 [late][4], at a multiple of 16; may be missing
+    pub pre: Option<Spot>,
+    /// written: f32 [late][20], at a multiple of 16; may be missing
+    pub mix: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkOpenMany {
+    rows: i32,
+    gate: u64,
+    gate_scale: u64,
+    up: u64,
+    up_scale: u64,
+    input: u64,
+    router: u64,
+    bias: u64,
+    both: u64,
+    logits: u64,
+    probs: u64,
+    perm: u64,
+    ids: u64,
+    off: u64,
+    count: u64,
+    late: i32,
+    sums: u64,
+    half: u64,
+    pre: u64,
+    mix: u64,
+}
+const _: () = assert!(size_of::<RawSparkOpenMany>() == 160 && std::mem::offset_of!(RawSparkOpenMany, mix) == 152);
+
+impl SparkOpenMany {
+    pub const NAME: &'static str = "draft_spark_open_many";
+
+    /// So many bytes `gate` has; none if the numbers make no size.
+    pub fn gate_bytes() -> Option<u64> {
+        bytes(8, &[whole(18), whole(320), whole(32), whole(16)])
+    }
+
+    /// So many bytes `gate_scale` has; none if the numbers make no size.
+    pub fn gate_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(18), whole(160)])
+    }
+
+    /// So many bytes `up` has; none if the numbers make no size.
+    pub fn up_bytes() -> Option<u64> {
+        bytes(8, &[whole(18), whole(320), whole(32), whole(16)])
+    }
+
+    /// So many bytes `up_scale` has; none if the numbers make no size.
+    pub fn up_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(18), whole(160)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `router` has; none if the numbers make no size.
+    pub fn router_bytes() -> Option<u64> {
+        bytes(32, &[whole(128), whole(5120)])
+    }
+
+    /// So many bytes `bias` has; none if the numbers make no size.
+    pub fn bias_bytes() -> Option<u64> {
+        bytes(32, &[whole(128)])
+    }
+
+    /// So many bytes `both` has; none if the numbers make no size.
+    pub fn both_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(1152)])
+    }
+
+    /// So many bytes `logits` has; none if the numbers make no size.
+    pub fn logits_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(128)])
+    }
+
+    /// So many bytes `probs` has; none if the numbers make no size.
+    pub fn probs_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(3)])
+    }
+
+    /// So many bytes `perm` has; none if the numbers make no size.
+    pub fn perm_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[times(whole(rows), whole(3))])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[times(whole(rows), whole(3))])
+    }
+
+    /// So many bytes `off` has; none if the numbers make no size.
+    pub fn off_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[plus(times(whole(rows), whole(3)), whole(1))])
+    }
+
+    /// So many bytes `count` has; none if the numbers make no size.
+    pub fn count_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(80), whole(32)])
+    }
+
+    /// So many bytes `half` has; none if the numbers make no size.
+    pub fn half_bytes() -> Option<u64> {
+        bytes(8, &[whole(1976832)])
+    }
+
+    /// So many bytes `pre` has; none if the numbers make no size.
+    pub fn pre_bytes(late: i32) -> Option<u64> {
+        bytes(32, &[whole(late), whole(4)])
+    }
+
+    /// So many bytes `mix` has; none if the numbers make no size.
+    pub fn mix_bytes(late: i32) -> Option<u64> {
+        bytes(32, &[whole(late), whole(20)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 10..=20)?;
+        self.gate.takes("gate", Self::gate_bytes(), 16)?;
+        self.gate_scale.takes("gate_scale", Self::gate_scale_bytes(), 16)?;
+        self.up.takes("up", Self::up_bytes(), 16)?;
+        self.up_scale.takes("up_scale", Self::up_scale_bytes(), 16)?;
+        self.input.takes("input", Self::input_bytes(self.rows), 16)?;
+        self.router.takes("router", Self::router_bytes(), 4)?;
+        self.bias.takes("bias", Self::bias_bytes(), 4)?;
+        self.both.takes("both", Self::both_bytes(self.rows), 16)?;
+        self.logits.takes("logits", Self::logits_bytes(self.rows), 4)?;
+        self.probs.takes("probs", Self::probs_bytes(self.rows), 4)?;
+        self.perm.takes("perm", Self::perm_bytes(self.rows), 4)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.off.takes("off", Self::off_bytes(self.rows), 4)?;
+        self.count.takes("count", Self::count_bytes(), 4)?;
+        range("late", &[self.late], 0..=20)?;
+        self.sums.map_or(Ok(()), |spot| spot.takes("sums", Self::sums_bytes(self.rows), 16))?;
+        self.half.map_or(Ok(()), |spot| spot.takes("half", Self::half_bytes(), 256))?;
+        self.pre.map_or(Ok(()), |spot| spot.takes("pre", Self::pre_bytes(self.late), 16))?;
+        self.mix.map_or(Ok(()), |spot| spot.takes("mix", Self::mix_bytes(self.late), 16))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::In, "gate", self.gate.first(Self::gate_bytes()))),
+            Some((Use::In, "gate_scale", self.gate_scale.first(Self::gate_scale_bytes()))),
+            Some((Use::In, "up", self.up.first(Self::up_bytes()))),
+            Some((Use::In, "up_scale", self.up_scale.first(Self::up_scale_bytes()))),
+            Some((Use::In, "input", self.input.first(Self::input_bytes(self.rows)))),
+            Some((Use::In, "router", self.router.first(Self::router_bytes()))),
+            Some((Use::In, "bias", self.bias.first(Self::bias_bytes()))),
+            Some((Use::Out, "both", self.both.first(Self::both_bytes(self.rows)))),
+            Some((Use::Out, "logits", self.logits.first(Self::logits_bytes(self.rows)))),
+            Some((Use::Out, "probs", self.probs.first(Self::probs_bytes(self.rows)))),
+            Some((Use::Out, "perm", self.perm.first(Self::perm_bytes(self.rows)))),
+            Some((Use::Out, "ids", self.ids.first(Self::ids_bytes(self.rows)))),
+            Some((Use::Out, "off", self.off.first(Self::off_bytes(self.rows)))),
+            Some((Use::InOut, "count", self.count.first(Self::count_bytes()))),
+            self.sums.map(|spot| (Use::In, "sums", spot.first(Self::sums_bytes(self.rows)))),
+            self.half.map(|spot| (Use::In, "half", spot.first(Self::half_bytes()))),
+            self.pre.map(|spot| (Use::Out, "pre", spot.first(Self::pre_bytes(self.late)))),
+            self.mix.map(|spot| (Use::Out, "mix", spot.first(Self::mix_bytes(self.late)))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkOpenMany> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkOpenMany {
+            rows: self.rows,
+            gate: ground.address(self.gate)?,
+            gate_scale: ground.address(self.gate_scale)?,
+            up: ground.address(self.up)?,
+            up_scale: ground.address(self.up_scale)?,
+            input: ground.address(self.input)?,
+            router: ground.address(self.router)?,
+            bias: ground.address(self.bias)?,
+            both: ground.address(self.both)?,
+            logits: ground.address(self.logits)?,
+            probs: ground.address(self.probs)?,
+            perm: ground.address(self.perm)?,
+            ids: ground.address(self.ids)?,
+            off: ground.address(self.off)?,
+            count: ground.address(self.count)?,
+            late: self.late,
+            sums: self.sums.map_or(Ok(0), |spot| ground.address(spot))?,
+            half: self.half.map_or(Ok(0), |spot| ground.address(spot))?,
+            pre: self.pre.map_or(Ok(0), |spot| ground.address(spot))?,
+            mix: self.mix.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_open_many)(&raw, queue) }, of.why)
+    }
+}
+
 /// Gate and up of the routed experts, a block 32 outputs of one expert for the routes that chose it
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SparkUp {
+    /// 1..=128
+    pub experts: i32,
     /// read: half [5][5120], at a multiple of 16
     pub input: Spot,
-    /// read: u8 [128][1152][2560], at a multiple of 8
+    /// read: u8 [experts][1152][2560], at a multiple of 8
     pub codes: Spot,
-    /// read: u8 [128][1152][160], at a multiple of 16
+    /// read: u8 [experts][1152][160], at a multiple of 16
     pub scales: Spot,
     /// read: i32 [15], at a multiple of 4
     pub perm: Spot,
@@ -6486,6 +8116,7 @@ pub struct SparkUp {
 
 #[repr(C)]
 pub(crate) struct RawSparkUp {
+    experts: i32,
     input: u64,
     codes: u64,
     scales: u64,
@@ -6494,7 +8125,7 @@ pub(crate) struct RawSparkUp {
     off: u64,
     output: u64,
 }
-const _: () = assert!(size_of::<RawSparkUp>() == 56 && std::mem::offset_of!(RawSparkUp, output) == 48);
+const _: () = assert!(size_of::<RawSparkUp>() == 64 && std::mem::offset_of!(RawSparkUp, output) == 56);
 
 impl SparkUp {
     pub const NAME: &'static str = "draft_spark_up";
@@ -6505,13 +8136,13 @@ impl SparkUp {
     }
 
     /// So many bytes `codes` has; none if the numbers make no size.
-    pub fn codes_bytes() -> Option<u64> {
-        bytes(8, &[whole(128), whole(1152), whole(2560)])
+    pub fn codes_bytes(experts: i32) -> Option<u64> {
+        bytes(8, &[whole(experts), whole(1152), whole(2560)])
     }
 
     /// So many bytes `scales` has; none if the numbers make no size.
-    pub fn scales_bytes() -> Option<u64> {
-        bytes(8, &[whole(128), whole(1152), whole(160)])
+    pub fn scales_bytes(experts: i32) -> Option<u64> {
+        bytes(8, &[whole(experts), whole(1152), whole(160)])
     }
 
     /// So many bytes `perm` has; none if the numbers make no size.
@@ -6536,9 +8167,10 @@ impl SparkUp {
 
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
+        range("experts", &[self.experts], 1..=128)?;
         self.input.takes("input", Self::input_bytes(), 16)?;
-        self.codes.takes("codes", Self::codes_bytes(), 8)?;
-        self.scales.takes("scales", Self::scales_bytes(), 16)?;
+        self.codes.takes("codes", Self::codes_bytes(self.experts), 8)?;
+        self.scales.takes("scales", Self::scales_bytes(self.experts), 16)?;
         self.perm.takes("perm", Self::perm_bytes(), 4)?;
         self.ids.takes("ids", Self::ids_bytes(), 4)?;
         self.off.takes("off", Self::off_bytes(), 4)?;
@@ -6550,8 +8182,8 @@ impl SparkUp {
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
         vec![
             (Use::In, "input", self.input.first(Self::input_bytes())),
-            (Use::In, "codes", self.codes.first(Self::codes_bytes())),
-            (Use::In, "scales", self.scales.first(Self::scales_bytes())),
+            (Use::In, "codes", self.codes.first(Self::codes_bytes(self.experts))),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes(self.experts))),
             (Use::In, "perm", self.perm.first(Self::perm_bytes())),
             (Use::In, "ids", self.ids.first(Self::ids_bytes())),
             (Use::In, "off", self.off.first(Self::off_bytes())),
@@ -6563,6 +8195,7 @@ impl SparkUp {
     pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkUp> {
         self.check().map_err(|what| refused(Self::NAME, what))?;
         Ok(RawSparkUp {
+            experts: self.experts,
             input: ground.address(self.input)?,
             codes: ground.address(self.codes)?,
             scales: ground.address(self.scales)?,
@@ -6580,9 +8213,136 @@ impl SparkUp {
     }
 }
 
+/// Gate and up of routed experts for 10, 15, or 20 multi-chat guesses, reading each chosen expert once
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkUpMany {
+    /// 10..=20
+    pub rows: i32,
+    /// 1..=128
+    pub experts: i32,
+    /// read: half [rows][5120], at a multiple of 16
+    pub input: Spot,
+    /// read: u8 [experts][1152][2560], at a multiple of 8
+    pub codes: Spot,
+    /// read: u8 [experts][1152][160], at a multiple of 16
+    pub scales: Spot,
+    /// read: i32 [rows * 3], at a multiple of 4
+    pub perm: Spot,
+    /// read: i32 [rows * 3], at a multiple of 4
+    pub ids: Spot,
+    /// read: i32 [(rows * 3) + 1], at a multiple of 4
+    pub off: Spot,
+    /// written: half [rows * 3][1152], at a multiple of 4
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkUpMany {
+    rows: i32,
+    experts: i32,
+    input: u64,
+    codes: u64,
+    scales: u64,
+    perm: u64,
+    ids: u64,
+    off: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawSparkUpMany>() == 64 && std::mem::offset_of!(RawSparkUpMany, output) == 56);
+
+impl SparkUpMany {
+    pub const NAME: &'static str = "draft_spark_up_many";
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `codes` has; none if the numbers make no size.
+    pub fn codes_bytes(experts: i32) -> Option<u64> {
+        bytes(8, &[whole(experts), whole(1152), whole(2560)])
+    }
+
+    /// So many bytes `scales` has; none if the numbers make no size.
+    pub fn scales_bytes(experts: i32) -> Option<u64> {
+        bytes(8, &[whole(experts), whole(1152), whole(160)])
+    }
+
+    /// So many bytes `perm` has; none if the numbers make no size.
+    pub fn perm_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[times(whole(rows), whole(3))])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[times(whole(rows), whole(3))])
+    }
+
+    /// So many bytes `off` has; none if the numbers make no size.
+    pub fn off_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[plus(times(whole(rows), whole(3)), whole(1))])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[times(whole(rows), whole(3)), whole(1152)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 10..=20)?;
+        range("experts", &[self.experts], 1..=128)?;
+        self.input.takes("input", Self::input_bytes(self.rows), 16)?;
+        self.codes.takes("codes", Self::codes_bytes(self.experts), 8)?;
+        self.scales.takes("scales", Self::scales_bytes(self.experts), 16)?;
+        self.perm.takes("perm", Self::perm_bytes(self.rows), 4)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.off.takes("off", Self::off_bytes(self.rows), 4)?;
+        self.output.takes("output", Self::output_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "input", self.input.first(Self::input_bytes(self.rows))),
+            (Use::In, "codes", self.codes.first(Self::codes_bytes(self.experts))),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes(self.experts))),
+            (Use::In, "perm", self.perm.first(Self::perm_bytes(self.rows))),
+            (Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows))),
+            (Use::In, "off", self.off.first(Self::off_bytes(self.rows))),
+            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkUpMany> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkUpMany {
+            rows: self.rows,
+            experts: self.experts,
+            input: ground.address(self.input)?,
+            codes: ground.address(self.codes)?,
+            scales: ground.address(self.scales)?,
+            perm: ground.address(self.perm)?,
+            ids: ground.address(self.ids)?,
+            off: ground.address(self.off)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_up_many)(&raw, queue) }, of.why)
+    }
+}
+
 /// The gated products of twenty rows, then the second matrices of the routed and of the shared expert
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SparkDown {
+    /// 1..=128
+    pub experts: i32,
     /// read: half [20][1152], at a multiple of 4. spark_up's fifteen rows, then the five of spark_open
     pub both: Spot,
     /// read: f32 [5][3], at a multiple of 4. inside the product; the shared expert has 1
@@ -6593,9 +8353,9 @@ pub struct SparkDown {
     pub ids: Spot,
     /// read: i32 [16], at a multiple of 4
     pub off: Spot,
-    /// read: u8 [128][5120][288], at a multiple of 8
+    /// read: u8 [experts][5120][288], at a multiple of 8
     pub codes: Spot,
-    /// read: u8 [128][5120][18], at a multiple of 16
+    /// read: u8 [experts][5120][18], at a multiple of 16
     pub scales: Spot,
     /// read: u8 [160][36][32][16], at a multiple of 16
     pub shared: Spot,
@@ -6607,6 +8367,7 @@ pub struct SparkDown {
 
 #[repr(C)]
 pub(crate) struct RawSparkDown {
+    experts: i32,
     both: u64,
     probs: u64,
     perm: u64,
@@ -6618,7 +8379,7 @@ pub(crate) struct RawSparkDown {
     shared_scale: u64,
     output: u64,
 }
-const _: () = assert!(size_of::<RawSparkDown>() == 80 && std::mem::offset_of!(RawSparkDown, output) == 72);
+const _: () = assert!(size_of::<RawSparkDown>() == 88 && std::mem::offset_of!(RawSparkDown, output) == 80);
 
 impl SparkDown {
     pub const NAME: &'static str = "draft_spark_down";
@@ -6649,13 +8410,13 @@ impl SparkDown {
     }
 
     /// So many bytes `codes` has; none if the numbers make no size.
-    pub fn codes_bytes() -> Option<u64> {
-        bytes(8, &[whole(128), whole(5120), whole(288)])
+    pub fn codes_bytes(experts: i32) -> Option<u64> {
+        bytes(8, &[whole(experts), whole(5120), whole(288)])
     }
 
     /// So many bytes `scales` has; none if the numbers make no size.
-    pub fn scales_bytes() -> Option<u64> {
-        bytes(8, &[whole(128), whole(5120), whole(18)])
+    pub fn scales_bytes(experts: i32) -> Option<u64> {
+        bytes(8, &[whole(experts), whole(5120), whole(18)])
     }
 
     /// So many bytes `shared` has; none if the numbers make no size.
@@ -6675,13 +8436,14 @@ impl SparkDown {
 
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
+        range("experts", &[self.experts], 1..=128)?;
         self.both.takes("both", Self::both_bytes(), 4)?;
         self.probs.takes("probs", Self::probs_bytes(), 4)?;
         self.perm.takes("perm", Self::perm_bytes(), 4)?;
         self.ids.takes("ids", Self::ids_bytes(), 4)?;
         self.off.takes("off", Self::off_bytes(), 4)?;
-        self.codes.takes("codes", Self::codes_bytes(), 8)?;
-        self.scales.takes("scales", Self::scales_bytes(), 16)?;
+        self.codes.takes("codes", Self::codes_bytes(self.experts), 8)?;
+        self.scales.takes("scales", Self::scales_bytes(self.experts), 16)?;
         self.shared.takes("shared", Self::shared_bytes(), 16)?;
         self.shared_scale.takes("shared_scale", Self::shared_scale_bytes(), 16)?;
         self.output.takes("output", Self::output_bytes(), 4)?;
@@ -6696,8 +8458,8 @@ impl SparkDown {
             (Use::In, "perm", self.perm.first(Self::perm_bytes())),
             (Use::In, "ids", self.ids.first(Self::ids_bytes())),
             (Use::In, "off", self.off.first(Self::off_bytes())),
-            (Use::In, "codes", self.codes.first(Self::codes_bytes())),
-            (Use::In, "scales", self.scales.first(Self::scales_bytes())),
+            (Use::In, "codes", self.codes.first(Self::codes_bytes(self.experts))),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes(self.experts))),
             (Use::In, "shared", self.shared.first(Self::shared_bytes())),
             (Use::In, "shared_scale", self.shared_scale.first(Self::shared_scale_bytes())),
             (Use::Out, "output", self.output.first(Self::output_bytes())),
@@ -6708,6 +8470,7 @@ impl SparkDown {
     pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkDown> {
         self.check().map_err(|what| refused(Self::NAME, what))?;
         Ok(RawSparkDown {
+            experts: self.experts,
             both: ground.address(self.both)?,
             probs: ground.address(self.probs)?,
             perm: ground.address(self.perm)?,
@@ -6725,6 +8488,164 @@ impl SparkDown {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.spark_down)(&raw, queue) }, of.why)
+    }
+}
+
+/// Multi-chat routed + shared down projection for 10, 15, or 20 guesses, reading each chosen expert once into per-chat [chat][20][5120] output
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkDownMany {
+    /// 10..=20
+    pub rows: i32,
+    /// 1..=128
+    pub experts: i32,
+    /// read: half [rows * 4][1152], at a multiple of 4. spark_up_many's 3*rows rows, then spark_open_many's rows rows
+    pub both: Spot,
+    /// read: f32 [rows][3], at a multiple of 4
+    pub probs: Spot,
+    /// read: i32 [rows * 3], at a multiple of 4
+    pub perm: Spot,
+    /// read: i32 [rows * 3], at a multiple of 4
+    pub ids: Spot,
+    /// read: i32 [(rows * 3) + 1], at a multiple of 4
+    pub off: Spot,
+    /// read: u8 [experts][5120][288], at a multiple of 8
+    pub codes: Spot,
+    /// read: u8 [experts][5120][18], at a multiple of 16
+    pub scales: Spot,
+    /// read: u8 [160][36][32][16], at a multiple of 16
+    pub shared: Spot,
+    /// read: u8 [160][18], at a multiple of 16
+    pub shared_scale: Spot,
+    /// written: half [rows * 4][5120], at a multiple of 4
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkDownMany {
+    rows: i32,
+    experts: i32,
+    both: u64,
+    probs: u64,
+    perm: u64,
+    ids: u64,
+    off: u64,
+    codes: u64,
+    scales: u64,
+    shared: u64,
+    shared_scale: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawSparkDownMany>() == 88 && std::mem::offset_of!(RawSparkDownMany, output) == 80);
+
+impl SparkDownMany {
+    pub const NAME: &'static str = "draft_spark_down_many";
+
+    /// So many bytes `both` has; none if the numbers make no size.
+    pub fn both_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[times(whole(rows), whole(4)), whole(1152)])
+    }
+
+    /// So many bytes `probs` has; none if the numbers make no size.
+    pub fn probs_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(3)])
+    }
+
+    /// So many bytes `perm` has; none if the numbers make no size.
+    pub fn perm_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[times(whole(rows), whole(3))])
+    }
+
+    /// So many bytes `ids` has; none if the numbers make no size.
+    pub fn ids_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[times(whole(rows), whole(3))])
+    }
+
+    /// So many bytes `off` has; none if the numbers make no size.
+    pub fn off_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[plus(times(whole(rows), whole(3)), whole(1))])
+    }
+
+    /// So many bytes `codes` has; none if the numbers make no size.
+    pub fn codes_bytes(experts: i32) -> Option<u64> {
+        bytes(8, &[whole(experts), whole(5120), whole(288)])
+    }
+
+    /// So many bytes `scales` has; none if the numbers make no size.
+    pub fn scales_bytes(experts: i32) -> Option<u64> {
+        bytes(8, &[whole(experts), whole(5120), whole(18)])
+    }
+
+    /// So many bytes `shared` has; none if the numbers make no size.
+    pub fn shared_bytes() -> Option<u64> {
+        bytes(8, &[whole(160), whole(36), whole(32), whole(16)])
+    }
+
+    /// So many bytes `shared_scale` has; none if the numbers make no size.
+    pub fn shared_scale_bytes() -> Option<u64> {
+        bytes(8, &[whole(160), whole(18)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[times(whole(rows), whole(4)), whole(5120)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 10..=20)?;
+        range("experts", &[self.experts], 1..=128)?;
+        self.both.takes("both", Self::both_bytes(self.rows), 4)?;
+        self.probs.takes("probs", Self::probs_bytes(self.rows), 4)?;
+        self.perm.takes("perm", Self::perm_bytes(self.rows), 4)?;
+        self.ids.takes("ids", Self::ids_bytes(self.rows), 4)?;
+        self.off.takes("off", Self::off_bytes(self.rows), 4)?;
+        self.codes.takes("codes", Self::codes_bytes(self.experts), 8)?;
+        self.scales.takes("scales", Self::scales_bytes(self.experts), 16)?;
+        self.shared.takes("shared", Self::shared_bytes(), 16)?;
+        self.shared_scale.takes("shared_scale", Self::shared_scale_bytes(), 16)?;
+        self.output.takes("output", Self::output_bytes(self.rows), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "both", self.both.first(Self::both_bytes(self.rows))),
+            (Use::In, "probs", self.probs.first(Self::probs_bytes(self.rows))),
+            (Use::In, "perm", self.perm.first(Self::perm_bytes(self.rows))),
+            (Use::In, "ids", self.ids.first(Self::ids_bytes(self.rows))),
+            (Use::In, "off", self.off.first(Self::off_bytes(self.rows))),
+            (Use::In, "codes", self.codes.first(Self::codes_bytes(self.experts))),
+            (Use::In, "scales", self.scales.first(Self::scales_bytes(self.experts))),
+            (Use::In, "shared", self.shared.first(Self::shared_bytes())),
+            (Use::In, "shared_scale", self.shared_scale.first(Self::shared_scale_bytes())),
+            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkDownMany> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkDownMany {
+            rows: self.rows,
+            experts: self.experts,
+            both: ground.address(self.both)?,
+            probs: ground.address(self.probs)?,
+            perm: ground.address(self.perm)?,
+            ids: ground.address(self.ids)?,
+            off: ground.address(self.off)?,
+            codes: ground.address(self.codes)?,
+            scales: ground.address(self.scales)?,
+            shared: ground.address(self.shared)?,
+            shared_scale: ground.address(self.shared_scale)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_down_many)(&raw, queue) }, of.why)
     }
 }
 
@@ -6936,13 +8857,228 @@ impl SparkSettle {
     }
 }
 
-/// Greedy target, longest matching prefix and bonus
+/// Multi-chat drafter settle (10, 15, or 20 rows across 2..=4 chats) in one four-card exchange
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkSettleMany {
+    /// 0..=3
+    pub rank: i32,
+    /// 10..=20. 5 * chats (10, 15, or 20)
+    pub rows: i32,
+    /// read and written: u8 [256], at a multiple of 16
+    pub status: Spot,
+    /// read and written: u8 [3276800], at a multiple of 16. all bytes 0x7f once: 2 banks * 4 cards * 20 * 5120 * 4
+    pub box0: Spot,
+    /// read and written: u8 [3276800], at a multiple of 16
+    pub box1: Spot,
+    /// read and written: u8 [3276800], at a multiple of 16
+    pub box2: Spot,
+    /// read and written: u8 [3276800], at a multiple of 16
+    pub box3: Spot,
+    /// read: half [rows][5120], at a multiple of 4; may be missing
+    pub part: Option<Spot>,
+    /// read: half [rows * 4][5120], at a multiple of 4; may be missing. per chat: 15 routed rows then 5 shared rows
+    pub routes: Option<Spot>,
+    /// read: u8 [1976832], at a multiple of 256; may be missing
+    pub next: Option<Spot>,
+    /// read and written: f32 [rows][4][5120], at a multiple of 8
+    pub wide: Spot,
+    /// read: f32 [rows][20], at a multiple of 16
+    pub mix: Spot,
+    /// read: f32 [rows][4], at a multiple of 16
+    pub pre: Spot,
+    /// written: half [rows][5120], at a multiple of 4; may be missing
+    pub hidden: Option<Spot>,
+    /// written: f32 [rows][5120], at a multiple of 8; may be missing
+    pub flat: Option<Spot>,
+    /// written: f32 [rows][80][32], at a multiple of 16; may be missing
+    pub sums: Option<Spot>,
+    /// read and written: u32 [200][64], at a multiple of 32. zero once: 20 rows * 80 strips spaced by apart()
+    pub told: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkSettleMany {
+    rank: i32,
+    rows: i32,
+    status: u64,
+    box0: u64,
+    box1: u64,
+    box2: u64,
+    box3: u64,
+    part: u64,
+    routes: u64,
+    next: u64,
+    wide: u64,
+    mix: u64,
+    pre: u64,
+    hidden: u64,
+    flat: u64,
+    sums: u64,
+    told: u64,
+}
+const _: () = assert!(size_of::<RawSparkSettleMany>() == 128 && std::mem::offset_of!(RawSparkSettleMany, told) == 120);
+
+impl SparkSettleMany {
+    pub const NAME: &'static str = "draft_spark_settle_many";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(8, &[whole(256)])
+    }
+
+    /// So many bytes `box0` has; none if the numbers make no size.
+    pub fn box0_bytes() -> Option<u64> {
+        bytes(8, &[whole(3276800)])
+    }
+
+    /// So many bytes `box1` has; none if the numbers make no size.
+    pub fn box1_bytes() -> Option<u64> {
+        bytes(8, &[whole(3276800)])
+    }
+
+    /// So many bytes `box2` has; none if the numbers make no size.
+    pub fn box2_bytes() -> Option<u64> {
+        bytes(8, &[whole(3276800)])
+    }
+
+    /// So many bytes `box3` has; none if the numbers make no size.
+    pub fn box3_bytes() -> Option<u64> {
+        bytes(8, &[whole(3276800)])
+    }
+
+    /// So many bytes `part` has; none if the numbers make no size.
+    pub fn part_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `routes` has; none if the numbers make no size.
+    pub fn routes_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[times(whole(rows), whole(4)), whole(5120)])
+    }
+
+    /// So many bytes `next` has; none if the numbers make no size.
+    pub fn next_bytes() -> Option<u64> {
+        bytes(8, &[whole(1976832)])
+    }
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4), whole(5120)])
+    }
+
+    /// So many bytes `mix` has; none if the numbers make no size.
+    pub fn mix_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(20)])
+    }
+
+    /// So many bytes `pre` has; none if the numbers make no size.
+    pub fn pre_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4)])
+    }
+
+    /// So many bytes `hidden` has; none if the numbers make no size.
+    pub fn hidden_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `flat` has; none if the numbers make no size.
+    pub fn flat_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `sums` has; none if the numbers make no size.
+    pub fn sums_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(80), whole(32)])
+    }
+
+    /// So many bytes `told` has; none if the numbers make no size.
+    pub fn told_bytes() -> Option<u64> {
+        bytes(32, &[whole(200), whole(64)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 10..=20)?;
+        self.status.takes("status", Self::status_bytes(), 16)?;
+        self.box0.takes("box0", Self::box0_bytes(), 16)?;
+        self.box1.takes("box1", Self::box1_bytes(), 16)?;
+        self.box2.takes("box2", Self::box2_bytes(), 16)?;
+        self.box3.takes("box3", Self::box3_bytes(), 16)?;
+        self.part.map_or(Ok(()), |spot| spot.takes("part", Self::part_bytes(self.rows), 4))?;
+        self.routes.map_or(Ok(()), |spot| spot.takes("routes", Self::routes_bytes(self.rows), 4))?;
+        self.next.map_or(Ok(()), |spot| spot.takes("next", Self::next_bytes(), 256))?;
+        self.wide.takes("wide", Self::wide_bytes(self.rows), 8)?;
+        self.mix.takes("mix", Self::mix_bytes(self.rows), 16)?;
+        self.pre.takes("pre", Self::pre_bytes(self.rows), 16)?;
+        self.hidden.map_or(Ok(()), |spot| spot.takes("hidden", Self::hidden_bytes(self.rows), 4))?;
+        self.flat.map_or(Ok(()), |spot| spot.takes("flat", Self::flat_bytes(self.rows), 8))?;
+        self.sums.map_or(Ok(()), |spot| spot.takes("sums", Self::sums_bytes(self.rows), 16))?;
+        self.told.takes("told", Self::told_bytes(), 32)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::InOut, "box0", self.box0.first(Self::box0_bytes()))),
+            Some((Use::InOut, "box1", self.box1.first(Self::box1_bytes()))),
+            Some((Use::InOut, "box2", self.box2.first(Self::box2_bytes()))),
+            Some((Use::InOut, "box3", self.box3.first(Self::box3_bytes()))),
+            self.part.map(|spot| (Use::In, "part", spot.first(Self::part_bytes(self.rows)))),
+            self.routes.map(|spot| (Use::In, "routes", spot.first(Self::routes_bytes(self.rows)))),
+            self.next.map(|spot| (Use::In, "next", spot.first(Self::next_bytes()))),
+            Some((Use::InOut, "wide", self.wide.first(Self::wide_bytes(self.rows)))),
+            Some((Use::In, "mix", self.mix.first(Self::mix_bytes(self.rows)))),
+            Some((Use::In, "pre", self.pre.first(Self::pre_bytes(self.rows)))),
+            self.hidden.map(|spot| (Use::Out, "hidden", spot.first(Self::hidden_bytes(self.rows)))),
+            self.flat.map(|spot| (Use::Out, "flat", spot.first(Self::flat_bytes(self.rows)))),
+            self.sums.map(|spot| (Use::Out, "sums", spot.first(Self::sums_bytes(self.rows)))),
+            Some((Use::InOut, "told", self.told.first(Self::told_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkSettleMany> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkSettleMany {
+            rank: self.rank,
+            rows: self.rows,
+            status: ground.address(self.status)?,
+            box0: ground.address(self.box0)?,
+            box1: ground.address(self.box1)?,
+            box2: ground.address(self.box2)?,
+            box3: ground.address(self.box3)?,
+            part: self.part.map_or(Ok(0), |spot| ground.address(spot))?,
+            routes: self.routes.map_or(Ok(0), |spot| ground.address(spot))?,
+            next: self.next.map_or(Ok(0), |spot| ground.address(spot))?,
+            wide: ground.address(self.wide)?,
+            mix: ground.address(self.mix)?,
+            pre: ground.address(self.pre)?,
+            hidden: self.hidden.map_or(Ok(0), |spot| ground.address(spot))?,
+            flat: self.flat.map_or(Ok(0), |spot| ground.address(spot))?,
+            sums: self.sums.map_or(Ok(0), |spot| ground.address(spot))?,
+            told: ground.address(self.told)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_settle_many)(&raw, queue) }, of.why)
+    }
+}
+
+/// Target verification, greedy or keyed sampling, longest matching prefix and bonus
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Verify {
     /// 1..=6
     pub rows: i32,
     /// read: i32 [8], at a multiple of 4
     pub meta: Spot,
+    /// read: i32 [4], at a multiple of 4. key lo/hi, temperature f32 (0 greedy), row_cost f32
+    pub dice: Spot,
     /// read: f32 [rows][4][5120], at a multiple of 4. only final row for read
     pub wide: Spot,
     /// read: f32 [rows][4], at a multiple of 4
@@ -6967,6 +9103,7 @@ pub struct Verify {
 pub(crate) struct RawVerify {
     rows: i32,
     meta: u64,
+    dice: u64,
     wide: u64,
     pre: u64,
     words: u64,
@@ -6977,7 +9114,7 @@ pub(crate) struct RawVerify {
     next: u64,
     noise: u64,
 }
-const _: () = assert!(size_of::<RawVerify>() == 88 && std::mem::offset_of!(RawVerify, noise) == 80);
+const _: () = assert!(size_of::<RawVerify>() == 96 && std::mem::offset_of!(RawVerify, noise) == 88);
 
 impl Verify {
     pub const NAME: &'static str = "draft_verify";
@@ -6985,6 +9122,11 @@ impl Verify {
     /// So many bytes `meta` has; none if the numbers make no size.
     pub fn meta_bytes() -> Option<u64> {
         bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `dice` has; none if the numbers make no size.
+    pub fn dice_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
     }
 
     /// So many bytes `wide` has; none if the numbers make no size.
@@ -7036,6 +9178,7 @@ impl Verify {
     pub fn check(&self) -> Result<(), String> {
         range("rows", &[self.rows], 1..=6)?;
         self.meta.takes("meta", Self::meta_bytes(), 4)?;
+        self.dice.takes("dice", Self::dice_bytes(), 4)?;
         self.wide.takes("wide", Self::wide_bytes(self.rows), 4)?;
         self.pre.takes("pre", Self::pre_bytes(self.rows), 4)?;
         self.words.takes("words", Self::words_bytes(self.rows), 4)?;
@@ -7052,6 +9195,7 @@ impl Verify {
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
         vec![
             (Use::In, "meta", self.meta.first(Self::meta_bytes())),
+            (Use::In, "dice", self.dice.first(Self::dice_bytes())),
             (Use::In, "wide", self.wide.first(Self::wide_bytes(self.rows))),
             (Use::In, "pre", self.pre.first(Self::pre_bytes(self.rows))),
             (Use::In, "words", self.words.first(Self::words_bytes(self.rows))),
@@ -7070,6 +9214,7 @@ impl Verify {
         Ok(RawVerify {
             rows: self.rows,
             meta: ground.address(self.meta)?,
+            dice: ground.address(self.dice)?,
             wide: ground.address(self.wide)?,
             pre: ground.address(self.pre)?,
             words: ground.address(self.words)?,
@@ -7241,9 +9386,13 @@ impl Context {
     }
 }
 
-/// Five chained Markov draws after three draft blocks
+/// Five chained Markov draws after three draft blocks, greedy or keyed sampling
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Markov {
+    /// read: i32 [8], at a multiple of 4
+    pub meta: Spot,
+    /// read: i32 [4], at a multiple of 4
+    pub dice: Spot,
     /// read: f32 [5][4][5120], at a multiple of 4
     pub wide: Spot,
     /// read: f32 [5][4], at a multiple of 4
@@ -7266,6 +9415,8 @@ pub struct Markov {
 
 #[repr(C)]
 pub(crate) struct RawMarkov {
+    meta: u64,
+    dice: u64,
     wide: u64,
     pre: u64,
     noise: u64,
@@ -7276,10 +9427,20 @@ pub(crate) struct RawMarkov {
     report: u64,
     confidence: u64,
 }
-const _: () = assert!(size_of::<RawMarkov>() == 72 && std::mem::offset_of!(RawMarkov, confidence) == 64);
+const _: () = assert!(size_of::<RawMarkov>() == 88 && std::mem::offset_of!(RawMarkov, confidence) == 80);
 
 impl Markov {
     pub const NAME: &'static str = "draft_markov";
+
+    /// So many bytes `meta` has; none if the numbers make no size.
+    pub fn meta_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `dice` has; none if the numbers make no size.
+    pub fn dice_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
 
     /// So many bytes `wide` has; none if the numbers make no size.
     pub fn wide_bytes() -> Option<u64> {
@@ -7323,6 +9484,8 @@ impl Markov {
 
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
+        self.meta.takes("meta", Self::meta_bytes(), 4)?;
+        self.dice.takes("dice", Self::dice_bytes(), 4)?;
         self.wide.takes("wide", Self::wide_bytes(), 4)?;
         self.pre.takes("pre", Self::pre_bytes(), 4)?;
         self.noise.takes("noise", Self::noise_bytes(), 4)?;
@@ -7338,6 +9501,8 @@ impl Markov {
     /// What it reads and what it writes, as much as it really touches.
     pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
         vec![
+            (Use::In, "meta", self.meta.first(Self::meta_bytes())),
+            (Use::In, "dice", self.dice.first(Self::dice_bytes())),
             (Use::In, "wide", self.wide.first(Self::wide_bytes())),
             (Use::In, "pre", self.pre.first(Self::pre_bytes())),
             (Use::In, "noise", self.noise.first(Self::noise_bytes())),
@@ -7353,6 +9518,8 @@ impl Markov {
     pub(crate) fn raw(&self, ground: &Ground) -> Done<RawMarkov> {
         self.check().map_err(|what| refused(Self::NAME, what))?;
         Ok(RawMarkov {
+            meta: ground.address(self.meta)?,
+            dice: ground.address(self.dice)?,
             wide: ground.address(self.wide)?,
             pre: ground.address(self.pre)?,
             noise: ground.address(self.noise)?,
@@ -9117,6 +11284,148 @@ impl SparkConfirm {
     }
 }
 
+/// Join two verified causal slices (6 + tail) into one prefix, two 56-byte receipts, and one next draft anchor
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkConfirmWide {
+    /// 7..=8
+    pub rows: i32,
+    /// read: i32 [8], at a multiple of 4
+    pub meta: Spot,
+    /// read: i32 [rows], at a multiple of 4
+    pub drafts: Spot,
+    /// read: i32 [1], at a multiple of 4
+    pub kept0: Spot,
+    /// read: u64 [6], at a multiple of 8
+    pub tokens0: Spot,
+    /// read: i32 [1], at a multiple of 4
+    pub kept1: Spot,
+    /// read: u64 [rows - 6], at a multiple of 8
+    pub tokens1: Spot,
+    /// written: i32 [2][14], at a multiple of 4
+    pub report: Spot,
+    /// written: i32 [8], at a multiple of 4
+    pub following: Spot,
+    /// written: i32 [5], at a multiple of 4
+    pub noise: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkConfirmWide {
+    rows: i32,
+    meta: u64,
+    drafts: u64,
+    kept0: u64,
+    tokens0: u64,
+    kept1: u64,
+    tokens1: u64,
+    report: u64,
+    following: u64,
+    noise: u64,
+}
+const _: () = assert!(size_of::<RawSparkConfirmWide>() == 80 && std::mem::offset_of!(RawSparkConfirmWide, noise) == 72);
+
+impl SparkConfirmWide {
+    pub const NAME: &'static str = "draft_spark_confirm_wide";
+
+    /// So many bytes `meta` has; none if the numbers make no size.
+    pub fn meta_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `drafts` has; none if the numbers make no size.
+    pub fn drafts_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `kept0` has; none if the numbers make no size.
+    pub fn kept0_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `tokens0` has; none if the numbers make no size.
+    pub fn tokens0_bytes() -> Option<u64> {
+        bytes(64, &[whole(6)])
+    }
+
+    /// So many bytes `kept1` has; none if the numbers make no size.
+    pub fn kept1_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `tokens1` has; none if the numbers make no size.
+    pub fn tokens1_bytes(rows: i32) -> Option<u64> {
+        bytes(64, &[less(whole(rows), whole(6))])
+    }
+
+    /// So many bytes `report` has; none if the numbers make no size.
+    pub fn report_bytes() -> Option<u64> {
+        bytes(32, &[whole(2), whole(14)])
+    }
+
+    /// So many bytes `following` has; none if the numbers make no size.
+    pub fn following_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `noise` has; none if the numbers make no size.
+    pub fn noise_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 7..=8)?;
+        self.meta.takes("meta", Self::meta_bytes(), 4)?;
+        self.drafts.takes("drafts", Self::drafts_bytes(self.rows), 4)?;
+        self.kept0.takes("kept0", Self::kept0_bytes(), 4)?;
+        self.tokens0.takes("tokens0", Self::tokens0_bytes(), 8)?;
+        self.kept1.takes("kept1", Self::kept1_bytes(), 4)?;
+        self.tokens1.takes("tokens1", Self::tokens1_bytes(self.rows), 8)?;
+        self.report.takes("report", Self::report_bytes(), 4)?;
+        self.following.takes("following", Self::following_bytes(), 4)?;
+        self.noise.takes("noise", Self::noise_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "meta", self.meta.first(Self::meta_bytes())),
+            (Use::In, "drafts", self.drafts.first(Self::drafts_bytes(self.rows))),
+            (Use::In, "kept0", self.kept0.first(Self::kept0_bytes())),
+            (Use::In, "tokens0", self.tokens0.first(Self::tokens0_bytes())),
+            (Use::In, "kept1", self.kept1.first(Self::kept1_bytes())),
+            (Use::In, "tokens1", self.tokens1.first(Self::tokens1_bytes(self.rows))),
+            (Use::Out, "report", self.report.first(Self::report_bytes())),
+            (Use::Out, "following", self.following.first(Self::following_bytes())),
+            (Use::Out, "noise", self.noise.first(Self::noise_bytes())),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkConfirmWide> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkConfirmWide {
+            rows: self.rows,
+            meta: ground.address(self.meta)?,
+            drafts: ground.address(self.drafts)?,
+            kept0: ground.address(self.kept0)?,
+            tokens0: ground.address(self.tokens0)?,
+            kept1: ground.address(self.kept1)?,
+            tokens1: ground.address(self.tokens1)?,
+            report: ground.address(self.report)?,
+            following: ground.address(self.following)?,
+            noise: ground.address(self.noise)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_confirm_wide)(&raw, queue) }, of.why)
+    }
+}
+
 /// Collapse four residual streams, unless spark_settle has, and lay out what the draw needs
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SparkFlat {
@@ -9507,7 +11816,7 @@ impl SparkPanel {
 /// The scores of a quarter's words in five bits
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SparkScan {
-    /// 1..=6
+    /// 1..=8
     pub rows: i32,
     /// -1..=32319. a word that neither the target nor its drafter may say: less than every score. -1: none
     pub barred: i32,
@@ -9549,7 +11858,7 @@ impl SparkScan {
 
     /// Whether numbers and places are what the door takes.
     pub fn check(&self) -> Result<(), String> {
-        range("rows", &[self.rows], 1..=6)?;
+        range("rows", &[self.rows], 1..=8)?;
         range("barred", &[self.barred], -1..=32319)?;
         self.input.takes("input", Self::input_bytes(), 16)?;
         self.panel.takes("panel", Self::panel_bytes(), 16)?;
@@ -9817,6 +12126,1968 @@ impl SparkSift {
         let raw = self.raw(ground)?;
         // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
         answer(Self::NAME, unsafe { (of.spark_sift)(&raw, queue) }, of.why)
+    }
+}
+
+/// Collapse residual streams if given, prepare draw control/positions, and run final RMS + optional confidence
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkFlatHead {
+    /// 1..=6
+    pub rows: i32,
+    /// read: f32 [rows][4][5120], at a multiple of 4; may be missing
+    pub wide: Option<Spot>,
+    /// read: f32 [rows][4], at a multiple of 4; may be missing
+    pub pre: Option<Spot>,
+    /// read: f32 [rows][5120], at a multiple of 4; may be missing
+    pub input: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4
+    pub meta: Spot,
+    /// read: i32 [4], at a multiple of 4
+    pub dice: Spot,
+    /// read: i32 [5], at a multiple of 4; may be missing
+    pub anchor: Option<Spot>,
+    /// read: f32 [5120], at a multiple of 4
+    pub norm: Spot,
+    /// read: f32 [5120], at a multiple of 4; may be missing
+    pub projection: Option<Spot>,
+    /// written: half [rows][5120], at a multiple of 16; may be missing
+    pub output: Option<Spot>,
+    /// written: half [640][8][8], at a multiple of 16; may be missing
+    pub woven: Option<Spot>,
+    /// written: u64 [rows], at a multiple of 8
+    pub positions: Spot,
+    /// written: f32 [10], at a multiple of 4
+    pub trust: Spot,
+    /// written: i32 [16], at a multiple of 4
+    pub control: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkFlatHead {
+    rows: i32,
+    wide: u64,
+    pre: u64,
+    input: u64,
+    meta: u64,
+    dice: u64,
+    anchor: u64,
+    norm: u64,
+    projection: u64,
+    output: u64,
+    woven: u64,
+    positions: u64,
+    trust: u64,
+    control: u64,
+}
+const _: () = assert!(size_of::<RawSparkFlatHead>() == 112 && std::mem::offset_of!(RawSparkFlatHead, control) == 104);
+
+impl SparkFlatHead {
+    pub const NAME: &'static str = "draft_spark_flat_head";
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4), whole(5120)])
+    }
+
+    /// So many bytes `pre` has; none if the numbers make no size.
+    pub fn pre_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `meta` has; none if the numbers make no size.
+    pub fn meta_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `dice` has; none if the numbers make no size.
+    pub fn dice_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `anchor` has; none if the numbers make no size.
+    pub fn anchor_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(5120)])
+    }
+
+    /// So many bytes `projection` has; none if the numbers make no size.
+    pub fn projection_bytes() -> Option<u64> {
+        bytes(32, &[whole(5120)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(5120)])
+    }
+
+    /// So many bytes `woven` has; none if the numbers make no size.
+    pub fn woven_bytes() -> Option<u64> {
+        bytes(16, &[whole(640), whole(8), whole(8)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes(rows: i32) -> Option<u64> {
+        bytes(64, &[whole(rows)])
+    }
+
+    /// So many bytes `trust` has; none if the numbers make no size.
+    pub fn trust_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `control` has; none if the numbers make no size.
+    pub fn control_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=6)?;
+        self.wide.map_or(Ok(()), |spot| spot.takes("wide", Self::wide_bytes(self.rows), 4))?;
+        self.pre.map_or(Ok(()), |spot| spot.takes("pre", Self::pre_bytes(self.rows), 4))?;
+        self.input.map_or(Ok(()), |spot| spot.takes("input", Self::input_bytes(self.rows), 4))?;
+        self.meta.takes("meta", Self::meta_bytes(), 4)?;
+        self.dice.takes("dice", Self::dice_bytes(), 4)?;
+        self.anchor.map_or(Ok(()), |spot| spot.takes("anchor", Self::anchor_bytes(), 4))?;
+        self.norm.takes("norm", Self::norm_bytes(), 4)?;
+        self.projection.map_or(Ok(()), |spot| spot.takes("projection", Self::projection_bytes(), 4))?;
+        self.output.map_or(Ok(()), |spot| spot.takes("output", Self::output_bytes(self.rows), 16))?;
+        self.woven.map_or(Ok(()), |spot| spot.takes("woven", Self::woven_bytes(), 16))?;
+        self.positions.takes("positions", Self::positions_bytes(self.rows), 8)?;
+        self.trust.takes("trust", Self::trust_bytes(), 4)?;
+        self.control.takes("control", Self::control_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            self.wide.map(|spot| (Use::In, "wide", spot.first(Self::wide_bytes(self.rows)))),
+            self.pre.map(|spot| (Use::In, "pre", spot.first(Self::pre_bytes(self.rows)))),
+            self.input.map(|spot| (Use::In, "input", spot.first(Self::input_bytes(self.rows)))),
+            Some((Use::In, "meta", self.meta.first(Self::meta_bytes()))),
+            Some((Use::In, "dice", self.dice.first(Self::dice_bytes()))),
+            self.anchor.map(|spot| (Use::In, "anchor", spot.first(Self::anchor_bytes()))),
+            Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
+            self.projection.map(|spot| (Use::In, "projection", spot.first(Self::projection_bytes()))),
+            self.output.map(|spot| (Use::Out, "output", spot.first(Self::output_bytes(self.rows)))),
+            self.woven.map(|spot| (Use::Out, "woven", spot.first(Self::woven_bytes()))),
+            Some((Use::Out, "positions", self.positions.first(Self::positions_bytes(self.rows)))),
+            Some((Use::Out, "trust", self.trust.first(Self::trust_bytes()))),
+            Some((Use::Out, "control", self.control.first(Self::control_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkFlatHead> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkFlatHead {
+            rows: self.rows,
+            wide: self.wide.map_or(Ok(0), |spot| ground.address(spot))?,
+            pre: self.pre.map_or(Ok(0), |spot| ground.address(spot))?,
+            input: self.input.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta: ground.address(self.meta)?,
+            dice: ground.address(self.dice)?,
+            anchor: self.anchor.map_or(Ok(0), |spot| ground.address(spot))?,
+            norm: ground.address(self.norm)?,
+            projection: self.projection.map_or(Ok(0), |spot| ground.address(spot))?,
+            output: self.output.map_or(Ok(0), |spot| ground.address(spot))?,
+            woven: self.woven.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions: ground.address(self.positions)?,
+            trust: ground.address(self.trust)?,
+            control: ground.address(self.control)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_flat_head)(&raw, queue) }, of.why)
+    }
+}
+
+/// Multi-chat spark_flat (2..=4 chats) fused with shared 8-row spark_head into woven
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkFlatHeadMulti {
+    /// 2..=8
+    pub rows: i32,
+    /// 2..=4
+    pub chats: i32,
+    /// 1..=6
+    pub rows0: i32,
+    /// 1..=6
+    pub rows1: i32,
+    /// 0..=6
+    pub rows2: i32,
+    /// 0..=6
+    pub rows3: i32,
+    /// read: f32 [rows][4][5120], at a multiple of 16
+    pub wide: Spot,
+    /// read: f32 [rows][4], at a multiple of 16
+    pub pre: Spot,
+    /// read: f32 [5120], at a multiple of 16
+    pub norm: Spot,
+    /// read: i32 [8], at a multiple of 4
+    pub meta0: Spot,
+    /// read: i32 [8], at a multiple of 4
+    pub meta1: Spot,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta2: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta3: Option<Spot>,
+    /// read: i32 [4], at a multiple of 4
+    pub dice0: Spot,
+    /// read: i32 [4], at a multiple of 4
+    pub dice1: Spot,
+    /// read: i32 [4], at a multiple of 4; may be missing
+    pub dice2: Option<Spot>,
+    /// read: i32 [4], at a multiple of 4; may be missing
+    pub dice3: Option<Spot>,
+    /// written: half [640][8][8], at a multiple of 16
+    pub woven: Spot,
+    /// written: u64 [rows0], at a multiple of 8
+    pub positions0: Spot,
+    /// written: u64 [rows1], at a multiple of 8
+    pub positions1: Spot,
+    /// written: u64 [rows2], at a multiple of 8; may be missing
+    pub positions2: Option<Spot>,
+    /// written: u64 [rows3], at a multiple of 8; may be missing
+    pub positions3: Option<Spot>,
+    /// written: f32 [10], at a multiple of 16
+    pub trust0: Spot,
+    /// written: f32 [10], at a multiple of 16
+    pub trust1: Spot,
+    /// written: f32 [10], at a multiple of 16; may be missing
+    pub trust2: Option<Spot>,
+    /// written: f32 [10], at a multiple of 16; may be missing
+    pub trust3: Option<Spot>,
+    /// written: i32 [16], at a multiple of 16
+    pub control0: Spot,
+    /// written: i32 [16], at a multiple of 16
+    pub control1: Spot,
+    /// written: i32 [16], at a multiple of 16; may be missing
+    pub control2: Option<Spot>,
+    /// written: i32 [16], at a multiple of 16; may be missing
+    pub control3: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkFlatHeadMulti {
+    rows: i32,
+    chats: i32,
+    rows0: i32,
+    rows1: i32,
+    rows2: i32,
+    rows3: i32,
+    wide: u64,
+    pre: u64,
+    norm: u64,
+    meta0: u64,
+    meta1: u64,
+    meta2: u64,
+    meta3: u64,
+    dice0: u64,
+    dice1: u64,
+    dice2: u64,
+    dice3: u64,
+    woven: u64,
+    positions0: u64,
+    positions1: u64,
+    positions2: u64,
+    positions3: u64,
+    trust0: u64,
+    trust1: u64,
+    trust2: u64,
+    trust3: u64,
+    control0: u64,
+    control1: u64,
+    control2: u64,
+    control3: u64,
+}
+const _: () = assert!(size_of::<RawSparkFlatHeadMulti>() == 216 && std::mem::offset_of!(RawSparkFlatHeadMulti, control3) == 208);
+
+impl SparkFlatHeadMulti {
+    pub const NAME: &'static str = "draft_spark_flat_head_multi";
+
+    /// So many bytes `wide` has; none if the numbers make no size.
+    pub fn wide_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4), whole(5120)])
+    }
+
+    /// So many bytes `pre` has; none if the numbers make no size.
+    pub fn pre_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(4)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(5120)])
+    }
+
+    /// So many bytes `meta0` has; none if the numbers make no size.
+    pub fn meta0_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta1` has; none if the numbers make no size.
+    pub fn meta1_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta2` has; none if the numbers make no size.
+    pub fn meta2_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta3` has; none if the numbers make no size.
+    pub fn meta3_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `dice0` has; none if the numbers make no size.
+    pub fn dice0_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `dice1` has; none if the numbers make no size.
+    pub fn dice1_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `dice2` has; none if the numbers make no size.
+    pub fn dice2_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `dice3` has; none if the numbers make no size.
+    pub fn dice3_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `woven` has; none if the numbers make no size.
+    pub fn woven_bytes() -> Option<u64> {
+        bytes(16, &[whole(640), whole(8), whole(8)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes(rows0: i32) -> Option<u64> {
+        bytes(64, &[whole(rows0)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes(rows1: i32) -> Option<u64> {
+        bytes(64, &[whole(rows1)])
+    }
+
+    /// So many bytes `positions2` has; none if the numbers make no size.
+    pub fn positions2_bytes(rows2: i32) -> Option<u64> {
+        bytes(64, &[whole(rows2)])
+    }
+
+    /// So many bytes `positions3` has; none if the numbers make no size.
+    pub fn positions3_bytes(rows3: i32) -> Option<u64> {
+        bytes(64, &[whole(rows3)])
+    }
+
+    /// So many bytes `trust0` has; none if the numbers make no size.
+    pub fn trust0_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust1` has; none if the numbers make no size.
+    pub fn trust1_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust2` has; none if the numbers make no size.
+    pub fn trust2_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust3` has; none if the numbers make no size.
+    pub fn trust3_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `control0` has; none if the numbers make no size.
+    pub fn control0_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control1` has; none if the numbers make no size.
+    pub fn control1_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control2` has; none if the numbers make no size.
+    pub fn control2_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control3` has; none if the numbers make no size.
+    pub fn control3_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 2..=8)?;
+        range("chats", &[self.chats], 2..=4)?;
+        range("rows0", &[self.rows0], 1..=6)?;
+        range("rows1", &[self.rows1], 1..=6)?;
+        range("rows2", &[self.rows2], 0..=6)?;
+        range("rows3", &[self.rows3], 0..=6)?;
+        self.wide.takes("wide", Self::wide_bytes(self.rows), 16)?;
+        self.pre.takes("pre", Self::pre_bytes(self.rows), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.meta0.takes("meta0", Self::meta0_bytes(), 4)?;
+        self.meta1.takes("meta1", Self::meta1_bytes(), 4)?;
+        self.meta2.map_or(Ok(()), |spot| spot.takes("meta2", Self::meta2_bytes(), 4))?;
+        self.meta3.map_or(Ok(()), |spot| spot.takes("meta3", Self::meta3_bytes(), 4))?;
+        self.dice0.takes("dice0", Self::dice0_bytes(), 4)?;
+        self.dice1.takes("dice1", Self::dice1_bytes(), 4)?;
+        self.dice2.map_or(Ok(()), |spot| spot.takes("dice2", Self::dice2_bytes(), 4))?;
+        self.dice3.map_or(Ok(()), |spot| spot.takes("dice3", Self::dice3_bytes(), 4))?;
+        self.woven.takes("woven", Self::woven_bytes(), 16)?;
+        self.positions0.takes("positions0", Self::positions0_bytes(self.rows0), 8)?;
+        self.positions1.takes("positions1", Self::positions1_bytes(self.rows1), 8)?;
+        self.positions2.map_or(Ok(()), |spot| spot.takes("positions2", Self::positions2_bytes(self.rows2), 8))?;
+        self.positions3.map_or(Ok(()), |spot| spot.takes("positions3", Self::positions3_bytes(self.rows3), 8))?;
+        self.trust0.takes("trust0", Self::trust0_bytes(), 16)?;
+        self.trust1.takes("trust1", Self::trust1_bytes(), 16)?;
+        self.trust2.map_or(Ok(()), |spot| spot.takes("trust2", Self::trust2_bytes(), 16))?;
+        self.trust3.map_or(Ok(()), |spot| spot.takes("trust3", Self::trust3_bytes(), 16))?;
+        self.control0.takes("control0", Self::control0_bytes(), 16)?;
+        self.control1.takes("control1", Self::control1_bytes(), 16)?;
+        self.control2.map_or(Ok(()), |spot| spot.takes("control2", Self::control2_bytes(), 16))?;
+        self.control3.map_or(Ok(()), |spot| spot.takes("control3", Self::control3_bytes(), 16))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::In, "wide", self.wide.first(Self::wide_bytes(self.rows)))),
+            Some((Use::In, "pre", self.pre.first(Self::pre_bytes(self.rows)))),
+            Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
+            Some((Use::In, "meta0", self.meta0.first(Self::meta0_bytes()))),
+            Some((Use::In, "meta1", self.meta1.first(Self::meta1_bytes()))),
+            self.meta2.map(|spot| (Use::In, "meta2", spot.first(Self::meta2_bytes()))),
+            self.meta3.map(|spot| (Use::In, "meta3", spot.first(Self::meta3_bytes()))),
+            Some((Use::In, "dice0", self.dice0.first(Self::dice0_bytes()))),
+            Some((Use::In, "dice1", self.dice1.first(Self::dice1_bytes()))),
+            self.dice2.map(|spot| (Use::In, "dice2", spot.first(Self::dice2_bytes()))),
+            self.dice3.map(|spot| (Use::In, "dice3", spot.first(Self::dice3_bytes()))),
+            Some((Use::Out, "woven", self.woven.first(Self::woven_bytes()))),
+            Some((Use::Out, "positions0", self.positions0.first(Self::positions0_bytes(self.rows0)))),
+            Some((Use::Out, "positions1", self.positions1.first(Self::positions1_bytes(self.rows1)))),
+            self.positions2.map(|spot| (Use::Out, "positions2", spot.first(Self::positions2_bytes(self.rows2)))),
+            self.positions3.map(|spot| (Use::Out, "positions3", spot.first(Self::positions3_bytes(self.rows3)))),
+            Some((Use::Out, "trust0", self.trust0.first(Self::trust0_bytes()))),
+            Some((Use::Out, "trust1", self.trust1.first(Self::trust1_bytes()))),
+            self.trust2.map(|spot| (Use::Out, "trust2", spot.first(Self::trust2_bytes()))),
+            self.trust3.map(|spot| (Use::Out, "trust3", spot.first(Self::trust3_bytes()))),
+            Some((Use::Out, "control0", self.control0.first(Self::control0_bytes()))),
+            Some((Use::Out, "control1", self.control1.first(Self::control1_bytes()))),
+            self.control2.map(|spot| (Use::Out, "control2", spot.first(Self::control2_bytes()))),
+            self.control3.map(|spot| (Use::Out, "control3", spot.first(Self::control3_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkFlatHeadMulti> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkFlatHeadMulti {
+            rows: self.rows,
+            chats: self.chats,
+            rows0: self.rows0,
+            rows1: self.rows1,
+            rows2: self.rows2,
+            rows3: self.rows3,
+            wide: ground.address(self.wide)?,
+            pre: ground.address(self.pre)?,
+            norm: ground.address(self.norm)?,
+            meta0: ground.address(self.meta0)?,
+            meta1: ground.address(self.meta1)?,
+            meta2: self.meta2.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta3: self.meta3.map_or(Ok(0), |spot| ground.address(spot))?,
+            dice0: ground.address(self.dice0)?,
+            dice1: ground.address(self.dice1)?,
+            dice2: self.dice2.map_or(Ok(0), |spot| ground.address(spot))?,
+            dice3: self.dice3.map_or(Ok(0), |spot| ground.address(spot))?,
+            woven: ground.address(self.woven)?,
+            positions0: ground.address(self.positions0)?,
+            positions1: ground.address(self.positions1)?,
+            positions2: self.positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions3: self.positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            trust0: ground.address(self.trust0)?,
+            trust1: ground.address(self.trust1)?,
+            trust2: self.trust2.map_or(Ok(0), |spot| ground.address(spot))?,
+            trust3: self.trust3.map_or(Ok(0), |spot| ground.address(spot))?,
+            control0: ground.address(self.control0)?,
+            control1: ground.address(self.control1)?,
+            control2: self.control2.map_or(Ok(0), |spot| ground.address(spot))?,
+            control3: self.control3.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_flat_head_multi)(&raw, queue) }, of.why)
+    }
+}
+
+/// Five-bit vocabulary scan for 1 to 24 woven rows (multi-chat draft rows in one panel pass)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkScanMany {
+    /// 1..=24
+    pub rows: i32,
+    /// -1..=32319
+    pub barred: i32,
+    /// read: half [up(rows, 8) / 8][640][8][8], at a multiple of 16
+    pub input: Spot,
+    /// read: u8 [1010][80][1344], at a multiple of 16
+    pub panel: Spot,
+    /// written: half [rows][32320], at a multiple of 16
+    pub output: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkScanMany {
+    rows: i32,
+    barred: i32,
+    input: u64,
+    panel: u64,
+    output: u64,
+}
+const _: () = assert!(size_of::<RawSparkScanMany>() == 32 && std::mem::offset_of!(RawSparkScanMany, output) == 24);
+
+impl SparkScanMany {
+    pub const NAME: &'static str = "draft_spark_scan_many";
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[over(up(whole(rows), whole(8)), whole(8)), whole(640), whole(8), whole(8)])
+    }
+
+    /// So many bytes `panel` has; none if the numbers make no size.
+    pub fn panel_bytes() -> Option<u64> {
+        bytes(8, &[whole(1010), whole(80), whole(1344)])
+    }
+
+    /// So many bytes `output` has; none if the numbers make no size.
+    pub fn output_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(32320)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("rows", &[self.rows], 1..=24)?;
+        range("barred", &[self.barred], -1..=32319)?;
+        self.input.takes("input", Self::input_bytes(self.rows), 16)?;
+        self.panel.takes("panel", Self::panel_bytes(), 16)?;
+        self.output.takes("output", Self::output_bytes(self.rows), 16)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        vec![
+            (Use::In, "input", self.input.first(Self::input_bytes(self.rows))),
+            (Use::In, "panel", self.panel.first(Self::panel_bytes())),
+            (Use::Out, "output", self.output.first(Self::output_bytes(self.rows))),
+        ]
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkScanMany> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkScanMany {
+            rows: self.rows,
+            barred: self.barred,
+            input: ground.address(self.input)?,
+            panel: ground.address(self.panel)?,
+            output: ground.address(self.output)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_scan_many)(&raw, queue) }, of.why)
+    }
+}
+
+/// Multi-chat draft chain flat+head for 2..=4 chats (5*chats rows) into banded woven
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkChainHeadMulti {
+    /// 2..=4
+    pub chats: i32,
+    /// read: f32 [chats * 5][5120], at a multiple of 16
+    pub input: Spot,
+    /// read: f32 [5120], at a multiple of 16
+    pub norm: Spot,
+    /// read: f32 [5120], at a multiple of 16
+    pub projection: Spot,
+    /// read: i32 [8], at a multiple of 4
+    pub meta0: Spot,
+    /// read: i32 [8], at a multiple of 4
+    pub meta1: Spot,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta2: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta3: Option<Spot>,
+    /// read: i32 [4], at a multiple of 4
+    pub dice0: Spot,
+    /// read: i32 [4], at a multiple of 4
+    pub dice1: Spot,
+    /// read: i32 [4], at a multiple of 4; may be missing
+    pub dice2: Option<Spot>,
+    /// read: i32 [4], at a multiple of 4; may be missing
+    pub dice3: Option<Spot>,
+    /// read: i32 [5], at a multiple of 4
+    pub anchor0: Spot,
+    /// read: i32 [5], at a multiple of 4
+    pub anchor1: Spot,
+    /// read: i32 [5], at a multiple of 4; may be missing
+    pub anchor2: Option<Spot>,
+    /// read: i32 [5], at a multiple of 4; may be missing
+    pub anchor3: Option<Spot>,
+    /// written: half [up((chats * 5), 8) / 8][640][8][8], at a multiple of 16
+    pub woven: Spot,
+    /// written: u64 [5], at a multiple of 8
+    pub positions0: Spot,
+    /// written: u64 [5], at a multiple of 8
+    pub positions1: Spot,
+    /// written: u64 [5], at a multiple of 8; may be missing
+    pub positions2: Option<Spot>,
+    /// written: u64 [5], at a multiple of 8; may be missing
+    pub positions3: Option<Spot>,
+    /// written: f32 [10], at a multiple of 16
+    pub trust0: Spot,
+    /// written: f32 [10], at a multiple of 16
+    pub trust1: Spot,
+    /// written: f32 [10], at a multiple of 16; may be missing
+    pub trust2: Option<Spot>,
+    /// written: f32 [10], at a multiple of 16; may be missing
+    pub trust3: Option<Spot>,
+    /// written: i32 [16], at a multiple of 16
+    pub control0: Spot,
+    /// written: i32 [16], at a multiple of 16
+    pub control1: Spot,
+    /// written: i32 [16], at a multiple of 16; may be missing
+    pub control2: Option<Spot>,
+    /// written: i32 [16], at a multiple of 16; may be missing
+    pub control3: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkChainHeadMulti {
+    chats: i32,
+    input: u64,
+    norm: u64,
+    projection: u64,
+    meta0: u64,
+    meta1: u64,
+    meta2: u64,
+    meta3: u64,
+    dice0: u64,
+    dice1: u64,
+    dice2: u64,
+    dice3: u64,
+    anchor0: u64,
+    anchor1: u64,
+    anchor2: u64,
+    anchor3: u64,
+    woven: u64,
+    positions0: u64,
+    positions1: u64,
+    positions2: u64,
+    positions3: u64,
+    trust0: u64,
+    trust1: u64,
+    trust2: u64,
+    trust3: u64,
+    control0: u64,
+    control1: u64,
+    control2: u64,
+    control3: u64,
+}
+const _: () = assert!(size_of::<RawSparkChainHeadMulti>() == 232 && std::mem::offset_of!(RawSparkChainHeadMulti, control3) == 224);
+
+impl SparkChainHeadMulti {
+    pub const NAME: &'static str = "draft_spark_chain_head_multi";
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes(chats: i32) -> Option<u64> {
+        bytes(32, &[times(whole(chats), whole(5)), whole(5120)])
+    }
+
+    /// So many bytes `norm` has; none if the numbers make no size.
+    pub fn norm_bytes() -> Option<u64> {
+        bytes(32, &[whole(5120)])
+    }
+
+    /// So many bytes `projection` has; none if the numbers make no size.
+    pub fn projection_bytes() -> Option<u64> {
+        bytes(32, &[whole(5120)])
+    }
+
+    /// So many bytes `meta0` has; none if the numbers make no size.
+    pub fn meta0_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta1` has; none if the numbers make no size.
+    pub fn meta1_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta2` has; none if the numbers make no size.
+    pub fn meta2_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta3` has; none if the numbers make no size.
+    pub fn meta3_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `dice0` has; none if the numbers make no size.
+    pub fn dice0_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `dice1` has; none if the numbers make no size.
+    pub fn dice1_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `dice2` has; none if the numbers make no size.
+    pub fn dice2_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `dice3` has; none if the numbers make no size.
+    pub fn dice3_bytes() -> Option<u64> {
+        bytes(32, &[whole(4)])
+    }
+
+    /// So many bytes `anchor0` has; none if the numbers make no size.
+    pub fn anchor0_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `anchor1` has; none if the numbers make no size.
+    pub fn anchor1_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `anchor2` has; none if the numbers make no size.
+    pub fn anchor2_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `anchor3` has; none if the numbers make no size.
+    pub fn anchor3_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `woven` has; none if the numbers make no size.
+    pub fn woven_bytes(chats: i32) -> Option<u64> {
+        bytes(16, &[over(up(times(whole(chats), whole(5)), whole(8)), whole(8)), whole(640), whole(8), whole(8)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `positions2` has; none if the numbers make no size.
+    pub fn positions2_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `positions3` has; none if the numbers make no size.
+    pub fn positions3_bytes() -> Option<u64> {
+        bytes(64, &[whole(5)])
+    }
+
+    /// So many bytes `trust0` has; none if the numbers make no size.
+    pub fn trust0_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust1` has; none if the numbers make no size.
+    pub fn trust1_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust2` has; none if the numbers make no size.
+    pub fn trust2_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `trust3` has; none if the numbers make no size.
+    pub fn trust3_bytes() -> Option<u64> {
+        bytes(32, &[whole(10)])
+    }
+
+    /// So many bytes `control0` has; none if the numbers make no size.
+    pub fn control0_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control1` has; none if the numbers make no size.
+    pub fn control1_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control2` has; none if the numbers make no size.
+    pub fn control2_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control3` has; none if the numbers make no size.
+    pub fn control3_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        range("chats", &[self.chats], 2..=4)?;
+        self.input.takes("input", Self::input_bytes(self.chats), 16)?;
+        self.norm.takes("norm", Self::norm_bytes(), 16)?;
+        self.projection.takes("projection", Self::projection_bytes(), 16)?;
+        self.meta0.takes("meta0", Self::meta0_bytes(), 4)?;
+        self.meta1.takes("meta1", Self::meta1_bytes(), 4)?;
+        self.meta2.map_or(Ok(()), |spot| spot.takes("meta2", Self::meta2_bytes(), 4))?;
+        self.meta3.map_or(Ok(()), |spot| spot.takes("meta3", Self::meta3_bytes(), 4))?;
+        self.dice0.takes("dice0", Self::dice0_bytes(), 4)?;
+        self.dice1.takes("dice1", Self::dice1_bytes(), 4)?;
+        self.dice2.map_or(Ok(()), |spot| spot.takes("dice2", Self::dice2_bytes(), 4))?;
+        self.dice3.map_or(Ok(()), |spot| spot.takes("dice3", Self::dice3_bytes(), 4))?;
+        self.anchor0.takes("anchor0", Self::anchor0_bytes(), 4)?;
+        self.anchor1.takes("anchor1", Self::anchor1_bytes(), 4)?;
+        self.anchor2.map_or(Ok(()), |spot| spot.takes("anchor2", Self::anchor2_bytes(), 4))?;
+        self.anchor3.map_or(Ok(()), |spot| spot.takes("anchor3", Self::anchor3_bytes(), 4))?;
+        self.woven.takes("woven", Self::woven_bytes(self.chats), 16)?;
+        self.positions0.takes("positions0", Self::positions0_bytes(), 8)?;
+        self.positions1.takes("positions1", Self::positions1_bytes(), 8)?;
+        self.positions2.map_or(Ok(()), |spot| spot.takes("positions2", Self::positions2_bytes(), 8))?;
+        self.positions3.map_or(Ok(()), |spot| spot.takes("positions3", Self::positions3_bytes(), 8))?;
+        self.trust0.takes("trust0", Self::trust0_bytes(), 16)?;
+        self.trust1.takes("trust1", Self::trust1_bytes(), 16)?;
+        self.trust2.map_or(Ok(()), |spot| spot.takes("trust2", Self::trust2_bytes(), 16))?;
+        self.trust3.map_or(Ok(()), |spot| spot.takes("trust3", Self::trust3_bytes(), 16))?;
+        self.control0.takes("control0", Self::control0_bytes(), 16)?;
+        self.control1.takes("control1", Self::control1_bytes(), 16)?;
+        self.control2.map_or(Ok(()), |spot| spot.takes("control2", Self::control2_bytes(), 16))?;
+        self.control3.map_or(Ok(()), |spot| spot.takes("control3", Self::control3_bytes(), 16))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::In, "input", self.input.first(Self::input_bytes(self.chats)))),
+            Some((Use::In, "norm", self.norm.first(Self::norm_bytes()))),
+            Some((Use::In, "projection", self.projection.first(Self::projection_bytes()))),
+            Some((Use::In, "meta0", self.meta0.first(Self::meta0_bytes()))),
+            Some((Use::In, "meta1", self.meta1.first(Self::meta1_bytes()))),
+            self.meta2.map(|spot| (Use::In, "meta2", spot.first(Self::meta2_bytes()))),
+            self.meta3.map(|spot| (Use::In, "meta3", spot.first(Self::meta3_bytes()))),
+            Some((Use::In, "dice0", self.dice0.first(Self::dice0_bytes()))),
+            Some((Use::In, "dice1", self.dice1.first(Self::dice1_bytes()))),
+            self.dice2.map(|spot| (Use::In, "dice2", spot.first(Self::dice2_bytes()))),
+            self.dice3.map(|spot| (Use::In, "dice3", spot.first(Self::dice3_bytes()))),
+            Some((Use::In, "anchor0", self.anchor0.first(Self::anchor0_bytes()))),
+            Some((Use::In, "anchor1", self.anchor1.first(Self::anchor1_bytes()))),
+            self.anchor2.map(|spot| (Use::In, "anchor2", spot.first(Self::anchor2_bytes()))),
+            self.anchor3.map(|spot| (Use::In, "anchor3", spot.first(Self::anchor3_bytes()))),
+            Some((Use::Out, "woven", self.woven.first(Self::woven_bytes(self.chats)))),
+            Some((Use::Out, "positions0", self.positions0.first(Self::positions0_bytes()))),
+            Some((Use::Out, "positions1", self.positions1.first(Self::positions1_bytes()))),
+            self.positions2.map(|spot| (Use::Out, "positions2", spot.first(Self::positions2_bytes()))),
+            self.positions3.map(|spot| (Use::Out, "positions3", spot.first(Self::positions3_bytes()))),
+            Some((Use::Out, "trust0", self.trust0.first(Self::trust0_bytes()))),
+            Some((Use::Out, "trust1", self.trust1.first(Self::trust1_bytes()))),
+            self.trust2.map(|spot| (Use::Out, "trust2", spot.first(Self::trust2_bytes()))),
+            self.trust3.map(|spot| (Use::Out, "trust3", spot.first(Self::trust3_bytes()))),
+            Some((Use::Out, "control0", self.control0.first(Self::control0_bytes()))),
+            Some((Use::Out, "control1", self.control1.first(Self::control1_bytes()))),
+            self.control2.map(|spot| (Use::Out, "control2", spot.first(Self::control2_bytes()))),
+            self.control3.map(|spot| (Use::Out, "control3", spot.first(Self::control3_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkChainHeadMulti> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkChainHeadMulti {
+            chats: self.chats,
+            input: ground.address(self.input)?,
+            norm: ground.address(self.norm)?,
+            projection: ground.address(self.projection)?,
+            meta0: ground.address(self.meta0)?,
+            meta1: ground.address(self.meta1)?,
+            meta2: self.meta2.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta3: self.meta3.map_or(Ok(0), |spot| ground.address(spot))?,
+            dice0: ground.address(self.dice0)?,
+            dice1: ground.address(self.dice1)?,
+            dice2: self.dice2.map_or(Ok(0), |spot| ground.address(spot))?,
+            dice3: self.dice3.map_or(Ok(0), |spot| ground.address(spot))?,
+            anchor0: ground.address(self.anchor0)?,
+            anchor1: ground.address(self.anchor1)?,
+            anchor2: self.anchor2.map_or(Ok(0), |spot| ground.address(spot))?,
+            anchor3: self.anchor3.map_or(Ok(0), |spot| ground.address(spot))?,
+            woven: ground.address(self.woven)?,
+            positions0: ground.address(self.positions0)?,
+            positions1: ground.address(self.positions1)?,
+            positions2: self.positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions3: self.positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            trust0: ground.address(self.trust0)?,
+            trust1: ground.address(self.trust1)?,
+            trust2: self.trust2.map_or(Ok(0), |spot| ground.address(spot))?,
+            trust3: self.trust3.map_or(Ok(0), |spot| ground.address(spot))?,
+            control0: ground.address(self.control0)?,
+            control1: ground.address(self.control1)?,
+            control2: self.control2.map_or(Ok(0), |spot| ground.address(spot))?,
+            control3: self.control3.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_chain_head_multi)(&raw, queue) }, of.why)
+    }
+}
+
+/// spark_sift fused with spark_confirm and optional spark_context stamp
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkSiftConfirm {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 0..=3
+    pub rank: i32,
+    /// 1..=6
+    pub rows: i32,
+    /// read and written: u8 [2320], at a multiple of 16
+    pub mail0: Spot,
+    /// read and written: u8 [2320], at a multiple of 16
+    pub mail1: Spot,
+    /// read and written: u8 [2320], at a multiple of 16
+    pub mail2: Spot,
+    /// read and written: u8 [2320], at a multiple of 16
+    pub mail3: Spot,
+    /// read: half [640][8][8], at a multiple of 16
+    pub input: Spot,
+    /// read: half [rows][32320], at a multiple of 16
+    pub rough: Spot,
+    /// read: half [32320][5120], at a multiple of 16
+    pub words: Spot,
+    /// read: f32 [32320], at a multiple of 16
+    pub miss: Spot,
+    /// read: f32 [1], at a multiple of 4
+    pub temperature: Spot,
+    /// read: u64 [1], at a multiple of 8
+    pub key: Spot,
+    /// read: u64 [rows], at a multiple of 8
+    pub positions: Spot,
+    /// read: i32 [rows], at a multiple of 4
+    pub drafts: Spot,
+    /// read and written: u32 [5], at a multiple of 4
+    pub counts: Spot,
+    /// work space: u8 [838800], at a multiple of 16
+    pub room: Spot,
+    /// written: u64 [rows], at a multiple of 8
+    pub tokens: Spot,
+    /// written: i32 [1], at a multiple of 4
+    pub kept: Spot,
+    /// read: i32 [8], at a multiple of 4
+    pub meta: Spot,
+    /// written: i32 [14], at a multiple of 4
+    pub report: Spot,
+    /// written: i32 [8], at a multiple of 4
+    pub following: Spot,
+    /// written: i32 [5], at a multiple of 4
+    pub noise: Spot,
+    /// written: i32 [1], at a multiple of 4; may be missing
+    pub ctx_kept: Option<Spot>,
+    /// written: u64 [rows], at a multiple of 8; may be missing
+    pub ctx_positions: Option<Spot>,
+    /// written: f32 [rows][64], at a multiple of 4; may be missing
+    pub ctx_angles: Option<Spot>,
+    /// written: i32 [22][3], at a multiple of 4; may be missing
+    pub ctx_arrived: Option<Spot>,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkSiftConfirm {
+    status: u64,
+    rank: i32,
+    rows: i32,
+    mail0: u64,
+    mail1: u64,
+    mail2: u64,
+    mail3: u64,
+    input: u64,
+    rough: u64,
+    words: u64,
+    miss: u64,
+    temperature: u64,
+    key: u64,
+    positions: u64,
+    drafts: u64,
+    counts: u64,
+    room: u64,
+    tokens: u64,
+    kept: u64,
+    meta: u64,
+    report: u64,
+    following: u64,
+    noise: u64,
+    ctx_kept: u64,
+    ctx_positions: u64,
+    ctx_angles: u64,
+    ctx_arrived: u64,
+}
+const _: () = assert!(size_of::<RawSparkSiftConfirm>() == 208 && std::mem::offset_of!(RawSparkSiftConfirm, ctx_arrived) == 200);
+
+impl SparkSiftConfirm {
+    pub const NAME: &'static str = "draft_spark_sift_confirm";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `mail0` has; none if the numbers make no size.
+    pub fn mail0_bytes() -> Option<u64> {
+        bytes(8, &[whole(2320)])
+    }
+
+    /// So many bytes `mail1` has; none if the numbers make no size.
+    pub fn mail1_bytes() -> Option<u64> {
+        bytes(8, &[whole(2320)])
+    }
+
+    /// So many bytes `mail2` has; none if the numbers make no size.
+    pub fn mail2_bytes() -> Option<u64> {
+        bytes(8, &[whole(2320)])
+    }
+
+    /// So many bytes `mail3` has; none if the numbers make no size.
+    pub fn mail3_bytes() -> Option<u64> {
+        bytes(8, &[whole(2320)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes() -> Option<u64> {
+        bytes(16, &[whole(640), whole(8), whole(8)])
+    }
+
+    /// So many bytes `rough` has; none if the numbers make no size.
+    pub fn rough_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(32320)])
+    }
+
+    /// So many bytes `words` has; none if the numbers make no size.
+    pub fn words_bytes() -> Option<u64> {
+        bytes(16, &[whole(32320), whole(5120)])
+    }
+
+    /// So many bytes `miss` has; none if the numbers make no size.
+    pub fn miss_bytes() -> Option<u64> {
+        bytes(32, &[whole(32320)])
+    }
+
+    /// So many bytes `temperature` has; none if the numbers make no size.
+    pub fn temperature_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `key` has; none if the numbers make no size.
+    pub fn key_bytes() -> Option<u64> {
+        bytes(64, &[whole(1)])
+    }
+
+    /// So many bytes `positions` has; none if the numbers make no size.
+    pub fn positions_bytes(rows: i32) -> Option<u64> {
+        bytes(64, &[whole(rows)])
+    }
+
+    /// So many bytes `drafts` has; none if the numbers make no size.
+    pub fn drafts_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `counts` has; none if the numbers make no size.
+    pub fn counts_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `room` has; none if the numbers make no size.
+    pub fn room_bytes() -> Option<u64> {
+        bytes(8, &[whole(838800)])
+    }
+
+    /// So many bytes `tokens` has; none if the numbers make no size.
+    pub fn tokens_bytes(rows: i32) -> Option<u64> {
+        bytes(64, &[whole(rows)])
+    }
+
+    /// So many bytes `kept` has; none if the numbers make no size.
+    pub fn kept_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `meta` has; none if the numbers make no size.
+    pub fn meta_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `report` has; none if the numbers make no size.
+    pub fn report_bytes() -> Option<u64> {
+        bytes(32, &[whole(14)])
+    }
+
+    /// So many bytes `following` has; none if the numbers make no size.
+    pub fn following_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `noise` has; none if the numbers make no size.
+    pub fn noise_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `ctx_kept` has; none if the numbers make no size.
+    pub fn ctx_kept_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `ctx_positions` has; none if the numbers make no size.
+    pub fn ctx_positions_bytes(rows: i32) -> Option<u64> {
+        bytes(64, &[whole(rows)])
+    }
+
+    /// So many bytes `ctx_angles` has; none if the numbers make no size.
+    pub fn ctx_angles_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows), whole(64)])
+    }
+
+    /// So many bytes `ctx_arrived` has; none if the numbers make no size.
+    pub fn ctx_arrived_bytes() -> Option<u64> {
+        bytes(32, &[whole(22), whole(3)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rank", &[self.rank], 0..=3)?;
+        range("rows", &[self.rows], 1..=6)?;
+        self.mail0.takes("mail0", Self::mail0_bytes(), 16)?;
+        self.mail1.takes("mail1", Self::mail1_bytes(), 16)?;
+        self.mail2.takes("mail2", Self::mail2_bytes(), 16)?;
+        self.mail3.takes("mail3", Self::mail3_bytes(), 16)?;
+        self.input.takes("input", Self::input_bytes(), 16)?;
+        self.rough.takes("rough", Self::rough_bytes(self.rows), 16)?;
+        self.words.takes("words", Self::words_bytes(), 16)?;
+        self.miss.takes("miss", Self::miss_bytes(), 16)?;
+        self.temperature.takes("temperature", Self::temperature_bytes(), 4)?;
+        self.key.takes("key", Self::key_bytes(), 8)?;
+        self.positions.takes("positions", Self::positions_bytes(self.rows), 8)?;
+        self.drafts.takes("drafts", Self::drafts_bytes(self.rows), 4)?;
+        self.counts.takes("counts", Self::counts_bytes(), 4)?;
+        self.room.takes("room", Self::room_bytes(), 16)?;
+        self.tokens.takes("tokens", Self::tokens_bytes(self.rows), 8)?;
+        self.kept.takes("kept", Self::kept_bytes(), 4)?;
+        self.meta.takes("meta", Self::meta_bytes(), 4)?;
+        self.report.takes("report", Self::report_bytes(), 4)?;
+        self.following.takes("following", Self::following_bytes(), 4)?;
+        self.noise.takes("noise", Self::noise_bytes(), 4)?;
+        self.ctx_kept.map_or(Ok(()), |spot| spot.takes("ctx_kept", Self::ctx_kept_bytes(), 4))?;
+        self.ctx_positions.map_or(Ok(()), |spot| spot.takes("ctx_positions", Self::ctx_positions_bytes(self.rows), 8))?;
+        self.ctx_angles.map_or(Ok(()), |spot| spot.takes("ctx_angles", Self::ctx_angles_bytes(self.rows), 4))?;
+        self.ctx_arrived.map_or(Ok(()), |spot| spot.takes("ctx_arrived", Self::ctx_arrived_bytes(), 4))?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes()))),
+            Some((Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes()))),
+            Some((Use::InOut, "mail2", self.mail2.first(Self::mail2_bytes()))),
+            Some((Use::InOut, "mail3", self.mail3.first(Self::mail3_bytes()))),
+            Some((Use::In, "input", self.input.first(Self::input_bytes()))),
+            Some((Use::In, "rough", self.rough.first(Self::rough_bytes(self.rows)))),
+            Some((Use::In, "words", self.words.first(Self::words_bytes()))),
+            Some((Use::In, "miss", self.miss.first(Self::miss_bytes()))),
+            Some((Use::In, "temperature", self.temperature.first(Self::temperature_bytes()))),
+            Some((Use::In, "key", self.key.first(Self::key_bytes()))),
+            Some((Use::In, "positions", self.positions.first(Self::positions_bytes(self.rows)))),
+            Some((Use::In, "drafts", self.drafts.first(Self::drafts_bytes(self.rows)))),
+            Some((Use::InOut, "counts", self.counts.first(Self::counts_bytes()))),
+            Some((Use::Work, "room", self.room.first(Self::room_bytes()))),
+            Some((Use::Out, "tokens", self.tokens.first(Self::tokens_bytes(self.rows)))),
+            Some((Use::Out, "kept", self.kept.first(Self::kept_bytes()))),
+            Some((Use::In, "meta", self.meta.first(Self::meta_bytes()))),
+            Some((Use::Out, "report", self.report.first(Self::report_bytes()))),
+            Some((Use::Out, "following", self.following.first(Self::following_bytes()))),
+            Some((Use::Out, "noise", self.noise.first(Self::noise_bytes()))),
+            self.ctx_kept.map(|spot| (Use::Out, "ctx_kept", spot.first(Self::ctx_kept_bytes()))),
+            self.ctx_positions.map(|spot| (Use::Out, "ctx_positions", spot.first(Self::ctx_positions_bytes(self.rows)))),
+            self.ctx_angles.map(|spot| (Use::Out, "ctx_angles", spot.first(Self::ctx_angles_bytes(self.rows)))),
+            self.ctx_arrived.map(|spot| (Use::Out, "ctx_arrived", spot.first(Self::ctx_arrived_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkSiftConfirm> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkSiftConfirm {
+            status: ground.address(self.status)?,
+            rank: self.rank,
+            rows: self.rows,
+            mail0: ground.address(self.mail0)?,
+            mail1: ground.address(self.mail1)?,
+            mail2: ground.address(self.mail2)?,
+            mail3: ground.address(self.mail3)?,
+            input: ground.address(self.input)?,
+            rough: ground.address(self.rough)?,
+            words: ground.address(self.words)?,
+            miss: ground.address(self.miss)?,
+            temperature: ground.address(self.temperature)?,
+            key: ground.address(self.key)?,
+            positions: ground.address(self.positions)?,
+            drafts: ground.address(self.drafts)?,
+            counts: ground.address(self.counts)?,
+            room: ground.address(self.room)?,
+            tokens: ground.address(self.tokens)?,
+            kept: ground.address(self.kept)?,
+            meta: ground.address(self.meta)?,
+            report: ground.address(self.report)?,
+            following: ground.address(self.following)?,
+            noise: ground.address(self.noise)?,
+            ctx_kept: self.ctx_kept.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_positions: self.ctx_positions.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_angles: self.ctx_angles.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_arrived: self.ctx_arrived.map_or(Ok(0), |spot| ground.address(spot))?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_sift_confirm)(&raw, queue) }, of.why)
+    }
+}
+
+/// Multi-chat spark_sift + spark_confirm + context stamp for 2..=4 chats (total rows <= 8) in one cooperative TP4 launch
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SparkSiftConfirmMany {
+    /// read and written: u32 [1], at a multiple of 4
+    pub status: Spot,
+    /// 0..=3
+    pub rank: i32,
+    /// 2..=4
+    pub chats: i32,
+    /// 2..=8
+    pub rows: i32,
+    /// 1..=6
+    pub rows0: i32,
+    /// 1..=6
+    pub rows1: i32,
+    /// 0..=6
+    pub rows2: i32,
+    /// 0..=6
+    pub rows3: i32,
+    /// read and written: u8 [2320], at a multiple of 16
+    pub mail0: Spot,
+    /// read and written: u8 [2320], at a multiple of 16
+    pub mail1: Spot,
+    /// read and written: u8 [2320], at a multiple of 16
+    pub mail2: Spot,
+    /// read and written: u8 [2320], at a multiple of 16
+    pub mail3: Spot,
+    /// read: half [640][8][8], at a multiple of 16
+    pub input: Spot,
+    /// read: half [rows][32320], at a multiple of 16
+    pub rough: Spot,
+    /// read: half [32320][5120], at a multiple of 16
+    pub words: Spot,
+    /// read: f32 [32320], at a multiple of 16
+    pub miss: Spot,
+    /// read and written: i32 [16], at a multiple of 16
+    pub control0: Spot,
+    /// read: i32 [16], at a multiple of 16
+    pub control1: Spot,
+    /// read: i32 [16], at a multiple of 16; may be missing
+    pub control2: Option<Spot>,
+    /// read: i32 [16], at a multiple of 16; may be missing
+    pub control3: Option<Spot>,
+    /// read: u64 [rows0], at a multiple of 8
+    pub positions0: Spot,
+    /// read: u64 [rows1], at a multiple of 8
+    pub positions1: Spot,
+    /// read: u64 [rows2], at a multiple of 8; may be missing
+    pub positions2: Option<Spot>,
+    /// read: u64 [rows3], at a multiple of 8; may be missing
+    pub positions3: Option<Spot>,
+    /// read: i32 [rows], at a multiple of 4
+    pub drafts: Spot,
+    /// work space: u8 [1118400], at a multiple of 16
+    pub room: Spot,
+    /// written: u64 [rows0], at a multiple of 8
+    pub tokens0: Spot,
+    /// written: u64 [rows1], at a multiple of 8
+    pub tokens1: Spot,
+    /// written: u64 [rows2], at a multiple of 8; may be missing
+    pub tokens2: Option<Spot>,
+    /// written: u64 [rows3], at a multiple of 8; may be missing
+    pub tokens3: Option<Spot>,
+    /// written: i32 [1], at a multiple of 4
+    pub kept0: Spot,
+    /// written: i32 [1], at a multiple of 4
+    pub kept1: Spot,
+    /// written: i32 [1], at a multiple of 4; may be missing
+    pub kept2: Option<Spot>,
+    /// written: i32 [1], at a multiple of 4; may be missing
+    pub kept3: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4
+    pub meta0: Spot,
+    /// read: i32 [8], at a multiple of 4
+    pub meta1: Spot,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta2: Option<Spot>,
+    /// read: i32 [8], at a multiple of 4; may be missing
+    pub meta3: Option<Spot>,
+    /// written: i32 [14], at a multiple of 4
+    pub report0: Spot,
+    /// written: i32 [14], at a multiple of 4
+    pub report1: Spot,
+    /// written: i32 [14], at a multiple of 4; may be missing
+    pub report2: Option<Spot>,
+    /// written: i32 [14], at a multiple of 4; may be missing
+    pub report3: Option<Spot>,
+    /// written: i32 [8], at a multiple of 4
+    pub following0: Spot,
+    /// written: i32 [8], at a multiple of 4
+    pub following1: Spot,
+    /// written: i32 [8], at a multiple of 4; may be missing
+    pub following2: Option<Spot>,
+    /// written: i32 [8], at a multiple of 4; may be missing
+    pub following3: Option<Spot>,
+    /// written: i32 [5], at a multiple of 4
+    pub noise0: Spot,
+    /// written: i32 [5], at a multiple of 4
+    pub noise1: Spot,
+    /// written: i32 [5], at a multiple of 4; may be missing
+    pub noise2: Option<Spot>,
+    /// written: i32 [5], at a multiple of 4; may be missing
+    pub noise3: Option<Spot>,
+    /// written: i32 [1], at a multiple of 4
+    pub ctx_kept0: Spot,
+    /// written: i32 [1], at a multiple of 4
+    pub ctx_kept1: Spot,
+    /// written: i32 [1], at a multiple of 4; may be missing
+    pub ctx_kept2: Option<Spot>,
+    /// written: i32 [1], at a multiple of 4; may be missing
+    pub ctx_kept3: Option<Spot>,
+    /// written: u64 [rows0], at a multiple of 8
+    pub ctx_positions0: Spot,
+    /// written: u64 [rows1], at a multiple of 8
+    pub ctx_positions1: Spot,
+    /// written: u64 [rows2], at a multiple of 8; may be missing
+    pub ctx_positions2: Option<Spot>,
+    /// written: u64 [rows3], at a multiple of 8; may be missing
+    pub ctx_positions3: Option<Spot>,
+    /// written: f32 [rows0][64], at a multiple of 4
+    pub ctx_angles0: Spot,
+    /// written: f32 [rows1][64], at a multiple of 4
+    pub ctx_angles1: Spot,
+    /// written: f32 [rows2][64], at a multiple of 4; may be missing
+    pub ctx_angles2: Option<Spot>,
+    /// written: f32 [rows3][64], at a multiple of 4; may be missing
+    pub ctx_angles3: Option<Spot>,
+    /// written: i32 [3], at a multiple of 4
+    pub ctx_arrived: Spot,
+}
+
+#[repr(C)]
+pub(crate) struct RawSparkSiftConfirmMany {
+    status: u64,
+    rank: i32,
+    chats: i32,
+    rows: i32,
+    rows0: i32,
+    rows1: i32,
+    rows2: i32,
+    rows3: i32,
+    mail0: u64,
+    mail1: u64,
+    mail2: u64,
+    mail3: u64,
+    input: u64,
+    rough: u64,
+    words: u64,
+    miss: u64,
+    control0: u64,
+    control1: u64,
+    control2: u64,
+    control3: u64,
+    positions0: u64,
+    positions1: u64,
+    positions2: u64,
+    positions3: u64,
+    drafts: u64,
+    room: u64,
+    tokens0: u64,
+    tokens1: u64,
+    tokens2: u64,
+    tokens3: u64,
+    kept0: u64,
+    kept1: u64,
+    kept2: u64,
+    kept3: u64,
+    meta0: u64,
+    meta1: u64,
+    meta2: u64,
+    meta3: u64,
+    report0: u64,
+    report1: u64,
+    report2: u64,
+    report3: u64,
+    following0: u64,
+    following1: u64,
+    following2: u64,
+    following3: u64,
+    noise0: u64,
+    noise1: u64,
+    noise2: u64,
+    noise3: u64,
+    ctx_kept0: u64,
+    ctx_kept1: u64,
+    ctx_kept2: u64,
+    ctx_kept3: u64,
+    ctx_positions0: u64,
+    ctx_positions1: u64,
+    ctx_positions2: u64,
+    ctx_positions3: u64,
+    ctx_angles0: u64,
+    ctx_angles1: u64,
+    ctx_angles2: u64,
+    ctx_angles3: u64,
+    ctx_arrived: u64,
+}
+const _: () = assert!(size_of::<RawSparkSiftConfirmMany>() == 480 && std::mem::offset_of!(RawSparkSiftConfirmMany, ctx_arrived) == 472);
+
+impl SparkSiftConfirmMany {
+    pub const NAME: &'static str = "draft_spark_sift_confirm_many";
+
+    /// So many bytes `status` has; none if the numbers make no size.
+    pub fn status_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `mail0` has; none if the numbers make no size.
+    pub fn mail0_bytes() -> Option<u64> {
+        bytes(8, &[whole(2320)])
+    }
+
+    /// So many bytes `mail1` has; none if the numbers make no size.
+    pub fn mail1_bytes() -> Option<u64> {
+        bytes(8, &[whole(2320)])
+    }
+
+    /// So many bytes `mail2` has; none if the numbers make no size.
+    pub fn mail2_bytes() -> Option<u64> {
+        bytes(8, &[whole(2320)])
+    }
+
+    /// So many bytes `mail3` has; none if the numbers make no size.
+    pub fn mail3_bytes() -> Option<u64> {
+        bytes(8, &[whole(2320)])
+    }
+
+    /// So many bytes `input` has; none if the numbers make no size.
+    pub fn input_bytes() -> Option<u64> {
+        bytes(16, &[whole(640), whole(8), whole(8)])
+    }
+
+    /// So many bytes `rough` has; none if the numbers make no size.
+    pub fn rough_bytes(rows: i32) -> Option<u64> {
+        bytes(16, &[whole(rows), whole(32320)])
+    }
+
+    /// So many bytes `words` has; none if the numbers make no size.
+    pub fn words_bytes() -> Option<u64> {
+        bytes(16, &[whole(32320), whole(5120)])
+    }
+
+    /// So many bytes `miss` has; none if the numbers make no size.
+    pub fn miss_bytes() -> Option<u64> {
+        bytes(32, &[whole(32320)])
+    }
+
+    /// So many bytes `control0` has; none if the numbers make no size.
+    pub fn control0_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control1` has; none if the numbers make no size.
+    pub fn control1_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control2` has; none if the numbers make no size.
+    pub fn control2_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `control3` has; none if the numbers make no size.
+    pub fn control3_bytes() -> Option<u64> {
+        bytes(32, &[whole(16)])
+    }
+
+    /// So many bytes `positions0` has; none if the numbers make no size.
+    pub fn positions0_bytes(rows0: i32) -> Option<u64> {
+        bytes(64, &[whole(rows0)])
+    }
+
+    /// So many bytes `positions1` has; none if the numbers make no size.
+    pub fn positions1_bytes(rows1: i32) -> Option<u64> {
+        bytes(64, &[whole(rows1)])
+    }
+
+    /// So many bytes `positions2` has; none if the numbers make no size.
+    pub fn positions2_bytes(rows2: i32) -> Option<u64> {
+        bytes(64, &[whole(rows2)])
+    }
+
+    /// So many bytes `positions3` has; none if the numbers make no size.
+    pub fn positions3_bytes(rows3: i32) -> Option<u64> {
+        bytes(64, &[whole(rows3)])
+    }
+
+    /// So many bytes `drafts` has; none if the numbers make no size.
+    pub fn drafts_bytes(rows: i32) -> Option<u64> {
+        bytes(32, &[whole(rows)])
+    }
+
+    /// So many bytes `room` has; none if the numbers make no size.
+    pub fn room_bytes() -> Option<u64> {
+        bytes(8, &[whole(1118400)])
+    }
+
+    /// So many bytes `tokens0` has; none if the numbers make no size.
+    pub fn tokens0_bytes(rows0: i32) -> Option<u64> {
+        bytes(64, &[whole(rows0)])
+    }
+
+    /// So many bytes `tokens1` has; none if the numbers make no size.
+    pub fn tokens1_bytes(rows1: i32) -> Option<u64> {
+        bytes(64, &[whole(rows1)])
+    }
+
+    /// So many bytes `tokens2` has; none if the numbers make no size.
+    pub fn tokens2_bytes(rows2: i32) -> Option<u64> {
+        bytes(64, &[whole(rows2)])
+    }
+
+    /// So many bytes `tokens3` has; none if the numbers make no size.
+    pub fn tokens3_bytes(rows3: i32) -> Option<u64> {
+        bytes(64, &[whole(rows3)])
+    }
+
+    /// So many bytes `kept0` has; none if the numbers make no size.
+    pub fn kept0_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `kept1` has; none if the numbers make no size.
+    pub fn kept1_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `kept2` has; none if the numbers make no size.
+    pub fn kept2_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `kept3` has; none if the numbers make no size.
+    pub fn kept3_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `meta0` has; none if the numbers make no size.
+    pub fn meta0_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta1` has; none if the numbers make no size.
+    pub fn meta1_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta2` has; none if the numbers make no size.
+    pub fn meta2_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `meta3` has; none if the numbers make no size.
+    pub fn meta3_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `report0` has; none if the numbers make no size.
+    pub fn report0_bytes() -> Option<u64> {
+        bytes(32, &[whole(14)])
+    }
+
+    /// So many bytes `report1` has; none if the numbers make no size.
+    pub fn report1_bytes() -> Option<u64> {
+        bytes(32, &[whole(14)])
+    }
+
+    /// So many bytes `report2` has; none if the numbers make no size.
+    pub fn report2_bytes() -> Option<u64> {
+        bytes(32, &[whole(14)])
+    }
+
+    /// So many bytes `report3` has; none if the numbers make no size.
+    pub fn report3_bytes() -> Option<u64> {
+        bytes(32, &[whole(14)])
+    }
+
+    /// So many bytes `following0` has; none if the numbers make no size.
+    pub fn following0_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `following1` has; none if the numbers make no size.
+    pub fn following1_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `following2` has; none if the numbers make no size.
+    pub fn following2_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `following3` has; none if the numbers make no size.
+    pub fn following3_bytes() -> Option<u64> {
+        bytes(32, &[whole(8)])
+    }
+
+    /// So many bytes `noise0` has; none if the numbers make no size.
+    pub fn noise0_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `noise1` has; none if the numbers make no size.
+    pub fn noise1_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `noise2` has; none if the numbers make no size.
+    pub fn noise2_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `noise3` has; none if the numbers make no size.
+    pub fn noise3_bytes() -> Option<u64> {
+        bytes(32, &[whole(5)])
+    }
+
+    /// So many bytes `ctx_kept0` has; none if the numbers make no size.
+    pub fn ctx_kept0_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `ctx_kept1` has; none if the numbers make no size.
+    pub fn ctx_kept1_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `ctx_kept2` has; none if the numbers make no size.
+    pub fn ctx_kept2_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `ctx_kept3` has; none if the numbers make no size.
+    pub fn ctx_kept3_bytes() -> Option<u64> {
+        bytes(32, &[whole(1)])
+    }
+
+    /// So many bytes `ctx_positions0` has; none if the numbers make no size.
+    pub fn ctx_positions0_bytes(rows0: i32) -> Option<u64> {
+        bytes(64, &[whole(rows0)])
+    }
+
+    /// So many bytes `ctx_positions1` has; none if the numbers make no size.
+    pub fn ctx_positions1_bytes(rows1: i32) -> Option<u64> {
+        bytes(64, &[whole(rows1)])
+    }
+
+    /// So many bytes `ctx_positions2` has; none if the numbers make no size.
+    pub fn ctx_positions2_bytes(rows2: i32) -> Option<u64> {
+        bytes(64, &[whole(rows2)])
+    }
+
+    /// So many bytes `ctx_positions3` has; none if the numbers make no size.
+    pub fn ctx_positions3_bytes(rows3: i32) -> Option<u64> {
+        bytes(64, &[whole(rows3)])
+    }
+
+    /// So many bytes `ctx_angles0` has; none if the numbers make no size.
+    pub fn ctx_angles0_bytes(rows0: i32) -> Option<u64> {
+        bytes(32, &[whole(rows0), whole(64)])
+    }
+
+    /// So many bytes `ctx_angles1` has; none if the numbers make no size.
+    pub fn ctx_angles1_bytes(rows1: i32) -> Option<u64> {
+        bytes(32, &[whole(rows1), whole(64)])
+    }
+
+    /// So many bytes `ctx_angles2` has; none if the numbers make no size.
+    pub fn ctx_angles2_bytes(rows2: i32) -> Option<u64> {
+        bytes(32, &[whole(rows2), whole(64)])
+    }
+
+    /// So many bytes `ctx_angles3` has; none if the numbers make no size.
+    pub fn ctx_angles3_bytes(rows3: i32) -> Option<u64> {
+        bytes(32, &[whole(rows3), whole(64)])
+    }
+
+    /// So many bytes `ctx_arrived` has; none if the numbers make no size.
+    pub fn ctx_arrived_bytes() -> Option<u64> {
+        bytes(32, &[whole(3)])
+    }
+
+    /// Whether numbers and places are what the door takes.
+    pub fn check(&self) -> Result<(), String> {
+        self.status.takes("status", Self::status_bytes(), 4)?;
+        range("rank", &[self.rank], 0..=3)?;
+        range("chats", &[self.chats], 2..=4)?;
+        range("rows", &[self.rows], 2..=8)?;
+        range("rows0", &[self.rows0], 1..=6)?;
+        range("rows1", &[self.rows1], 1..=6)?;
+        range("rows2", &[self.rows2], 0..=6)?;
+        range("rows3", &[self.rows3], 0..=6)?;
+        self.mail0.takes("mail0", Self::mail0_bytes(), 16)?;
+        self.mail1.takes("mail1", Self::mail1_bytes(), 16)?;
+        self.mail2.takes("mail2", Self::mail2_bytes(), 16)?;
+        self.mail3.takes("mail3", Self::mail3_bytes(), 16)?;
+        self.input.takes("input", Self::input_bytes(), 16)?;
+        self.rough.takes("rough", Self::rough_bytes(self.rows), 16)?;
+        self.words.takes("words", Self::words_bytes(), 16)?;
+        self.miss.takes("miss", Self::miss_bytes(), 16)?;
+        self.control0.takes("control0", Self::control0_bytes(), 16)?;
+        self.control1.takes("control1", Self::control1_bytes(), 16)?;
+        self.control2.map_or(Ok(()), |spot| spot.takes("control2", Self::control2_bytes(), 16))?;
+        self.control3.map_or(Ok(()), |spot| spot.takes("control3", Self::control3_bytes(), 16))?;
+        self.positions0.takes("positions0", Self::positions0_bytes(self.rows0), 8)?;
+        self.positions1.takes("positions1", Self::positions1_bytes(self.rows1), 8)?;
+        self.positions2.map_or(Ok(()), |spot| spot.takes("positions2", Self::positions2_bytes(self.rows2), 8))?;
+        self.positions3.map_or(Ok(()), |spot| spot.takes("positions3", Self::positions3_bytes(self.rows3), 8))?;
+        self.drafts.takes("drafts", Self::drafts_bytes(self.rows), 4)?;
+        self.room.takes("room", Self::room_bytes(), 16)?;
+        self.tokens0.takes("tokens0", Self::tokens0_bytes(self.rows0), 8)?;
+        self.tokens1.takes("tokens1", Self::tokens1_bytes(self.rows1), 8)?;
+        self.tokens2.map_or(Ok(()), |spot| spot.takes("tokens2", Self::tokens2_bytes(self.rows2), 8))?;
+        self.tokens3.map_or(Ok(()), |spot| spot.takes("tokens3", Self::tokens3_bytes(self.rows3), 8))?;
+        self.kept0.takes("kept0", Self::kept0_bytes(), 4)?;
+        self.kept1.takes("kept1", Self::kept1_bytes(), 4)?;
+        self.kept2.map_or(Ok(()), |spot| spot.takes("kept2", Self::kept2_bytes(), 4))?;
+        self.kept3.map_or(Ok(()), |spot| spot.takes("kept3", Self::kept3_bytes(), 4))?;
+        self.meta0.takes("meta0", Self::meta0_bytes(), 4)?;
+        self.meta1.takes("meta1", Self::meta1_bytes(), 4)?;
+        self.meta2.map_or(Ok(()), |spot| spot.takes("meta2", Self::meta2_bytes(), 4))?;
+        self.meta3.map_or(Ok(()), |spot| spot.takes("meta3", Self::meta3_bytes(), 4))?;
+        self.report0.takes("report0", Self::report0_bytes(), 4)?;
+        self.report1.takes("report1", Self::report1_bytes(), 4)?;
+        self.report2.map_or(Ok(()), |spot| spot.takes("report2", Self::report2_bytes(), 4))?;
+        self.report3.map_or(Ok(()), |spot| spot.takes("report3", Self::report3_bytes(), 4))?;
+        self.following0.takes("following0", Self::following0_bytes(), 4)?;
+        self.following1.takes("following1", Self::following1_bytes(), 4)?;
+        self.following2.map_or(Ok(()), |spot| spot.takes("following2", Self::following2_bytes(), 4))?;
+        self.following3.map_or(Ok(()), |spot| spot.takes("following3", Self::following3_bytes(), 4))?;
+        self.noise0.takes("noise0", Self::noise0_bytes(), 4)?;
+        self.noise1.takes("noise1", Self::noise1_bytes(), 4)?;
+        self.noise2.map_or(Ok(()), |spot| spot.takes("noise2", Self::noise2_bytes(), 4))?;
+        self.noise3.map_or(Ok(()), |spot| spot.takes("noise3", Self::noise3_bytes(), 4))?;
+        self.ctx_kept0.takes("ctx_kept0", Self::ctx_kept0_bytes(), 4)?;
+        self.ctx_kept1.takes("ctx_kept1", Self::ctx_kept1_bytes(), 4)?;
+        self.ctx_kept2.map_or(Ok(()), |spot| spot.takes("ctx_kept2", Self::ctx_kept2_bytes(), 4))?;
+        self.ctx_kept3.map_or(Ok(()), |spot| spot.takes("ctx_kept3", Self::ctx_kept3_bytes(), 4))?;
+        self.ctx_positions0.takes("ctx_positions0", Self::ctx_positions0_bytes(self.rows0), 8)?;
+        self.ctx_positions1.takes("ctx_positions1", Self::ctx_positions1_bytes(self.rows1), 8)?;
+        self.ctx_positions2.map_or(Ok(()), |spot| spot.takes("ctx_positions2", Self::ctx_positions2_bytes(self.rows2), 8))?;
+        self.ctx_positions3.map_or(Ok(()), |spot| spot.takes("ctx_positions3", Self::ctx_positions3_bytes(self.rows3), 8))?;
+        self.ctx_angles0.takes("ctx_angles0", Self::ctx_angles0_bytes(self.rows0), 4)?;
+        self.ctx_angles1.takes("ctx_angles1", Self::ctx_angles1_bytes(self.rows1), 4)?;
+        self.ctx_angles2.map_or(Ok(()), |spot| spot.takes("ctx_angles2", Self::ctx_angles2_bytes(self.rows2), 4))?;
+        self.ctx_angles3.map_or(Ok(()), |spot| spot.takes("ctx_angles3", Self::ctx_angles3_bytes(self.rows3), 4))?;
+        self.ctx_arrived.takes("ctx_arrived", Self::ctx_arrived_bytes(), 4)?;
+        Ok(())
+    }
+
+    /// What it reads and what it writes, as much as it really touches.
+    pub fn touches(&self) -> Vec<(Use, &'static str, Spot)> {
+        [
+            Some((Use::InOut, "status", self.status.first(Self::status_bytes()))),
+            Some((Use::InOut, "mail0", self.mail0.first(Self::mail0_bytes()))),
+            Some((Use::InOut, "mail1", self.mail1.first(Self::mail1_bytes()))),
+            Some((Use::InOut, "mail2", self.mail2.first(Self::mail2_bytes()))),
+            Some((Use::InOut, "mail3", self.mail3.first(Self::mail3_bytes()))),
+            Some((Use::In, "input", self.input.first(Self::input_bytes()))),
+            Some((Use::In, "rough", self.rough.first(Self::rough_bytes(self.rows)))),
+            Some((Use::In, "words", self.words.first(Self::words_bytes()))),
+            Some((Use::In, "miss", self.miss.first(Self::miss_bytes()))),
+            Some((Use::InOut, "control0", self.control0.first(Self::control0_bytes()))),
+            Some((Use::In, "control1", self.control1.first(Self::control1_bytes()))),
+            self.control2.map(|spot| (Use::In, "control2", spot.first(Self::control2_bytes()))),
+            self.control3.map(|spot| (Use::In, "control3", spot.first(Self::control3_bytes()))),
+            Some((Use::In, "positions0", self.positions0.first(Self::positions0_bytes(self.rows0)))),
+            Some((Use::In, "positions1", self.positions1.first(Self::positions1_bytes(self.rows1)))),
+            self.positions2.map(|spot| (Use::In, "positions2", spot.first(Self::positions2_bytes(self.rows2)))),
+            self.positions3.map(|spot| (Use::In, "positions3", spot.first(Self::positions3_bytes(self.rows3)))),
+            Some((Use::In, "drafts", self.drafts.first(Self::drafts_bytes(self.rows)))),
+            Some((Use::Work, "room", self.room.first(Self::room_bytes()))),
+            Some((Use::Out, "tokens0", self.tokens0.first(Self::tokens0_bytes(self.rows0)))),
+            Some((Use::Out, "tokens1", self.tokens1.first(Self::tokens1_bytes(self.rows1)))),
+            self.tokens2.map(|spot| (Use::Out, "tokens2", spot.first(Self::tokens2_bytes(self.rows2)))),
+            self.tokens3.map(|spot| (Use::Out, "tokens3", spot.first(Self::tokens3_bytes(self.rows3)))),
+            Some((Use::Out, "kept0", self.kept0.first(Self::kept0_bytes()))),
+            Some((Use::Out, "kept1", self.kept1.first(Self::kept1_bytes()))),
+            self.kept2.map(|spot| (Use::Out, "kept2", spot.first(Self::kept2_bytes()))),
+            self.kept3.map(|spot| (Use::Out, "kept3", spot.first(Self::kept3_bytes()))),
+            Some((Use::In, "meta0", self.meta0.first(Self::meta0_bytes()))),
+            Some((Use::In, "meta1", self.meta1.first(Self::meta1_bytes()))),
+            self.meta2.map(|spot| (Use::In, "meta2", spot.first(Self::meta2_bytes()))),
+            self.meta3.map(|spot| (Use::In, "meta3", spot.first(Self::meta3_bytes()))),
+            Some((Use::Out, "report0", self.report0.first(Self::report0_bytes()))),
+            Some((Use::Out, "report1", self.report1.first(Self::report1_bytes()))),
+            self.report2.map(|spot| (Use::Out, "report2", spot.first(Self::report2_bytes()))),
+            self.report3.map(|spot| (Use::Out, "report3", spot.first(Self::report3_bytes()))),
+            Some((Use::Out, "following0", self.following0.first(Self::following0_bytes()))),
+            Some((Use::Out, "following1", self.following1.first(Self::following1_bytes()))),
+            self.following2.map(|spot| (Use::Out, "following2", spot.first(Self::following2_bytes()))),
+            self.following3.map(|spot| (Use::Out, "following3", spot.first(Self::following3_bytes()))),
+            Some((Use::Out, "noise0", self.noise0.first(Self::noise0_bytes()))),
+            Some((Use::Out, "noise1", self.noise1.first(Self::noise1_bytes()))),
+            self.noise2.map(|spot| (Use::Out, "noise2", spot.first(Self::noise2_bytes()))),
+            self.noise3.map(|spot| (Use::Out, "noise3", spot.first(Self::noise3_bytes()))),
+            Some((Use::Out, "ctx_kept0", self.ctx_kept0.first(Self::ctx_kept0_bytes()))),
+            Some((Use::Out, "ctx_kept1", self.ctx_kept1.first(Self::ctx_kept1_bytes()))),
+            self.ctx_kept2.map(|spot| (Use::Out, "ctx_kept2", spot.first(Self::ctx_kept2_bytes()))),
+            self.ctx_kept3.map(|spot| (Use::Out, "ctx_kept3", spot.first(Self::ctx_kept3_bytes()))),
+            Some((Use::Out, "ctx_positions0", self.ctx_positions0.first(Self::ctx_positions0_bytes(self.rows0)))),
+            Some((Use::Out, "ctx_positions1", self.ctx_positions1.first(Self::ctx_positions1_bytes(self.rows1)))),
+            self.ctx_positions2.map(|spot| (Use::Out, "ctx_positions2", spot.first(Self::ctx_positions2_bytes(self.rows2)))),
+            self.ctx_positions3.map(|spot| (Use::Out, "ctx_positions3", spot.first(Self::ctx_positions3_bytes(self.rows3)))),
+            Some((Use::Out, "ctx_angles0", self.ctx_angles0.first(Self::ctx_angles0_bytes(self.rows0)))),
+            Some((Use::Out, "ctx_angles1", self.ctx_angles1.first(Self::ctx_angles1_bytes(self.rows1)))),
+            self.ctx_angles2.map(|spot| (Use::Out, "ctx_angles2", spot.first(Self::ctx_angles2_bytes(self.rows2)))),
+            self.ctx_angles3.map(|spot| (Use::Out, "ctx_angles3", spot.first(Self::ctx_angles3_bytes(self.rows3)))),
+            Some((Use::Out, "ctx_arrived", self.ctx_arrived.first(Self::ctx_arrived_bytes()))),
+        ].into_iter().flatten().collect()
+    }
+
+    /// What the library is given.
+    pub(crate) fn raw(&self, ground: &Ground) -> Done<RawSparkSiftConfirmMany> {
+        self.check().map_err(|what| refused(Self::NAME, what))?;
+        Ok(RawSparkSiftConfirmMany {
+            status: ground.address(self.status)?,
+            rank: self.rank,
+            chats: self.chats,
+            rows: self.rows,
+            rows0: self.rows0,
+            rows1: self.rows1,
+            rows2: self.rows2,
+            rows3: self.rows3,
+            mail0: ground.address(self.mail0)?,
+            mail1: ground.address(self.mail1)?,
+            mail2: ground.address(self.mail2)?,
+            mail3: ground.address(self.mail3)?,
+            input: ground.address(self.input)?,
+            rough: ground.address(self.rough)?,
+            words: ground.address(self.words)?,
+            miss: ground.address(self.miss)?,
+            control0: ground.address(self.control0)?,
+            control1: ground.address(self.control1)?,
+            control2: self.control2.map_or(Ok(0), |spot| ground.address(spot))?,
+            control3: self.control3.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions0: ground.address(self.positions0)?,
+            positions1: ground.address(self.positions1)?,
+            positions2: self.positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            positions3: self.positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            drafts: ground.address(self.drafts)?,
+            room: ground.address(self.room)?,
+            tokens0: ground.address(self.tokens0)?,
+            tokens1: ground.address(self.tokens1)?,
+            tokens2: self.tokens2.map_or(Ok(0), |spot| ground.address(spot))?,
+            tokens3: self.tokens3.map_or(Ok(0), |spot| ground.address(spot))?,
+            kept0: ground.address(self.kept0)?,
+            kept1: ground.address(self.kept1)?,
+            kept2: self.kept2.map_or(Ok(0), |spot| ground.address(spot))?,
+            kept3: self.kept3.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta0: ground.address(self.meta0)?,
+            meta1: ground.address(self.meta1)?,
+            meta2: self.meta2.map_or(Ok(0), |spot| ground.address(spot))?,
+            meta3: self.meta3.map_or(Ok(0), |spot| ground.address(spot))?,
+            report0: ground.address(self.report0)?,
+            report1: ground.address(self.report1)?,
+            report2: self.report2.map_or(Ok(0), |spot| ground.address(spot))?,
+            report3: self.report3.map_or(Ok(0), |spot| ground.address(spot))?,
+            following0: ground.address(self.following0)?,
+            following1: ground.address(self.following1)?,
+            following2: self.following2.map_or(Ok(0), |spot| ground.address(spot))?,
+            following3: self.following3.map_or(Ok(0), |spot| ground.address(spot))?,
+            noise0: ground.address(self.noise0)?,
+            noise1: ground.address(self.noise1)?,
+            noise2: self.noise2.map_or(Ok(0), |spot| ground.address(spot))?,
+            noise3: self.noise3.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_kept0: ground.address(self.ctx_kept0)?,
+            ctx_kept1: ground.address(self.ctx_kept1)?,
+            ctx_kept2: self.ctx_kept2.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_kept3: self.ctx_kept3.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_positions0: ground.address(self.ctx_positions0)?,
+            ctx_positions1: ground.address(self.ctx_positions1)?,
+            ctx_positions2: self.ctx_positions2.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_positions3: self.ctx_positions3.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_angles0: ground.address(self.ctx_angles0)?,
+            ctx_angles1: ground.address(self.ctx_angles1)?,
+            ctx_angles2: self.ctx_angles2.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_angles3: self.ctx_angles3.map_or(Ok(0), |spot| ground.address(spot))?,
+            ctx_arrived: ground.address(self.ctx_arrived)?,
+        })
+    }
+
+    pub(crate) fn go(&self, of: &Draft, ground: &Ground, queue: Handle) -> Done {
+        let raw = self.raw(ground)?;
+        // SAFETY: the numbers are in range, every address lies in memory of this card with room for what the door touches (`check`, `Ground`).
+        answer(Self::NAME, unsafe { (of.spark_sift_confirm_many)(&raw, queue) }, of.why)
     }
 }
 

@@ -167,14 +167,18 @@ impl Family for Nano {
         let page_bytes = one_page.cache.len() as u64 * LAYER_PAGE;
         let fixed = one_page.plan.here - page_bytes;
         let max = columns.saturating_mul(u32::from(chats)).min(self.sizes.longest / PAGE);
-        let pages = (room.saturating_sub(fixed) / page_bytes).min(u64::from(max)) as u32;
+        let mut pages = (room.saturating_sub(fixed) / page_bytes).min(u64::from(max)) as u32;
+        while pages > 0 && model::block_bytes(&layout(self.ranks[0], pages), 0, cards)? > room {
+            pages -= 1;
+        }
         let available = pages.saturating_sub(u32::from(chats) - 1) * PAGE;
         if available == 0 || wishes.longest.is_some_and(|v| v.0 > available) {
             return Err(format!(
                 "Nano needs {fixed} bytes before pages, room for {available} positions after reserving other chats"
             ));
         }
-        let parts = self.ranks.iter().map(|rank| layout(*rank, pages)).collect();
+        let parts: Vec<Share> = self.ranks.iter().map(|rank| layout(*rank, pages)).collect();
+        model::check_room(&parts, room)?;
         // Qwen4's scheduling estimates for a read. A start measures the writes.
         let batching = Batching {
             company: vec![],

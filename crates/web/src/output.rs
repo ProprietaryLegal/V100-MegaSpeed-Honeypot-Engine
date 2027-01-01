@@ -8,7 +8,7 @@ use scores::Scores;
 
 use crate::Metrics;
 use crate::http::Wire;
-use crate::input::{Delivery, Format, Turn};
+use crate::input::{Delivery, Format, Turn, Usage};
 use crate::lines::Line;
 use json::{Value, object};
 use std::io;
@@ -82,7 +82,7 @@ enum Finish {
 
 enum Destination {
     Whole(Vec<Block>),
-    OpenAi { usage: bool },
+    OpenAi { usage: Usage },
     Messages,
 }
 

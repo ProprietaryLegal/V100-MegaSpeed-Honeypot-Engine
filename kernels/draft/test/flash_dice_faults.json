@@ -1,0 +1,38 @@
+{
+ "build": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "build",
+  "{dir}",
+  "{src}",
+  "{out}",
+  "draft",
+  "flash.cu",
+  "spark_verify.cu",
+  "spark_chain.cu"
+ ],
+ "code": [
+  "bash",
+  "{dir}/../test/one_kind.sh",
+  "code",
+  "{out}"
+ ],
+ "faults": [
+  {
+   "name": "position-off-by-one",
+   "file": "../flash.cu",
+   "what": "the position of a sampled draw is off by one",
+   "where": "card",
+   "old": "row_seed(key,pos+1)",
+   "new": "row_seed(key,pos)"
+  },
+  {
+   "name": "noise-left-out",
+   "file": "../flash.cu",
+   "what": "sampled draws omit the keyed Gumbel noise",
+   "where": "card",
+   "old": "keyed_noise(seed, uint32_t(j))",
+   "new": "0.f"
+  }
+ ]
+}

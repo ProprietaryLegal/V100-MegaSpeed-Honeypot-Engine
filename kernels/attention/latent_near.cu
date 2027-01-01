@@ -87,7 +87,7 @@ __device__ __forceinline__ float trip(float x, int lowest) {
 // rounded, then FP16. Back: by the angle's opposite. Rounds: E4M3 there and back with an exact power of two as scale, from the
 // greatest of the 128 numbers that the warp holds, as astra_rope._qdq_groups. Three places need it; the program has it once.
 enum { Turns = 1, Back = 2, Rounds = 4 };
-__device__ __attribute__((noinline)) uint2 finish(uint2 v, const float2* angle, int how) {
+__device__ __forceinline__ uint2 finish(uint2 v, const float2* angle, int how) {
   if (how & Turns) {
     const float2 c = __ldg(angle), f = __half22float2(as_half2(v.x)), g = __half22float2(as_half2(v.y));
     float2 s = __ldg(angle + Turn / 4);
@@ -165,20 +165,26 @@ __global__ void __launch_bounds__(Threads, 1) near6_kernel(const __grid_constant
   }
   // The round's own keys: normed, turned, rounded. A warp has one group of 128 of the rounding.
   const float4 by = __ldg(reinterpret_cast<const float4*>(a.norm) + at);
-#pragma unroll 1
+  float2 pf[Passes], pg[Passes];
+#pragma unroll
   for (int p = 0; p < Passes; ++p) {
     const int j = 2 * p + second;
-    uint2* const to = made + j * Team + at;
-    const float2 f = __half22float2(as_half2(to->x)), g = __half22float2(as_half2(to->y));
-    const float sum = over(add(add(add(__fmul_rn(f.x, f.x), __fmul_rn(f.y, f.y)), __fmul_rn(g.x, g.x)), __fmul_rn(g.y, g.y)));
+    const uint2 raw_v = made[j * Team + at];
+    pf[p] = __half22float2(as_half2(raw_v.x));
+    pg[p] = __half22float2(as_half2(raw_v.y));
+    const float sum = over(add(add(add(__fmul_rn(pf[p].x, pf[p].x), __fmul_rn(pf[p].y, pf[p].y)), __fmul_rn(pg[p].x, pg[p].x)), __fmul_rn(pg[p].y, pg[p].y)));
     if (!lane) sums[p][warp] = sum;
-    __syncthreads();
+  }
+  __syncthreads();
+#pragma unroll
+  for (int p = 0; p < Passes; ++p) {
+    const int j = 2 * p + second;
     const float* s = sums[p] + second * 4;
     const float root = root_of(add(__fmul_rn(add(add(s[0], s[2]), add(s[1], s[3])), 1.f / Dim), 1.0e-20f));
-    const uint2 normed = make_uint2(as_bits(__floats2half2_rn(__fmul_rn(__fmul_rn(f.x, root), by.x), __fmul_rn(__fmul_rn(f.y, root), by.y))),
-                                    as_bits(__floats2half2_rn(__fmul_rn(__fmul_rn(g.x, root), by.z), __fmul_rn(__fmul_rn(g.y, root), by.w))));
+    const uint2 normed = make_uint2(as_bits(__floats2half2_rn(__fmul_rn(__fmul_rn(pf[p].x, root), by.x), __fmul_rn(__fmul_rn(pf[p].y, root), by.y))),
+                                    as_bits(__floats2half2_rn(__fmul_rn(__fmul_rn(pg[p].x, root), by.z), __fmul_rn(__fmul_rn(pg[p].y, root), by.w))));
     const int pair = at - (Team - Turn / 4);
-    *to = finish(normed, angles + j * (Turn / 2) + pair, pair >= 0 ? Turns | Rounds : Rounds);
+    made[j * Team + at] = finish(normed, angles + j * (Turn / 2) + pair, pair >= 0 ? Turns | Rounds : Rounds);
   }
   // The queries' last eight pieces turned, two pairs a thread: [piece][head][half of a piece]. All is stored since the last barrier.
   if (t < Half * Turn / 4) {

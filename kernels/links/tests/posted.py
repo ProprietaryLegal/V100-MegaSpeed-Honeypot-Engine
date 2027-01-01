@@ -79,7 +79,8 @@ def check(args: argparse.Namespace, layer: dict[str, np.ndarray], planes: dict[s
             hidden = np.roll(layer["hidden"], rank, axis=0)
             inputs = dict(routes=room(np.resize(hidden, (rows * 6, WIDTH))),
                           shared=room(np.resize(hidden[::-1], (rows, WIDTH))),
-                          gains=room(np.resize(layer["weights"], (rows, 6))))
+                          gains=room(np.resize(layer["weights"], (rows, 6))),
+                          ids=None, places=None)
             call = kind.door("flash_join", rows=rows, **inputs, output=ref)
             form = "flash_join_post"
         call()

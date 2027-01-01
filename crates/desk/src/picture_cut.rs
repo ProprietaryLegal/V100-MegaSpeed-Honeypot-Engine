@@ -105,7 +105,7 @@ impl<M: Model> Desk<M> {
             save: None,
             pages: Default::default(),
         };
-        let work = Work { chunk, first, end: t.layer, of: 50 };
+        let work = Work { chunk, first, end: t.layer, of: 50, assisted: false };
         Some(Order::Part { piece, work: vec![Some(work)], out: None, told_by: StageNo(0) })
     }
 }

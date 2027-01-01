@@ -6,6 +6,9 @@ use super::*;
 use doors::{Launch, On};
 use pipeline::Pipeline;
 
+mod refill;
+pub use refill::State as RefillState;
+
 pub(crate) struct Rails<'id> {
     wire: peers::Crossings<'id>,
     stage: Buffer<'id>,
@@ -13,7 +16,7 @@ pub(crate) struct Rails<'id> {
     question: Buffer<'id>,
     tables: Option<Tables<'id>>,
     incoming: Queue<'id>,
-    beside: Beside<'id>,
+    refills: Option<refill::Copies<'id>>,
     out: Queue<'id>,
     stages: Pipeline,
     /// A pass that is not short (`Order::is_short`) was put in line since the last meeting of all threads.
@@ -38,10 +41,15 @@ impl<'id> Buffer<'id> {
         Ok(Self { spot, packed: card.event()?, copied: card.event()?, busy: false.into() })
     }
 
-    fn lend(&self, main: &Queue<'id>, copy: &Queue<'id>, pack: impl FnOnce() -> Done, send: impl FnOnce() -> Done) -> Done {
+    fn released(&self, main: &Queue<'id>) -> Done {
         if self.busy.get() {
             main.after(&self.copied)?;
         }
+        Ok(())
+    }
+
+    fn lend(&self, main: &Queue<'id>, copy: &Queue<'id>, pack: impl FnOnce() -> Done, send: impl FnOnce() -> Done) -> Done {
+        self.released(main)?;
         pack()?;
         main.set(&self.packed)?;
         copy.after(&self.packed)?;
@@ -56,17 +64,6 @@ impl<'id> Buffer<'id> {
 /// Keep the CUDA door's extent, but move only the fields present.
 /// Hears of the start of a pass (0) and of each of its steps (n of `steps[n - 1]`) once it is in line.
 pub(crate) type Seen<'a> = dyn Fn(usize, Option<&Step>) -> Done + 'a;
-
-pub(crate) fn stage<P: Part>(part: &P) -> Done<Spot> {
-    let shape = part.recorded().into_iter().next().ok_or_else(|| Fault::refused("missing recorded turn"))?;
-    let bytes = part.steps(&shape).into_iter().filter_map(|step| match step {
-        Step::Run(Launch::LinksStage(d)) if d.rail.on != On::Here => Some(d.rail.bytes),
-        _ => None,
-    }).max().unwrap_or(0);
-    let at = part.plan().here.checked_next_multiple_of(256).filter(|&at| at.checked_add(bytes).is_some())
-        .ok_or_else(|| Fault::refused("stage buffer exceeds address space"))?;
-    Ok(Spot { at, bytes, on: On::Here })
-}
 
 /// Every cross-board command is at most 64 KiB (DESIGN rule 8).
 fn move_bytes<'id>(q: &Queue<'id>, to: Place<'id>, from: Place<'id>, bytes: u64) -> Done {
@@ -93,18 +90,6 @@ fn receive_bytes<'id>(q: &Queue<'id>, packet: peers::Packet, local: Place<'id>, 
     Ok(())
 }
 
-// links_shuttle allows one quarter of 4092 rows of 5120 halves.
-const SHUTTLE: u64 = 64 + 4092 / 4 * 5120 * 2;
-
-fn answers(stage: Spot, rank: usize, cards: usize) -> Spot {
-    let bytes = if cards == 12 && !(4..8).contains(&rank) { SHUTTLE } else { 0 };
-    Spot { on: On::Here, at: stage.end().next_multiple_of(256), bytes }
-}
-
-fn questions(answer: Spot) -> Spot {
-    Spot { at: answer.end().next_multiple_of(256), ..answer }
-}
-
 /// Two letters, each with up to two tables. Upload separately from the
 /// incoming answers: a wait for the last answer would park the next letter.
 /// The recorded writer retains its original, disjoint features.
@@ -112,12 +97,6 @@ struct Tables<'id> {
     upload: Queue<'id>,
     rooms: Vec<Buffer<'id>>,
     next: std::cell::Cell<usize>,
-}
-
-fn tables(after: Spot, rank: usize, letter: u64) -> Spot {
-    let one = doors::state::FlashReadRows::features_bytes(4092).unwrap();
-    let bytes = if rank < 4 { 4 * one.min(letter).next_multiple_of(256) } else { 0 };
-    Spot { on: On::Here, at: after.end().next_multiple_of(256), bytes }
 }
 
 impl<'id> Tables<'id> {
@@ -130,35 +109,15 @@ impl<'id> Tables<'id> {
     /// Letter::put coalesces adjacent fields. Peel off just the bytes of
     /// each table, preserving both neighbours on the ordinary queue.
     fn post(&self, ground: &Ground<'id>, letter: Place<'id>, parts: &mut Vec<(Spot, usize)>, steps: &mut [Step]) -> Done {
-        let mut count = 0;
-        for step in steps {
-            let Step::Run(Launch::StateFlashReadRows(d)) = step else { continue };
-            d.check().map_err(Fault::refused)?;
-            let src = d.features.part(0, doors::state::FlashReadRows::features_bytes(d.rows).unwrap());
-            let index = parts.iter().position(|(p, _)| p.on == src.on && p.at <= src.at && src.end() <= p.end())
-                .ok_or_else(|| Fault::refused(format!("missing Engram rows at {src:?}")))?;
-            let (p, from) = parts.remove(index);
-            let at = from + (src.at - p.at) as usize;
-            if src.end() < p.end() {
-                parts.insert(index, (p.from(src.end() - p.at), at + src.bytes as usize));
-            }
-            if src.at != p.at {
-                parts.insert(index, (p.part(0, src.at - p.at), from));
-            }
-            let next = self.next.get();
-            let room = &self.rooms[next];
-            if count == 2 || room.spot.bytes < src.bytes {
-                return Err(Fault::refused("Engram letter exceeds two tables"));
-            }
+        let spots: Vec<_> = self.rooms.iter().map(|r| r.spot).collect();
+        for (index, dest, at) in peel_tables(&spots, &self.next, letter.bytes(), parts, steps)? {
+            let room = &self.rooms[index];
             if room.busy.get() {
                 self.upload.after(&room.copied)?;
             }
-            d.features = room.spot.part(0, src.bytes);
-            let from = letter.part(at as u64, src.bytes).ok_or_else(|| Fault::refused("short Engram letter"))?;
-            self.upload.copy(ground.place(d.features)?, from)?;
+            let from = letter.part(at, dest.bytes).ok_or_else(|| Fault::refused("short Engram letter"))?;
+            self.upload.copy(ground.place(dest)?, from)?;
             self.upload.set(&room.packed)?;
-            self.next.set((next + 1) % self.rooms.len());
-            count += 1;
         }
         Ok(())
     }
@@ -174,11 +133,165 @@ impl<'id> Tables<'id> {
     }
 }
 
-pub(crate) fn extent<P: Part>(part: &P, rank: usize, cards: usize) -> Done<u64> {
-    Ok(tables(questions(answers(stage(part)?, rank, cards)), rank, part.plan().letter).end())
+/// Pure table-peeling check shared by [`Tables::post`] and cardless tests.
+/// Returns `(room_index, rewritten_features_spot, letter_offset)` for each peeled table.
+pub fn peel_tables(
+    rooms: &[Spot],
+    next: &std::cell::Cell<usize>,
+    letter_bytes: u64,
+    parts: &mut Vec<(Spot, usize)>,
+    steps: &mut [Step],
+) -> Done<Vec<(usize, Spot, u64)>> {
+    let mut peeled = Vec::new();
+    let mut count = 0;
+    for step in steps {
+        let Step::Run(Launch::StateFlashReadRows(d)) = step else { continue };
+        d.check().map_err(Fault::refused)?;
+        let src = d.features.part(0, doors::state::FlashReadRows::features_bytes(d.rows).unwrap());
+        let index = parts.iter().position(|(p, _)| p.on == src.on && p.at <= src.at && src.end() <= p.end())
+            .ok_or_else(|| Fault::refused(format!("missing Engram rows at {src:?}")))?;
+        let (p, from) = parts.remove(index);
+        let at = from + (src.at - p.at) as usize;
+        if src.end() < p.end() {
+            parts.insert(index, (p.from(src.end() - p.at), at + src.bytes as usize));
+        }
+        if src.at != p.at {
+            parts.insert(index, (p.part(0, src.at - p.at), from));
+        }
+        let room_index = next.get();
+        let room = rooms.get(room_index).ok_or_else(|| Fault::refused("missing Engram rooms"))?;
+        if count == 2 || room.bytes < src.bytes {
+            return Err(Fault::refused("Engram letter exceeds two tables"));
+        }
+        let end = (at as u64).checked_add(src.bytes).ok_or_else(|| Fault::refused("short Engram letter"))?;
+        if end > letter_bytes {
+            return Err(Fault::refused("short Engram letter"));
+        }
+        d.features = room.part(0, src.bytes);
+        peeled.push((room_index, d.features, at as u64));
+        next.set((room_index + 1) % rooms.len());
+        count += 1;
+    }
+    Ok(peeled)
 }
 
-pub(crate) const STATUS: u64 = 64;
+/// Pure staged room validation shared by [`Rails::new`] and cardless tests.
+pub fn rail_rooms<P: Part>(part: &P, rank: usize, cards: usize) -> Done<(Spot, model::BlockRails)> {
+    let shape = part.recorded().into_iter().next().ok_or_else(|| Fault::refused("missing recorded turn"))?;
+    let status = part.steps(&shape).into_iter().find_map(|step| match step {
+        Step::Run(Launch::LinksStage(d)) => [d.box0, d.box1, d.box2, d.box3].get(d.rank as usize).copied(),
+        _ => None,
+    }).filter(|s| s.on == On::Here && s.bytes >= 16).ok_or_else(|| Fault::refused("missing local stage box"))?.part(0, 16);
+    if part.plan().answer.bytes != mail::REPORT as u64 && part.plan().answer.bytes != mail::MAX_REPORT as u64 {
+        return Err(Fault::refused("expected a 56-byte or 224-byte stage report"));
+    }
+    let spots = model::block_rails(part, rank, cards).map_err(Fault::refused)?;
+    Ok((status, spots))
+}
+
+/// Pure order validation shared by [`Rails::order`] and cardless tests.
+pub fn check_order(stages: &mut Pipeline, order: &Order) -> Done<bool> {
+    match order {
+        Order::Part { work, out, .. } => {
+            let leaving = work.last().and_then(Option::as_ref).filter(|w| w.end == w.of).map(|w| w.chunk.no);
+            if leaving != *out {
+                return Err(Fault::refused(format!("last stage releases {leaving:?}, desk expects {out:?}")));
+            }
+            stages.advance(work).map_err(Fault::refused)?;
+            Ok(true)
+        }
+        Order::Read { .. } => {
+            if stages.empty() { Ok(true) } else { Err(Fault::refused("unfinished prompt at a stage boundary")) }
+        }
+        Order::See { .. } => Ok(true),
+        Order::Write { .. } | Order::Guess { .. } => Ok(false),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BufferKind {
+    Stage,
+    Question,
+    Answer,
+}
+
+/// Pure transfer decoding shared by [`Rails::transfer`] and cardless tests.
+pub struct TransferPlan {
+    pub peer: usize,
+    pub packet: peers::Packet,
+    pub send: bool,
+    pub bank: Spot,
+    pub bytes: u64,
+    pub buffer: Option<BufferKind>,
+    pub packed: Option<Step>,
+}
+
+pub fn plan_transfer(rank: usize, step: &Step, spots: &model::BlockRails) -> Done<TransferPlan> {
+    match step {
+        Step::Run(Launch::LinksStage(d)) => {
+            let peer = d.peer as usize;
+            let size = 20484 * u64::from(d.wide.is_some()) + 89 * u64::from(d.mirror.is_some())
+                + 2048 * u64::from(d.blocks.is_some()) + 512 * u64::from(d.chosen.is_some());
+            if d.turn || !(1..=4092).contains(&d.rows) || size == 0 {
+                return Err(Fault::refused(format!("bad stage to card {peer} in pass")));
+            }
+            let bytes = 64 + d.rows as u64 * size;
+            let packet = peers::Packet::Stage { bank: d.rail.at, bytes };
+            match (d.send, d.rail.on) {
+                (0, On::Here) => {
+                    return Ok(TransferPlan {
+                        peer, packet, send: false, bank: d.rail, bytes, buffer: None, packed: None,
+                    });
+                }
+                (1, On::Peer(i)) if i as usize == peer => (),
+                (0 | 1, On::Host) => (),
+                _ => return Err(Fault::refused(format!("bad stage {packet:?} to card {peer}"))),
+            }
+            let packed = doors::links::Stage { rail: spots.stage, ..*d };
+            Ok(TransferPlan {
+                peer, packet, send: d.send == 1, bank: d.rail, bytes,
+                buffer: Some(BufferKind::Stage), packed: Some(packed.into()),
+            })
+        }
+        Step::Run(Launch::LinksShuttle(d)) => {
+            let peer = d.peer as usize;
+            if d.rail.on != On::Host || !(4..=10475520).contains(&d.length) {
+                return Err(Fault::refused(format!("bad shuttle tag {} to card {peer}", d.tag)));
+            }
+            let bytes = 64 + d.length as u64;
+            let packet = peers::Packet::Shuttle { bank: d.rail.at, tag: d.tag, bytes };
+            let from_x = if d.send { rank < 4 } else { peer < 4 };
+            let (kind, spot) = if from_x { (BufferKind::Question, spots.question) } else { (BufferKind::Answer, spots.answer) };
+            let packed = doors::links::Shuttle { rail: spot, ..*d };
+            Ok(TransferPlan {
+                peer, packet, send: d.send, bank: d.rail, bytes,
+                buffer: Some(kind), packed: Some(packed.into()),
+            })
+        }
+        _ => Err(Fault::refused("only data transfers reach this path")),
+    }
+}
+
+pub fn check_transfer_bounds(remote_addr: u64, remote_bytes: u64, local_bytes: u64, packet: peers::Packet, bytes: u64) -> Done {
+    if !remote_addr.is_multiple_of(16) || bytes > remote_bytes.min(local_bytes) {
+        return Err(Fault::refused(format!("unmapped {packet:?}")));
+    }
+    Ok(())
+}
+
+/// Pure writing-receipt validation shared by [`Rails::complete`] and cardless tests.
+pub fn check_receipt(rank: usize, ranks: usize, d: &doors::links::Receipt, host_span: u64) -> Done {
+    let peer = ranks - 4 + rank % 4;
+    if d.rail.on != On::Host || d.peer != peer as i32 || rank >= peer {
+        return Err(Fault::refused(format!("card {rank} and card {}: invalid writing receipt", d.peer)));
+    }
+    if d.rail.bytes != 64 || !d.rail.at.is_multiple_of(64) || d.rail.end() > host_span {
+        return Err(Fault::refused(format!("card {rank} and card {peer}: invalid receipt mailbox")));
+    }
+    Ok(())
+}
+
+pub(crate) const STATUS: u64 = 256;
 pub(crate) const POCKET: u64 = STATUS + 16;
 
 /// Pinned allocation shared by the ranks of one team.
@@ -192,29 +305,28 @@ pub fn span(plan: &Plan) -> Done<u64> {
 
 impl<'id> Rails<'id> {
     pub(crate) fn new<P: Part>(card: &Card<'id>, passes: peers::Passes, part: &P) -> Done<Self> {
-        let shape = part.recorded().into_iter().next().ok_or_else(|| Fault::refused("missing recorded turn"))?;
-        let status = part.steps(&shape).into_iter().find_map(|step| match step {
-            Step::Run(Launch::LinksStage(d)) => [d.box0, d.box1, d.box2, d.box3].get(d.rank as usize).copied(),
-            _ => None,
-        }).filter(|s| s.on == On::Here && s.bytes >= 16).ok_or_else(|| Fault::refused("missing local stage box"))?.part(0, 16);
-        if part.plan().answer.bytes != mail::REPORT as u64 {
-            return Err(Fault::refused("expected a 56-byte stage report"));
-        }
-        Self::open(card, passes, status, stage(part)?, part.plan().letter)
+        let (status, spots) = rail_rooms(part, passes.rank(), passes.ranks())?;
+        Self::open_spots(card, passes, status, spots)
     }
 
+    #[cfg(all(test, feature = "rail-trial"))]
     fn open(card: &Card<'id>, passes: peers::Passes, status: Spot, stage: Spot, letter: u64) -> Done<Self> {
-        let answer = answers(stage, passes.rank(), passes.ranks());
-        let room = tables(questions(answer), passes.rank(), letter);
+        let shuttles = units::shuttle_peer(passes.ranks(), passes.rank()).is_some();
+        let spots = model::BlockRails::from_stage_shuttles(stage, passes.rank(), passes.ranks(), letter, shuttles).map_err(Fault::refused)?;
+        Self::open_spots(card, passes, status, spots)
+    }
+
+    fn open_spots(card: &Card<'id>, passes: peers::Passes, status: Spot, spots: model::BlockRails) -> Done<Self> {
         Ok(Self {
             stages: Pipeline::new(passes.ranks() / 4).map_err(Fault::refused)?,
-            answer: Buffer::new(card, answer)?,
-            question: Buffer::new(card, questions(answer))?,
-            tables: (room.bytes > 0).then(|| Tables::new(card, room)).transpose()?,
+            answer: Buffer::new(card, spots.answer)?,
+            question: Buffer::new(card, spots.question)?,
+            tables: (spots.tables.bytes > 0).then(|| Tables::new(card, spots.tables)).transpose()?,
             incoming: card.queue(1, 0)?,
-            beside: Beside::new(card)?,
+            refills: (passes.ranks() == 8 && passes.rank() >= 4 && spots.tables.bytes != 0)
+                .then(|| refill::Copies::open(card)).transpose()?,
             wire: passes.connect(card)?,
-            stage: Buffer::new(card, stage)?,
+            stage: Buffer::new(card, spots.stage)?,
             out: card.queue(1, 0)?,
             status, long_pass: false,
             crc: pack::Crc32c::new().map_err(|e| Fault::refused(e.to_string()))?,
@@ -241,11 +353,17 @@ impl<'id> Rails<'id> {
     }
 
     fn between_prompts(&self) -> Done {
+        if let Some(refills) = &self.refills {
+            refills.returned()?;
+        }
         if self.stages.empty() { Ok(()) } else { Err(Fault::refused("unfinished prompt at a stage boundary")) }
     }
 
     pub(crate) fn drained(&self) -> Done {
         self.between_prompts()?;
+        if let Some(refills) = &self.refills {
+            refills.finish(START)?;
+        }
         self.wire.drain(&self.out)
     }
 
@@ -255,26 +373,7 @@ impl<'id> Rails<'id> {
 
     pub(crate) fn order(&mut self, main: &Queue<'id>, errand: &Errand) -> Done {
         let pass = match errand {
-            Errand::Order(order, _) => match order.as_ref() {
-                Order::Part { work, out, .. } => {
-                    let leaving = work.last().and_then(Option::as_ref).filter(|w| w.end == w.of).map(|w| w.chunk.no);
-                    if leaving != *out {
-                        return Err(Fault::refused(format!("last stage releases {leaving:?}, desk expects {out:?}")));
-                    }
-                    self.stages.advance(work).map_err(Fault::refused)?;
-                    true
-                }
-                Order::Read { .. } => {
-                    // Different banks may be filled while the earlier
-                    // reader has yet to issue its gather. Check its release
-                    // on return or before the same bank is used again.
-                    self.between_prompts()?;
-                    true
-                }
-                // It stays on the first board.
-                Order::See { .. } => true,
-                Order::Write { .. } | Order::Guess { .. } => false,
-            },
+            Errand::Order(order, _) => check_order(&mut self.stages, order)?,
             Errand::Probe(_) => false,
         };
         if self.long_pass && !pass {
@@ -298,47 +397,36 @@ impl<'id> Rails<'id> {
     /// X -> Y already lands in Y's memory. Host-backed edges need one
     /// local packet at either end. All sums use the unmodified device doors.
     fn transfer(&self, q: &Queue<'id>, kernels: &Kernels, ground: &Ground<'id>, step: &Step) -> Done {
-        let (peer, packet, send, bank, buffer, packed) = match step {
-            Step::Run(Launch::LinksStage(d)) => {
-                let peer = d.peer as usize;
-                let size = 20484 * u64::from(d.wide.is_some()) + 89 * u64::from(d.mirror.is_some())
-                    + 2048 * u64::from(d.blocks.is_some());
-                if d.turn || !(1..=4092).contains(&d.rows) || size == 0 {
-                    return Err(Fault::refused(format!("bad stage to card {peer} in pass")));
-                }
-                let packet = peers::Packet::Stage { bank: d.rail.at, bytes: 64 + d.rows as u64 * size };
-                match (d.send, d.rail.on) {
-                    (0, On::Here) => {
-                        // Return this bank only after the local gather and checksum.
-                        return self.wire.take(q, peer, packet, || graphs::put(kernels, ground, q, step));
-                    }
-                    (1, On::Peer(i)) if i as usize == peer => (),
-                    (0 | 1, On::Host) => (),
-                    _ => return Err(Fault::refused(format!("bad stage {packet:?} to card {peer}"))),
-                }
-                let packed = doors::links::Stage { rail: self.stage.spot, ..*d };
-                (peer, packet, d.send == 1, d.rail, &self.stage, packed.into())
-            }
-            Step::Run(Launch::LinksShuttle(d)) => {
-                let peer = d.peer as usize;
-                if d.rail.on != On::Host || !(4..=10475520).contains(&d.length) {
-                    return Err(Fault::refused(format!("bad shuttle tag {} to card {peer}", d.tag)));
-                }
-                let packet = peers::Packet::Shuttle { bank: d.rail.at, tag: d.tag, bytes: 64 + d.length as u64 };
-                let from_x = if d.send { self.wire.passes.rank() < 4 } else { peer < 4 };
-                let buffer = if from_x { &self.question } else { &self.answer };
-                let packed = doors::links::Shuttle { rail: buffer.spot, ..*d };
-                (peer, packet, d.send, d.rail, buffer, packed.into())
-            }
-            _ => unreachable!("only data transfers reach this path"),
+        let spots = model::BlockRails {
+            stage: self.stage.spot,
+            answer: self.answer.spot,
+            question: self.question.spot,
+            tables: Spot { on: On::Here, at: 0, bytes: 0 },
         };
-        let bytes = match packet {
-            peers::Packet::Stage { bytes, .. } | peers::Packet::Shuttle { bytes, .. } => bytes,
+        let TransferPlan { peer, packet, send, bank, bytes, buffer, packed } =
+            plan_transfer(self.wire.passes.rank(), step, &spots)?;
+        let Some(kind) = buffer else {
+            // Return this bank only after the local gather and checksum.
+            return self.wire.take(q, peer, packet, || graphs::put(kernels, ground, q, step));
         };
+        let buffer = match kind {
+            BufferKind::Stage => &self.stage,
+            BufferKind::Question => &self.question,
+            BufferKind::Answer => &self.answer,
+        };
+        let packed = packed.expect("buffered transfer has packed step");
         let remote = ground.place(bank)?;
         let local = ground.place(buffer.spot)?;
-        if !remote.address().is_multiple_of(16) || bytes > remote.bytes().min(local.bytes()) {
-            return Err(Fault::refused(format!("unmapped {packet:?}")));
+        check_transfer_bounds(remote.address(), remote.bytes(), local.bytes(), packet, bytes)?;
+        if self.answer.spot.bytes > 0 && self.answer.spot.at < self.stage.spot.end() {
+            let writer = if send { q } else { &self.incoming };
+            match packet {
+                peers::Packet::Stage { .. } => {
+                    self.answer.released(writer)?;
+                    self.question.released(writer)?;
+                }
+                peers::Packet::Shuttle { .. } => self.stage.released(writer)?,
+            }
         }
         if send {
             buffer.lend(q, &self.out, || {
@@ -367,12 +455,21 @@ impl<'id> Rails<'id> {
     /// A Part may park a bank until a different order. Arm a device
     /// wait only after the matching event has been recorded.
     /// `stamps`: one before the first step and one behind each.
-    pub(crate) fn pass(&self, q: &Queue<'id>, kernels: &Kernels, ground: &Ground<'id>, steps: &[Step], seen: &Seen) -> Done {
+    pub(crate) fn pass(&self, q: &Queue<'id>, kernels: &Kernels, ground: &Ground<'id>, bank: &Bank<'id>, steps: &[Step], seen: &Seen) -> Done {
+        if !steps.is_empty() && let Some(refills) = &self.refills {
+            refills.before_work(q)?;
+        }
         let look = |n: usize| seen(n, n.checked_sub(1).map(|k| &steps[k]));
         look(0)?;
         let mut joined = false;
         for (n, step) in steps.iter().enumerate() {
             match step {
+                Step::Run(Launch::ExpertsRefill(_)) => {
+                    self.refills.as_ref().ok_or_else(|| Fault::refused("unplanned expert loan"))?
+                        .put(kernels, ground, q, step)?;
+                    look(n + 1)?;
+                    continue;
+                }
                 Step::Run(Launch::LinksShuttle(_) | Launch::LinksStage(_)) => {
                     self.transfer(q, kernels, ground, step)?;
                     look(n + 1)?;
@@ -384,13 +481,13 @@ impl<'id> Rails<'id> {
                     look(n + 1)?;
                     continue;
                 }
-                Step::Run(Launch::LinksReceipt(_)) if !joined => {
+                Step::Run(Launch::LinksReceipt(_) | Launch::LinksReceiptMulti(_)) if !joined => {
                     self.wire.together(q)?;
                     joined = true;
                 }
                 _ => (),
             }
-            self.beside.put(kernels, ground, q, step)?;
+            bank.put(kernels, ground, q, step)?;
             look(n + 1)?;
         }
         Ok(())
@@ -400,23 +497,51 @@ impl<'id> Rails<'id> {
     /// tick. Reading passes and the last board keep their return events.
     pub(crate) fn complete(
         &self, q: &Queue<'id>, ground: &Ground<'id>,
-        id: usize, pocket: Place<'id>, reply: Option<doors::links::Receipt>,
+        id: usize, pocket: Place<'id>, reply: Option<graphs::Reply>,
+        letter: (Place<'id>, &[(Spot, usize)]),
     ) -> Done<Tick<'id>> {
-        q.copy(pocket.part(STATUS, 16).expect("stage pocket"), ground.place(self.status)?)?;
-        if let Some(d) = reply {
+        if let Some(reply) = reply {
+            q.copy(pocket.part(STATUS, 16).expect("stage pocket"), ground.place(self.status)?)?;
             let rank = self.wire.passes.rank();
-            let peer = self.wire.passes.ranks() - 4 + rank % 4;
-            if d.rail.on != On::Host || d.peer != peer as i32 || rank >= peer {
-                return Err(Fault::refused(format!("card {rank} and card {}: invalid writing receipt", d.peer)));
-            }
-            // SAFETY: the fabric retains the pinned rail. P sends to
-            // this rank alone and only the oldest errand can release it.
-            let inbox = unsafe { mail::Inbox::mapped(ground.place(d.rail)?, rank, peer, self.crc)? };
+            let ranks = self.wire.passes.ranks();
+            let peer = ranks - 4 + rank % 4;
+            let inbox = match reply {
+                graphs::Reply::Single(d) => {
+                    check_receipt(rank, ranks, &d, ground.host.bytes())?;
+                    // SAFETY: the fabric retains the pinned rail. P sends to
+                    // this rank alone and only the oldest errand can release it.
+                    unsafe { mail::Inbox::mapped(ground.place(d.rail)?, rank, peer, self.crc)? }
+                }
+                graphs::Reply::Multi(d) => {
+                    if d.rail.on != On::Host || d.peer != peer as i32 || rank >= peer {
+                        return Err(Fault::refused(format!("card {rank} and card {}: invalid multi-chat writing receipt", d.peer)));
+                    }
+                    let chats = d.chats as usize;
+                    let metas = [Some(d.meta0), Some(d.meta1), d.meta2, d.meta3];
+                    // SAFETY: `letter.0` is host-pinned memory written by this thread before `post`, and GPU DMA only reads it.
+                    let room = unsafe { letter.0.on_host() }.ok_or_else(|| Fault::refused("multi-chat letter not on host"))?;
+                    let mut packed = [0u8; mail::MAX_CHATS * 32];
+                    for (c, want) in metas.into_iter().take(chats).enumerate() {
+                        let meta = want.ok_or_else(|| Fault::refused(format!("missing meta{c} on multi-chat receipt")))?;
+                        let &(spot, from) = letter.1.iter().rev()
+                            .find(|&&(spot, _)| spot.on == meta.on && meta.at >= spot.at && meta.end() <= spot.end())
+                            .ok_or_else(|| Fault::refused(format!("meta{c} absent from multi-chat letter")))?;
+                        let start = from + (meta.at - spot.at) as usize;
+                        packed[c * 32..(c + 1) * 32].copy_from_slice(&room[start..start + 32]);
+                    }
+                    let metas_crc = self.crc.checksum(&packed[..chats * 32]);
+                    // SAFETY: the fabric retains the pinned rail. P sends to this rank alone and only the oldest errand releases it.
+                    unsafe { mail::Inbox::mapped_multi(ground.place(d.rail)?, chats, metas_crc, rank, peer, self.crc)? }
+                }
+            };
             return Ok(Tick::Write(q.tick()?, inbox));
         }
         let event = &self.events[id];
         q.set(event)?;
         self.back.after(event)?;
+        // Copy local status on `back` rather than `main` so an outgoing
+        // stage transfer on the D2H copy engine never stalls the next pass on `main`.
+        self.back.copy(pocket.part(STATUS, 16).expect("stage pocket"), ground.place(self.status)?)?;
         Ok(Tick::Back(self.back.tick()?))
     }
 }
@@ -432,6 +557,12 @@ static PAIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[test]
 #[ignore = "two cards with CUDA_DEVICE_MAX_CONNECTIONS=32 and RAIL_KERNELS"]
 fn shuttle_packets() -> Done {
+    shuttle_packets_for(12)?;
+    shuttle_packets_for(8)
+}
+
+#[cfg(all(test, feature = "rail-trial"))]
+fn shuttle_packets_for(cards: usize) -> Done {
     let _pair = PAIR.lock().unwrap();
     use std::sync::atomic::AtomicBool;
     static STOP: AtomicBool = AtomicBool::new(false);
@@ -442,9 +573,10 @@ fn shuttle_packets() -> Done {
     let buses = machine.cards()?;
     assert_eq!(buses.len(), 2);
     let kernels = &Kernels::open(std::path::Path::new(&std::env::var_os("RAIL_KERNELS").unwrap()))?;
+    let partner0 = units::shuttle_peer(cards, 0).expect("lane 0 shuttle partner");
     std::thread::scope(|scope| {
         let mut jobs = vec![];
-        for (i, port) in peers::on_pair(12)?.into_iter().enumerate() {
+        for (i, port) in peers::on_pair(cards)?.into_iter().enumerate() {
             let bus = &buses[usize::from(i >= 4)].0;
             jobs.push(scope.spawn(move || card::Machine::start(&STOP)?.on(bus, i as u32, move |card| {
                 let q = card.queue(0, 0)?;
@@ -455,7 +587,7 @@ fn shuttle_packets() -> Done {
                 q.fill(here, Fill::Bytes(0))?;
                 q.finish(START)?;
                 ready.wait(|| Ok(()))?;
-                if !matches!(i, 0 | 8) { return Ok(()); }
+                let Some(peer) = units::shuttle_peer(cards, i).filter(|_| i == 0 || i == partner0) else { return Ok(()); };
                 kernels.prepare(&q)?;
                 let ground = Ground { here, host: host.unwrap(), peers };
                 let local = |at, bytes| Spot { on: On::Here, at, bytes };
@@ -463,10 +595,10 @@ fn shuttle_packets() -> Done {
                 let meta = local(256, 32);
                 let checks = local(512, 16384);
                 let rails = Rails::open(card, passes.unwrap(), status, local(12 << 20, 0), 0)?;
+                let bank = Bank::new(card)?;
                 let result = card.host_block((REPLY * 3) as usize)?.place().part(0, REPLY * 3).unwrap();
                 let data = local(40 << 20, REPLY);
-                let peer = i ^ 8;
-                let send = i == 8;
+                let send = i == partner0;
                 let times = 9u64;
                 // Neither compute queue can advance until the entire train
                 // has been submitted. A finish anywhere in pass will time out.
@@ -480,16 +612,20 @@ fn shuttle_packets() -> Done {
                     let dst = unsafe { row.on_host().unwrap() };
                     for (at, v) in dst.chunks_exact_mut(4).zip(words) { at.copy_from_slice(&v.to_le_bytes()); }
                 }
-                let question = |n| if matches!(n, 1 | 7) { 4_460_280 } else { 3_666_432 };
+                let question = |n| match n {
+                    0 if cards == 8 => 4_980_736, // 19-layer open_prefix rings (4,980,800 B with 64-byte header)
+                    1 | 7 => 4_460_280,
+                    _ => 3_666_432,
+                };
                 let issue = |n: u64, reply: bool| -> Done {
                     let sending = send == reply;
-                    let tag = n as i32 + 1;
+                    let tag = if cards == 8 && n == 0 && !reply { 24 } else { n as i32 + 1 };
                     let length = if reply { REPLY } else { question(n) };
                     q.copy(ground.place(meta)?, letter.part(32 * n, 32).unwrap())?;
                     let slot = (2 * (n % 3) + u64::from(reply)) * BANK;
                     let field = data.part(0, length);
                     let d = doors::links::Shuttle {
-                        send: sending, peer: peer as i32, tag, length: length as i32, meta, status,
+                        send: sending, rank: i as i32, peer: peer as i32, tag, length: length as i32, meta, status,
                         rail: Spot { on: On::Host, at: slot, bytes: length + 64 },
                         checks, input: sending.then_some(field), output: (!sending).then_some(field),
                     };
@@ -497,7 +633,7 @@ fn shuttle_packets() -> Done {
                         let word = if reply { 0x10203040 } else { 0xa1b2c3d0 };
                         q.fill(ground.place(field)?, Fill::Words(word + tag as u32))?;
                     }
-                    rails.pass(&q, kernels, &ground, &[d.into()], None)?;
+                    rails.pass(&q, kernels, &ground, &bank, &[d.into()], &|_, _| Ok(()))?;
                     if !sending && n >= times - 3 {
                         q.copy(result.part((n % 3) * REPLY, length).unwrap(), ground.place(field)?)?;
                     }
@@ -537,17 +673,17 @@ fn shuttle_packets() -> Done {
                 // One more real packet. Corrupt its final word after DMA,
                 // before checking the CRC. Only the reader should complain.
                 let d = doors::links::Shuttle {
-                    send, peer: peer as i32, tag: 10, length: REPLY as i32, meta, status,
+                    send, rank: i as i32, peer: peer as i32, tag: 10, length: REPLY as i32, meta, status,
                     rail: Spot { on: On::Host, at: 5 * BANK, bytes: REPLY + 64 },
                     checks, input: send.then_some(data), output: (!send).then_some(data),
                 };
                 if send {
-                    rails.pass(&q, kernels, &ground, &[d.into()], None)?;
+                    rails.pass(&q, kernels, &ground, &bank, &[d.into()], &|_, _| Ok(()))?;
                     rails.drained()?;
                 } else {
                     let wire = peers::Packet::Shuttle { bank: d.rail.at, tag: 10, bytes: REPLY + 64 };
                     let here = ground.place(rails.answer.spot)?;
-                    rails.wire.take(&q, 8, wire, || move_bytes(&q, here, ground.place(d.rail)?, REPLY + 64))?;
+                    rails.wire.take(&q, peer, wire, || move_bytes(&q, here, ground.place(d.rail)?, REPLY + 64))?;
                     q.fill(here.part(REPLY + 60, 4).unwrap(), Fill::Words(0))?;
                     let check = doors::links::Shuttle { rail: rails.answer.spot, ..d };
                     graphs::put(kernels, &ground, &q, &check.into())?;
@@ -557,7 +693,7 @@ fn shuttle_packets() -> Done {
                     let fault = peers::check(i, unsafe { box0.on_host().unwrap() }).unwrap_err();
                     assert!(fault.to_string().contains("rail CRC32C mismatch, bank 2 tag 10"), "{fault}");
                 }
-                if i == 0 {
+                if cards == 12 && i == 0 {
                     // One real full-width handoff. Unblock even a failing
                     // implementation so this test can report a blocked submit.
                     let bytes = 64 + 4092 * 20484;
@@ -615,7 +751,7 @@ fn letters_ahead() -> Done {
         let ground = Ground { here, host: data, peers: vec![] };
         let local = |at, bytes| Spot { on: On::Here, at, bytes };
         let source = local(0, 2 * TABLE + 32);
-        let tables = Tables::new(card, tables(local(64 << 20, 0), 0, source.bytes))?;
+        let tables = Tables::new(card, model::BlockRails::from_stage(local(64 << 20, 0), 0, 8, source.bytes).map_err(Fault::refused)?.tables)?;
         let letter = |n| data.part(n * source.bytes, source.bytes).unwrap();
         for n in 0..3 {
             let row = letter(n);

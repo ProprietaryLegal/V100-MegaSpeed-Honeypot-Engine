@@ -91,6 +91,7 @@ impl model::Part for Share {
     fn steps(&self, shape: &Shape) -> Vec<model::Step> { self.inner.steps(shape) }
     fn draw_steps(&self, shape: &Shape) -> Vec<model::Step> { self.inner.draw_steps(shape) }
     fn blank(&self, shape: &Shape, letter: &mut model::Letter) { self.inner.blank(shape, letter) }
+    fn warmed(&mut self) -> Result<(), String> { self.inner.warmed() }
     fn letter(&mut self, order: &desk::Order, letter: &mut model::Letter) -> Shape { self.inner.letter(order, letter) }
     fn said(&self, order: &desk::Order, answer: &[u8]) -> Result<Vec<desk::Said>, String> { self.inner.said(order, answer) }
 }
@@ -244,6 +245,7 @@ impl Family for Muse {
         let sizes = [8, 64, 256, 512, 1024, 2048, 4096].into_iter().filter(|rows| *rows < pass).chain([pass]);
         let read = sizes.map(|rows| reading(rows, cards)).collect();
         let (parts, write) = self.planned(pages, Need { longest, ..need }, wishes, groups.as_ref())?;
+        model::check_room(&parts, room)?;
         let batching = Batching {
             company: vec![],
             common: pages.common,

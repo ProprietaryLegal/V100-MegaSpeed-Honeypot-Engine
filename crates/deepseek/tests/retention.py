@@ -13,7 +13,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mapped import Card, Host, Kind, Room, equal
+from mapped import Card, Host, Kind, Room, equal, records
 
 
 def main() -> None:
@@ -30,7 +30,7 @@ def main() -> None:
     experts = Kind(card, Path(lib), "experts")
     print(card.name, "layer 15, 384 slots, full directory", flush=True)
     host = Host(card, Path(panel))
-    cache = Room(card, host.raw)
+    cache = Room(card, records(host, np.arange(384)))
     directory = np.arange(384, dtype=np.int32)
     places = Room(card, directory)
     history = Room(card, np.zeros(384, dtype=np.uint32))

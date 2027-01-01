@@ -313,9 +313,9 @@ door six_moe "Router, choice, plan and experts of a round in one launch, and the
   pre out f32 [rows][4] @16
   mix out f32 [rows][20] @16
   up in u8 [384][1152][2560] @8
-  up_scale in u8 [384][1152][160]
+  up_scale in u64 [384][36][8][32]        # twenty scales in a word: placed.cuh
   down in u8 [384][5120][288] @8
-  down_scale in u8 [384][5120][18]
+  down_scale in u64 [384][160][32]
   codes0 in u8 [576][2560] @16         # the shared expert's gate, then its up, in planes as attention.latent_query has them
   high0 in u32 [576][160] @16
   scale0 in half [576][160][2] @16
@@ -341,6 +341,45 @@ door six_balance "The coefficients that links.six_settle left, where no other la
   pre out f32 [rows][4] @16
   mix out f32 [rows][20] @16
 
+door eight_moe "Router, choice, plan and experts of a multi-chat round of up to eight rows in one launch"
+  status inout u32 [1]
+  rows i32 1..=8
+  hidden in half [rows][5120] @16
+  router in u8 [384][5120][2] @16
+  bias in f32 [384] @16
+  sums in f32 [8][80][32] @16
+  half in u8 [1976832] @256
+  pre out f32 [rows][4] @16
+  mix out f32 [rows][20] @16
+  up in u8 [384][1152][2560] @8
+  up_scale in u64 [384][36][8][32]        # twenty scales in a word: placed.cuh
+  down in u8 [384][5120][288] @8
+  down_scale in u64 [384][160][32]
+  codes0 in u8 [576][2560] @16
+  high0 in u32 [576][160] @16
+  scale0 in half [576][160][2] @16
+  codes1 in u8 [576][2560] @16
+  high1 in u32 [576][160] @16
+  scale1 in half [576][160][2] @16
+  low in u32 [160][18][32][4] @16
+  step in f32 [160][18][32][2] @8
+  top in u32 [160][18][32]
+  scores out f32 [5][8][384] @16
+  weights out f32 [rows][6]
+  ids out i32 [rows][6]
+  jobs out u32 [49][4] @16
+  work inout u32 [64]
+  middle out half [56][1152] @4
+  routes out half [rows * 6][5120] @4
+  shared out half [rows][5120] @4
+
+door eight_balance "The coefficients that links.eight_settle left, for up to eight rows"
+  rows i32 1..=8
+  sums in f32 [8][80][32] @16
+  half in u8 [1976832] @256
+  pre out f32 [rows][4] @16
+  mix out f32 [rows][20] @16
+
 # The shared expert's third matrix, `low`, `step` and `top` of six_moe and of flash_third. It is Q5_K as its file
 # has it, in tiles of 32 columns: lane l of a tile has column 8 ((l >> 2) & 3) + (l & 3) + 4 (l >> 4). For a lane's 32 places five
 # words, places 6 w to 6 w + 5 in word w from bit 2 on, five bits each; place 30 in bits 0 and 1 of words 0 and 1 and bit 0 of word 2,
@@ -353,9 +392,9 @@ door flash_read "DeepSeek read, 32 or 40 rows per tile, unweighted routes"
   hidden in half [rows][5120] @16
   ids in i32 [rows][6]
   gate in u8 [384][1152][2560] @8
-  gate_scale in u8 [384][1152][160]
+  gate_scale in u64 [384][36][8][32]      # twenty scales in a word: placed.cuh
   down in u8 [384][5120][288] @8
-  down_scale in u8 [384][5120][18]
+  down_scale in u64 [384][160][32]
   plan out u32 [1153][4] @16
   order out u16 [rows][6]
   mid out half [rows * 6][576] @16
@@ -378,6 +417,8 @@ door flash_join "Weight the six routes, round once, add the shared part and roun
   gains in f32 [rows][6]
   shared in half [rows][5120] @8
   output out half [rows][5120] @8
+  ids maybe in i32 [rows][6]
+  places maybe in i32 [384]            # when present, routes with places[id] < 0 are skipped (computed by EXL3)
 
 door flash_join_post "Join the six routes and the shared part directly into the receivers' slots"
   rows i32 8..=4092                 # true count, last quarter can be short or empty
@@ -392,6 +433,8 @@ door flash_join_post "Join the six routes and the shared part directly into the 
   gains in f32 [rows][6]
   shared in half [rows][5120] @8
   output out half [up(rows,4)/4][5120] @16
+  ids maybe in i32 [rows][6]
+  places maybe in i32 [384]            # when present, routes with places[id] < 0 are skipped (computed by EXL3)
 
 door qwen_route "Group the winning slots and compute this rank's shared expert inputs"
   rank i32 0..=3
@@ -541,9 +584,9 @@ door placed_six "Six-row experts with one address per expert and an unchanged sh
   pre out f32 [rows][4] @16
   mix out f32 [rows][20] @16
   up in u8 [384][1152][2560] @8
-  up_scale in u8 [384][1152][160]
+  up_scale in u64 [384][36][8][32]        # twenty scales in a word: placed.cuh
   down in u8 [384][5120][288] @8
-  down_scale in u8 [384][5120][18]
+  down_scale in u64 [384][160][32]
   codes0 in u8 [576][2560] @16         # the shared expert's gate, then its up, in planes as attention.latent_query has them
   high0 in u32 [576][160] @16
   scale0 in half [576][160][2] @16
@@ -561,10 +604,10 @@ door placed_six "Six-row experts with one address per expert and an unchanged sh
   middle out half [42][1152] @4        # a route's 576 gates, then what they pass on, in the jobs' order; from 36 on the shared expert's rows
   routes out half [rows * 6][5120] @4  # not yet weighted
   shared out half [rows][5120] @4
-  slots i32 1..=384
-  places in i32 [384]                # -1 selects the original quarter, otherwise a local slot
-  cache in u8 [slots][4700160] @16   # up codes, up scales, down codes, down scales
-  carried out u8 [36][4700160] @16   # only the missing jobs, indexed by first route in sorted order
+  slots i32 1..=15360               # places of the pool that all layers share
+  places in i32 [384]                # -1 selects the original quarter, otherwise a place of the pool
+  cache in u8 [slots][4538368] @16   # a place holds a quarter whole: up codes, up scales, down codes, down scales
+  carried out u8 [36][4538368] @16   # only the missing jobs, indexed by first route in sorted order
 
 door placed_read "Read the routed quarters from their original planes or their local slots"
   status inout u32 [1] # first fault in this rank's exchange header
@@ -572,60 +615,52 @@ door placed_read "Read the routed quarters from their original planes or their l
   hidden in half [rows][5120] @16
   ids in i32 [rows][6]
   gate in u8 [384][1152][2560] @8
-  gate_scale in u8 [384][1152][160]
+  gate_scale in u64 [384][36][8][32]        # twenty scales in a word: placed.cuh
   down in u8 [384][5120][288] @8
-  down_scale in u8 [384][5120][18]
+  down_scale in u64 [384][160][32]
   plan out u32 [1153][4] @16
   order out u16 [rows][6]
   mid out half [rows * 6][576] @16
   output out half [rows * 6][5120] @8
-  slots i32 1..=384
-  places in i32 [384]                # -1 selects the original quarter, otherwise a local slot
-  cache in u8 [slots][4700160] @16   # up codes, up scales, down codes, down scales
+  slots i32 1..=15360               # places of the pool that all layers share
+  places in i32 [384]                # -1 selects the original quarter, otherwise a place of the pool
+  cache in u8 [slots][4538368] @16   # a place holds a quarter whole: up codes, up scales, down codes, down scales
 
 door keep "Retain frequently chosen 1214 experts using the same recorded queue"
   status inout u32 [1]
   rows i32 1..=33252                # all the pieces of one layer: eight full ones, and the 512 to 515 rows that end a prompt
   ids in i32 [rows][6]
-  slots i32 1..=384
+  slots i32 1..=15360               # places of the pool that all layers share
   places inout i32 [384]
   history inout u32 [384]           # per expert, one use adds 65536, retained fraction 1021/1024 per row
   moves work u32 [385][4] @16       # count then one move per replaced slot
-  cache inout u8 [slots][4700160] @16
+  cache inout u8 [slots][4538368] @16
   up in u8 [384][1152][2560] @8
-  up_scale in u8 [384][1152][160]
+  up_scale in u64 [384][36][8][32]        # twenty scales in a word: placed.cuh
   down in u8 [384][5120][288] @8
-  down_scale in u8 [384][5120][18]
+  down_scale in u64 [384][160][32]
 
 door keep_six "Retain the quarters fetched by the current write without reading the host twice"
   status inout u32 [1]
   rows i32 1..=6
   ids in i32 [rows][6]
-  slots i32 1..=384
+  slots i32 1..=15360               # places of the pool that all layers share
   places inout i32 [384]
   history inout u32 [384]
   moves work u32 [385][4] @16
-  cache inout u8 [slots][4700160] @16
-  carried in u8 [36][4700160] @16
+  cache inout u8 [slots][4538368] @16
+  carried in u8 [36][4538368] @16
 
-door gather_cold "Bring the missing 1214 quarters once for all the pieces of one layer"
-  status inout u32 [1]
-  rows i32 14..=33252
-  ids in i32 [rows][6]
-  slots i32 1..=384
-  places in i32 [384]
-  gate in u8 [384][1152][2560] @8
-  gate_scale in u8 [384][1152][160] @8
-  down in u8 [384][5120][288] @8
-  down_scale in u8 [384][5120][18] @8
-  requested out u32 [384]
-  panel out u8 [384][4700160] @16
+door forget "Take the lent places from the experts that a card has put there while it read"
+  count i32 384..=15360              # 384 a layer
+  own i32 1..=15360                  # the lent places have the numbers before this one
+  places inout i32 [count]           # whoever lies there is nowhere from now on
 
 door time_read "Time sixteen expert quarters from the pinned planes during board warm-up"
   rank i32 0..=3
-  source in u8 [16][4700160] @16
+  source in u8 [16][4538368] @16
   ticks work u64 [1]
-  copy out u8 [16][4700160] @16
+  copy out u8 [16][4538368] @16
   times inout u32 [4]  # microseconds for one quarter, one writer per rank
 
 door split_read "Assign the cheapest missing experts to the processor before arrivals start"
@@ -643,43 +678,18 @@ door prefetch_read "Fill selected slots beside the resident gate strips, then re
   hidden in half [rows][5120] @16
   ids in i32 [rows][6]
   gate in u8 [384][1152][2560] @8
-  gate_scale in u8 [384][1152][160]
+  gate_scale in u64 [384][36][8][32]        # twenty scales in a word: placed.cuh
   down in u8 [384][5120][288] @8
-  down_scale in u8 [384][5120][18]
+  down_scale in u64 [384][160][32]
   plan out u32 [1153][4] @16
   order out u16 [rows][6]
   mid out half [rows * 6][576] @16
   output out half [rows * 6][5120] @8
-  slots i32 1..=384
-  places inout i32 [384]                # -1 selects the original quarter, otherwise a local slot
-  cache inout u8 [slots][4700160] @16   # up codes, up scales, down codes, down scales
+  slots i32 1..=15360               # places of the pool that all layers share
+  places inout i32 [384]                # -1 selects the original quarter, otherwise a place of the pool
+  cache inout u8 [slots][4538368] @16   # a place holds a quarter whole: up codes, up scales, down codes, down scales
   history inout u32 [384]
   selected maybe in u32 [386]          # zero the processor's routes, count every visit
-
-door ahead_read "Use the current cold bank while filling the other one for the following layer"
-  status inout u32 [1]
-  rows i32 7..=4092
-  hidden in half [rows][5120] @16
-  ids in i32 [rows][6]
-  plan out u32 [1153][4] @16
-  order out u16 [rows][6]
-  mid out half [rows * 6][576] @16
-  output out half [rows * 6][5120] @8
-  slots i32 193..=383
-  places inout i32 [384]
-  cache inout u8 [slots][4700160] @16
-  history inout u32 [384]
-  layer i32 0..=19
-  index i32 0..=8
-  pieces i32 2..=9
-  group_rows i32 14..=33252
-  group_ids in i32 [group_rows][6]
-  source in u8 [384][4700160] @16
-  width i32 1..=191
-  tables inout i32 [2][640] @16
-  pool inout u8 [2][width][4700160] @16
-  future_places maybe in i32 [384]
-  future maybe in u8 [384][4700160] @16
 
 door split_sweep "Split the remaining misses, optionally forecast the next bank"
   status inout u32 [1]
@@ -715,85 +725,97 @@ door sweep_sum "Add one piece of the processor reply to its shared expert"
   offsets in i32 [rows]
   sum inout half [rows][5120] @4
 
-door sweep "All routed experts of one layer, in consecutive piece order"
-  status inout u32 [1]
-  rows i32 14..=33252
-  hidden inout half [rows][5120] @16   # input, then weighted routes rounded before the shared expert
-  ids in i32 [rows][6]
-  gains in f32 [rows][6]
-  plan work u32 [5760][4] @16
-  order out u32 [rows][6] @16
-  mid work half [rows * 6][576] @16
-  band work half [rows * 6][256] @16
-  slots i32 193..=383
-  places inout i32 [384]
-  cache inout u8 [slots][4700160] @16
-  history inout u32 [384]
-  layer i32 0..=19
-  source in u8 [384][4700160] @16
-  width i32 1..=191
-  tables inout i32 [2][640] @16
-  pool inout u8 [2][width][4700160] @16
-  future_places maybe in i32 [384]
-  future maybe in u8 [384][4700160] @16
-  selected maybe in u32 [770]
-
-door sweep_pull "Bring the last third of the missing quarters alongside attention"
-  status inout u32 [1]
-  layer i32 1..=19
-  start i32 0..=33251
-  rows i32 7..=4092
-  total i32 14..=33252
-  source in u8 [384][4700160] @16
-  width i32 1..=191
-  tables inout i32 [2][640] @16
-  pool inout u8 [2][width][4700160] @16
-
 door bank_choose "Give places to the experts that the routed rows miss, then to those the next rows are likely to miss"
   status inout u32 [1]
   layer i32 0..=39
-  piece i32 0..=8                      # its attention is about to start
+  piece i32 0..=8                      # its attention is about to start. 0: the layer's first choice, what was sent for it already stays
   rows i32 8..=33252                   # of all pieces
-  first i32 0..=33251                  # the rows from here to `routed` were routed since the piece before
+  first i32 0..=33251                  # the rows from here to `routed` were routed since the choice before
   routed i32 0..=33252
   ids in i32 [rows][6]
-  slots i32 1..=384
+  slots i32 1..=15360               # places of the pool that all layers share
   places in i32 [384]
   history in u32 [384]
   quota i32 0..=384                    # so many at most
   width i32 1..=384
-  table inout i32 [8460] @16           # bank.cuh, Table
+  table inout i32 [2312] @16           # bank.cuh, Table
+  arrivals out i32 [770] @8            # how many, nothing, then expert and place of each
 
-door bank_bring "Bring what was chosen for this piece, on a queue beside its attention"
+door refill "Fill a borrowed layer's places from its current directory"
+  status inout u32 [1]
+  layer i32 9..=39
+  slots i32 1..=15360
+  source in u8 [384][4538368] @16
+  places in i32 [384]
+  cache inout u8 [slots][4538368] @16
+
+door bank_bring "Bring arrivals. The runner has the copy engine do it, on a queue beside the main one"
+  status inout u32 [1]
+  half i32 0..=2                       # 0: up, 1: down, 2: both
+  behind i32 0..=1                     # 1: their places are free when all that stands before this in the main queue is done, 0: when they were chosen
+  source in u8 [384][4538368] @16      # up codes, up scales, down codes, down scales
+  width i32 1..=384
+  arrivals in i32 [770] @8
+  pool inout u8 [width][4538368] @16   # the same four planes
+
+door bank_rest "What a layer's rows still miss after the last routing, and the tiles of its products"
   status inout u32 [1]
   layer i32 0..=39
-  piece i32 0..=8
-  source in u8 [384][4700160] @16
+  rows i32 8..=33252
+  first i32 0..=33251                  # the rows from here on were routed since the choice before
+  ids in i32 [rows][6]
+  slots i32 1..=15360               # places of the pool that all layers share
+  places in i32 [384]
+  history in u32 [384]
   width i32 1..=384
-  table in i32 [8460] @16
-  pool inout u8 [width][4700160] @16   # up codes, up scales, down codes, down scales
+  table inout i32 [2312] @16
+  arrivals out i32 [770] @8            # the last ones
+  selected maybe in u32 [384]          # not zero: the processor computes this expert's rows
+  plan out u32 [5760][4] @16
+  order out u32 [rows][6] @16
 
-door bank_sweep "All routed experts of one layer: those that are there beside the last arrivals, then the arrivals"
+door bank_gate "The first products of the experts that are there, or of the last arrivals"
+  status inout u32 [1]
+  late i32 0..=1
+  rows i32 8..=33252
+  hidden in half [rows][5120] @16
+  plan inout u32 [5760][4] @16
+  order in u32 [rows][6] @16
+  mid inout half [rows * 6][576] @16
+  slots i32 1..=15360               # places of the pool that all layers share
+  cache in u8 [slots][4538368] @16
+  width i32 1..=384
+  pool in u8 [width][4538368] @16
+
+door bank_down "The second products of all, in bands of columns, and the weighted sum of every row"
   status inout u32 [1]
   rows i32 8..=33252
-  first i32 0..=33251                  # the rows from here on were routed since the last piece's choice
-  hidden inout half [rows][5120] @16   # input, then weighted routes rounded before the shared expert
+  hidden out half [rows][5120] @16     # weighted routes, rounded before the shared expert
   ids in i32 [rows][6]
   gains in f32 [rows][6]
-  plan work u32 [5760][4] @16
-  order out u32 [rows][6] @16
-  mid work half [rows * 6][576] @16
+  plan inout u32 [5760][4] @16
+  order in u32 [rows][6] @16
+  mid in half [rows * 6][576] @16
   band work half [rows * 6][256] @16
-  slots i32 1..=384
-  places inout i32 [384]
-  cache inout u8 [slots][4700160] @16
-  history inout u32 [384]
-  layer i32 0..=39
-  source in u8 [384][4700160] @16
+  slots i32 1..=15360               # places of the pool that all layers share
+  cache in u8 [slots][4538368] @16
   width i32 1..=384
-  table inout i32 [8460] @16
-  pool inout u8 [width][4700160] @16
-  selected maybe in u32 [384]          # not zero: the processor computes this expert's rows
+  pool in u8 [width][4538368] @16
+  selected maybe in u32 [384]
+
+door bank_keep "The keeper takes over arrivals: up behind the first products, down behind the second ones"
+  status inout u32 [1]
+  half i32 0..=1
+  rows i32 8..=33252
+  ids in i32 [rows][6]
+  slots i32 1..=15360               # places of the pool that all layers share
+  places inout i32 [384]
+  cache inout u8 [slots][4538368] @16
+  history inout u32 [384]
+  width i32 1..=384
+  table inout i32 [2312] @16
+  pool in u8 [width][4538368] @16
+  selected maybe in u32 [384]
 
 door sweep_post "Add the shared expert to the rounded routes and post the four quarters"
   rows i32 8..=4092
@@ -819,9 +841,9 @@ door host_six "Ask the processor for misses while the card computes resident and
   pre out f32 [rows][4] @16
   mix out f32 [rows][20] @16
   up in u8 [384][1152][2560] @8
-  up_scale in u8 [384][1152][160]
+  up_scale in u64 [384][36][8][32]        # twenty scales in a word: placed.cuh
   down in u8 [384][5120][288] @8
-  down_scale in u8 [384][5120][18]
+  down_scale in u64 [384][160][32]
   codes0 in u8 [576][2560] @16         # the shared expert's gate, then its up, in planes as attention.latent_query has them
   high0 in u32 [576][160] @16
   scale0 in half [576][160][2] @16
@@ -839,12 +861,15 @@ door host_six "Ask the processor for misses while the card computes resident and
   middle out half [42][1152] @4        # a route's 576 gates, then what they pass on, in the jobs' order; from 36 on the shared expert's rows
   routes out half [rows * 6][5120] @4  # not yet weighted
   shared out half [rows][5120] @4
-  slots i32 1..=384
-  places in i32 [384]                # -1 selects the original quarter, otherwise a local slot
-  cache in u8 [slots][4700160] @16   # up codes, up scales, down codes, down scales
+  slots i32 1..=15360               # places of the pool that all layers share
+  places in i32 [384]                # -1 selects the original quarter, otherwise a place of the pool
+  cache in u8 [slots][4538368] @16   # a place holds a quarter whole: up codes, up scales, down codes, down scales
   layer i32 0..=39
-  mail maybe inout u32 [22020096] @16
-  selected work u32 [386] @4
+  rank i32 0..=3
+  mail inout u32 [22020096] @16        # each card writes its quarter of the rows there, the first one the routes and what its layer chose
+  turn in u32 [1] @4                   # the round's own number
+  shares in u8 [12]                  # by the kind of a layer (host.cuh, kind_of): so many quarters of a tile the cards compute for every expert without a place
+  asked out u32 [4] @16              # for links.host_settle: a bit for each route without a result here, then one for each that the processor is asked
 
 door host_post "Send selected routes to the processor, one outstanding request per board"
   status inout u32 [1]
@@ -864,3 +889,115 @@ door host_sum "Collect the weighted four-quarter sum once on the posting rank"
   ids in i32 [rows][6]
   add i32 0..=1           # 0 for the sum alone, 1 to add into the shared expert
   sum inout half [rows][5120] @4
+
+door exl3_read "Four-part EXL3 experts for a read of 7 to 4,092 rows, writing or adding weighted partial sums"
+  status inout u32 [1]
+  rows i32 7..=4092
+  held i32 1..=384
+  words i32 1..=536870912
+  add i32 0..=1                        # 0: write partial sums, 1: add into existing output (e.g. shared expert)
+  slots i32 8448..=24552               # max EXL3 route slots per wave that fit in scratch
+  hidden in half [rows][5120] @16
+  ids in i32 [rows][6]
+  gains in f32 [rows][6]
+  local in i32 [384] @16
+  blocks in i32 [held] @16
+  bits in i32 [2][held] @16
+  off in u64 [3][held] @16
+  scales in half [3][held][5760] @16
+  tr in u32 [words] @16
+  scratch work u8 [524288 + min(rows * 6, slots) * 21760] @16
+  output inout half [rows][5120] @8
+
+door mixed_read "Read the resident native subset of a mixed layer by directory (EXL3 routes skipped by join)"
+  status inout u32 [1]                 # first fault in this rank's exchange header
+  rows i32 7..=4092
+  hidden in half [rows][5120] @16
+  ids in i32 [rows][6]
+  plan out u32 [1153][4] @16
+  order out u16 [rows][6]
+  mid out half [rows * 6][576] @16
+  output out half [rows * 6][5120] @8
+  slots i32 1..=384
+  places in i32 [384]                  # -1: expert lies in EXL3, otherwise slot in cache
+  cache in u8 [slots][4538368] @16     # resident native quarters in words.rs form
+
+door crew_six "Six-row router, shared expert, resident native and four-part EXL3 experts in one crew of 160 blocks"
+  status inout u32 [1]                 # first fault in this rank's exchange header
+  rows i32 1..=6
+  hidden in half [rows][5120] @16
+  router in u8 [384][5120][2] @16
+  bias in f32 [384] @16
+  sums in f32 [6][80][32] @16
+  half in u8 [1976832] @256
+  pre out f32 [rows][4] @16
+  mix out f32 [rows][20] @16
+  codes0 in u8 [576][2560] @16         # the shared expert's gate, then its up
+  high0 in u32 [576][160] @16
+  scale0 in half [576][160][2] @16
+  codes1 in u8 [576][2560] @16
+  high1 in u32 [576][160] @16
+  scale1 in half [576][160][2] @16
+  low in u32 [160][18][32][4] @16      # its third matrix
+  step in f32 [160][18][32][2] @8
+  top in u32 [160][18][32]
+  scores out f32 [5][6][384] @16
+  weights out f32 [rows][6]
+  ids out i32 [rows][6]
+  jobs out u32 [37][4] @16
+  work inout u32 [64]                  # zero before and after
+  middle out half [42][1152] @4
+  routes out half [rows * 6][5120] @8  # native and EXL3 routes written; missing routes untouched
+  shared out half [rows][5120] @4
+  slots i32 1..=384                    # resident native quarters of this layer
+  places in i32 [384]                  # -1: expert lies in EXL3, otherwise slot in cache
+  cache in u8 [slots][4538368] @16     # resident native quarters in words.rs form
+  held i32 1..=384                     # EXL3 experts held on this card
+  words i32 1..=536870912
+  local in i32 [384] @16               # -1: expert is native, otherwise slot in EXL3 bank
+  blocks in i32 [held] @16
+  bits in i32 [2][held] @16
+  off in u64 [3][held] @16
+  scales in half [3][held][5760] @16
+  tr in u32 [words] @16
+  scratch work u8 [2048 + rows * 6 * 42240] @16
+
+door crew_eight "Eight-row router, shared expert, resident native and four-part EXL3 experts in one crew of 160 blocks"
+  status inout u32 [1]                 # first fault in this rank's exchange header
+  rows i32 1..=8
+  hidden in half [rows][5120] @16
+  router in u8 [384][5120][2] @16
+  bias in f32 [384] @16
+  sums in f32 [8][80][32] @16
+  half in u8 [1976832] @256
+  pre out f32 [rows][4] @16
+  mix out f32 [rows][20] @16
+  codes0 in u8 [576][2560] @16         # the shared expert's gate, then its up
+  high0 in u32 [576][160] @16
+  scale0 in half [576][160][2] @16
+  codes1 in u8 [576][2560] @16
+  high1 in u32 [576][160] @16
+  scale1 in half [576][160][2] @16
+  low in u32 [160][18][32][4] @16      # its third matrix
+  step in f32 [160][18][32][2] @8
+  top in u32 [160][18][32]
+  scores out f32 [5][8][384] @16
+  weights out f32 [rows][6]
+  ids out i32 [rows][6]
+  jobs out u32 [49][4] @16
+  work inout u32 [64]                  # zero before and after
+  middle out half [56][1152] @4
+  routes out half [rows * 6][5120] @8  # native and EXL3 routes written; missing routes untouched
+  shared out half [rows][5120] @4
+  slots i32 1..=384                    # resident native quarters of this layer
+  places in i32 [384]                  # -1: expert lies in EXL3, otherwise slot in cache
+  cache in u8 [slots][4538368] @16     # resident native quarters in words.rs form
+  held i32 1..=384                     # EXL3 experts held on this card
+  words i32 1..=536870912
+  local in i32 [384] @16               # -1: expert is native, otherwise slot in EXL3 bank
+  blocks in i32 [held] @16
+  bits in i32 [2][held] @16
+  off in u64 [3][held] @16
+  scales in half [3][held][5760] @16
+  tr in u32 [words] @16
+  scratch work u8 [2048 + rows * 6 * 42240] @16

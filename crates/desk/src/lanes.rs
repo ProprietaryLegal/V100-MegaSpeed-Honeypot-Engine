@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Chunks on their way through the stages while they are cut into parts: one lane a stage. A part is about 30 ms of work on every stage at once.
 
+use std::collections::BTreeMap;
 use crate::chat::{Doing, Holds, Running};
+use crate::copies::Copies;
 use crate::order::{Chunk, Depth, Order, Overlap, Prompt, Start, Work};
 use crate::{Command, Desk, Model, Reading, desk::Kind, policy::{Enter, Entry, Reader, Turn}};
 use ::units::*;
 
 mod short;
+mod two_boards;
 mod write;
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(test, derive(Hash))]
-struct Place {
-    chunk: Prompt,
+pub(super) struct Place {
+    pub(super) chunk: Prompt,
     /// How many parts it has on each stage.
-    parts: Vec<u8>,
+    pub(super) parts: Vec<u8>,
     /// How many of them are ordered on the stage it is on.
-    done: u8,
+    pub(super) done: u8,
     /// It may begin here only after so many parts more: its rows are still on their way between the boards.
-    wait: u8,
+    pub(super) wait: u8,
+    /// True when this stage-1 handoff arrived over the two-board assist shuttle (tag 20).
+    pub(super) assisted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +56,10 @@ impl Shared {
     }
 }
 
+/// A long reader under way (or waiting) gets a chunk once this many short questions or rows have jumped ahead of it.
+const SHORT_JUMP_COUNT: u8 = 8;
+const SHORT_JUMP_ROWS: u32 = 4092;
+
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(test, derive(Hash))]
 pub struct Lanes {
@@ -59,15 +68,47 @@ pub struct Lanes {
     /// Final cuts travelling to Y and P, each in a different chat's slot.
     ending: Option<Box<[Option<Prompt>; 2]>>,
     writer: Option<Box<write::Writer>>,
+    /// Per-chat word indices for staged writing; live with the chat across interruptions and are freed when it leaves.
+    pub(crate) copies: BTreeMap<ChatNo, Copies>,
+    /// Short questions let in ahead of a long prompt since a long prompt last got a chunk, and their rows.
+    short_passed_count: u8,
+    short_passed_rows: u32,
 }
 
 impl Lanes {
     pub fn new(stages: usize) -> Self {
-        Lanes { stages: vec![vec![]; stages], shared: None, ending: None, writer: None }
+        Lanes {
+            stages: vec![vec![]; stages],
+            shared: None,
+            ending: None,
+            writer: None,
+            copies: BTreeMap::new(),
+            short_passed_count: 0,
+            short_passed_rows: 0,
+        }
+    }
+
+    pub(crate) fn long_reader_due(&self, next_rows: Rows) -> bool {
+        self.short_passed_count >= SHORT_JUMP_COUNT
+            || self.short_passed_rows.saturating_add(next_rows.0) > SHORT_JUMP_ROWS
+    }
+
+    pub(crate) fn note_short_passed(&mut self, rows: Rows) {
+        self.short_passed_count = self.short_passed_count.saturating_add(1);
+        self.short_passed_rows = self.short_passed_rows.saturating_add(rows.0);
+    }
+
+    pub(crate) fn reset_short_passed(&mut self) {
+        self.short_passed_count = 0;
+        self.short_passed_rows = 0;
     }
 
     pub fn is_empty(&self) -> bool {
         self.shared.is_none() && self.ending.is_none() && self.stages.iter().all(Vec::is_empty)
+    }
+
+    pub(crate) fn first_busy(&self) -> bool {
+        self.shared.is_some() || !self.stages[0].is_empty()
     }
 
     /// A chunk may enter when the first stage has none, and there are fewer than stages.
@@ -86,6 +127,15 @@ impl Lanes {
         self.stages.iter().flatten().map(|place| &place.chunk)
     }
 
+    pub(crate) fn reserved(&self, model: &impl Model) -> Option<ChatNo> {
+        self.stages.iter().flatten().find(|p| model.reserves_stages(&p.parts)).map(|p| p.chunk.chat)
+    }
+
+    /// Whether every reserved chunk in the pipeline is still at `done == 0` and can accept its paired partner.
+    pub(crate) fn reserved_ready(&self, model: &impl Model) -> bool {
+        self.stages.iter().flatten().all(|p| !model.reserves_stages(&p.parts) || p.done == 0)
+    }
+
     #[cfg(test)]
     pub(crate) fn chunks_mut(&mut self) -> impl Iterator<Item = &mut Prompt> {
         self.stages.iter_mut().flatten().map(|place| &mut place.chunk)
@@ -95,7 +145,7 @@ impl Lanes {
     pub fn advance(&mut self, enter: Option<(Prompt, Vec<u8>)>, parts: Parts, lag: &[u8]) -> (Vec<Option<Work>>, Option<Prompt>) {
         if let Some((chunk, parts)) = enter {
             assert_eq!(parts.len(), self.stages.len(), "a chunk cut for another number of stages");
-            self.stages[0].push(Place { chunk, parts, done: 0, wait: 0 });
+            self.stages[0].push(Place { chunk, parts, done: 0, wait: 0, assisted: false });
         }
         let (work, through) = self.go_on(0, parts, false, |_| true);
         let out = self.hand_on(through, lag);
@@ -104,12 +154,12 @@ impl Lanes {
 
     /// There is one landing place between two boards: while a chunk waits there, the one behind it keeps its last part back. In a whole turn of a shared run the chunk
     /// that waits is taken in the same order (three banks of the rail take turns), unless another one is still before it.
-    fn taken(&self, next: usize, turns_over: bool) -> bool {
+    pub(super) fn taken(&self, next: usize, turns_over: bool) -> bool {
         self.stages.get(next).is_some_and(|lane| lane.iter().skip(usize::from(turns_over)).any(|place| place.done == 0))
     }
 
     /// One part of every stage from `from` on, and the chunks that are through one of them.
-    fn go_on(&mut self, from: usize, parts: Parts, turns_over: bool, is_due: impl Fn(&Place) -> bool) -> (Vec<Option<Work>>, Vec<(usize, Place)>) {
+    pub(super) fn go_on(&mut self, from: usize, parts: Parts, turns_over: bool, is_due: impl Fn(&Place) -> bool) -> (Vec<Option<Work>>, Vec<(usize, Place)>) {
         let taken: Vec<bool> = (1..=self.stages.len()).map(|next| self.taken(next, turns_over)).collect();
         let mut through = vec![];
         let mut work = vec![];
@@ -121,7 +171,7 @@ impl Lanes {
                 let (first, end) = (place.done, wanted.min(of - u8::from(taken[stage])));
                 (may_begin && end > first).then(|| {
                     place.done = end;
-                    Work { chunk: place.chunk.clone(), first, end, of }
+                    Work { chunk: place.chunk.clone(), first, end, of, assisted: place.assisted }
                 })
             }));
             lane.iter_mut().for_each(|place| place.wait = place.wait.saturating_sub(1));
@@ -133,7 +183,7 @@ impl Lanes {
     }
 
     /// The chunks that are through a stage go to the next one. Gives the one that leaves the last stage.
-    fn hand_on(&mut self, through: Vec<(usize, Place)>, lag: &[u8]) -> Option<Prompt> {
+    pub(super) fn hand_on(&mut self, through: Vec<(usize, Place)>, lag: &[u8]) -> Option<Prompt> {
         let mut out = None;
         for (stage, place) in through {
             match self.stages.get_mut(stage + 1) {
@@ -161,7 +211,7 @@ impl Lanes {
         let mut work: Vec<_> = shared.chunks.iter().zip(Overlap::PARTS).enumerate().map(|(age, (chunk, (_, last, of)))| {
             let own = |pieces: &[(usize, usize, u8)]| pieces.iter().filter(|(_, a, _)| *a == age).count() as u8;
             let (first, count) = (last - own(&left), own(&left[..now]));
-            chunk.clone().map(|chunk| Work { chunk, first, end: first + count, of })
+            chunk.clone().map(|chunk| Work { chunk, first, end: first + count, of, assisted: false })
         }).collect();
         // The second stage has half as many layers of a shared chunk to do as the first. It takes them evenly over the turn: a round goes through all stages, and
         // waits for the slowest.
@@ -172,7 +222,7 @@ impl Lanes {
         shared.turn = left.get(now).map_or(0, |&(place, ..)| place);
         if now == left.len() {
             let [youngest, older, oldest] = std::mem::take(&mut shared.chunks);
-            through.extend(oldest.map(|chunk| (0, Place { chunk, parts: vec![Overlap::PIECES, 7, 1], done: Overlap::PIECES, wait: 0 })));
+            through.extend(oldest.map(|chunk| (0, Place { chunk, parts: vec![Overlap::PIECES, 7, 1], done: Overlap::PIECES, wait: 0, assisted: false })));
             shared.chunks = [None, youngest, older];
         }
         let out = self.hand_on(through, lag);
@@ -185,15 +235,23 @@ impl Lanes {
 }
 
 impl<M: Model> Desk<M> {
-    // A waiting short question may pass a long one. Never pass an
-    // exclusive request, a pending restore or a slot still being released.
+    // A waiting short question may pass a long one, up to the fairness bound.
+    // Never pass an exclusive request, a pending restore or a slot still being released.
     fn staged_entry(&self) -> Option<Entry> {
         if !self.door_is_open() || !self.leaving.is_empty() { return None; }
+        let first = self.waiting.first()?;
+        if first.chat.ask.alone || first.offer.is_some() {
+            return None;
+        }
         let width = self.model.sizes().chunk;
-        let next = self.waiting.iter().take_while(|w| !w.chat.ask.alone && w.offer.is_none())
-            .min_by_key(|w| self.to_read(w) >= width)?;
+        let short = self.waiting.iter().take_while(|w| !w.chat.ask.alone && w.offer.is_none())
+            .find(|w| self.to_read(w) < width);
+        let next = match short {
+            Some(w) if !self.lanes.long_reader_due(self.to_read(w)) => w,
+            _ => first,
+        };
         let free = || (0..).map(SlotNo).zip(&self.slots).filter(|(_, slot)| slot.is_free());
-        let (slot, start) = self.earlier_rows(&next.chat.ask, free()).or_else(|| {
+        let (slot, start) = self.earlier_rows(&next.chat.ask, Some((&next.verified, &next.lazy_prefix)), free()).or_else(|| {
             let (slot, _) = free().min_by_key(|(_, s)| match s.holds {
                 Holds::Kept { since, .. } => since,
                 _ => 0,
@@ -205,7 +263,8 @@ impl<M: Model> Desk<M> {
 
     // Only the last small cut waits for peers. Bound the group by the
     // first arrival and the first length, so new arrivals cannot extend
-    // it by a second each. One short question can interrupt a long run.
+    // it by a second each. Short questions can interrupt a long run up to
+    // the fairness bound (8 questions or 4,092 rows).
     fn next_read(&self) -> Option<Reader> {
         let width = self.model.sizes().chunk;
         let readers = || self.running.iter().filter(|r| r.reads());
@@ -213,6 +272,9 @@ impl<M: Model> Desk<M> {
         let here = |r: &Running| Some(Reader::Here(r.chat.no));
         if let Some(short) = readers().find(|r| r.whole() < width) {
             return here(short);
+        }
+        if self.lanes.long_reader_due(Rows(1)) {
+            return here(first);
         }
         let may_join = self.at_ending(first) && !self.running.iter().any(Running::writes);
         // A full prefix can have many ticks. Look for a reusable slot
@@ -225,7 +287,7 @@ impl<M: Model> Desk<M> {
             let w = self.waiting.iter().find(|w| w.chat.no == entry.chat).unwrap();
             (&w.chat, Pos::of(w.chat.ask.question.prompt.len()).since(entry.start.at()))
         });
-        if waiter.is_some_and(|(_, rows)| rows < width) {
+        if waiter.is_some_and(|(_, rows)| rows < width && !self.lanes.long_reader_due(rows)) {
             return new.map(Reader::New);
         }
         if !may_join { return here(first); }
@@ -256,7 +318,7 @@ impl<M: Model> Desk<M> {
     fn end_together(&mut self, now: Time) -> Option<Command> {
         match self.choose(now) {
             Turn::Wait => return None,
-            Turn::Round(_) => return self.next_command(now),
+            Turn::Round(_) | Turn::Rounds(_) => return self.next_command(now),
             _ => {}
         }
         // No second terminal tick ahead of a word that may start writing.
@@ -274,7 +336,7 @@ impl<M: Model> Desk<M> {
         if next.is_some() || y.is_some() {
             self.lanes.ending = Some(Box::new([next.clone(), y.clone()]));
         }
-        let work = [next, y, p].into_iter().map(|p| p.map(|chunk| Work { chunk, first: 0, end: 1, of: 1 })).collect();
+        let work = [next, y, p].into_iter().map(|p| p.map(|chunk| Work { chunk, first: 0, end: 1, of: 1, assisted: false })).collect();
         self.pass_part(piece, work, out)
     }
 
@@ -298,7 +360,7 @@ impl<M: Model> Desk<M> {
         self.pass_part(piece, work, out.map(|p| p.no))
     }
 
-    fn pass_part(&mut self, piece: PieceNo, work: Vec<Option<Work>>, out: Option<ChunkNo>) -> Option<Command> {
+    pub(super) fn pass_part(&mut self, piece: PieceNo, work: Vec<Option<Work>>, out: Option<ChunkNo>) -> Option<Command> {
         let first = work.iter().position(|w| w.as_ref().is_some_and(|w| w.first < w.end)).filter(|_| out.is_none());
         // The first stage of a shared run has three places.
         let more = work.len() - self.stages();
@@ -317,7 +379,10 @@ impl<M: Model> Desk<M> {
         if !self.running.iter().any(Running::writes) {
             if self.flight.iter().any(|f| !f.answers.is_empty()) { return None; }
             if !self.running.iter().any(|r| r.doing == Doing::FirstWord) {
-                return self.ordinary_part(None, Parts::All);
+                let width = self.model.sizes().chunk;
+                let enter = self.lanes.has_room().then(|| self.next_read()).flatten()
+                    .filter(|r| self.rows_of(r) < width);
+                return self.ordinary_part(enter, Parts::All);
             }
         }
         let reader = self.next_read();
@@ -333,6 +398,19 @@ impl<M: Model> Desk<M> {
 
     /// Its next chunk can enter the run that is on the boards, or begin one.
     fn may_share(&self, reader: &Reader) -> bool {
+        // Do not start a multi-chunk shared run when a waiting short question could enter right
+        // after this chunk: a fairness turn takes one chunk. If no slot will be free for it, or
+        // an exclusive/offered waiter blocks the door, keep sharing.
+        let free_after = self.slots.iter().filter(|s| s.is_free()).count()
+            .saturating_sub(usize::from(matches!(reader, Reader::New(_))));
+        let short_can_enter = self.door_is_open()
+            && self.leaving.is_empty()
+            && free_after > 0
+            && self.waiting.iter().take_while(|w| !w.chat.ask.alone && w.offer.is_none())
+                .any(|w| self.to_read(w) < self.model.sizes().chunk);
+        if self.lanes.shared.is_none() && short_can_enter {
+            return false;
+        }
         match reader {
             Reader::Here(chat) => self.running.iter().find(|r| r.chat.no == *chat).is_some_and(|r| self.can_overlap(*chat, r.reading())),
             // While the last stage still has the end of another chat's prompt, the first chunk goes over the first stage without its help.
@@ -353,12 +431,93 @@ impl<M: Model> Desk<M> {
         }
     }
 
+    /// Short-question bypass on one or two stages (four- and eight-card DeepSeek):
+    /// lets a short question (`< 4,092` rows) enter between pieces of a long read and start writing,
+    /// bounded by `SHORT_JUMP_COUNT`/`SHORT_JUMP_ROWS` so no long read starves and no writer waits longer.
+    fn next_short_stages(&mut self, now: Time) -> Option<Command> {
+        if self.stages() == 2 && let Some(command) = self.next_two_boards(now) {
+            return command;
+        }
+        self.settle(now);
+        if self.lanes.stages.iter().all(Vec::is_empty) {
+            if let Some(guess) = self.prepare_writer() {
+                return Some(Command::Pass(self.send(guess)));
+            }
+        } else {
+            self.lanes.writer = None;
+        }
+        let width = self.model.sizes().chunk;
+        let has_short = self.running.iter().any(|r| r.reads() && r.whole() < width)
+            || self.waiting.iter().any(|w| self.to_read(w) < width);
+        let writes = self.running.iter().any(Running::writes);
+        // When the desk is completely idle or a single chat is alone with nothing in flight,
+        // defer to `next_command` so FIFO admission lets a grouped prompt start its sweep (pairing
+        // a short waiter with its hand-off) and a lone chat obeys `company_us` cutting.
+        if self.lanes.is_empty() && !writes && self.flight.is_empty() && (self.running.is_empty() || self.open() == 1) {
+            return self.next_command(now);
+        }
+        if self.lanes.is_empty() {
+            // Without active writers, read short questions (< 2,048 rows) directly so they do not
+            // wait behind extra long chunks or long waiters. While anybody writes, keep Parts::One
+            // below so active writers continue to interleave every ~30-50 ms.
+            if !writes
+                && has_short
+                && let Some(turn) = self.read_short()
+            {
+                if self.stages() == 1 && self.in_line() >= self.stages() {
+                    return None;
+                }
+                return self.carry_out(turn, now).map(Command::Pass);
+            }
+            if !writes && has_short {
+                if self.in_line() >= self.stages() {
+                    return None;
+                }
+                // Do not start a full long chunk behind a finishing short question before its first word.
+                if self.flight.iter().any(|f| !f.answers.is_empty()) {
+                    return None;
+                }
+                if let Some(reader) = self.next_read() {
+                    if self.open() == 1 && !self.cutting(now) {
+                        return self.next_command(now);
+                    }
+                    return self.carry_out(Turn::Whole(reader), now).map(Command::Pass);
+                }
+            }
+            // Hold off launching a full long chunk until a finishing short question gets its first word.
+            if !writes
+                && self.running.iter().any(|r| r.doing == Doing::FirstWord)
+                && self.flight.iter().any(|f| !f.answers.is_empty())
+            {
+                return None;
+            }
+        }
+        if has_short && self.lanes.has_room() {
+            let turn = self.choose(now);
+            if let Turn::Part { enter, parts } = turn {
+                if self.lanes.reserved(&self.model).is_some() {
+                    // Drain the reserved paired group with Enter::Nobody so board P restores its loan
+                    // before the short question enters, without chaining another paired group ahead of it.
+                    return self.carry_out(Turn::Part { enter: Enter::Nobody, parts }, now).map(Command::Pass);
+                }
+                if let Some(reader) = self.next_read()
+                    && !matches!(&enter, Enter::One(old) if *old == reader)
+                {
+                    return self.carry_out(Turn::Part { enter: Enter::One(reader), parts }, now).map(Command::Pass);
+                }
+                return self.carry_out(Turn::Part { enter, parts }, now).map(Command::Pass);
+            }
+            return self.carry_out(turn, now).map(Command::Pass);
+        }
+        self.next_command(now)
+    }
+
     /// A staged reader can put three chunks on its first board. Drain
     /// all four ages on leaving or a change in the geometry.
     /// A lone writer can put a copy on each board. As in the engine,
     /// call until None after every event. Writing receipts arrive FIFO.
     pub fn next_pipeline(&mut self, now: Time) -> Option<Command> {
-        if self.books.is_some() || !(2..=3).contains(&self.stages()) {
+        if self.books.is_some() || !(1..=3).contains(&self.stages()) {
             return self.next_command(now);
         }
         match self.follow() {
@@ -366,7 +525,10 @@ impl<M: Model> Desk<M> {
             write::Action::Send(order) => return Some(Command::Pass(self.send(order))),
             write::Action::Ordinary => {}
         }
-        if self.stages() == 2 || self.model.sizes().chunk != Rows(4092) {
+        if self.stages() <= 2 || self.model.sizes().chunk != Rows(4092) {
+            if self.model.sizes().chunk == Rows(4092) {
+                return self.next_short_stages(now);
+            }
             if self.lanes.stages.iter().all(Vec::is_empty) {
                 self.settle(now);
                 if let Some(guess) = self.prepare_writer() {
@@ -389,7 +551,9 @@ impl<M: Model> Desk<M> {
         }
         let writes = self.running.iter().any(Running::writes);
         // A run that has left the first stage holds nobody up there.
-        if writes && self.lanes.shared.as_ref().is_some_and(|shared| shared.is_empty()) {
+        if self.lanes.shared.as_ref().is_some_and(|shared| shared.is_empty())
+            && (writes || self.next_read().is_some_and(|r| self.rows_of(&r) < self.model.sizes().chunk))
+        {
             self.lanes.shared = None;
         }
         if self.lanes.shared.is_none() && !self.lanes.stages.iter().all(Vec::is_empty) {

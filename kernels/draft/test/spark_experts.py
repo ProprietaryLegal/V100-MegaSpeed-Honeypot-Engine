@@ -66,7 +66,7 @@ def main() -> None:
     a, b, c, d = map(room, (up_codes, up_scales, down_codes, down_scales))
     right_both.put(both.get())
     old_up = pointers(a, *moved(up_scales), x, right_both, perm, ids, off)
-    ours_up = draft.door("spark_up", input=x, codes=a, scales=b, perm=perm, ids=ids, off=off, output=both)
+    ours_up = draft.door("spark_up", experts=ROUTES, input=x, codes=a, scales=b, perm=perm, ids=ids, off=off, output=both)
     good(old.old_guess_up(old_up, card.queue)), ours_up()
     card.wait()
     assert np.isfinite(both.get()).all() and np.ptp(both.get()[:ROUTES]) > 0.01, "the old program says nothing"
@@ -77,7 +77,7 @@ def main() -> None:
         _fields_ = [(n, C.c_void_p) for n in ("both", "weight", "perm", "ids", "off", "code", "scale", "factor", "shared", "shared_scale", "out")]
 
     old_down = Down(*(r.at for r in (both, probs, perm, ids, off, c, *moved(down_scales), third, third_scale, right)))
-    ours_down = draft.door("spark_down", both=both, probs=probs, perm=perm, ids=ids, off=off, codes=c, scales=d, shared=third, shared_scale=third_scale, output=out)
+    ours_down = draft.door("spark_down", experts=ROUTES, both=both, probs=probs, perm=perm, ids=ids, off=off, codes=c, scales=d, shared=third, shared_scale=third_scale, output=out)
     usual = both.get()
     for times in (300 / np.abs(usual).max(), 1):  # large ones first: both activations have an end
         both.put((usual * times).astype(HALF))

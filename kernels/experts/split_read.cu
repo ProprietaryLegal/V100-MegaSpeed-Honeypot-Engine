@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "../common/door.hpp"
 #include "../include/experts_doors.h"
+#include "placed.cuh"
 #include "read_cost.cuh"
 
 namespace {
@@ -21,7 +22,7 @@ __global__ void start(Timing a) {
 __global__ void copy_quarters(Timing a) {
   const auto* src = static_cast<const uint4*>(a.source);
   auto* dst = static_cast<uint4*>(a.copy);
-  for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < 16 * 4700160 / int(sizeof(uint4));
+  for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < 16 * placed::Total / int(sizeof(uint4));
        i += gridDim.x * blockDim.x) dst[i] = src[i];
 }
 

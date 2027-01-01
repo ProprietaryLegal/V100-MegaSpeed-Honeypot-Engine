@@ -57,6 +57,35 @@ pub struct Tower {
     pub part: Rows,
 }
 
+/// Round timing table in microseconds for one hardware build, indexed by `[chats - 1][rows - 1]`
+/// (`1..=4` chats, `1..=8` total rows; `0` means unsupported).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteTimes {
+    /// Slowest-board busy time for the round (`max(X, Y, P)`).
+    pub beat: [[u32; 8]; 4],
+    /// End-to-end round-trip latency through all boards including host launch `put_x`.
+    pub way: [[u32; 8]; 4],
+    /// Slowest-board duration of one prompt part beside writers (`beside_parts`).
+    pub part_us: u32,
+}
+
+impl WriteTimes {
+    /// Slowest-board duration in microseconds for `chats` in `1..=4` and `rows` in `1..=8`.
+    pub const fn us(&self, chats: usize, rows: usize) -> u32 {
+        self.beat[chats - 1][rows - 1]
+    }
+
+    /// End-to-end round-trip latency (`way`, including `put_x`) in microseconds.
+    pub const fn way_us(&self, chats: usize, rows: usize) -> u32 {
+        self.way[chats - 1][rows - 1]
+    }
+
+    /// Slowest-board duration of one prompt part beside writers (us).
+    pub const fn part_us(&self) -> u32 {
+        self.part_us
+    }
+}
+
 pub trait Model {
     /// What the cards hold of a slot besides its rows.
     type Memory: Clone + Debug + PartialEq + Eq + Hash;
@@ -65,6 +94,12 @@ pub trait Model {
 
     /// None for the staged pipeline. A single stage may pack rows from many chats.
     fn batching(&self) -> Option<&crate::Batching> { None }
+    /// Maximum total rows packed into one multi-chat writing round on a staged model (`1` keeps one writer per round).
+    fn multi_write_rows(&self) -> usize { 1 }
+    /// Round times for choosing chats and rows by expected words per line turn (`None` uses balanced water-filling).
+    fn write_times(&self) -> Option<&WriteTimes> { None }
+    /// Maximum rows in one single-chat copied writing round on a staged model (`6` by default; `8` on 12-card fast packs).
+    fn copy_write_rows(&self) -> Rows { Rows(6) }
     /// Some families must also find their state in a slot before reusing known pages.
     fn needs_slot(&self) -> bool { false }
     /// A writer's prompt snapshot can be copied while the writer keeps its live rows.
@@ -89,6 +124,11 @@ pub trait Model {
     /// A staged family can read consecutive text chunks as one prompt.
     /// Its parts must be issued singly, even when the reader is alone.
     fn group(&self, _: &Reading) -> Option<Cut> { None }
+    /// One reader can give spare stages work until the group hands on.
+    fn lone_group(&self, reading: &Reading) -> Option<Cut> { self.group(reading) }
+    /// A group that borrowed the unused stage. Only this reader can
+    /// enter behind it until the last part has returned what it used.
+    fn reserves_stages(&self, _: &[u8]) -> bool { false }
     /// Whether this prompt's chunk is one of those.
     fn is_group(&self, _: &Prompt) -> bool { false }
 
@@ -100,6 +140,18 @@ pub trait Model {
     fn ordered(&self, memory: &mut Self::Memory, to: Pos, prompt: &Arc<[Word]>);
     /// Where in this slot a chat with these words can go on. `record`: the chat that ended there.
     fn pick_up(&self, memory: &Self::Memory, record: Option<&Record>, words: &[Word]) -> Option<Start>;
+    /// Same exact result as `pick_up`, using optional running block sums to exclude non-matching slots.
+    fn pick_up_with_prefix<'a>(
+        &self,
+        memory: &Self::Memory,
+        record: Option<&Record>,
+        words: &[Word],
+        _record_prefix: Option<&crate::prefix::Prefix>,
+        _copy_prefix: Option<&crate::prefix::Prefix>,
+        _query_prefix: &dyn Fn() -> Option<&'a crate::prefix::Prefix>,
+    ) -> Option<Start> {
+        self.pick_up(memory, record, words)
+    }
     /// A chat can go on from one that has ended if it shares all its rows but the last so many.
     fn reach(&self) -> Rows;
 }

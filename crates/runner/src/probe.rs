@@ -13,9 +13,11 @@ use doors::{Ground, Kernels, On, Spot, links};
 use model::{Part, Step};
 use units::CardNo;
 
+const _: () = assert!(model::CARD_PAGE == card::Sort::Card.page());
+
 /// Dedicated tail at the end of each card's mapped block, strictly behind `Part` and `Rails`
 /// and strictly ahead of `Joined` walk lists.
-pub(crate) const TAIL: u64 = 1024;
+pub(crate) const TAIL: u64 = model::PROBE_TAIL;
 
 /// Host reply bytes reserved on each desk for a probe (`[fault, reserved, generation]` or tag).
 pub(crate) const REPLY: u64 = 16;
@@ -28,12 +30,9 @@ pub struct Sent {
     pub letter: Vec<u8>,
 }
 
-/// Mapped block size for `part` on `rank` of `cards`, including the probe tail.
+/// Mapped block size for `part` on `rank` of `cards`, including staged rails and the probe tail.
 pub fn block_bytes<P: Part>(part: &P, rank: usize, cards: usize) -> Done<u64> {
-    let here = if cards > 4 { crate::rails::extent(part, rank, cards)? } else { part.plan().here };
-    here.checked_add(TAIL)
-        .and_then(|n| n.checked_next_multiple_of(card::Sort::Card.page()))
-        .ok_or_else(|| Fault::refused("model exceeds the card's address space"))
+    model::block_bytes(part, rank, cards).map_err(Fault::refused)
 }
 
 enum Kind {
@@ -105,7 +104,7 @@ impl Probe {
         ground: &Ground<'id>,
         letter: Place<'id>,
         answer: Place<'id>,
-    ) -> Done<(u32, u64)> {
+    ) -> Done<(u64, u64)> {
         let expected = self.count.checked_add(1).ok_or_else(|| Fault::refused("probe counter overflow"))?;
         match &self.kind {
             Kind::Alone { scratch } => {

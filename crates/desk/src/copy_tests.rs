@@ -97,6 +97,45 @@ fn a_good_card_displaces_bad_copies_and_wide_requires_evidence() {
 }
 
 #[test]
+fn a_long_matched_copy_blends_length_with_history() {
+    let prompt = block(0, 200);
+    // 1. Clean history (no misses): a long 32-word verbatim match widens immediately to 16 rows.
+    let mut clean = Copies::new(200, 400, 32);
+    let mut ans_clean = vec![Word(900); 10];
+    ans_clean.extend(block(20, 32));
+    let text_clean = Text(&prompt, &ans_clean);
+    clean.learn(text_clean);
+    let wide_pick = clean.propose(text_clean, Rows(16), true).expect("32-word clean match");
+    assert_eq!(wide_pick.rows(), Rows(16));
+    assert!(clean.chances(wide_pick)[0].parts() > Chance::of(0.94).unwrap().parts());
+
+    // 2. Poisoned history (eight consecutive misses): both history and 1 - 1.2/n have a say —
+    // length lifts chances above pure history (0.45) for recovery, without erasing misses or jumping to 16 rows.
+    let mut c = Copies::new(200, 400, 32);
+    let short_ans = block(0, 10);
+    let short_text = Text(&prompt, &short_ans);
+    c.learn(short_text);
+    let small = c.propose(short_text, Rows(16), true).unwrap();
+    for _ in 0..8 {
+        c.issue(Some(small), None, Rows(8));
+        c.observe(0);
+    }
+    assert_eq!(c.copied.totals(), (56, 0));
+    let mut answer = vec![Word(900); 30];
+    answer.extend(block(20, 24));
+    let text = Text(&prompt, &answer);
+    c.learn(text);
+    let pick = c.propose(text, Rows(16), true).expect("24-word verbatim match must be proposed");
+    assert_eq!(pick.rows(), Rows(8), "prior misses must block immediate 16-row widening");
+    let ch = c.chances(pick)[0].parts();
+    assert!(
+        ch > Chance::of(0.55).unwrap().parts() && ch < Chance::of(0.75).unwrap().parts(),
+        "expected blended chance between history (0.45) and 1-1.2/24 (0.95), got {:?}",
+        c.chances(pick)[0]
+    );
+}
+
+#[test]
 #[ignore = "reads 260,000 Muse word IDs from copy-replay.py --time on stdin"]
 fn index_cost() {
     use std::hint::black_box;
@@ -163,4 +202,68 @@ fn a_long_prompt_is_learned_while_the_cards_read_its_end() {
     assert_eq!(orders[0], orders[1]);
     // Copies were found: the last order checks no word that the card guessed.
     assert!(orders[1].last().unwrap()[1..].iter().all(|word| word.0 < 900) && orders[1].len() < 20, "{:?}", orders[1]);
+}
+
+/// A matching eight-word + five-guess source lying behind 200 false matches (both 6-word
+/// false matches and 8-word false matches with different guesses) must still be found.
+#[test]
+fn repeat_finds_source_behind_200_false_matches() {
+    let prefix = [Word(10), Word(11), Word(12), Word(13), Word(14), Word(15), Word(16), Word(17)];
+    let guesses = [Word(50), Word(51), Word(52), Word(53), Word(54)];
+    for false_eight in [false, true] {
+        let mut prompt = Vec::new();
+        prompt.extend_from_slice(&prefix);
+        let source_end = prompt.len();
+        prompt.extend_from_slice(&guesses);
+        // 200 closer distractors that share the 6-word KEY (or all 8 words) but fail the full check.
+        for k in 0..200u32 {
+            if false_eight {
+                prompt.extend_from_slice(&prefix);
+                prompt.extend_from_slice(&[Word(600 + k), Word(601), Word(602), Word(603), Word(604)]);
+            } else {
+                prompt.extend_from_slice(&[Word(700 + k), Word(701 + k)]);
+                prompt.extend_from_slice(&prefix[2..]);
+                prompt.extend_from_slice(&guesses);
+            }
+        }
+        let answer = prefix.to_vec();
+        let text = Text(&prompt, &answer);
+        let mut index = Copies::new(prompt.len(), text.len(), 127);
+        index.learn(text);
+        let found = index.repeat(text, &guesses).expect("source behind 200 false matches must be found");
+        assert_eq!(found.0.get(), text.len() - source_end, "false_eight={false_eight}");
+        assert_eq!(found.six(text, 0)[..5], guesses);
+    }
+}
+
+/// `Copies::repeat` must stay bounded under 50 us per round even on a 500,000-word repetitive
+/// prompt with non-matching drafter guesses.
+#[test]
+fn finding_8_copies_repeat_unbounded_walk_stalls_every_round() {
+    use std::time::{Duration, Instant};
+
+    let measure = |prompt_len: usize| -> Duration {
+        let prompt: Vec<Word> = (0..prompt_len).map(|i| Word(100 + (i as u32 % 6))).collect();
+        let mut answer: Vec<Word> = (0..8).map(|i| Word(100 + (i as u32 % 6))).collect();
+        let mut index = Copies::new(prompt.len(), prompt.len() + 64, 127);
+        index.learn(Text(&prompt, &answer));
+        let non_matching = [Word(102), Word(103), Word(104), Word(105), Word(999)];
+        let rounds = 40u32;
+        let mut total = Duration::ZERO;
+        for _ in 0..rounds {
+            let t0 = Instant::now();
+            let found = index.repeat(Text(&prompt, &answer), &non_matching);
+            total += t0.elapsed();
+            assert!(found.is_none());
+            answer.push(Word(100 + (answer.len() as u32 % 6)));
+            index.learn(Text(&prompt, &answer));
+        }
+        total / rounds
+    };
+    let small = measure(5_000);
+    let large = measure(500_000);
+    assert!(
+        large < Duration::from_micros(50),
+        "Copies::repeat on 500,000 repetitive words took {large:?}/round (limit 50 us; 5,000 words: {small:?}/round)",
+    );
 }

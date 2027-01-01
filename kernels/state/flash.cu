@@ -107,10 +107,92 @@ __global__ void tap(state_tap_t d) {
   // next 128 rows.
   ptr<half>(d.mean)[r*H+k]=__float2half_rn((x[0]+x[H]+x[2*H]+x[3*H])*0x1p-8f);
 }
-honeypot::Kernels brought(seed,project,apply,mix,transport,tap);
+__global__ void seed_stamp(state_seed_stamp_t d) {
+  const int r = blockIdx.y, k = blockIdx.x * N + threadIdx.x;
+  const float x = bf(d.table, ptr<int>(d.ids)[r] * H + k);
+  for (int i = 0; i < 4; i++) ptr<float>(d.wide)[(4 * r + i) * H + k] = x;
+  if (k < 4) ptr<float>(d.pre)[4 * r + k] = k == 0;
+  if (k < 20) ptr<float>(d.mix)[20 * r + k] = k >= 4 && (k - 4) % 5 == 0;
+  const int t = r * H + k;
+  const int first = ptr<int>(d.meta)[1];
+  if (!t) *ptr<int>(d.kept) = d.rows;
+  if (t < 4162) ptr<int>(d.clear)[t] = 0;
+  const int sr = t / 32, sk = t % 32;
+  if (sr >= d.rows) return;
+  if (!sk) ptr<uint64_t>(d.positions)[sr] = uint64_t(first + sr);
+  const double theta = double(first + sr) * exp2(-0.4152410118609203 * double(sk));
+  constexpr double quarter = 1.57079632679489661923;
+  const double n = nearbyint(theta / quarter);
+  const double z = theta - n * quarter, z2 = z * z;
+  double sx = 1., sy = 1.;
+#pragma unroll
+  for (int i = 12; i >= 2; i -= 2) {
+    sx = 1. - z2 * sx / (i * (i + 1));
+    sy = 1. - z2 * sy / (i * (i - 1));
+  }
+  sx *= z;
+  double s = (int(n) & 1) ? sy : sx, c = (int(n) & 1) ? -sx : sy;
+  if (int(n) & 2) { s = -s; c = -c; }
+  ptr<float>(d.angles)[64 * sr + sk] = float(c);
+  ptr<float>(d.angles)[64 * sr + 32 + sk] = float(s);
+}
+__global__ void seed_stamp_many(state_seed_stamp_many_t d) {
+  const int r = blockIdx.y, k = blockIdx.x * N + threadIdx.x;
+  const int c = r / 5, lr = r - c * 5;
+  const int* const ids = ptr<int>(c == 0 ? d.ids0 : c == 1 ? d.ids1 : c == 2 ? d.ids2 : d.ids3);
+  const float x = bf(d.table, ids[lr] * H + k);
+  for (int i = 0; i < 4; i++) ptr<float>(d.wide)[(4 * r + i) * H + k] = x;
+  if (k < 4) ptr<float>(d.pre)[4 * r + k] = k == 0;
+  if (k < 20) ptr<float>(d.mix)[20 * r + k] = k >= 4 && (k - 4) % 5 == 0;
+  const int t = lr * H + k;
+  const int first = ptr<int>(c == 0 ? d.meta0 : c == 1 ? d.meta1 : c == 2 ? d.meta2 : d.meta3)[1];
+  if (!t) *ptr<int>(c == 0 ? d.kept0 : c == 1 ? d.kept1 : c == 2 ? d.kept2 : d.kept3) = 5;
+  if (t < 4162) ptr<int>(c == 0 ? d.clear0 : c == 1 ? d.clear1 : c == 2 ? d.clear2 : d.clear3)[t] = 0;
+  const int sr = t / 32, sk = t % 32;
+  if (sr >= 5) return;
+  if (!sk) ptr<uint64_t>(c == 0 ? d.positions0 : c == 1 ? d.positions1 : c == 2 ? d.positions2 : d.positions3)[sr] = uint64_t(first + sr);
+  const double theta = double(first + sr) * exp2(-0.4152410118609203 * double(sk));
+  constexpr double quarter = 1.57079632679489661923;
+  const double n = nearbyint(theta / quarter);
+  const double z = theta - n * quarter, z2 = z * z;
+  double sx = 1., sy = 1.;
+#pragma unroll
+  for (int i = 12; i >= 2; i -= 2) {
+    sx = 1. - z2 * sx / (i * (i + 1));
+    sy = 1. - z2 * sy / (i * (i - 1));
+  }
+  sx *= z;
+  double s = (int(n) & 1) ? sy : sx, cv = (int(n) & 1) ? -sx : sy;
+  if (int(n) & 2) { s = -s; cv = -cv; }
+  float* const ang = ptr<float>(c == 0 ? d.angles0 : c == 1 ? d.angles1 : c == 2 ? d.angles2 : d.angles3);
+  ang[64 * sr + sk] = float(cv);
+  ang[64 * sr + 32 + sk] = float(s);
+}
+honeypot::Kernels brought(seed,seed_stamp,seed_stamp_many,project,apply,mix,transport,tap);
 } // namespace
 int32_t state_seed(const state_seed_t* d, void* q) {
   return honeypot::launch(__func__,seed,dim3(H/N,d->rows),N,*d,q);
+}
+int32_t state_seed_stamp(const state_seed_stamp_t* d, void* q) {
+  return honeypot::launch(__func__,seed_stamp,dim3(H/N,d->rows),N,*d,q);
+}
+int32_t state_seed_stamp_many(const state_seed_stamp_many_t* d, void* q) {
+  if (d->chats < 2 || d->chats > 4) return honeypot::refuse(__func__, "chats must lie in 2..=4");
+  const void* is[4] = {d->ids0, d->ids1, d->ids2, d->ids3};
+  const void* ms[4] = {d->meta0, d->meta1, d->meta2, d->meta3};
+  void* ks[4] = {d->kept0, d->kept1, d->kept2, d->kept3};
+  void* ps[4] = {d->positions0, d->positions1, d->positions2, d->positions3};
+  void* as[4] = {d->angles0, d->angles1, d->angles2, d->angles3};
+  void* cs[4] = {d->clear0, d->clear1, d->clear2, d->clear3};
+  for (int c = 0; c < 4; ++c) {
+    if (c < d->chats) {
+      if (!is[c] || !ms[c] || !ks[c] || !ps[c] || !as[c] || !cs[c])
+        return honeypot::refuse(__func__, "missing active chat operand");
+    } else if (is[c] || ms[c] || ks[c] || ps[c] || as[c] || cs[c]) {
+      return honeypot::refuse(__func__, "extra inactive chat operand");
+    }
+  }
+  return honeypot::launch(__func__, seed_stamp_many, dim3(H / N, d->chats * 5), N, *d, q);
 }
 int32_t state_engram(const state_engram_t* d, void* q) {
   if(d->span!=plane(5*H,6144)+16*H) return honeypot::refuse(__func__,"Engram extent");

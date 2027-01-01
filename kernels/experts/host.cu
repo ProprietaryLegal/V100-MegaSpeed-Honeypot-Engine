@@ -33,7 +33,7 @@ __global__ void prepare(Post a) {
 }
 
 __global__ void forward(Post a) {
-  if (static_cast<const unsigned*>(a.selected)[E]) send(a, a.gains, blockIdx.x, 1);
+  if (static_cast<const unsigned*>(a.selected)[E]) send(a, a.gains, blockIdx.x);
 }
 
 __global__ void receive(Sum a) {

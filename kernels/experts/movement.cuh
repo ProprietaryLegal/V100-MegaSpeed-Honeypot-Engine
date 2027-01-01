@@ -19,20 +19,30 @@ struct Batch {
 static_assert(sizeof(Batch) == 385 * 16);
 
 template<int Size>
-__device__ __forceinline__ void plane(const void* from, uint8_t* to, const Move& move, int item, int stride) {
-  static_assert(Size % 8 == 0);
-  const auto* source = static_cast<const uint2*>(from) + (Size / 8) * move.next_id;
-  auto* target = reinterpret_cast<uint2*>(to) + (Size / 8) * move.slot;
-  for (int i = item; i < Size / 8; i += stride) target[i] = source[i];
+__device__ __forceinline__ void plane(const void* from, void* to, int item, int stride) {
+  static_assert(Size % 16 == 0);
+  for (int i = item; i < Size / 16; i += stride) static_cast<uint4*>(to)[i] = static_cast<const uint4*>(from)[i];
 }
 
-__device__ __forceinline__ void copy(Request a, const Move& move, int at, int stride) {
-  auto* to = static_cast<uint8_t*>(a.cache);
-  plane<placed::Gate>(a.up, to, move, at, stride);
-  plane<placed::Gate / 16>(a.up_scale, to + placed::Gate * a.slots, move, at, stride);
-  to += placed::GateBytes * a.slots;
-  plane<placed::Down>(a.down, to, move, at, stride);
-  plane<placed::Down / 16>(a.down_scale, to + placed::Down * a.slots, move, at, stride);
+// The first products need a quarter's gate and up, the second ones its down.
+enum class Half : int { Gate, Down, Both };
+
+template<Half H = Half::Both>
+__device__ __forceinline__ void copy(const placed::Quarter& from, const placed::Quarter& to, int item, int stride) {
+  if constexpr (H != Half::Down) {
+    plane<placed::Gate>(from.gate, to.gate, item, stride);
+    plane<placed::GateScales>(from.gate_scale, to.gate_scale, item, stride);
+  }
+  if constexpr (H != Half::Gate) {
+    plane<placed::Down>(from.down, to.down, item, stride);
+    plane<placed::DownScales>(from.down_scale, to.down_scale, item, stride);
+  }
+}
+
+// Where the host has the quarter that a move brings.
+__device__ __forceinline__ placed::Quarter packed(const Request& a, int expert) {
+  auto of = [&](const void* all, int size) { return static_cast<uint8_t*>(const_cast<void*>(all)) + int64_t(expert) * size; };
+  return {of(a.up, placed::Gate), of(a.up_scale, placed::GateScales), of(a.down, placed::Down), of(a.down_scale, placed::DownScales)};
 }
 
 int32_t withdraw(const char* name, const Request& a, void* queue, const void* processor = nullptr);

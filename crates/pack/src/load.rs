@@ -128,18 +128,37 @@ impl Pack {
     /// The bytes of one weight. Every block that holds some of them is checked whole.
     pub fn weight(&self, name: &str) -> Result<Vec<u8>> {
         let weight = self.head.weight(name)?;
-        let (from, end) = (weight.offset, weight.offset + weight.bytes);
-        let (mut bytes, mut block) = (Vec::with_capacity(weight.bytes), vec![0; BLOCK]);
-        for index in from / BLOCK..end.div_ceil(BLOCK) {
-            let at = index * BLOCK;
-            self.read(index, &mut block)?;
-            bytes.extend_from_slice(&block[from.saturating_sub(at)..BLOCK.min(end - at)]);
-        }
+        let mut bytes = vec![0; weight.bytes];
+        self.read_checked(weight.offset, &mut bytes)?;
         Ok(bytes)
     }
 
+    /// Bytes of the image from `offset` on, with every block that holds some of them checked whole.
+    pub fn read_checked(&self, offset: usize, target: &mut [u8]) -> Result<()> {
+        let end = offset.checked_add(target.len()).filter(|&end| end <= self.head.data_bytes)
+            .ok_or_else(|| invalid("read past end of pack data"))?;
+        if target.is_empty() {
+            return Ok(());
+        }
+        let mut scratch = Vec::new();
+        for index in offset / BLOCK..end.div_ceil(BLOCK) {
+            let at = index * BLOCK;
+            let take = offset.saturating_sub(at)..BLOCK.min(end - at);
+            let dst = &mut target[at + take.start - offset..at + take.end - offset];
+            let block_len = BLOCK.min(self.head.data_bytes - at);
+            if take.start == 0 && take.end == block_len {
+                self.read(index, dst)?;
+            } else {
+                scratch.resize(BLOCK, 0);
+                self.read(index, &mut scratch)?;
+                dst.copy_from_slice(&scratch[take]);
+            }
+        }
+        Ok(())
+    }
+
     /// Bytes of the image from `offset` on, wherever they lie. Their checksums are not looked at.
-    pub(crate) fn read_at(&self, offset: usize, target: &mut [u8]) -> Result<()> {
+    pub fn read_at(&self, offset: usize, target: &mut [u8]) -> Result<()> {
         self.file.read_exact_at(target, (self.start + offset) as u64)
     }
 
@@ -278,5 +297,160 @@ mod tests {
         assert_eq!(crc.checksum(b"123456789"), 0xe3069283);
         assert_eq!(crc.checksum(&[0u8; 32]), 0x8a9136aa);
         assert_eq!(crc.checksum(&[0xff; 32]), 0x62a8ab43);
+    }
+
+    #[test]
+    fn read_checked_verifies_full_and_straddling_blocks() {
+        use crate::format::{Layout, Rank, Weight};
+        use std::os::unix::fs::FileExt;
+        let crc = Crc32c::new().unwrap();
+        // Two 4 MiB blocks (8 MiB total): a read of 4 MiB + 1 MiB covers block 0 whole and straddles block 1.
+        let data_bytes = 2 * BLOCK;
+        let mut b0 = vec![0u8; BLOCK];
+        let mut b1 = vec![0u8; BLOCK];
+        b0[0] = 0x11;
+        b0[BLOCK - 1] = 0x22;
+        b1[0] = 0x33;
+        b1[1024] = 0x44;
+        b1[BLOCK - 1] = 0x55; // past the target slice, still inside block 1
+        let mut sizes = json::Object::default();
+        sizes.set("n", 1);
+        let head = Head {
+            family: "test".into(),
+            sizes,
+            rank: Rank::new(0, 8).unwrap(),
+            drafter: None,
+            pictures: false,
+            tokenizer: "tok.json".into(),
+            chat_form: "chat".into(),
+            fingerprint: "0".repeat(64),
+            data_bytes,
+            crc32c: vec![crc.checksum(&b0), crc.checksum(&b1)],
+            tensors: vec![
+                Weight { name: "embed.weight".into(), layout: Layout::Native, shape: vec![BLOCK + (1 << 20)], offset: 0, bytes: BLOCK + (1 << 20) },
+                Weight { name: "tail.weight".into(), layout: Layout::Native, shape: vec![BLOCK - (1 << 20)], offset: BLOCK + (1 << 20), bytes: BLOCK - (1 << 20) },
+            ],
+        };
+        let raw = head.json().to_string().into_bytes();
+        let start = head_bytes(raw.len()).unwrap();
+        let dir = std::env::temp_dir().join(format!("honeypot-read-checked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rank0.hpk");
+        let file = File::create(&path).unwrap();
+        let mut prefix = [0u8; PREFIX];
+        prefix[..8].copy_from_slice(MAGIC);
+        prefix[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        prefix[12..16].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        prefix[16..20].copy_from_slice(&crc.checksum(&raw).to_le_bytes());
+        file.write_all_at(&prefix, 0).unwrap();
+        file.write_all_at(&raw, PREFIX as u64).unwrap();
+        file.write_all_at(&b0, start as u64).unwrap();
+        file.write_all_at(&b1, (start + BLOCK) as u64).unwrap();
+        file.set_len((start + data_bytes) as u64).unwrap();
+        drop(file);
+
+        let pack = Pack::open(&path).unwrap();
+        let mut out = vec![0u8; BLOCK + (1 << 20)];
+        pack.read_checked(0, &mut out).unwrap();
+        assert_eq!((out[0], out[BLOCK - 1], out[BLOCK], out[BLOCK + 1024]), (0x11, 0x22, 0x33, 0x44));
+
+        // Flip a byte inside block 0 (full block): caught with BadBlock.
+        let damaged = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        damaged.write_all_at(&[0x10], start as u64).unwrap();
+        let err = pack.read_checked(0, &mut out).unwrap_err();
+        let bad = err.into_inner().unwrap().downcast::<BadBlock>().unwrap();
+        assert_eq!((bad.rank, bad.block), (0, 0));
+
+        // Restore block 0, flip a byte in the tail of straddling block 1 past target.len(): still caught whole.
+        damaged.write_all_at(&[0x11], start as u64).unwrap();
+        damaged.write_all_at(&[0x54], (start + 2 * BLOCK - 1) as u64).unwrap();
+        let err = pack.read_checked(0, &mut out).unwrap_err();
+        let bad = err.into_inner().unwrap().downcast::<BadBlock>().unwrap();
+        assert_eq!((bad.rank, bad.block), (0, 1));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_checked_handles_short_last_block_whole_and_partial() {
+        use crate::format::{Layout, Rank, STEP, Weight};
+        use std::os::unix::fs::FileExt;
+        let crc = Crc32c::new().unwrap();
+        // One full 4 MiB block plus a short 2 MiB last block (STEP < BLOCK).
+        let short = STEP;
+        assert!(short < BLOCK);
+        let data_bytes = BLOCK + short;
+        let mut b0 = vec![0u8; BLOCK];
+        let mut b1 = vec![0u8; short];
+        b0[0] = 0xa1;
+        b0[BLOCK - 1] = 0xa2;
+        b1[0] = 0xb1;
+        b1[1024] = 0xb2;
+        b1[short - 1] = 0xb3;
+        let mut sizes = json::Object::default();
+        sizes.set("n", 1);
+        let head = Head {
+            family: "test".into(),
+            sizes,
+            rank: Rank::new(0, 8).unwrap(),
+            drafter: None,
+            pictures: false,
+            tokenizer: "tok.json".into(),
+            chat_form: "chat".into(),
+            fingerprint: "0".repeat(64),
+            data_bytes,
+            crc32c: vec![crc.checksum(&b0), crc.checksum(&b1)],
+            tensors: vec![Weight { name: "embed.weight".into(), layout: Layout::Native, shape: vec![data_bytes], offset: 0, bytes: data_bytes }],
+        };
+        let raw = head.json().to_string().into_bytes();
+        let start = head_bytes(raw.len()).unwrap();
+        let dir = std::env::temp_dir().join(format!("honeypot-read-checked-short-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rank0.hpk");
+        let file = File::create(&path).unwrap();
+        let mut prefix = [0u8; PREFIX];
+        prefix[..8].copy_from_slice(MAGIC);
+        prefix[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        prefix[12..16].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        prefix[16..20].copy_from_slice(&crc.checksum(&raw).to_le_bytes());
+        file.write_all_at(&prefix, 0).unwrap();
+        file.write_all_at(&raw, PREFIX as u64).unwrap();
+        file.write_all_at(&b0, start as u64).unwrap();
+        file.write_all_at(&b1, (start + BLOCK) as u64).unwrap();
+        file.set_len((start + data_bytes) as u64).unwrap();
+        drop(file);
+
+        let pack = Pack::open(&path).unwrap();
+
+        // 1. Whole short last block (from 0 across block 0 + short block 1, and block 1 alone).
+        let mut all = vec![0u8; data_bytes];
+        pack.read_checked(0, &mut all).unwrap();
+        assert_eq!((all[0], all[BLOCK - 1], all[BLOCK], all[BLOCK + 1024], all[data_bytes - 1]), (0xa1, 0xa2, 0xb1, 0xb2, 0xb3));
+        let mut whole_short = vec![0u8; short];
+        pack.read_checked(BLOCK, &mut whole_short).unwrap();
+        assert_eq!((whole_short[0], whole_short[1024], whole_short[short - 1]), (0xb1, 0xb2, 0xb3));
+
+        // 2. Partial read ending inside the short last block (both spanning block 0->1 and inside block 1).
+        let mut span_part = vec![0u8; BLOCK + 2048];
+        pack.read_checked(0, &mut span_part).unwrap();
+        assert_eq!((span_part[0], span_part[BLOCK], span_part[BLOCK + 1024]), (0xa1, 0xb1, 0xb2));
+        let mut tail_part = vec![0u8; 4096];
+        pack.read_checked(BLOCK + 512, &mut tail_part).unwrap();
+        assert_eq!(tail_part[512], 0xb2);
+
+        // 3. Past EOF is refused.
+        let mut over = vec![0u8; short + 1];
+        assert!(pack.read_checked(BLOCK, &mut over).is_err());
+
+        // 4. Flipping the final byte of the short last block is caught by both whole and partial reads.
+        let damaged = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        damaged.write_all_at(&[0xb2], (start + data_bytes - 1) as u64).unwrap();
+        for (off, buf) in [(BLOCK, &mut whole_short[..]), (0, &mut span_part[..]), (BLOCK + 512, &mut tail_part[..])] {
+            let err = pack.read_checked(off, buf).unwrap_err();
+            let bad = err.into_inner().unwrap().downcast::<BadBlock>().unwrap();
+            assert_eq!((bad.rank, bad.block), (0, 1));
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

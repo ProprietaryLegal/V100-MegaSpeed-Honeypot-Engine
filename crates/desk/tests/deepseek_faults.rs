@@ -433,6 +433,7 @@ fn a_short_waiter_precedes_a_long_prompt_even_in_an_open_run() {
         let short = d.arrive(ask(&WE, 1), Time(3)).unwrap();
         let mut replies = Vec::new();
         let mut drained = 0;
+        let mut short_entered = false;
         while let Some(Command::Pass(o)) = d.next_pipeline(Time(4)) {
             if replies.is_empty()
                 && let Some(step) = Overlap::of(&o)
@@ -440,16 +441,19 @@ fn a_short_waiter_precedes_a_long_prompt_even_in_an_open_run() {
                 assert!(step.0[0].is_none());
                 drained += 1;
             }
-            if replies.is_empty()
+            if !short_entered
                 && let Some(p) = admission(&o)
             {
                 assert_eq!(p.chat, short);
+                short_entered = true;
             }
             let said = o.answers().iter().map(|_| word(107300)).collect();
             replies.extend(d.done(o.piece(), said).into_iter().map(|g| g.chat));
         }
+        assert!(short_entered);
         assert_eq!(replies, [short, first, second]);
-        assert_eq!(drained, if late { 4 } else { 0 });
+        // Only the two non-empty Board-X Overlap turns drain; Board X does not sit idle for Y and P.
+        assert_eq!(drained, if late { 2 } else { 0 });
         assert!(d.is_idle());
     }
 }
@@ -639,4 +643,138 @@ fn every_row_keeps_its_own_long_final_pass_in_fifo_order() {
     }
     assert_eq!(first_words, [first, second]);
     assert!(d.is_idle());
+}
+
+#[test]
+fn pending_restore_or_alone_at_head_keeps_its_offer_and_order() {
+    for with_short in [false, true] {
+        let mut d = desk();
+        let long = d.arrive(long_question(32768, 1), Time(0)).unwrap();
+        let offer = Offer {
+            entry: EntryNo(7),
+            at: Pos(8184),
+            of: Save::Place,
+            memory: Memory::saved(Ring { from: Pos(8184 - 256), end: Pos(8184) }),
+        };
+        d.offer(long, Some(offer));
+        let short = with_short.then(|| d.arrive(ask(&WE, 1), Time(1)).unwrap());
+        let Some(Command::Pass(first)) = d.next_pipeline(Time(2)) else {
+            panic!("expected restored long prompt");
+        };
+        let p = admission(&first).expect("first order admits a prompt");
+        assert_eq!(p.chat, long, "with_short={with_short}: short must not pass a pending restore");
+        assert_eq!(
+            p.start,
+            Some(Start::Store { at: Pos(8184), entry: EntryNo(7), of: Save::Place }),
+            "with_short={with_short}: pending restore offer was dropped",
+        );
+        assert_eq!(p.from, Pos(8184));
+        if let Some(short) = short {
+            // Confirm both chats still finish cleanly.
+            d.done(first.piece(), vec![]);
+            let mut finished = vec![];
+            while let Some(Command::Pass(o)) = d.next_pipeline(Time(3)) {
+                let said = o.answers().iter().map(|_| word(107300)).collect();
+                finished.extend(d.done(o.piece(), said).into_iter().map(|g| g.chat));
+            }
+            assert!(finished.contains(&long) && finished.contains(&short));
+            assert!(d.is_idle());
+        }
+    }
+
+    // An exclusive (`alone`) request at the head is also refused by `staged_entry`
+    // and handed off to `next_command`, never passed by a short waiter behind it.
+    let mut d = desk();
+    let mut exclusive = long_question(32768, 1);
+    exclusive.alone = true;
+    let alone = d.arrive(exclusive, Time(0)).unwrap();
+    let short = d.arrive(ask(&WE, 1), Time(1)).unwrap();
+    let Some(Command::Pass(first)) = d.next_pipeline(Time(2)) else {
+        panic!("expected exclusive prompt");
+    };
+    let p = admission(&first).expect("first order admits alone prompt");
+    assert_eq!(p.chat, alone, "short question must not pass an exclusive request");
+    assert!(Overlap::of(&first).is_none(), "alone prompt must go through next_command, not Overlap");
+    d.done(first.piece(), vec![]);
+    let mut finished = vec![];
+    while let Some(Command::Pass(o)) = d.next_pipeline(Time(3)) {
+        if let Some(p) = admission(&o) && !finished.contains(&alone) {
+            assert_eq!(p.chat, alone, "short must not enter while alone prompt is still running");
+        }
+        let said = o.answers().iter().map(|_| word(107300)).collect();
+        finished.extend(d.done(o.piece(), said).into_iter().map(|g| g.chat));
+    }
+    assert_eq!(finished, [alone, short]);
+    assert!(d.is_idle());
+}
+
+#[test]
+fn shared_run_keeps_overlap_when_no_slot_is_free_for_short_waiter() {
+    let mut d = Desk::new(
+        DeepSeekV41::three_stages(),
+        Settings { slots: 2, longest: Pos(524288), company_us: 60_000_000 },
+    );
+    let long = d.arrive(long_question(40_960, 1), Time(0)).unwrap();
+    // `blocker` is short admission #1 and stays writing in slot 0.
+    let blocker = d.arrive(ask(&WE, 2000), Time(0)).unwrap();
+    let mut blocker_writes = false;
+    while !blocker_writes {
+        let Some(Command::Pass(o)) = d.next_pipeline(Time(1)) else { panic!("stalled") };
+        let said = o.answers().iter().map(|_| word(107300)).collect();
+        for got in d.done(o.piece(), said) {
+            if got.chat == blocker {
+                blocker_writes = true;
+            }
+        }
+    }
+    // Seven more short questions (total 8) hit the fairness bound so `long` is due for slot 1.
+    for k in 0..7u64 {
+        let s = d.arrive(ask(&WE, 1), Time(2 + k)).unwrap();
+        let mut s_done = false;
+        while !s_done {
+            let Some(Command::Pass(o)) = d.next_pipeline(Time(10 + k)) else { panic!("stalled") };
+            let said = o.answers().iter().map(|_| word(107300)).collect();
+            for got in d.done(o.piece(), said) {
+                if got.chat == s {
+                    s_done = true;
+                }
+            }
+        }
+    }
+    // Queue a short question at the door; once `long` takes slot 1, all 2 slots are occupied
+    // and `queued_short` cannot enter, so `long` must still use Overlap.
+    let queued_short = d.arrive(ask(&WE, 1), Time(30)).unwrap();
+    let mut saw_overlap = false;
+    let mut long_done = false;
+    let mut short_done = false;
+    while !long_done {
+        let Some(Command::Pass(o)) = d.next_pipeline(Time(31)) else { panic!("stalled") };
+        if Overlap::of(&o).is_some() {
+            saw_overlap = true;
+        }
+        let said = o.answers().iter().map(|_| word(107300)).collect();
+        for got in d.done(o.piece(), said) {
+            if got.chat == long && got.finish.is_some() {
+                long_done = true;
+            } else if got.chat == queued_short && got.finish.is_some() {
+                short_done = true;
+            }
+        }
+    }
+    assert!(
+        saw_overlap,
+        "long reader lost Overlap even though all slots were occupied and queued short could not enter",
+    );
+    assert!(!short_done, "queued short should not have entered while both slots were occupied");
+    assert!(d.leave(blocker));
+    while !d.is_idle() {
+        let Some(Command::Pass(o)) = d.next_pipeline(Time(32)) else { panic!("stalled draining") };
+        let said = o.answers().iter().map(|_| word(107300)).collect();
+        for got in d.done(o.piece(), said) {
+            if got.chat == queued_short && got.finish.is_some() {
+                short_done = true;
+            }
+        }
+    }
+    assert!(short_done);
 }

@@ -24,7 +24,7 @@ fn warm_reads_leave_the_first_write_rail_empty() {
         for (rank, part) in fit.parts.into_iter().enumerate() {
             let probe = banks(part.steps(&part.recorded()[0]));
             // The rounds take turns between two places, and neither reaches into the other.
-            let mut places: Vec<Spot> = part.recorded().iter().flat_map(|s| banks(part.steps(s))).map(|s| s.part(0, 64 + 6 * 22621)).collect();
+            let mut places: Vec<Spot> = part.recorded().iter().flat_map(|s| banks(part.steps(s))).map(|s| s.part(0, 64 + 6 * 23133)).collect();
             places.sort_by_key(|s| (format!("{:?}", s.on), s.at));
             places.dedup();
             // Two at each end of a link; board Y of three has two links.

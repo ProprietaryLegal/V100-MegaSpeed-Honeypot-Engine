@@ -3,7 +3,7 @@
 //! Used by tests/mapped.py with a captured twelve-card round.
 use pack::{
     Pack,
-    deepseek::recut::{LAYER, Panels},
+    deepseek::{recut::Panels, words::LAYER},
 };
 use std::{
     env,

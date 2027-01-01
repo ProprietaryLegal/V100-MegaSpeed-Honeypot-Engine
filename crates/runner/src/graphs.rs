@@ -7,10 +7,25 @@ use model::{Letter, Part, Step};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Reply {
+    Single(doors::links::Receipt),
+    Multi(doors::links::ReceiptMulti),
+}
+
+impl From<Reply> for Step {
+    fn from(r: Reply) -> Self {
+        match r {
+            Reply::Single(d) => d.into(),
+            Reply::Multi(d) => d.into(),
+        }
+    }
+}
+
 struct Body<'id> {
     layers: Round<'id>,
     after: Option<Round<'id>>,
-    reply: Option<doors::links::Receipt>,
+    reply: Option<Reply>,
     /// Its walks' lists, if it was recorded while the server runs.
     lists: Vec<Arc<[u8]>>,
 }
@@ -21,7 +36,6 @@ pub struct Graphs<'id, S> {
     shelf: Shelf<S>,
     lists: Lists,
     passing: Passing<S>,
-    beside: crate::Beside<'id>,
 }
 
 /// The rounds that were recorded while the server runs: which are there, and which gives way when there is no room for another.
@@ -132,7 +146,7 @@ pub fn put<'id>(kernels: &Kernels, ground: &Ground<'id>, on: &impl Orders<'id>, 
 struct Written {
     layers: Vec<Step>,
     after: Vec<Step>,
-    reply: Option<doors::links::Receipt>,
+    reply: Option<Reply>,
 }
 
 /// The recorded rounds, with launches that follow each other joined to walks where the kernels know how, and what the card must have for that.
@@ -338,7 +352,7 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
                 draws.insert(index, record(&part.draw_steps(&shape))?);
             }
         }
-        Ok(Self { bodies, draws, shelf: Shelf::new(), lists, passing: Passing { lists: passing, rounds: HashMap::new() }, beside: crate::Beside::new(card)? })
+        Ok(Self { bodies, draws, shelf: Shelf::new(), lists, passing: Passing { lists: passing, rounds: HashMap::new() } })
     }
 
     /// Called with the letter of a round of several rows, before it goes: whatever a round of this shape needs on the card is there or travels with it.
@@ -420,7 +434,7 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
         kernels: &Kernels,
         ground: &Ground<'id>,
         shape: &S,
-    ) -> Done<Option<doors::links::Receipt>> {
+    ) -> Done<Option<Reply>> {
         if let Some(body) = self.bodies.get(shape) {
             queue.run(&body.layers)?;
             if let Some(after) = &body.after {
@@ -436,15 +450,16 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
         Ok(reply)
     }
 
-    pub fn run(
+    pub(crate) fn run(
         &self,
         part: &impl Part<Shape = S>,
         queue: &Queue<'id>,
         kernels: &Kernels,
         ground: &Ground<'id>,
+        bank: &crate::Bank<'id>,
         shape: &S,
     ) -> Done {
-        let launch = |steps: Vec<Step>| steps.iter().try_for_each(|s| self.beside.put(kernels, ground, queue, s));
+        let launch = |steps: Vec<Step>| steps.iter().try_for_each(|s| bank.put(kernels, ground, queue, s));
         let body = if let Some(body) = self.bodies.get(shape) {
             queue.run(&body.layers)?;
             body
@@ -471,14 +486,17 @@ impl<'id, S: Eq + std::hash::Hash + Clone> Graphs<'id, S> {
     }
 }
 
-pub(crate) fn split_reply(steps: &mut Vec<Step>) -> Option<doors::links::Receipt> {
-    if let Some(Step::Run(Launch::LinksReceipt(d))) = steps.last().copied()
-        && d.send == 0
-    {
-        steps.pop();
-        Some(d)
-    } else {
-        None
+pub(crate) fn split_reply(steps: &mut Vec<Step>) -> Option<Reply> {
+    match steps.last().copied() {
+        Some(Step::Run(Launch::LinksReceipt(d))) if d.send == 0 => {
+            steps.pop();
+            Some(Reply::Single(d))
+        }
+        Some(Step::Run(Launch::LinksReceiptMulti(d))) if d.send == 0 => {
+            steps.pop();
+            Some(Reply::Multi(d))
+        }
+        _ => None,
     }
 }
 

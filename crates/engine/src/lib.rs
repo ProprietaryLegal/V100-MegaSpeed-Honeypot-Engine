@@ -10,10 +10,10 @@
 mod teams;
 pub mod times;
 
-use desk::{Ask, Command, Desk, Drafts, Finish, Got, Look, Model, Order, Rehearsal, Said, Settings};
+use desk::{Ask, Command, Desk, Drafts, Finish, Got, Look, Model, Order, Rehearsal, Said, Settings, Snapshot, Verified};
 use runner::{Archive, Errand, PageErrand, Receipt, Turn};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant};
 use talk::{Answer, End, Facts, Health, News, Question, Refusal};
@@ -34,7 +34,7 @@ pub const UNDER_WAY: usize = u8::MAX as usize + 4;
 enum Event {
     Copied(PieceNo, CardNo),
     Look { question: Question, reply: SyncSender<Look> },
-    Asked { question: Question, reply: SyncSender<Result<Answer, Refusal>> },
+    Asked { question: Question, verified: Verified, reply: SyncSender<Result<Answer, Refusal>> },
     Gone(ChatNo),
     /// The next answer of the cards is near. A card's thread said so then.
     Soon(Instant),
@@ -46,11 +46,27 @@ enum Event {
     End,
 }
 
+trait Verifier: Send + Sync {
+    fn verify(&self, words: &[units::Word]) -> Verified;
+}
+
+type SharedVerifier = Arc<Mutex<Arc<dyn Verifier>>>;
+
+impl<M: Model + Clone + Send + Sync + 'static> Verifier for Snapshot<M>
+where
+    M::Memory: Send + Sync + 'static,
+{
+    fn verify(&self, words: &[units::Word]) -> Verified {
+        Snapshot::verify(self, words)
+    }
+}
+
 /// What the door sees. When it goes the desk's thread gives the answers that are open and ends.
 pub struct Running {
     facts: Facts,
     inbox: Sender<Event>,
     watch: Watch,
+    verifier: Option<SharedVerifier>,
 }
 
 impl Running {
@@ -154,6 +170,8 @@ pub struct Work<M: Model<Proposal = Drafts>> {
     /// No question comes, or none is taken, any more.
     closed: bool,
     trace: Option<Trace>,
+    /// Published read-only slot snapshot for off-thread prefix lookup on staged desks.
+    snapshot: Option<(Arc<Snapshot<M>>, SharedVerifier)>,
 }
 
 enum Cards {
@@ -185,14 +203,20 @@ struct Open {
 }
 
 /// `cards`: where the errands for each card go.
-pub fn open<M: Model<Proposal = Drafts> + Clone>(facts: Facts, model: M, settings: Settings, cards: Vec<Sender<Errand>>, watch: Watch) -> (Running, Teller, Work<M>) {
+pub fn open<M: Model<Proposal = Drafts> + Clone + Send + Sync + 'static>(facts: Facts, model: M, settings: Settings, cards: Vec<Sender<Errand>>, watch: Watch) -> (Running, Teller, Work<M>)
+where
+    M::Memory: Send + Sync + 'static,
+{
     begin(facts, Rehearsal::new(model.clone(), settings), Desk::new(model, settings), settings, Cards::Plain(cards), watch)
 }
 
-pub fn open_stored<M: Model<Proposal = Drafts> + Clone>(
+pub fn open_stored<M: Model<Proposal = Drafts> + Clone + Send + Sync + 'static>(
     facts: Facts, model: M, settings: Settings, cards: Vec<Sender<PageErrand>>, watch: Watch,
     plan: desk::StorePlan, archive: Option<Arc<Archive>>,
-) -> Result<(Running, Teller, Work<M>), String> {
+) -> Result<(Running, Teller, Work<M>), String>
+where
+    M::Memory: Send + Sync + 'static,
+{
     assert_eq!(cards.len(), usize::from(plan.cards));
     let rehearsal = Rehearsal::new(model.clone(), settings);
     let mut desk = Desk::new(model, settings).with_store(plan);
@@ -202,10 +226,20 @@ pub fn open_stored<M: Model<Proposal = Drafts> + Clone>(
     Ok(begin(facts, rehearsal, desk, settings, Cards::Stored(cards, archive), watch))
 }
 
-fn begin<M: Model<Proposal = Drafts>>(facts: Facts, rehearsal: Option<Rehearsal<M>>, desk: Desk<M>, settings: Settings, cards: Cards, watch: Watch) -> (Running, Teller, Work<M>) {
+fn begin<M: Model<Proposal = Drafts> + Clone + Send + Sync + 'static>(facts: Facts, rehearsal: Option<Rehearsal<M>>, desk: Desk<M>, settings: Settings, cards: Cards, watch: Watch) -> (Running, Teller, Work<M>)
+where
+    M::Memory: Send + Sync + 'static,
+{
     let (inbox, events) = channel();
-    let running = Running { facts, inbox: inbox.clone(), watch: watch.clone() };
-    let work = Work { desk, rehearsal, rehearse: false, longest: settings.longest, cards, watch, inbox: events, back: inbox.clone(), open: HashMap::new(), under_way: 0, waiting: HashMap::new(), near: 0, turn: Turn::default(), closed: false, trace: std::env::var_os("HONEYPOT_TRACE_LINE").map(|_| Default::default()) };
+    let (verifier, snapshot) = if matches!(cards, Cards::Stored(..)) || desk.has_books() {
+        (None, None)
+    } else {
+        let initial = Arc::new(desk.snapshot(None));
+        let shared: Arc<Mutex<Arc<dyn Verifier>>> = Arc::new(Mutex::new(initial.clone()));
+        (Some(shared.clone()), Some((initial, shared)))
+    };
+    let running = Running { facts, inbox: inbox.clone(), watch: watch.clone(), verifier };
+    let work = Work { desk, rehearsal, rehearse: false, longest: settings.longest, cards, watch, inbox: events, back: inbox.clone(), open: HashMap::new(), under_way: 0, waiting: HashMap::new(), near: 0, turn: Turn::default(), closed: false, trace: std::env::var_os("HONEYPOT_TRACE_LINE").map(|_| Default::default()), snapshot };
     (running, Teller(inbox), work)
 }
 
@@ -224,21 +258,41 @@ impl talk::Engine for Running {
         self.watch.health()
     }
     fn ask(&self, question: Question) -> Result<Answer, Refusal> {
+        let verified = match &self.verifier {
+            Some(slot) => {
+                let snap = slot.lock().unwrap().clone();
+                snap.verify(&question.prompt)
+            }
+            None => Verified::default(),
+        };
         let (reply, answer) = sync_channel(1);
         // after a fault nobody answers, and the program ends within two seconds
-        let asked = self.inbox.send(Event::Asked { question, reply }).is_ok();
+        let asked = self.inbox.send(Event::Asked { question, verified, reply }).is_ok();
         asked.then(|| answer.recv().ok()).flatten().unwrap_or(Err(Refusal::Ending))
     }
 }
 
-impl<M: Model<Proposal = Drafts>> Work<M> {
+impl<M: Model<Proposal = Drafts> + Clone + Send + Sync + 'static> Work<M>
+where
+    M::Memory: Send + Sync + 'static,
+{
+    fn refresh_snapshot(&mut self) {
+        if let Some((prev, shared)) = &mut self.snapshot
+            && prev.version() != self.desk.slot_version()
+        {
+            let next = Arc::new(self.desk.snapshot(Some(prev)));
+            *prev = next.clone();
+            *shared.lock().unwrap() = next;
+        }
+    }
+
     /// Ends when the door has gone and every answer is given, or when it is told to end. Or with a fault: then the watch knows of it, and the program is about
     /// to end.
     pub fn run(mut self) {
         let start = Instant::now();
         let now = || Time(start.elapsed().as_micros() as u64);
         let mut last = Instant::now();
-        let overlap = !cfg!(feature = "ordinary-read") && matches!(&self.cards, Cards::Plain(cards) if cards.len() == 12);
+        let overlap = !cfg!(feature = "ordinary-read") && matches!(&self.cards, Cards::Plain(cards) if matches!(cards.len(), 4 | 8 | 12));
         // A failed round closes the answers without posting a Done event.
         while !self.watch.stop().load(std::sync::atomic::Ordering::Acquire) {
             let event = if self.near > 0 || last.elapsed() < AWAKE {
@@ -281,6 +335,7 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
             for got in gots {
                 self.tell(got);
             }
+            self.refresh_snapshot();
             if self.under_way > 0 {
                 self.desk.tidy();
             }
@@ -323,8 +378,8 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
             // whoever asked may have gone in the meantime
             Event::Look { question, reply } => drop(reply.send(self.desk.look(&question))),
             Event::Asked { reply, .. } if self.closed => drop(reply.send(Err(Refusal::Ending))),
-            Event::Asked { question, reply } => {
-                if let Some(answer) = self.arrive(question, now) {
+            Event::Asked { question, verified, reply } => {
+                if let Some(answer) = self.arrive(question, verified, now) {
                     drop(reply.send(answer));
                 }
             }
@@ -378,14 +433,14 @@ impl<M: Model<Proposal = Drafts>> Work<M> {
     }
 
     /// None: the engine has met a fault, and nobody is answered any more.
-    fn arrive(&mut self, question: Question, now: Time) -> Option<Result<Answer, Refusal>> {
+    fn arrive(&mut self, question: Question, verified: Verified, now: Time) -> Option<Result<Answer, Refusal>> {
         let (asked, longest) = (Pos::of(question.prompt.len()), self.longest);
         if asked >= longest {
             return Some(Err(Refusal::TooLong { asked, longest }));
         }
         // an answer ends where the chat is full, however long it was asked for: so only that much room is held for it
         let most = question.most.min(longest.since(asked));
-        let chat = match self.desk.arrive(Ask { question: Question { most, ..question }, alone: false, every_row: false }, now) {
+        let chat = match self.desk.arrive_verified(Ask { question: Question { most, ..question }, alone: false, every_row: false }, now, verified) {
             Ok(chat) => chat,
             Err(refusal) => return Some(Err(match refusal {
                 desk::Refusal::NoPrompt => Refusal::NoPrompt,

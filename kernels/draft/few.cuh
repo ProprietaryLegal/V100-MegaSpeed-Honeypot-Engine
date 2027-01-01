@@ -57,6 +57,9 @@ __device__ __forceinline__ unsigned moved(unsigned v) {
 // Two codes as halves 32 + q: pair p of word j of a group.
 template <int J, int P>
 __device__ __forceinline__ unsigned codes(unsigned low, unsigned high) {
-  return (moved<5 - 4 * P>(low) & 0x01e001e0u) | 0x50005000u | (moved<9 - 4 * J - P>(high) & 0x02000200u);
+  unsigned hbit, out;
+  asm("lop3.b32 %0, %1, %2, %3, 0xea;" : "=r"(hbit) : "r"(moved<9 - 4 * J - P>(high)), "r"(0x02000200u), "r"(0x50005000u));
+  asm("lop3.b32 %0, %1, %2, %3, 0xea;" : "=r"(out) : "r"(moved<5 - 4 * P>(low)), "r"(0x01e001e0u), "r"(hbit));
+  return out;
 }
 }  // namespace honeypot::few

@@ -124,8 +124,9 @@ __global__ void shortlist(attention_latent_blocks_t a) {
             [&](int g) { return peaks[g]; }, [](int g) { return g; });
 }
 
-// The same from what `latent_share` has written: the largest of each four neighbours, as `ordered` has them.
-__global__ void quick(attention_latent_short_t a) {
+// The same from what `latent_share` or `eight_share` has written: the largest of each four neighbours, as `ordered` has them.
+template <class T>
+__global__ void quick(T a) {
   const int row = blockIdx.x, size = (visible(a, row) + 7) / 8;
   const uint32_t* fours = static_cast<const uint32_t*>(a.fours) + size_t(row) * ((a.groups + 511) / 512 * 64);
   auto peak = [&](int g) { return g + 1 < size ? max(fours[g] & 65535u, fours[g] >> 16) : 65535u; };
@@ -157,7 +158,7 @@ __global__ void refine(attention_latent_refine_t a) {
            [&](int g) { return keys[g]; }, id);
 }
 
-static honeypot::Kernels ready(shortlist, quick, refine);
+static honeypot::Kernels ready(shortlist, quick<attention_latent_short_t>, quick<attention_eight_short_t>, refine);
 }  // namespace
 
 int32_t attention_latent_blocks(const attention_latent_blocks_t* d, void* queue) {
@@ -165,7 +166,13 @@ int32_t attention_latent_blocks(const attention_latent_blocks_t* d, void* queue)
   return honeypot::launch(__func__, shortlist, d->rows, 256, *d, queue);
 }
 
-int32_t attention_latent_short(const attention_latent_short_t* d, void* queue) { return honeypot::launch(__func__, quick, d->rows, 256, *d, queue); }
+int32_t attention_latent_short(const attention_latent_short_t* d, void* queue) {
+  return honeypot::launch(__func__, quick<attention_latent_short_t>, d->rows, 256, *d, queue);
+}
+
+int32_t attention_eight_short(const attention_eight_short_t* d, void* queue) {
+  return honeypot::launch(__func__, quick<attention_eight_short_t>, d->rows, 256, *d, queue);
+}
 
 int32_t attention_latent_refine(const attention_latent_refine_t* d, void* queue) {
   if (d->groups > d->stride) return honeypot::refuse(__func__, "short score row");

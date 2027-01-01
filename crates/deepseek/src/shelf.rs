@@ -349,21 +349,28 @@ mod tests {
         let (plain, _bell) = Shelf::new(0);
         assert!(plain.spare.lock().unwrap().is_empty());
 
-        // `fault_pages` backs every anonymous 4 KiB page in RSS (verified via /proc/self/statm).
-        let rss_pages = || -> usize {
-            std::fs::read_to_string("/proc/self/statm")
-                .unwrap()
-                .split_whitespace()
-                .nth(1)
-                .unwrap()
-                .parse()
-                .unwrap()
+        // `fault_pages` backs every anonymous 4 KiB page of a freshly mmap'd buffer (> 32 MiB so
+        // glibc never serves it from its arena), verified directly on those pages with `mincore`.
+        unsafe extern "C" {
+            fn mincore(addr: *mut std::ffi::c_void, length: usize, vec: *mut u8) -> std::ffi::c_int;
+        }
+        let resident = |buf: &[u8]| -> (usize, usize) {
+            const PAGE: usize = 4096;
+            let start = (buf.as_ptr() as usize).next_multiple_of(PAGE);
+            let end = (buf.as_ptr() as usize + buf.len()) & !(PAGE - 1);
+            let len = end - start;
+            let pages = len / PAGE;
+            let mut flags = vec![0u8; pages];
+            // SAFETY: [start, start + len) is page-aligned within `buf` and `flags` holds `pages` bytes.
+            assert_eq!(unsafe { mincore(start as *mut std::ffi::c_void, len, flags.as_mut_ptr()) }, 0);
+            (flags.iter().filter(|&&b| b & 1 != 0).count(), pages)
         };
-        let mut sample = vec![0u8; 32 << 20];
-        let before = rss_pages();
+        let mut sample = vec![0u8; 36 << 20];
+        let (before, pages) = resident(&sample);
+        assert_eq!(before, 0, "freshly mapped 36 MiB buffer already had {before}/{pages} resident pages");
         fault_pages(&mut sample);
-        let after = rss_pages();
-        assert!(after.saturating_sub(before) >= 7000, "expected >= 7000 resident pages added for 32 MiB, got {before} -> {after}");
+        let (after, _) = resident(&sample);
+        assert_eq!(after, pages, "fault_pages left {} of {pages} pages unmapped", pages - after);
         drop(sample);
 
         // Pre-faulting the full drive working set (Shelf 155.6 MB + cache 272.6 MB + 3 rings 7.1 MB)

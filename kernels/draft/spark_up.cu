@@ -51,11 +51,88 @@ __global__ void __launch_bounds__(Threads, 2) up_kernel(const __grid_constant__ 
   }
   reinterpret_cast<uint32_t*>(a.out)[a.perm[first + row] * Inner + tile * 16 + pair] = rounded(v);
 }
-honeypot::Kernels brought(up_kernel);
+template <int Bands>
+__device__ __forceinline__ void up_many_run(const Up& a, float2 (&part)[Warps][8][16], int first, int rows, int tile, size_t at) {
+  const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+  const uint2* const code = a.code + (at * Groups + warp * Each) * 32 + lane;
+  const uint8_t* const scale = a.scale + (at * (Groups / 2) + warp * (Each / 2)) * 32 + lane;
+  const int row_lane = (lane & 3) + (lane >> 4) * 4;
+  const uint4* xp[Bands];
+#pragma unroll
+  for (int b = 0; b < Bands; ++b) {
+    const int own = min(b * 8 + row_lane, rows - 1);
+    xp[b] = reinterpret_cast<const uint4*>(a.x + a.perm[first + own] / Top * Hidden) + warp * Each * 2;
+  }
+  float c[Bands][8] = {};
+#pragma unroll 2
+  for (int j = 0; j < Each / 2; ++j) {
+    const uint32_t by = power(__ldcs(scale + j * 32));
+    uint2 q[2];
+#pragma unroll
+    for (int i = 0; i < 2; ++i) q[i] = __ldcs(code + (j * 2 + i) * 32);
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+      uint32_t v[8];
+      spread(q[i].x, v), spread(q[i].y, v + 4);
+#pragma unroll
+      for (int k = 0; k < 8; ++k) v[k] = times(v[k], by);
+#pragma unroll
+      for (int b = 0; b < Bands; ++b) {
+        const uint4 x0 = __ldg(xp[b] + j * 4 + i * 2), x1 = __ldg(xp[b] + j * 4 + i * 2 + 1);
+        MMA(c[b], x0.x, x0.y, v[0], v[1]);
+        MMA(c[b], x0.z, x0.w, v[2], v[3]);
+        MMA(c[b], x1.x, x1.y, v[4], v[5]);
+        MMA(c[b], x1.z, x1.w, v[6], v[7]);
+      }
+    }
+  }
+  const int row = t / 16, pair = t % 16;
+#pragma unroll
+  for (int b = 0; b < Bands; ++b) {
+#pragma unroll
+    for (int i = 0; i < 8; i += 2)
+      part[warp][row_of(lane, i)][pair_of(lane, i) ^ (row_of(lane, i) & 1) * 2] = make_float2(c[b][i], c[b][i + 1]);
+    __syncthreads();
+    const int gr = b * 8 + row;
+    if (row < 8 && gr < rows) {
+      float2 v = make_float2(0.f, 0.f);
+#pragma unroll
+      for (int k = 0; k < Warps; ++k) {
+        const float2 p = part[k][row][pair ^ (row & 1) * 2];
+        v.x = __fadd_rn(v.x, p.x), v.y = __fadd_rn(v.y, p.y);
+      }
+      reinterpret_cast<uint32_t*>(a.out)[a.perm[first + gr] * Inner + tile * 16 + pair] = rounded(v);
+    }
+    if (b + 1 < Bands) __syncthreads();
+  }
+}
+
+__global__ void __launch_bounds__(Threads, 2) up_many_kernel(const __grid_constant__ Up a) {
+  __shared__ float2 part[Warps][8][16];
+  const int tile = blockIdx.x % Tiles, group = blockIdx.x / Tiles;
+  const int first = a.off[group], rows = a.off[group + 1] - first;
+  if (rows <= 0) return;
+  const size_t at = size_t(a.ids[group]) * Tiles + tile;
+  if (rows <= 8)
+    up_many_run<1>(a, part, first, rows, tile, at);
+  else if (rows <= 16)
+    up_many_run<2>(a, part, first, rows, tile, at);
+  else
+    up_many_run<3>(a, part, first, rows, tile, at);
+}
+
+honeypot::Kernels brought(up_kernel, up_many_kernel);
 }  // namespace
 
 int32_t draft_spark_up(const draft_spark_up_t* d, void* queue) {
   const Up a{static_cast<const half*>(d->input), static_cast<const uint2*>(d->codes), static_cast<const uint8_t*>(d->scales), static_cast<const int*>(d->perm),
              static_cast<const int*>(d->ids), static_cast<const int*>(d->off), static_cast<half*>(d->output)};
   return honeypot::launch(__func__, up_kernel, Tiles * Routes, Threads, a, queue);
+}
+
+int32_t draft_spark_up_many(const draft_spark_up_many_t* d, void* queue) {
+  if (d->rows < 10 || d->rows > 20 || d->rows % 5 != 0) return honeypot::refuse(__func__, "rows must be 10, 15, or 20");
+  const Up a{static_cast<const half*>(d->input), static_cast<const uint2*>(d->codes), static_cast<const uint8_t*>(d->scales), static_cast<const int*>(d->perm),
+             static_cast<const int*>(d->ids), static_cast<const int*>(d->off), static_cast<half*>(d->output)};
+  return honeypot::launch(__func__, up_many_kernel, Tiles * d->rows * Top, Threads, a, queue);
 }

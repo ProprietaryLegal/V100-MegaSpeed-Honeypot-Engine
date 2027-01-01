@@ -49,10 +49,27 @@ impl Started {
     /// Returns when no card works any more. Only then may the program leave: with it the driver takes back the memory of one card after the other, and
     /// a card that still wrote into another's would find nothing there.
     pub fn end(self) {
+        let _ = self.end_timed();
+    }
+
+    /// Ends the engine and waits for every desk and card thread, returning how long desk draining
+    /// and card/archive teardown took.
+    pub fn end_timed(self) -> (Duration, Duration) {
+        let t_desk = Instant::now();
         self.engine.end();
-        for thread in self.threads {
+        let (desks, cards): (Vec<_>, Vec<_>) = self
+            .threads
+            .into_iter()
+            .partition(|t| t.thread().name().is_some_and(|n| n.starts_with("desk")));
+        for thread in desks {
             thread.join().expect("the watch ends a program in which a thread panics");
         }
+        let desk = t_desk.elapsed();
+        let t_cards = Instant::now();
+        for thread in cards {
+            thread.join().expect("the watch ends a program in which a thread panics");
+        }
+        (desk, t_cards.elapsed())
     }
 }
 

@@ -118,6 +118,103 @@ __device__ __forceinline__ void weights(const Args& a, float* room) {
   }
 }
 
+struct RoundAskArgs {
+  int rows;
+  int narrow;
+  const int* meta;
+  const half *low, *wq;
+  const half *x, *wp;
+  uint64_t* positions;
+  uint8_t* valid;
+  uint64_t* stats;
+  half *query, *weights;
+};
+
+__device__ __forceinline__ void round_queries(const RoundAskArgs& a, float* room) {
+  const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, tile = blockIdx.x;
+  const int pos0 = a.meta[1];
+  const int row = min((lane & 3) + 4 * (lane >> 4), a.rows - 1), col = tile * Group + 8 * ((lane >> 2) & 3) + (lane & 3) + 4 * (lane >> 4);
+  float c[8] = {};
+  chain_pipe<Part>(c, a.low + row * Low + warp * Part, a.wq + col * Low + warp * Part);
+  float2* red = reinterpret_cast<float2*>(room);
+#pragma unroll
+  for (int j = 0; j < 4; ++j) red[(warp * 4 + j) * 32 + lane] = make_float2(c[2 * j], c[2 * j + 1]);
+  __syncthreads();
+  float2 v = red[threadIdx.x];
+#pragma unroll
+  for (int s = 1; s < Splits; ++s) {
+    const float2 w = red[s * Threads + threadIdx.x];
+    v.x = __fadd_rn(v.x, w.x), v.y = __fadd_rn(v.y, w.y);
+  }
+  __syncthreads();
+  v.x = rounded(v.x), v.y = rounded(v.y);
+  const int m = pair_row(lane, warp), at = 8 * ((lane >> 2) & 3) + pair_col(lane, warp), quarter = tile % (Head / Group);
+  if (m < a.rows && quarter >= (Head - Turn) / Group) {
+    const int i = ((quarter * Group - (Head - Turn)) + at) / 2;
+    const float f = powf(160000.f, -i / 32.f) * (1.f - 0.9375f * fminf(1.f, fmaxf(0.f, (i - 15) * .1f)));
+    float sn, cs;
+    sincosf((pos0 + m) * f, &sn, &cs);
+    v = make_float2(rounded(__fsub_rn(__fmul_rn(v.x, cs), __fmul_rn(v.y, sn))), rounded(__fadd_rn(__fmul_rn(v.x, sn), __fmul_rn(v.y, cs))));
+  }
+  float most = fmaxf(fabsf(v.x), fabsf(v.y));
+#pragma unroll
+  for (int d = 2; d < 16; d *= 2) most = fmaxf(most, __shfl_xor_sync(0xffffffffu, most, d));
+  room[threadIdx.x] = most;
+  __syncthreads();
+  most = fmaxf(fmaxf(most, room[threadIdx.x ^ 64]), 0x1.8p-124f);
+  const float scale = power_above(__fmul_rn(most, float(1.0 / 6.0)));
+  if (m < Rows) {
+    *reinterpret_cast<half2*>(a.query + m * Heads * Head + tile * Group + at) =
+        m < a.rows ? __floats2half2_rn(__fmul_rn(fp4(__fdiv_rn(v.x, scale)), scale), __fmul_rn(fp4(__fdiv_rn(v.y, scale)), scale))
+                   : __floats2half2_rn(0.f, 0.f);
+  }
+}
+
+__device__ __forceinline__ void round_weights(const RoundAskArgs& a, float* room) {
+  const int t = threadIdx.x, lane = t & 31, quad = (t >> 5) * Splits + ((lane >> 2) & 3);
+  if (t < Rows) {
+    const int p = a.meta[1] + t;
+    a.valid[t] = uint8_t(t < a.rows);
+    a.positions[t] = uint64_t(a.narrow && p >= 16384 ? 16376 + (p & 7) : p);
+  }
+  if (t < 4) a.stats[t] = 0;
+  const int row = min((lane & 3) + 4 * (lane >> 4), a.rows - 1), col = (lane & 3) + 4 * (lane >> 4);
+  float* part = room;
+#pragma unroll 1
+  for (int split = quad; split < quad + 48; split += 16) {
+    const int s = min(split, WeightSplits - 1);
+    float c[8] = {};
+    chain_pipe<WeightPart>(c, a.x + row * Deep + s * WeightPart, a.wp + col * Deep + s * WeightPart);
+    if (split >= WeightSplits) continue;
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+      if (const int m = pair_row(lane, j); m < a.rows) {
+        float* to = part + (split * Rows + m) * Heads + pair_col(lane, j);
+        to[0] = c[2 * j], to[1] = c[2 * j + 1];
+      }
+  }
+  __syncthreads();
+  if (t < Rows * Heads) {
+    if (t < a.rows * Heads) {
+      float v = part[t];
+#pragma unroll 4
+      for (int s = 1; s < WeightSplits; ++s) v = __fadd_rn(v, part[s * Rows * Heads + t]);
+      a.weights[t] = __float2half_rn(__fmul_rn(rounded(v), 1.f / 64.f));
+    } else {
+      a.weights[t] = __float2half_rn(0.f);
+    }
+  }
+}
+
+__global__ void __launch_bounds__(Threads) round_ask_kernel(const __grid_constant__ RoundAskArgs a) {
+  __shared__ __align__(8) float room[WeightSplits * Rows * Heads];
+  static_assert(sizeof(room) >= Splits * Threads * sizeof(float2));
+  if (blockIdx.x < Tiles)
+    round_queries(a, room);
+  else
+    round_weights(a, room);
+}
+
 __global__ void __launch_bounds__(Threads) ask6_kernel(const __grid_constant__ Args step) {
   const int first = blockIdx.y * Rows;
   const Args a{min(Rows, step.rows - first), step.low + first * Low, step.wq,
@@ -177,7 +274,16 @@ __global__ void finish_ask(const __grid_constant__ Args a) {
 }
 }  // namespace
 
-static honeypot::Kernels ready(ask6_kernel, project, finish_ask);
+static honeypot::Kernels ready(ask6_kernel, round_ask_kernel, project, finish_ask);
+
+int32_t attention_latent_round_ask(const attention_latent_round_ask_t* d, void* queue) {
+  const RoundAskArgs a{d->rows, d->narrow, static_cast<const int*>(d->meta),
+                       static_cast<const half*>(d->low), static_cast<const half*>(d->matrix),
+                       static_cast<const half*>(d->hidden), static_cast<const half*>(d->project),
+                       static_cast<uint64_t*>(d->positions), static_cast<uint8_t*>(d->valid),
+                       static_cast<uint64_t*>(d->stats), static_cast<half*>(d->query), static_cast<half*>(d->weights)};
+  return honeypot::launch(__func__, round_ask_kernel, Tiles + 1, Threads, a, queue);
+}
 
 int32_t attention_latent_ask(const attention_latent_ask_t* d, void* queue) {
   const Args a{d->rows, static_cast<const half*>(d->low), static_cast<const half*>(d->matrix),

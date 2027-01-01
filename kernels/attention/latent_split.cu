@@ -26,10 +26,10 @@
 
 namespace {
 constexpr int Rows = 6, Wide = 1792, Query = 1280, Deep = 5120, Groups = Deep / 128, Chains = 4;
-constexpr int Cards = 4, Tiles = Wide / 32, Share = Tiles / Cards, Senders = 2 * Share;
+constexpr int Cards = 4, Tiles = Wide / 32, Share = Tiles / Cards, Senders = 4 * Share;  // 56 sender blocks (8 cols = 1 packet each)
 constexpr int Pack = 8, Slots = Wide / Pack;
-constexpr int Pitch = 17, Relay = Groups / Chains, Pairs = Chains / 2;  // a warp has a group of two chains; so many warps have the two one after the other
-constexpr int Threads = 32 * Relay * Pairs, Normers = 64;  // of a product's block; of a norm's
+constexpr int Pitch = 17, Relay = Groups / Chains;  // 10 warps per block, all 4 chains inside each warp
+constexpr int Threads = 32 * Relay, Normers = 64;
 constexpr unsigned Empty = 0x7f7f7f7fu;
 
 struct Args {
@@ -74,51 +74,48 @@ __device__ __forceinline__ void meet(int which, int threads) { asm volatile("bar
 
 // What the warps of a product's block give each other.
 struct Hall {
-  uint4 in[Pairs][Relay][2][Rows * Pitch];  // the rows' inputs of a warp's two groups, 16 places of 16 bytes a row
-  float4 sums[Pairs][2][32];                // of two chains, from one warp to the next
-  float2 part[Chains][4][16];               // the chains' ends
+  uint4 in[Relay][Chains][Rows * Pitch];  // 10 * 4 * 102 * 16 = 65,280 B (1 block/SM on 56 SMs)
+  float4 sums[2][32];                     // 1,024 B: from one warp to the next
+  float2 part[Chains][4][8];              // 1,024 B: the 4 chains' ends for this 8-column packet
 };
 
-// Sixteen columns of one tile: slim8's multiply, chain by chain in its order. The cores need 0.1 us for a group, but its weights are there
-// only 0.6 us after they were asked for. So a warp makes its group's weights ready before its turn comes.
+// Eight columns (one packet) of one tile: 56 blocks across 56 SMs (2x more SMs than 28-block split).
+// Each warp holds all 4 chains (sub-tile c = (lane >> 2) & 3) for one turn of the 10-turn relay.
 template<bool Solo=false>
 __device__ __forceinline__ void multiply(const Args& a, Hall& hall) {
-  const int tile = a.rank * Share + blockIdx.x / 2, side = blockIdx.x % 2;
+  const int tile = a.rank * Share + (blockIdx.x >> 2), q = blockIdx.x & 3;
   const XSeg& sg = a.s[tile >= Query / 32];
-  const int t = tile - sg.tile0, warp = threadIdx.x >> 5, lane = threadIdx.x & 31, pair = warp / Relay, turn = warp % Relay;
-  const int odd = (lane >> 3) & 1, chain = pair * 2 + odd, from = (lane & 23) + side * 8, row = min((lane & 3) + (lane >> 4) * 4, Rows - 1);
-  // The names of the block's waits: a turn's own for the sums, then those for the asking, two turns at a time, then the last.
-  constexpr int Stages = Relay / 2, Last = Relay + Stages - 1;
-  // A processor has room for so many lines on their way and gives them out in turn: so the chain's first groups are asked for first.
-  if (turn > 1) meet(Relay - 1 + turn / 2, 256);
-  constexpr int Each = 2 * Rows * 16 / 32;
+  const int t = tile - sg.tile0, turn = threadIdx.x >> 5, lane = threadIdx.x & 31;
+  const int chain = (lane >> 2) & 3, from = (lane & 3) + 4 * q + (lane & 16), row = min((lane & 3) + (lane >> 4) * 4, Rows - 1);
+  if (turn > 1) meet(Relay - 1 + turn / 2, 128);
+  constexpr int Each = Chains * Rows * 16 / 32;  // 12 uint4/lane
   uint4 x[Each], code[4][2];
 #pragma unroll
   for (int k = 0; k < Each; ++k) {
-    const int i = k * 32 + lane, r = i % 96 / 16;
-    x[k] = __ldg(a.x + (r >= a.rows ? 0 : r) * (Deep / 8) + (pair * 2 + i / 96 + Chains * turn) * 16 + i % 16);
+    const int i = k * 32 + lane, c = i / 96, r = (i % 96) / 16;
+    x[k] = __ldg(a.x + (r >= a.rows ? 0 : r) * (Deep / 8) + (c + Chains * turn) * 16 + (i & 15));
   }
   const size_t group = size_t(t) * Groups + chain + Chains * turn;
   const uint4 scale = __ldcs(sg.scale + group * 32 + from);
 #pragma unroll
   for (int i = 0; i < 8; ++i) code[i / 2][i % 2] = __ldcs(sg.codes + (group * 8 + i) * 32 + from);
-  if (turn < Relay - 2) arrive(Relay + turn / 2, 256);
-  uint4* const own = hall.in[pair][turn][0];
+  if (turn < Relay - 2) arrive(Relay + turn / 2, 128);
+  uint4* const own = hall.in[turn][0];
 #pragma unroll
   for (int k = 0; k < Each; ++k) {
     const int i = k * 32 + lane;
-    own[i / 96 * Rows * Pitch + i % 96 / 16 * Pitch + i % 16] = x[k];
+    own[(i / 96) * Rows * Pitch + ((i % 96) / 16) * Pitch + (i & 15)] = x[k];
   }
   __syncwarp();
   uint32_t w[4][16];
 #pragma unroll
   for (int st = 0; st < 4; ++st) weights_of(code[st], x_word(scale, st), w[st]);
-  const uint4* const in = own + odd * Rows * Pitch + row * Pitch;
-  float4* const sums = hall.sums[pair][0] + lane;
+  const uint4* const in = own + chain * Rows * Pitch + row * Pitch;
+  float4* const sums = hall.sums[0] + lane;
   float acc[8] = {};
   do {  // once. The assembler puts off what is used only behind the wait, but not into a loop
     if (turn) {
-      meet(turn, 128);
+      meet(turn, 64);
       const float4 v[2] = {sums[0], sums[32]};
       acc[0] = v[0].x, acc[1] = v[0].y, acc[2] = v[0].z, acc[3] = v[0].w, acc[4] = v[1].x, acc[5] = v[1].y, acc[6] = v[1].z, acc[7] = v[1].w;
     }
@@ -132,24 +129,25 @@ __device__ __forceinline__ void multiply(const Args& a, Hall& hall) {
   } while (a.rank >= Cards);
   if (turn + 1 < Relay) {
     sums[0] = make_float4(acc[0], acc[1], acc[2], acc[3]), sums[32] = make_float4(acc[4], acc[5], acc[6], acc[7]);
-    return arrive(turn + 1, 128);
+    return arrive(turn + 1, 64);
   }
-  const int at = (lane & 7) + (lane >> 4) * 8;
+  const int at = (lane & 3) + (lane >> 4) * 4;  // 0..7 within sub-tile
 #pragma unroll
   for (int j = 0; j < 4; ++j) hall.part[chain][j][at] = make_float2(acc[2 * j], acc[2 * j + 1]);
-  if (pair) return arrive(Last, 64);
-  meet(Last, 64);
-  // Twelve threads: eight columns of a row each, the chains added from the first to the last.
-  if (lane < 2 * Rows) {
-    const int m = lane / 2, half_side = lane % 2;
-    const float2* own = hall.part[0][0] + 16 * ((m >> 1) & 1) + 8 * (m >> 2) + (m & 1) + 4 * half_side;
+  __syncwarp();
+  // Six threads: one 8-column packet per row, adding chains 0..3 in exact order.
+  if (lane < Rows) {
+    const int m = lane;
+    // at = (m & 1) + (m >> 2) * 4 + 2 * (pair & 1); j = ((m >> 1) & 1) + 2 * (pair >> 1)
+    const int base_at = (m & 1) + (m >> 2) * 4, base_j = (m >> 1) & 1;
     half2 v[4];
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
+      const int j = base_j + 2 * (i >> 1), a_idx = base_at + 2 * (i & 1);
       float2 sum{};
 #pragma unroll
       for (int z = 0; z < Chains; ++z) {
-        const float2 part = own[z * 64 + 32 * (i >> 1) + 2 * (i & 1)];
+        const float2 part = hall.part[z][j][a_idx];
         sum.x += part.x, sum.y += part.y;
       }
       v[i] = __floats2half2_rn(sum.x, sum.y);
@@ -157,7 +155,7 @@ __device__ __forceinline__ void multiply(const Args& a, Hall& hall) {
     const uint4 bits = *reinterpret_cast<const uint4*>(v);
     const uint4 value = make_uint4(escape(bits.x), escape(bits.y), escape(bits.z), escape(bits.w));
 #pragma unroll
-    for (int r = 0; r < (Solo?1:Cards); ++r) send(a.box[r] + m * Slots + tile * 4 + side * 2 + half_side, value);
+    for (int r = 0; r < (Solo ? 1 : Cards); ++r) send(a.box[r] + m * Slots + tile * 4 + q, value);
   }
 }
 

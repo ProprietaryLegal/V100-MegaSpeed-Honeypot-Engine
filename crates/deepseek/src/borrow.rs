@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Borrow just the attention weights used by the partner board.
+//! Borrow just the weights used by the partner board.
 //! Check every covering block, including discarded bytes.
 use crate::Image;
 use model::{Lay, Spot};
@@ -14,13 +14,15 @@ pub(crate) struct Borrow {
 }
 
 enum Purpose {
-    Questions,
+    Questions { offset: isize },
     Prefix(Arc<Head>),
 }
 
 impl Borrow {
     pub fn plan(
         x: &Image,
+        layers: usize,
+        offset: isize,
         lay: &mut Lay,
         weights: &mut BTreeMap<String, Spot>,
         kept: &mut Vec<Spot>,
@@ -32,28 +34,87 @@ impl Borrow {
             copies.push((extent, spot));
             kept.push(spot);
         };
-        for i in 1..=13 {
+        for i in 1..=layers {
             let q = &x.spans[&format!("{i}.six.latent")];
             let qb = 8192 * 1280 * 3 / 4;
             assert_eq!(q.len() - qb, (5120 + 160 * 4) * (1280 + 512) + 1792 * 4);
             take(format!("{i}.qb"), q.end - qb..q.end);
             let name = format!("{i}.six.out");
             take(name.clone(), x.spans[&name].clone());
-            if matches!(i, 2 | 8) {
+            if matches!(i, 2 | 8 | 14) {
                 let name = format!("{i}.six.index");
                 let index = &x.spans[&name];
                 assert_eq!(index.len(), 2 * (1024 * 1280 + 8 * 5120));
                 take(name, index.start..index.start + 2 * 1024 * 1280);
             }
         }
-        assert_eq!(
-            copies.iter().map(|(_, spot)| spot.bytes).sum::<u64>(),
-            291507456
-        );
+        let expected = match layers {
+            13 => 291_507_456,
+            19 => 426_251_008,
+            other => panic!("unexpected borrowed layer count {other}"),
+        };
+        assert_eq!(copies.iter().map(|(_, spot)| spot.bytes).sum::<u64>(), expected);
         Self {
             image: x.clone(),
-            purpose: Purpose::Questions,
+            purpose: Purpose::Questions { offset },
             copies,
+        }
+    }
+
+    /// Borrow board X's partner layers for eight-card RAM-resident paired reads.
+    pub fn paired(
+        x: &Image,
+        offset: isize,
+        lay: &mut Lay,
+        weights: &mut BTreeMap<String, Spot>,
+        kept: &mut Vec<Spot>,
+    ) -> Self {
+        let mut copies = Vec::new();
+        let mut take = |key: String, extent: Range<usize>| {
+            let spot = lay.take(extent.len() as u64);
+            assert!(weights.insert(key, spot).is_none());
+            copies.push((extent, spot));
+            kept.push(spot);
+        };
+        for i in crate::read::sweep::PARTNER {
+            let mut plane = |field: &str| {
+                let name = format!("{i}.{field}");
+                take(name.clone(), x.spans[&name].clone());
+            };
+            for field in ["attn", "ffn", "router", "bias", "six.latent", "six.out", "six.shared"] {
+                plane(field);
+            }
+            if i == 14 {
+                plane("six.index");
+                plane("six.compress");
+                plane("six.engram");
+            }
+        }
+        Self {
+            image: x.clone(),
+            purpose: Purpose::Questions { offset },
+            copies,
+        }
+    }
+
+    /// Borrow only `"20.attn"` (~1.88 MiB) from board P to board X so two-board
+    /// assist folds layer 20 on X and shuttles one quarter of `hidden` (10.48 MB)
+    /// instead of four residual streams (83.82 MB).
+    pub fn layer20_mix(
+        p: &Image,
+        offset: isize,
+        lay: &mut Lay,
+        weights: &mut BTreeMap<String, Spot>,
+        kept: &mut Vec<Spot>,
+    ) -> Self {
+        let extent = p.spans["20.attn"].clone();
+        let spot = lay.take(extent.len() as u64);
+        assert!(weights.insert("20.attn".to_owned(), spot).is_none());
+        kept.push(spot);
+        Self {
+            image: p.clone(),
+            purpose: Purpose::Questions { offset },
+            copies: vec![(extent, spot)],
         }
     }
 
@@ -84,9 +145,12 @@ impl Borrow {
             let head = pack.head();
             self.image.verify(head)?;
             match &self.purpose {
-                Purpose::Questions => {
-                    let own = Pack::open(folder.join(format!("rank{}.hpk", rank + 8)))?;
-                    if own.head().fingerprint != head.fingerprint || own.head().rank.index() != rank + 8 {
+                Purpose::Questions { offset } => {
+                    let partner = rank
+                        .checked_add_signed(*offset)
+                        .ok_or_else(|| io::Error::other("wrong attention partner"))?;
+                    let own = Pack::open(folder.join(format!("rank{partner}.hpk")))?;
+                    if own.head().fingerprint != head.fingerprint || own.head().rank.index() != partner {
                         return Err(io::Error::other("wrong attention partner"));
                     }
                 }

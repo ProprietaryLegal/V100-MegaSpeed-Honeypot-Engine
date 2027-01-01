@@ -115,9 +115,11 @@ pub trait Orders<'id>: sealed::Line {
 pub struct Queue<'id> {
     driver: &'static Driver,
     stream: Stream,
-    /// The card writes here how many ticks have passed; readable even after a fault, when the driver answers nothing else any more.
+    /// The card writes here how many ticks have passed, their low word; readable even after a fault, when the driver answers nothing else any more.
     passed: HostBlock<'id>,
-    ticks: Cell<u32>,
+    /// Ticks put in line, and how many had passed when somebody last looked.
+    ticks: Cell<u64>,
+    seen: Cell<u64>,
 }
 
 impl sealed::Line for Queue<'_> {
@@ -214,7 +216,7 @@ impl<'id> Card<'id> {
             return Err(Fault::refused(format!("more than {} queues: two would share a channel, and one that waits would hold up the other", self.channels)));
         }
         self.queues.borrow_mut().push(stream);
-        Ok(Queue { driver: self.driver, stream, passed: self.host_block(4)?, ticks: Cell::new(0) })
+        Ok(Queue { driver: self.driver, stream, passed: self.host_block(4)?, ticks: Cell::new(0), seen: Cell::new(0) })
     }
 
     fn stream(&self, flags: u32, priority: i32) -> Done<Stream> {
@@ -364,19 +366,25 @@ impl<'id> Queue<'id> {
     }
 
     /// Lets the card count one further when everything before is done. The number of this tick.
-    pub fn tick(&self) -> Done<u32> {
+    pub fn tick(&self) -> Done<u64> {
         self.ticks.set(self.ticks.get() + 1);
-        self.write_value(self.passed.place().part(0, 4).expect("the block holds a word"), Value::Word(self.ticks.get()))?;
+        self.write_value(self.passed.place().part(0, 4).expect("the block holds a word"), Value::Word(self.ticks.get() as u32))?;
         Ok(self.ticks.get())
     }
 
     /// How many ticks the card has passed; what it wrote into host memory before them is there. After a fault: the work before tick `passed() + 1` is the first
     /// that did not end.
-    pub fn passed(&self) -> u32 {
-        let passed = self.passed.word(0);
+    pub fn passed(&self) -> u64 {
+        let word = self.passed.word(0);
         fence(Ordering::Acquire);
-        passed
+        self.seen.set(whole(self.seen.get(), word));
+        self.seen.get()
     }
+}
+
+/// The count whose low word is `word`: fewer than 2^32 have come since it stood at `seen`.
+fn whole(seen: u64, word: u32) -> u64 {
+    seen + u64::from(word.wrapping_sub(seen as u32))
 }
 
 /// Where to, and from where.
@@ -399,15 +407,17 @@ pub fn sets<'a, 'id>(mut all: &'a [Pair<'id>]) -> impl Iterator<Item = &'a [Pair
     })
 }
 
-/// Whether a launch that reads and writes them brings these copies as soon as the card's copy engines would: all in words of four bytes, and not many. More to or
+/// Whether a launch that reads and writes them brings these copies as soon as the card's copy engines would: all in words of four bytes, and not much. More to or
 /// from the host takes the card longer than the driver takes to say it, and the engines leave its programs alone meanwhile; for more of its own they are quick.
+/// Measured on a V100 behind PCIe 3.0: a launch takes 6 us and 0.16 for each KiB from the host, the engines 9 us, 2.4 for each copy and 0.07 for each KiB.
 pub fn short(set: &[Pair]) -> bool {
-    const HOST: u64 = 64 << 10;
+    const HOST: u64 = 32 << 10;
     const CARD: u64 = 1 << 20;
     let words = |(to, from): &Pair| [to.address(), from.address(), to.bytes()].iter().all(|n| n.is_multiple_of(4));
     let far = |(to, from): &Pair| [to.sort(), from.sort()].contains(&Sort::Host);
     let bytes = |those: bool| set.iter().filter(|pair| far(pair) == those).map(|(to, _)| to.bytes()).sum::<u64>();
-    set.iter().all(words) && bytes(true) <= HOST && bytes(false) <= CARD
+    let from_host = set.iter().filter(|pair| far(pair)).count() as u64;
+    set.iter().all(words) && bytes(true) <= HOST * (1 + from_host) && bytes(false) <= CARD
 }
 
 /// Calls that have the same outcome one after the other as the copies have, whatever the card does first within a call.
@@ -614,6 +624,15 @@ mod tests {
         Place::new(at, bytes, Sort::Card)
     }
 
+    /// A round is late if it is not through after seconds, so far fewer than 2^32 ticks lie between two looks.
+    #[test]
+    fn ticks_count_on_when_the_cards_word_runs_over() {
+        const OVER: u64 = 1 << 32;
+        assert_eq!([(0, 0), (0, 3), (3, 3), (OVER - 1, u32::MAX), (OVER - 1, 0), (OVER - 2, 5), (3 * OVER + 7, 9)].map(|(seen, word)| whole(seen, word)), [
+            0, 3, 3, OVER - 1, OVER, OVER + 5, 3 * OVER + 9
+        ]);
+    }
+
     #[test]
     fn a_quarter_and_a_stage_packet_each_cross_two_pins() {
         // First crossing on rank two and the full prefix at bank eleven.
@@ -668,10 +687,17 @@ mod tests {
     #[test]
     fn a_launch_brings_a_letter_and_no_load() {
         let host = |at, bytes| Place::new(at, bytes, Sort::Host);
-        let letter = [(place(0x1000, 65_000), host(0x100, 65_000)), (place(0x20000, 536), host(0x20000, 536))];
-        assert!(short(&letter));
-        assert!(!short(&[letter[0], letter[1], (host(0x40000, 4), place(0x30000, 4))]), "65,540 bytes over the bus, one word more than it takes");
+        let one = |bytes| [(place(0x1000, bytes), host(0x100, bytes))];
+        assert!(short(&one(65_536)));
+        assert!(!short(&one(65_540)), "one copy of 64 KiB takes the engines as long as a launch");
+        let letter = [(place(0x1000, 65_000), host(0x100, 65_000)), (place(0x20000, 33_304), host(0x20000, 33_304))];
+        assert!(short(&letter), "98,304 bytes: 32 KiB more for the second");
+        assert!(!short(&[letter[0], (place(0x20000, 33_308), host(0x20000, 33_308))]));
+        // six rows of two tables, and where sixty experts went
+        let six: Vec<_> = (0..2).map(|n| (place(n << 20, 38_016), host(n << 20, 38_016))).chain((0..60).map(|n| (place(0x40_0000 + 160 * n, 4), host(0x40_0000 + 32 * n, 4)))).collect();
+        assert!(short(&six) && six.iter().map(|(to, _)| to.bytes()).sum::<u64>() == 76_272);
         assert!(short(&[letter[0], letter[1], (place(0x40000, 1 << 20), place(0x200000, 1 << 20))]), "what stays on the card counts apart");
+        assert!(!short(&[letter[0], letter[1], (place(0x40000, 4), place(0x30000, 4)), (host(0x80000, 32_772), place(0x50000, 32_772))]), "and brings no room for more over the bus");
         assert!(!short(&[(place(0x400000, 4 + (1 << 20)), place(0x200000, 4 + (1 << 20)))]));
         for (to, from, bytes) in [(0x1000, 0x100, 6), (0x1002, 0x100, 8), (0x1000, 0x102, 8)] {
             assert!(!short(&[(place(to, bytes), host(from, bytes))]), "{bytes} bytes from {from:#x} to {to:#x} are no words");

@@ -7,9 +7,10 @@ fn main() -> io::Result<()> {
         [source, output] => (source, output, 8),
         [source, output, count] if count == "4" => (source, output, 4),
         [source, output, count] if count == "8" => (source, output, 8),
+        [source, output, count] if count == "12" => (source, output, 12),
         _ => {
             return Err(io::Error::other(
-                "usage: deepseek-recut PACK12 NEW_PACK [4|8]",
+                "usage: deepseek-recut PACK12 NEW_PACK [4|8|12]",
             ));
         }
     };
