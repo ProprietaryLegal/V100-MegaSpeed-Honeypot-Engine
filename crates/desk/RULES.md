@@ -158,7 +158,7 @@ Batching wins all four elapsed comparisons. Choose the wait limit according to t
 
 Reference scheduler `ffab85b` used three stages of 14, 14 and 12 layers, eight chats, 4,092 rows a step, five drafts, `READ_SLICES=30` and `slices=1 groups=0`.
 READ = read in the source. RUN = seen when the reference scheduler ran on the CPU. The files lie in `vllm/v1/core/sched/` unless a path is given:
-MS `v41_multi_seq.py`, RS `v41_read_slices.py`, S `scheduler.py`, U `utils.py`, ST `v41_store.py`, KM `vllm/v1/core/kv_cache_manager.py`, KS `vllm/v1/core/single_type_kv_cache_manager.py`, C `vllm/v1/engine/core.py`. That state of the scheduler is not published. The same files in another state, with other line numbers, are in [the V-12 package](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-12-DeepSeek-V4.1-Flash-1214-NVFP4-12x32GB-PP3xTP4/tree/main/engine/src/vllm/v1/core/sched).
+MS `v41_multi_seq.py`, RS `v41_read_slices.py`, S `scheduler.py`, U `utils.py`, ST `v41_store.py`, KM `vllm/v1/core/kv_cache_manager.py`, KS `vllm/v1/core/single_type_kv_cache_manager.py`, C `vllm/v1/engine/core.py`. That state of the scheduler is not published. The same files in another state, with other line numbers, are in [the V-12 package](https://github.com/ProprietaryLegal/V100-MegaSpeed-Honeypot-V-12-DeepSeek-V4.1-Flash-1214-NVFP4-12x32GB-PP3xTP4/tree/17f5e027f460a7cef1cd5724d9f847789846ed95/engine/src/vllm/v1/core/sched).
 
 Words: a **round** is one step of a chat that writes. A **chunk** is one step's worth of prompt. A **part** is about 30 ms of work on every stage at once, cut between layers. The pipeline holds one in-flight chunk per stage.
 
