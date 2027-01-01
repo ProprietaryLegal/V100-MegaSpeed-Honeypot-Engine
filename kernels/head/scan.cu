@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT 651a55f5cd, csrc/sm70/kernels/gemm/fp8_lm_head.cu and
-// fp8_gemm_common.cuh. The partial scores belong to this call. Padded
+// Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
+// The partial scores belong to this call. Padded
 // vocabulary rows can neither enter the shortlist nor win a tie.
 #include "../common/door.hpp"
 #include "../include/head_doors.h"

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT at 651a55f5cd (Apache-2.0): csrc/sm70/kernels/ssm/gdn_verify.cu (single-step update and verification reduction).
+// Adapted and changed by PLI Labs: the update by one step and the sum that checks it; whose work it goes back to: README.md, Credits.
 // The tape holds [key][value]. Eight adjacent value columns share a warp
 // so its four groups each transfer an entire 32-byte sector.
 #include "rows.cuh"

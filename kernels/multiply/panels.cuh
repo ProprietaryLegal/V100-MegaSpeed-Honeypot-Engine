@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// The panels and the gate's function are those of 1CatRT at 651a55f5cd (Apache-2.0): csrc/sm70/kernels/gemm/nvfp4_qpn2_sota.cu.
+// The panels and the gate's function adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 //
 // A matrix in NVFP4 panels, and where what is multiplied goes. Panels: docs/formats.md.
 #pragma once

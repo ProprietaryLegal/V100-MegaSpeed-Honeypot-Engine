@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT at 651a55f5cd (Apache-2.0): csrc/sm70/kernels/common/sm70_common.cuh.
+// Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 //
 // What the 32 threads of a warp do together, and halves in pairs.
 #pragma once

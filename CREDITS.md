@@ -1,6 +1,6 @@
 # Whose work is in here
 
-Everything not named here is PLI Labs' own.
+Everything not named here or in [README.md](README.md#credits), Credits, is PLI Labs' own.
 
 NVIDIA owns cuBLASLt. The multiply library links to it in the CUDA 12.8 toolkit and ships no copy.
 
@@ -37,26 +37,8 @@ The [PLI Labs release](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-
 | `crates/card` | PLI Labs' Rust prototype, branch `rust-card`, `4a376da` | ours | - |
 | `crates/desk` | PLI Labs' Rust prototype, branch `rust-desk`, `f84281c` | ours | the number types moved to `crates/units` |
 | `kernels/attention/rows.cuh`, `kernels/attention/round.cuh`, `kernels/attention/round.cu`, `kernels/attention/rounds.cu`, `kernels/norm/sandwich.cu`, `kernels/round/norms.cuh` | PLI Labs' Muse Glimmer build, branch `muse`, `89ee7335e1`: `gqa_round.cu`, `local_sandwich.cu` | ours | one way each instead of switches; plain names; the round in parts, for several chats too |
-| `kernels/common/warp.cuh`, `kernels/common/tensor.cuh`, `kernels/common/nvfp4.cuh` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/common/sm70_common.cuh`, `attention/paged_attn_common.cuh` | Apache-2.0 | what our kernels use of it; two types of tile made one |
-| `kernels/multiply/panels.cuh`, `kernels/multiply/eighth.cuh` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/gemm/nvfp4_qpn2_sota.cu`, `nvfp4_qpn2_sota.cuh`, `nvfp4_direct_push.cu` | Apache-2.0 | one size of tile, nothing that sends to other cards, a scale for each part |
-| `kernels/attention/tiles.cuh` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/attention/paged_attn_common.cuh` | Apache-2.0 | heads of 128 only |
-| `kernels/norm/eights.cuh`, `kernels/norm/rms.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/norm_quant/rmsnorm.cu` | Apache-2.0 | one barrier a sum instead of three |
-| `kernels/test/present.py` | 1CatRT `651a55f5cd`, the headers in `csrc/sm70/` | Apache-2.0 | the arguments of the programs the test calls, as Python |
-| `kernels/links/features.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/gemm/nvfp4_qpn2_sota.cuh` | Apache-2.0 | panel arithmetic via our draft/context.cu, assigned taps and projected tiles by rank |
-| `kernels/draft/context.cu`, `kernels/draft/block.cu`, `kernels/draft/silu.cuh` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/gemm/nvfp4_qpn2_sota.cuh` and `csrc/sm70/kernels/norm_quant/hc_dflash2.cu` | Apache-2.0 | five adjacent taps, raw packed lookup, per-chat blocks, fixed Muse widths and separate gate and up |
-| `kernels/links/sandwich.cu`, `kernels/links/take.cuh`, `kernels/links/own.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/norm_quant/rmsnorm.cu` via our `norm/eights.cuh` | Apache-2.0 | apply the two norms and the residual to the words of all cards as they come |
-| `kernels/links/round.cuh` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/gemm/nvfp4_qpn2_sota.cuh` via our `multiply/eighth.cuh` | Apache-2.0 | multiply a card's share, then send its sums as halves to all cards |
-| `kernels/links/filter.cuh`, `kernels/links/draft.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/norm_quant/hc_dflash2.cu` via our `draft/block.cu` | Apache-2.0 | the two sides of the filter behind and before the exchange between the cards |
-| `kernels/state/delta.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/ssm/gdn_verify.cu` | Apache-2.0 | single-step recurrence on key-major FP32 state, no global counters, a complete snapshot per candidate |
-| `kernels/state/nano_read_wy.cuh` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/ssm/gdp_chunk_prefill.cuh` | Apache-2.0 | WY preparation for one contiguous prompt, six heads and the Nano projection stride |
-| `kernels/head/scan.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/gemm/fp8_lm_head.cu` and `fp8_gemm_common.cuh` | Apache-2.0 | QPN4 shortlist and FP16 rescore for one or sixteen words, with padding excluded and scratch per call |
-| `kernels/state/m8.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/norm_quant/hc_pack.cu`, `hc_common.cuh` and `common/sm70_common.cuh` | Apache-2.0 | M8 mixer with per-call scratch, prompt tiles and FP32 residual streams |
-| `kernels/multiply/qpn8.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/gemm/fp8_gemm_common.cuh`, `fp8_qpn8_gemm.cu` and `fp8_qpn8_splitk.cu` | Apache-2.0 | QPN8 and FP16 gates write a single row in the order of the Qwen4 state and attention doors |
-| `kernels/attention/indexed.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/attention/qsa_topk.cu` | Apache-2.0 | four-pass exact group ranking with stable ties, causal tails, and logical-to-physical translation |
-| `kernels/experts/route.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/moe/skinny_moe_dispatch.cu` and `skinny_moe_nvfp4_prefill.cu` | Apache-2.0 | warp prefix scan, stable slot order and a compact prefix of the chosen experts |
-| `kernels/experts/skinny.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/moe/skinny_moe_nvfp4.cu`, `skinny_moe_nvfp4_w2.cu` and `gemm/nvfp4_qpn2_sota.cu` via `multiply/eighth.cuh` | Apache-2.0 | grouped W13 and W2 with the shared QPN2 tile and fixed reduction in slot order |
 | `kernels/attention/latent_ask.cu`, `kernels/attention/latent_chain.cuh` | PLI Labs, engine `4784adc3`, `csrc/v41ask6/{ask6.cu,chain.cuh}` | Apache-2.0 | named arguments and registration at open |
-| `kernels/attention/latent_split.cu`, `kernels/attention/latent_dmv.cuh`, `kernels/attention/latent_dense.cu` | PLI Labs' twelve-card build `e1bc3acc3a2a355b` `v41slim/slim_split.cu`, engine `4784adc3` `sm70_turbomind/ops/gguf_dmv13_x.cuh` and `v41lean6/lean6.cu`, vLLM contributors; helpers of the second file from 1CatRT before `651a55f5cd` (`3e69bbc155`, `gguf_dense_segments_sm70.cuh`) | Apache-2.0 | served one-group lookahead, bounded wait, four fixed Q5 launches |
+| `kernels/attention/latent_split.cu`, `kernels/attention/latent_dmv.cuh`, `kernels/attention/latent_dense.cu` | PLI Labs' twelve-card build `e1bc3acc3a2a355b` `v41slim/slim_split.cu`, engine `4784adc3` `sm70_turbomind/ops/gguf_dmv13_x.cuh` and `v41lean6/lean6.cu`, vLLM contributors; helpers of the second file: README.md, Credits | Apache-2.0 | served one-group lookahead, bounded wait, four fixed Q5 launches |
 | `kernels/attention/latent_queries.cu`, `kernels/attention/latent_sums.cuh` | PLI Labs' twelve-card build `e1bc3acc3a2a355b`, `v41slim/slim_split.cu` and `v41lean6/lean6.cu`, vLLM contributors | Apache-2.0 | both projections in one launch, one to six rows, the second one's weights asked for while the four cards exchange |
 | `kernels/attention/latent_attend.cu` | PLI Labs' twelve-card build `e1bc3acc3a2a355b`, `v41lean6/lean6.cu`, vLLM contributors, and the reading of `latent_quick.cuh` | Apache-2.0 | an attention's reading and both output products in one launch, their weights asked for while it reads; what lies between the parts says itself that it is there |
 | `kernels/attention/latent_keys.cu` | PLI Labs engine `4784adc3`, `csrc/v41keys6/keys6.cu` | Apache-2.0 | explicit scratch, bounded full cache and separate typed launches |
@@ -77,7 +59,6 @@ The [PLI Labs release](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-
 | `kernels/draft/spark_chain.cu` | PLI Labs engine `4784adc3`, `v41dk23_ops/tokens.cu`, `draft.h` | Apache-2.0 | cooperative 43 blocks, four stripes on a single device, timed wait and explicit confidence operands |
 | `kernels/draft/spark_sift.cu` | PLI Labs' twelve-card build `e1bc3acc3a2a355b`, `v41dk23_ops/{accept.cu,pick.cuh}` | Apache-2.0 | the draw and the exchange between four cards; the scores come from five bits and a bound, waits end |
 | `kernels/draft/spark_couple.cu` | PLI Labs' twelve-card build `e1bc3acc3a2a355b`, `v41emc/coupling.cu` | Apache-2.0 | bound waits, positive temperature, per-chat slices, single-rank or TP4, separate draw, weigh and final launches |
-| `kernels/attention/latent_blocks.cu` | 1CatRT `651a55f5cd`, `csrc/sm70/kernels/attention/qsa_topk.cu` via `indexed.cu` | Apache-2.0 | two-byte threshold and scan for layer 20 and restricted selection |
 | `kernels/draft/spark_open.cu` | PLI Labs engine `4784adc3`, `v41draft5/open.cu` | Apache-2.0 | explicit Dense8 planes, router and shared expert first products in one call |
 | `kernels/attention/latent_prompt_unpack.cu` | PLI Labs' twelve-card build e1bc3acc3a2a355b v41unpack16 | ours | two fixed plane contracts, queue and registration |
 | `kernels/experts/flash_read_shared.cu` | PLI Labs' twelve-card build e1bc3acc3a2a355b v41downq and v41pf23_layer, activation as in `six.cu`, vLLM contributors | Apache-2.0 | paired gate input and explicit buffers |
@@ -101,4 +82,4 @@ The [PLI Labs release](https://huggingface.co/ProprietaryLegal/Muse-Glimmer-1.5-
 
 **Ideas from papers, without code:** guesses that know the target's noise (`kernels/draft/search.cuh`, `docs/drafts.md`): Daliri, Musco, Suresh, arXiv 2408.07978; Rowan, Phan, Khisti, arXiv 2506.05632; "Gumbo", NeurIPS 2026.
 
-A file that holds adopted lines says so in its first lines: whose, from which file and commit, under which licence, and that it was changed.
+A file that holds adopted lines says so in its first lines, and that it was changed. Whose they are, from which file and commit and under which licence stands here or in README.md, Credits.

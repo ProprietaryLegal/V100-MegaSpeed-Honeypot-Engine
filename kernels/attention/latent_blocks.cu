@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT at 651a55f5cd (Apache-2.0): csrc/sm70/kernels/attention/qsa_topk.cu (radix selection and histogram scan).
+// Adapted and changed by PLI Labs: the radix selection and the scan of the histogram; whose work it goes back to: README.md, Credits.
 // DeepSeek layer 20 uses maxima of eight. The last block always survives.
 #include "../common/door.hpp"
 #include "../include/attention_doors.h"

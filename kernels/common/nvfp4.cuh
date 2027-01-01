@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT at 651a55f5cd (Apache-2.0): csrc/sm70/kernels/common/sm70_common.cuh.
+// Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 //
 // NVFP4: a value is a code of four bits (E2M1: 0, 0.5, 1, 1.5, 2, 3, 4, 6 and a sign) times a scale of eight bits
 // (E4M3) that sixteen neighbours share, times one global scale a matrix. Without tables: the bits of a code or of a

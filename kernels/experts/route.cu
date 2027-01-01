@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT at 651a55f5cd (Apache-2.0): csrc/sm70/kernels/moe/skinny_moe_dispatch.cu (counts and prefix).
-// Also from moe/skinny_moe_nvfp4_prefill.cu at that revision (histogram and scan).
+// Adapted and changed by PLI Labs: the counts with their prefix, the histogram and its scan; whose work it goes back to: README.md, Credits.
 // The dispatch order is stable. A slot is eight times its row plus its rank.
 #include "qwen.cuh"
 #include <cooperative_groups.h>

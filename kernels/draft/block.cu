@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT at 651a55f5cd (Apache-2.0), csrc/sm70/kernels/norm_quant/hc_dflash2.cu.
+// Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 // Keep the BF16 rounding and row scales. Fixed widths, separate gate and up, raw NVFP4 lookup.
 #include "silu.cuh"
 #include "../common/nvfp4.cuh"

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT 651a55f5cd, csrc/sm70/kernels/norm_quant/hc_pack.cu,
-// hc_common.cuh and common/sm70_common.cuh. Each group of eight prompt
+// Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
+// Each group of eight prompt
 // rows owns its partial products and counters in the door's scratch.
 #include "rows.cuh"
 #include "../include/state_doors.h"

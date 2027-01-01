@@ -5,8 +5,8 @@
 // card's weighted partial sum into `output[rows][5120]`.
 //
 // Adapted from PLI Labs V-8 `kernels/exl3/exl3_split_prompt.cu` and `exl3_prompt_tall.cuh`, derived
-// from Rivet Philbot, philbert440/deepseek-v4.1-v100 (`csrc/sm70_turbomind/ops/exl3_moe_sm70.cu`,
-// 1Cat #1102 / #1243), with ExLlamaV3's `mul1` codebook (MIT). Changed: widths 2..4 only, dead
+// from Rivet Philbot, philbert440/deepseek-v4.1-v100 (`csrc/sm70_turbomind/ops/exl3_moe_sm70.cu`),
+// with ExLlamaV3's `mul1` codebook (MIT). Changed: widths 2..4 only, dead
 // `G > 8` tile instantiations removed, zero local-memory spills on `sm_70`, status-word fault
 // reporting without `trap`, single-struct kernels registered via `honeypot::Kernels`.
 #include "../common/door.hpp"

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT at 651a55f5cd (Apache-2.0): csrc/sm70/kernels/norm_quant/rmsnorm.cu and common/sm70_common.cuh.
+// Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 //
 // The parts of an RMS norm, eight halves of a row at a time.
 #pragma once

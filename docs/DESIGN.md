@@ -155,9 +155,9 @@ Words change only where two of them score alike to within these digits. Four cli
 
 ## Whose lines
 
-PLI Labs designed the engine and its interfaces. We adapted parts of 1CatRT to our types, JSON parser and error handling.
+PLI Labs designed the engine and its interfaces. Parts of some kernels go back to others' work and were changed by us; [README.md](../README.md#credits) and [CREDITS.md](../CREDITS.md) name whose.
 
-We take source text of 1CatRT only from `651a55f5cd`, its last revision under Apache-2.0 (20 December 2026), or an earlier one named in [CREDITS.md](../CREDITS.md). Each adapted file retains the copyright notice, identifies its source and describes the changes. Record the adaptation in [CREDITS.md](../CREDITS.md) in the same commit. Later revisions may inform ideas and measurements only. No text comes from them.
+We take source text only from a state under a free licence, as the credits name it. Each adapted file says in its head that it was adapted and changed, and the credits name its source, commit, copyright and licence in the same commit. Later states under other terms may inform ideas and measurements only. No text comes from them.
 
 ## Building and testing
 

@@ -156,7 +156,7 @@ uses the panels. Both formats use the same drafter, head and mixers.
   get the output column within the tile.
 
 The one-card 1CW holds FP16 rows. Its CUDA loader builds the panels.
-`python3 crates/pack/tests/qwen4_panels.py RANK.hpk rank0.1cw "$PWD/lib1cat_sm70.so"`
+`python3 crates/pack/tests/qwen4_panels.py RANK.hpk OLDER_WEIGHTS OLDER_LIBRARY`
 compares with those bytes and checks the remaining FP16 planes.
 
 ## DeepSeek packed expert scales

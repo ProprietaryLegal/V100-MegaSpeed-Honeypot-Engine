@@ -220,7 +220,7 @@ Describes timing entries separate from clock selection.
 
 ### V100 超频研究手册
 
-1CatAI · 2026-10-29 to 2026-11-09 trials · [Source](https://1catai.com/results/v100-overclock/) · Saved 2026-12-28
+Authors and address: README.md, Credits · 2026-10-29 to 2026-11-09 trials · Saved 2026-12-28
 
 Gives vendor enumeration, per-card tables, read and model comparisons and silent mismatches.
 

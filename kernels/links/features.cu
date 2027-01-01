@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// Panel arithmetic from 1CatRT 651a55f5cd (Apache-2.0), csrc/sm70/kernels/gemm/nvfp4_qpn2_sota.cuh.
+// Panel arithmetic adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 // Adapted from kernels/draft/context.cu. Preserve the five-tap reduction
 // order, selecting only the rank’s tiles in the retained window.
 #include "../draft/shared.cuh"

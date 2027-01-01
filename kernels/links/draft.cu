@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// The filter, the residual and the norm from 1CatRT 651a55f5cd csrc/sm70/kernels/norm_quant/hc_dflash2.cu, through draft/block.cu: filter.cuh.
+// The filter, the residual and the norm, through draft/block.cu: filter.cuh. Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 //
 // What stands before and behind each part of the drafter, over several cards; see round.cuh.
 //

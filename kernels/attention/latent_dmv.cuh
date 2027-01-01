@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors, copyright contributors to the vLLM project. Changed by PLI Labs.
-// Load and decode of PLI Labs' engine 4784adc3, csrc/sm70_turbomind/ops/gguf_dmv13_x.cuh. Its helpers came from the history of 1CatRT before
-// 651a55f5cd, under Apache-2.0: csrc/sm70_turbomind/ops/gguf_dense_segments_sm70.cuh of 3e69bbc155.
+// Copyright contributors to the vLLM project. Changed by PLI Labs.
+// Load and decode of PLI Labs' engine 4784adc3, csrc/sm70_turbomind/ops/gguf_dmv13_x.cuh. Whose work its helpers go back to: README.md, Credits.
 #pragma once
 namespace {
 

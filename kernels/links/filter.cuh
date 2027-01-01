@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// The filter, the residual and the norm from 1CatRT 651a55f5cd csrc/sm70/kernels/norm_quant/hc_dflash2.cu, through draft/block.cu.
+// The filter, the residual and the norm, through draft/block.cu. Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 //
 // The drafter's filter over several cards: for the programs of draft.cu, and for a walk that goes through all its layers (round/draft.cuh). It mixes a row with the one before it in
 // its block; how, that hangs on the row itself: a matrix of 1,664 columns says it, which the cards share by its width.

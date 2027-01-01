@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // PLI Labs V-12 7cc56eb3, decode/kernels/inkling2_attend/attend.cu.
 // One door per cache format. The split blocks must be resident together.
-// V-12 credits the idea of splits and one owner of the new keys to
-// 1Cat v1.6.1 decode_attention2.py (2e4c060). No lines taken from it.
+// The idea of splits and of one owner of the new keys is another server's: README.md, Credits. No lines taken from it.
 #include "../common/door.hpp"
 #include "../include/attention_doors.h"
 #include "ink_round_far.cuh"

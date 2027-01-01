@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT 651a55f5cd, csrc/sm70/kernels/gemm/fp8_gemm_common.cuh,
-// fp8_qpn8_gemm.cu and fp8_qpn8_splitk.cu. One output in model order.
+// Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
+// One output in model order.
 #include "../common/door.hpp"
 #include "../include/multiply_doors.h"
 #include <cuda_fp16.h>

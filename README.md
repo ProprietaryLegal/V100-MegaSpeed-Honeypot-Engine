@@ -167,9 +167,37 @@ How the other models are packed stands with each: [DeepSeek](crates/deepseek/REA
 
 The V100 builds we serve today, each with its own page, are on [our GitHub page](https://github.com/ProprietaryLegal).
 
-## With thanks to
+## Credits
 
-- **[1Cat](https://github.com/1CatAI).** 1Cat-vLLM and 1CatRT showed that a V100 can serve today's models, and wrote many of the first kernels for it. We studied their Rust and CUDA code and took over parts of it as of December 20, 2026, its last day under Apache-2.0. [CREDITS.md](CREDITS.md) names every file.
+- **[1Cat](https://github.com/1CatAI).** 1Cat-vLLM and 1CatRT showed that a V100 can serve today's models, and wrote many of the first kernels for it. 29 of our kernel files go back to theirs in parts, as they stood in commit `651a55f5cd` of December 20, 2026: Copyright (c) 2025-2026 1CatAI and contributors, [Apache License 2.0](LICENSE). PLI Labs changed every one of them. The figures of the [V100 overclocking handbook](https://1catai.com/results/v100-overclock/) in [docs/v100/memory-clock.md](docs/v100/memory-clock.md) are theirs too.
+
+  <details><summary>The files</summary>
+
+  | Ours, in `kernels/` | Theirs, in `csrc/sm70/kernels/` | What was changed |
+  |---|---|---|
+  | `common/warp.cuh`, `common/tensor.cuh`, `common/nvfp4.cuh` | `common/sm70_common.cuh`, `attention/paged_attn_common.cuh` | what our kernels use of it; two types of tile made one |
+  | `multiply/panels.cuh`, `multiply/eighth.cuh` | `gemm/nvfp4_qpn2_sota.cu`, `nvfp4_qpn2_sota.cuh`, `nvfp4_direct_push.cu` | one size of tile, nothing that sends to other cards, a scale for each part |
+  | `attention/tiles.cuh` | `attention/paged_attn_common.cuh` | heads of 128 only |
+  | `norm/eights.cuh`, `norm/rms.cu` | `norm_quant/rmsnorm.cu` | one barrier a sum instead of three |
+  | `test/present.py` | the headers in `csrc/sm70/` | the arguments of the programs the test calls, as Python |
+  | `links/features.cu` | `gemm/nvfp4_qpn2_sota.cuh` | panel arithmetic via our draft/context.cu, assigned taps and projected tiles by rank |
+  | `draft/context.cu`, `draft/block.cu`, `draft/silu.cuh` | `gemm/nvfp4_qpn2_sota.cuh` and `norm_quant/hc_dflash2.cu` | five adjacent taps, raw packed lookup, per-chat blocks, fixed Muse widths and separate gate and up |
+  | `links/sandwich.cu`, `links/take.cuh`, `links/own.cu` | `norm_quant/rmsnorm.cu` via our `norm/eights.cuh` | apply the two norms and the residual to the words of all cards as they come |
+  | `links/round.cuh` | `gemm/nvfp4_qpn2_sota.cuh` via our `multiply/eighth.cuh` | multiply a card's share, then send its sums as halves to all cards |
+  | `links/filter.cuh`, `links/draft.cu` | `norm_quant/hc_dflash2.cu` via our `draft/block.cu` | the two sides of the filter behind and before the exchange between the cards |
+  | `state/delta.cu` | `ssm/gdn_verify.cu` | single-step recurrence on key-major FP32 state, no global counters, a complete snapshot per candidate |
+  | `state/nano_read_wy.cuh` | `ssm/gdp_chunk_prefill.cuh` | WY preparation for one contiguous prompt, six heads and the Nano projection stride |
+  | `head/scan.cu` | `gemm/fp8_lm_head.cu` and `fp8_gemm_common.cuh` | QPN4 shortlist and FP16 rescore for one or sixteen words, with padding excluded and scratch per call |
+  | `state/m8.cu` | `norm_quant/hc_pack.cu`, `hc_common.cuh` and `common/sm70_common.cuh` | M8 mixer with per-call scratch, prompt tiles and FP32 residual streams |
+  | `multiply/qpn8.cu` | `gemm/fp8_gemm_common.cuh`, `fp8_qpn8_gemm.cu` and `fp8_qpn8_splitk.cu` | QPN8 and FP16 gates write a single row in the order of the Qwen4 state and attention doors |
+  | `attention/indexed.cu` | `attention/qsa_topk.cu` | four-pass exact group ranking with stable ties, causal tails, and logical-to-physical translation |
+  | `experts/route.cu` | `moe/skinny_moe_dispatch.cu` and `skinny_moe_nvfp4_prefill.cu` | warp prefix scan, stable slot order and a compact prefix of the chosen experts |
+  | `experts/skinny.cu` | `moe/skinny_moe_nvfp4.cu`, `skinny_moe_nvfp4_w2.cu` and `gemm/nvfp4_qpn2_sota.cu` via `multiply/eighth.cuh` | grouped W13 and W2 with the shared QPN2 tile and fixed reduction in slot order |
+  | `attention/latent_blocks.cu` | `attention/qsa_topk.cu` via `indexed.cu` | two-byte threshold and scan for layer 20 and restricted selection |
+  | `attention/latent_dmv.cuh`, its helpers | `csrc/sm70_turbomind/ops/gguf_dense_segments_sm70.cuh` of `3e69bbc155`, before the other files' commit | read and decoded for our own products |
+  | `attention/ink_attend.cu`, `attention/ink_volta.cuh`, `links/ink_exit_ops.cuh` | `sm70/ops/decode_attention2.py` and `conv_mix2.py` of version 1.6.1 | the idea only, no lines |
+
+  </details>
 - **[vLLM](https://github.com/vllm-project/vllm)**, the server most others grew out of.
 - **[Basalt](https://github.com/jesdga95/basalt) and Lapilli**, for ideas about kernels and about one engine for all models.
 - **v100-skinny**, for the grouped expert kernels ([NOTICE](NOTICE)).

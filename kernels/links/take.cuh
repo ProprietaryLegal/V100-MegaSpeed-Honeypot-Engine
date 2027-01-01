@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// The parts of an RMS norm from 1CatRT 651a55f5cd csrc/sm70/kernels/norm_quant/rmsnorm.cu, through norm/eights.cuh.
+// The parts of an RMS norm, through norm/eights.cuh. Adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 //
 // What a warp does with a piece of a row of O or down: it adds the words of all cards in the order of the ranks and rounds once; in a layer the norm behind that
 // part, the residual and the norm before the next part follow. Every card does that for all rows, and gets the same bits as its neighbours.

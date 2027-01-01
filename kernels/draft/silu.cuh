@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// BF16 rounding and activation from 1CatRT at 651a55f5cd (Apache-2.0), csrc/sm70/kernels/norm_quant/hc_dflash2.cu.
+// BF16 rounding and activation adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 //
 // The gate of the drafter's MLP: SiLU(gate) times up, every step rounded to BF16 as in its training. Both come divided by 32.
 #pragma once

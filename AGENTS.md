@@ -26,7 +26,7 @@ kernels/build.sh OUT/release/kernels                  # the kernels, for the V10
 - **A kernel takes no memory from the card while it serves** and never stops the card: it reports through the card's fault word.
 - **On a card:** look first who uses it, never end what you did not start, leave power and clocks to the owner of the machine.
 - **Short and plain.** Names from daily English, whole sentences in comments, no history in comments. A comment says why, or what was MEASURED (hardware, date), never what the next line does. No switch that nobody uses. A file begins with `// SPDX-License-Identifier: Apache-2.0`.
-- **Whose lines:** whatever comes from another project keeps its notice, says that it was changed, and stands in [CREDITS.md](CREDITS.md) in the same commit. Text from 1CatRT comes from its last commit under Apache-2.0, `651a55f5cd`, or an earlier one; CREDITS.md names it.
+- **Whose lines:** whatever comes from another project says in its head that it was adapted and changed, and stands in [README.md](README.md#credits), Credits, or in [CREDITS.md](CREDITS.md) in the same commit, with its copyright and licence. Text comes only from a state under a free licence, as the credits name it.
 
 ## Where to begin
 

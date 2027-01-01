@@ -3,7 +3,7 @@
 // Adapted to the three exits in the public 17/16/15 cut. Only the last
 // half of a board executes outside a list. No block closes at these exits.
 // Single instructions of sm_70 that these kernels use. The shuffles are written as one instruction because nvcc makes a call of __shfl_*_sync on sm_70
-// (READ: 1Cat v1.6.1 sm70/ops/conv_mix2.py, 2e4c060). Volatile accesses go past the L1 cache: another block or card writes there while the kernel runs.
+// (READ in another server's program: README.md, Credits). Volatile accesses go past the L1 cache: another block or card writes there while the kernel runs.
 #pragma once
 #include <cuda_fp16.h>
 

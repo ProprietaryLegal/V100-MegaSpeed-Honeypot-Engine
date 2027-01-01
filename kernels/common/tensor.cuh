@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// From 1CatRT at 651a55f5cd (Apache-2.0): MmaAcc8 in csrc/sm70/kernels/common/sm70_common.cuh and MmaTile8x32 in
-// csrc/sm70/kernels/attention/paged_attn_common.cuh, made one.
+// Adapted and changed by PLI Labs, two types of tile made one; whose work it goes back to: README.md, Credits.
 //
 // The V100's tensor cores: 8 x 4 halves times 4 x 8 halves, added to 8 x 8 FP32. A warp does four of these at once, one
 // a group of eight threads (PTX manual, mma.sync.m8n8k4), so its result is a tile of 8 rows and 32 columns.

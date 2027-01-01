@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (c) 2025-2026 1CatAI and contributors. Changed by PLI Labs.
-// RMS arithmetic via norm/eights.cuh from 1CatRT 651a55f5cd csrc/sm70/kernels/norm_quant/rmsnorm.cu.
+// RMS arithmetic via norm/eights.cuh, adapted and changed by PLI Labs; whose work it goes back to: README.md, Credits.
 // After deal, one block of the owner takes one row through both norms.
 // The residual stays local. The next projection reads identical rows.
 #include "rows.cuh"
