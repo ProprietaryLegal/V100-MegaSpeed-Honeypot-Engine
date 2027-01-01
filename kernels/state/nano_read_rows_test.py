@@ -13,6 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "crates/nano/tests"))
 from cut import Device, Image, Kind, Room
+from older import Older
 from proof import activate
 from nano_read_nemo import Gemm, I, P, compare, verify
 from nano_read_wide_test import identical
@@ -20,19 +21,19 @@ from nano_read_wide_test import identical
 
 def product(library: Path, device: Device, x: np.ndarray, w: np.ndarray) -> np.ndarray:
     device.select()
-    lib = C.CDLL(str(library.resolve(strict=True)))
-    lib.onecat_last_error.restype = C.c_char_p
-    lib.onecat_session_compute_stream.restype = P
+    older = Older(library)
+    compute_stream = older.fn("session_compute_stream")
+    compute_stream.restype = P
 
     def call(symbol: str, *args: object) -> None:
-        if getattr(lib, "onecat_" + symbol)(*args):
-            raise RuntimeError((symbol, lib.onecat_last_error()))
+        if older.fn(symbol)(*args):
+            raise RuntimeError((symbol, older.why()))
 
     with ExitStack() as stack:
         sess = P()
         call("session_create", device.index, C.byref(sess))
-        stack.callback(lib.onecat_session_destroy, sess)
-        queue = P(lib.onecat_session_compute_stream(sess))
+        stack.callback(older.fn("session_destroy"), sess)
+        queue = P(compute_stream(sess))
         assert queue.value
         a, b, y = (Room(device.card, t) for t in (x, w, np.full((len(x), len(w)), np.nan, np.float16)))
         for mem in (a, b, y):
@@ -214,8 +215,9 @@ def replay(devices: list[Device], library: Path, kernels: Path, pack: Path, data
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for path in ("kernels", "data", "pack", "library"):
+    for path in ("kernels", "data", "pack"):
         parser.add_argument(path, type=Path)
+    parser.add_argument("library", type=Path, help="folder with the older build's library")
     parser.add_argument("--sizes", nargs="+", type=int, default=[4096, 1024])
     parser.add_argument("--kinds", nargs="+", default=["gdp", "dsa", "shared", "dense"])
     parser.add_argument("--spoil", action="store_true")

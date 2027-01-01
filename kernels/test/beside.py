@@ -3,7 +3,7 @@
 
   beside.py NEW PRESENT [--card N] [--only multiply,few,tall,attention,rounds,prompt,norm,head] [--times] [--quick]
 
-NEW holds libhoneypot_<kind>.so (kernels/build.sh), PRESENT lib1cat_sm70.so with libcudart, libcublas and libcublasLt. The bytes must be
+NEW holds libhoneypot_<kind>.so (kernels/build.sh), PRESENT the older build's library with libcudart, libcublas and libcublasLt. The bytes must be
 equal, bit for bit. The matrices add in an order of their own: `multiply` and `tall` ask that every number is the exact one rounded once, near
 the present one and with no larger error, `few` that a row has the same bytes whoever stands beside it. Nothing may be written beside the
 memory a door is given; a launch must come back while its queue waits. --times adds how long both take, by turns; only on a V100 does that say

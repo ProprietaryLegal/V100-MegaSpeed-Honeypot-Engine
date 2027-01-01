@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-# The declarations are those of 1CatRT at 651a55f5cd (Apache-2.0, Copyright (c) 2025-2026 1CatAI and contributors),
-# csrc/sm70/include/onecat/*.h, written for ctypes; the functions with `gqa_round` and `local_sandwich` are PLI Labs' own.
-"""The reference's kernel library (lib1cat_sm70.so), for tests beside it."""
+# Adapted and changed by PLI Labs; whose work it goes back to stands in README.md, Credits.
+"""The older build's kernel library, for tests beside it."""
 from __future__ import annotations
 
 import ctypes as C
-import os
 from collections.abc import Callable
 from pathlib import Path
 
 from card import Card, Room
+from older import Older
 
 P, I, F, B, Z = C.c_void_p, C.c_int32, C.c_float, C.c_bool, C.c_size_t
 
@@ -45,23 +44,20 @@ SWITCHES = ("ATTN1", "COMPACT", "LONGKV", "ONENORM")  # as the measured build ha
 
 
 class Present:
-    def __init__(self, card: Card, number: int, folder: Path) -> None:
-        for switch in SWITCHES:
-            os.environ[f"ONECAT_MG_{switch}"] = "1"
-        for name in ("libcudart.so.12", "libcublasLt.so.12", "libcublas.so.12"):
-            C.CDLL(str(folder / name), mode=C.RTLD_GLOBAL)
-        self.card, self.lib = card, C.CDLL(str(folder / "lib1cat_sm70.so"))
-        self.lib.onecat_last_error.restype = C.c_char_p
+    def __init__(self, card: Card, number: int, folder: Path, switches: tuple[str, ...] = SWITCHES) -> None:
+        self.card = card
+        self.older = Older(folder, cuda=True, switches={f"MG_{switch}": "1" for switch in switches})
+        self.lib = self.older.lib
         self.session, self.queue = P(), P()
-        self.said(self.lib.onecat_session_create(number, C.byref(self.session)))
-        self.said(self.lib.onecat_stream_create(self.session, 0, C.byref(self.queue)))
+        self.said(self.older.fn("session_create")(number, C.byref(self.session)))
+        self.said(self.older.fn("stream_create")(self.session, 0, C.byref(self.queue)))
         ready = B()
-        self.said(self.lib.onecat_gqa_round_prepare(self.queue, C.byref(ready)))
+        self.said(self.older.fn("gqa_round_prepare")(self.queue, C.byref(ready)))
         self.has_round = ready.value
 
     def said(self, code: int) -> None:
         if code:
-            raise RuntimeError(f"present library: {code} {self.lib.onecat_last_error().decode()}")
+            raise RuntimeError(f"present library: {code} {self.older.why()}")
 
     @property
     def driver_queue(self) -> P:
@@ -69,22 +65,22 @@ class Present:
         return P(C.cast(self.queue, C.POINTER(P))[0])
 
     def with_form(self, name: str, kind: type[C.Structure], *before: object, **fields: object) -> Callable[[], None]:
-        """A launch of onecat_<name>(before..., &form, queue)."""
+        """A launch of <name>(before..., &form, queue) in the older build's library."""
         given = kind()
         for field, value in fields.items():
             setattr(given, field, value.at if isinstance(value, Room) else value)
-        function = getattr(self.lib, f"onecat_{name}")
+        function = self.older.fn(name)
         return lambda: self.said(function(*before, C.byref(given), self.queue))
 
     def round(self, norm: QkNorm, paged: Paged, gate: Room, family: Room) -> Callable[[], None]:
-        function = self.lib.onecat_gqa_round_tree_fp16
+        function = self.older.fn("gqa_round_tree_fp16")
         return lambda: self.said(function(C.byref(norm), C.byref(paged), P(gate.at), P(family.at), self.queue))
 
     def prompt(self, paged: Paged, gate: Room) -> Callable[[], None]:
-        function = self.lib.onecat_paged_attention_gated_fp16
+        function = self.older.fn("paged_attention_gated_fp16")
         return lambda: self.said(function(self.session, C.byref(paged), P(gate.at), self.queue))
 
     def plain(self, name: str, *arguments: object) -> Callable[[], None]:
-        function = getattr(self.lib, f"onecat_{name}")
+        function = self.older.fn(name)
         values = [P(a.at) if isinstance(a, Room) else a for a in arguments]
         return lambda: self.said(function(*values, self.queue))

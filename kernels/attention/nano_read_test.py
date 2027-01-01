@@ -12,6 +12,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "crates/nano/tests"))
 from nemo import Card, Float, Int, Kind, Ptr, Room
+from older import Older
 from proof import attend, picked_keys
 from compare import rows
 
@@ -21,7 +22,7 @@ class Pair(C.Structure):
                 ("dims", Int * 15), ("scale", Float), ("codec", Int)]
 
 
-def compare(card: Card, hp: Kind, old: C.CDLL, stream: Ptr, vectors: Path, count: int,
+def compare(card: Card, hp: Kind, old: Older, stream: Ptr, vectors: Path, count: int,
             history: int, baseline: bool, spoil: bool, bench: bool) -> None:
     with ExitStack() as scope:
         rooms: list[Room] = []
@@ -73,8 +74,8 @@ def compare(card: Card, hp: Kind, old: C.CDLL, stream: Ptr, vectors: Path, count
         # Blocking pageable uploads may finish staging before the device copy.
         # reference uses its own nonblocking stream, independent of stream zero.
         card("cuCtxSynchronize")
-        if old.onecat_attn_dcp_token_sparse_mqa_pair(C.byref(d), stream) or old.onecat_stream_sync(stream):
-            raise RuntimeError(old.onecat_last_error())
+        if old.fn("attn_dcp_token_sparse_mqa_pair")(C.byref(d), stream) or old.fn("stream_sync")(stream):
+            raise RuntimeError(old.why())
         all_results = out.get()[:, :count*2048].view(np.float16).reshape(4, *src["q"].shape)
         target = all_results[0]
         for other in all_results[1:]:
@@ -114,15 +115,15 @@ def replay(library: Path, kernels: Path, vectors: Path, sizes: list[int], **opti
     assert C.sizeof(Pair) == 192 and all(65 <= n <= 4096 for n in sizes)
     card = Card(0)
     hp = Kind(card, kernels, "attention")
-    old = C.CDLL(str(library.resolve(strict=True)))
-    old.onecat_last_error.restype = C.c_char_p
-    old.onecat_session_compute_stream.restype = Ptr
+    old = Older(library)
+    compute_stream = old.fn("session_compute_stream")
+    compute_stream.restype = Ptr
     session = Ptr()
-    if old.onecat_session_create(0, C.byref(session)):
-        raise RuntimeError(old.onecat_last_error())
+    if old.fn("session_create")(0, C.byref(session)):
+        raise RuntimeError(old.why())
     with ExitStack() as scope:
-        scope.callback(old.onecat_session_destroy, session)
-        stream = Ptr(old.onecat_session_compute_stream(session))
+        scope.callback(old.fn("session_destroy"), session)
+        stream = Ptr(compute_stream(session))
         assert stream.value
         for n in sizes:
             compare(card, hp, old, stream, vectors, n, **options)
@@ -130,7 +131,8 @@ def replay(library: Path, kernels: Path, vectors: Path, sizes: list[int], **opti
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("library", "kernels", "vectors"):
+    parser.add_argument("library", type=Path, help="folder with the older build's library")
+    for name in ("kernels", "vectors"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--sizes", type=int, nargs="+", default=[65, 127, 1024, 2049, 4096])
     parser.add_argument("--history", type=int, default=0)

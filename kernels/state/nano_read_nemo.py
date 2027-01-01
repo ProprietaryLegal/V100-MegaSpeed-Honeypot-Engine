@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from cut import Device, Room
+from older import Older
 
 P = C.c_void_p
 I = C.c_int32
@@ -55,13 +56,13 @@ def exchange(library: Path, devices: list[Device], name: str,
     assert len(devices) == len(values) == 4
     n = len(values[0][{"routes": "ids", "wide": "initial", "latent": "input"}[name]])
     assert n % 4 == 0
-    lib = C.CDLL(str(library.resolve(strict=True)))
-    lib.onecat_last_error.restype = C.c_char_p
-    lib.onecat_session_compute_stream.restype = P
+    older = Older(library)
+    compute_stream = older.fn("session_compute_stream")
+    compute_stream.restype = P
 
     def call(symbol: str, *args: object) -> None:
-        if getattr(lib, "onecat_" + symbol)(*args):
-            raise RuntimeError((symbol, lib.onecat_last_error()))
+        if older.fn(symbol)(*args):
+            raise RuntimeError((symbol, older.why()))
 
     sessions, groups = (P * 4)(), (P * 4)()
     streams, fields = [], []
@@ -71,12 +72,12 @@ def exchange(library: Path, devices: list[Device], name: str,
             session = P()
             call("session_create", i, C.byref(session))
             sessions[i] = session
-            scope.callback(lib.onecat_session_destroy, session)
-            streams.append(P(lib.onecat_session_compute_stream(session)))
+            scope.callback(older.fn("session_destroy"), session)
+            streams.append(P(compute_stream(session)))
             assert streams[i].value
         call("comm_create_local_p2p", sessions, 4, groups)
         for g in groups:
-            scope.callback(lib.onecat_comm_destroy, P(g))
+            scope.callback(older.fn("comm_destroy"), P(g))
         for d, src in zip(devices, values, strict=True):
             d.select()
             mem = {k: Room(d.card, array) for k, array in src.items()}

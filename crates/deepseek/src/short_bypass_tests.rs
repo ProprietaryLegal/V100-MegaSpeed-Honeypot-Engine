@@ -444,7 +444,7 @@ fn eight_card_exl3_short_questions_pass_long_read() {
     eprintln!("ESTIMATE DS8-EXL3 (plain) long_loss={long_loss_ms:.1}ms vs short_own={short_own_ms:.1}ms");
     assert!(long_loss_ms <= short_own_ms + 50.0, "long read lost {long_loss_ms:.1}ms > short own {short_own_ms:.1}ms");
 
-    // 6) 1CatRT #1762 scene on 8-card EXL3: 4 writers + cold 65,536 + at +3s 45w + at +4s 1,594w.
+    // 6) A scene another server's users reported on 8-card EXL3: 4 writers + cold 65,536 + at +3s 45w + at +4s 1,594w.
     let s1762 = [
         Event { at: Time(0), rows: 64, most: 4_000 },
         Event { at: Time(0), rows: 64, most: 4_000 },

@@ -156,7 +156,7 @@ class Pass:
             if rows > 512:
                 split.append(p.with_form("split_4way_fp16", SplitRows, src=self.whole, out0=q, out1=gate, out2=k, out3=v, num_tokens=rows, d0=Q, d1=Q,
                                          d2=KV, d3=KV))
-            function = p.lib.onecat_qk_norm_rope_kv_write
+            function = p.older.fn("qk_norm_rope_kv_write")
             attention = [lambda: p.said(function(C.byref(norm), p.queue)), p.prompt(paged, gate)]
             o = self.multiply_there(p, w["o"], Q, WIDTH, self.seen, [(self.hidden, WIDTH)])
             gate_up = self.multiply_there(p, w["gate_up"], WIDTH, 2 * MIDDLE, self.hidden, [(self.middle, MIDDLE)], True)

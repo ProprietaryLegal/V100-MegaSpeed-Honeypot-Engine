@@ -15,6 +15,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "kernels/test"))
 from card import Card, Room
+from older import Older
 
 
 class Image:
@@ -58,9 +59,9 @@ def compare(name: str, got: np.ndarray, want: np.ndarray) -> None:
 
 
 class Reference:
-    def __init__(self, lib: Path):
+    def __init__(self, folder: Path):
         self.card = Card(0)
-        self.lib = C.CDLL(str(lib))
+        self.older = Older(folder)
 
     def run(self, op: str, inputs: list[np.ndarray], sizes: tuple[int, ...]) -> list[np.ndarray]:
         src = [Room(self.card, x) for x in inputs]
@@ -69,18 +70,18 @@ class Reference:
             args = [C.c_void_p(t.at) for t in src]
             a, b = (C.c_void_p(t.at) for t in out)
             if op == "m8":
-                rc = self.lib.onecat_hc_pack_m8_weights(args[0], args[2] if len(args) == 3 else None,
-                                                        a, args[1], b, None)
+                rc = self.older.fn("hc_pack_m8_weights")(args[0], args[2] if len(args) == 3 else None,
+                                                         a, args[1], b, None)
             elif op == "qpn8":
                 width = inputs[0].shape[1]
                 assert all(t.ndim == 2 and t.shape[1] == width for t in inputs)
                 n = len(args)
                 ptrs = (C.c_void_p * n)(*args)
                 counts = (C.c_int32 * n)(*(len(t) for t in inputs))
-                rc = self.lib.onecat_int8_qpn8_quant_pack_fp16(ptrs, counts, n, a, b, width, None)
+                rc = self.older.fn("int8_qpn8_quant_pack_fp16")(ptrs, counts, n, a, b, width, None)
             else:
                 assert op == "qpn4" and len(args) == 1
-                rc = self.lib.onecat_int4_qpn4_quant_pack_fp16(args[0], a, b, *inputs[0].shape, None)
+                rc = self.older.fn("int4_qpn4_quant_pack_fp16")(args[0], a, b, *inputs[0].shape, None)
             if rc:
                 raise RuntimeError(f"{op} returned {rc}")
             self.card("cuCtxSynchronize")
@@ -142,7 +143,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("reference", type=Path)
-    parser.add_argument("library", type=Path)
+    parser.add_argument("library", type=Path, help="folder with the older build's library")
     args = parser.parse_args()
     h, ref = Image(args.image, False), Image(args.reference, True)
     first = "layers.0.linear_attn.in_proj.qpn8"

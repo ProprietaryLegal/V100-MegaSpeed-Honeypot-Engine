@@ -2,8 +2,6 @@
 // Compare every element to a host FP64 sum and the reference Muse collective.
 // The comparison runs on each card so the full sweep need not cross PCIe.
 #include "../../include/links_doors.h"
-#include <onecat/comm.h>
-#include <onecat/runtime.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <dlfcn.h>
@@ -13,6 +11,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -20,9 +20,16 @@
 namespace {
 using namespace std::chrono;
 constexpr int Width = 6656, MaxRows = 4096, Cells = MaxRows * Width, Stride = Cells * 2;
+using OlderSession = void*;
+using OlderComm = void*;
+using OlderStream = void*;
+constexpr int OlderOk = 0;
+// FP16 in the older build's data-type enum.
+constexpr int OlderDtypeFp16 = 0;
+
 int count;
-OnecatSession session[4];
-OnecatComm comm[4];
+OlderSession session[4];
+OlderComm comm[4];
 void* box[4];
 
 [[noreturn]] void fail(const char* what) {
@@ -33,8 +40,87 @@ void* box[4];
   std::_Exit(1);
 }
 
+struct Older {
+  void* lib = nullptr;
+  std::string prefix;
+  const char* (*last_error)() = nullptr;
+  int (*session_create)(int, OlderSession*) = nullptr;
+  int (*session_bind_thread)(OlderSession) = nullptr;
+  OlderStream (*session_comm_stream)(OlderSession) = nullptr;
+  int (*comm_create_local_p2p)(const OlderSession*, int, OlderComm*) = nullptr;
+  bool (*comm_has_nvlink_p2p)(OlderComm) = nullptr;
+  int (*comm_all_reduce)(OlderComm, const void*, void*, size_t, int, OlderStream) = nullptr;
+  int (*stream_sync)(OlderStream) = nullptr;
+
+  template <class F> F get(const char* name) const {
+    const std::string full = prefix + name;
+    void* f = dlsym(lib, full.c_str());
+    if (!f) {
+      const char* err = dlerror();
+      fail(err ? err : full.c_str());
+    }
+    return reinterpret_cast<F>(f);
+  }
+
+  void open(const char* dir_arg, const char* prefix_arg) {
+    namespace fs = std::filesystem;
+    const char* env_prefix = prefix_arg && *prefix_arg ? prefix_arg : std::getenv("HONEYPOT_OLDER_PREFIX");
+    if (!env_prefix || !*env_prefix) fail("HONEYPOT_OLDER_PREFIX is not set");
+    prefix = env_prefix;
+    const char* dir = dir_arg && *dir_arg ? dir_arg : std::getenv("HONEYPOT_OLDER_DIR");
+    if (!dir || !*dir) fail("set HONEYPOT_OLDER_DIR or pass OLDER_DIR");
+    const fs::path folder(dir);
+    std::error_code ec;
+    if (!fs::is_directory(folder, ec)) {
+      std::fprintf(stderr, "FAIL %s: not a folder\n", dir);
+      std::fflush(stderr);
+      std::_Exit(1);
+    }
+    std::vector<fs::path> found;
+    for (const auto& entry : fs::directory_iterator(folder, ec)) {
+      if (ec) fail("cannot list older library folder");
+      const std::string name = entry.path().filename().string();
+      std::error_code file_ec;
+      if (name.starts_with("lib") && name.ends_with("_sm70.so") && fs::is_regular_file(entry.path(), file_ec)) {
+        found.push_back(entry.path());
+      }
+    }
+    std::sort(found.begin(), found.end());
+    if (found.size() != 1) {
+      std::string names;
+      for (const auto& p : found) {
+        if (!names.empty()) names += ", ";
+        names += p.filename().string();
+      }
+      if (names.empty()) names = "none";
+      std::fprintf(stderr, "FAIL %s: expected one lib*_sm70.so, found %zu (%s)\n", dir, found.size(), names.c_str());
+      std::fflush(stderr);
+      std::_Exit(1);
+    }
+    for (const char* dep : {"libcublasLt.so.12", "libcublas.so.12"}) {
+      const fs::path dep_path = folder / dep;
+      std::error_code dep_ec;
+      if (fs::is_regular_file(dep_path, dep_ec)) {
+        if (!dlopen(dep_path.c_str(), RTLD_NOW | RTLD_GLOBAL)) fail(dlerror());
+      }
+    }
+    lib = dlopen(found[0].c_str(), RTLD_NOW);
+    if (!lib) fail(dlerror());
+    last_error = get<decltype(last_error)>("last_error");
+    session_create = get<decltype(session_create)>("session_create");
+    session_bind_thread = get<decltype(session_bind_thread)>("session_bind_thread");
+    session_comm_stream = get<decltype(session_comm_stream)>("session_comm_stream");
+    comm_create_local_p2p = get<decltype(comm_create_local_p2p)>("comm_create_local_p2p");
+    comm_has_nvlink_p2p = get<decltype(comm_has_nvlink_p2p)>("comm_has_nvlink_p2p");
+    comm_all_reduce = get<decltype(comm_all_reduce)>("comm_all_reduce");
+    stream_sync = get<decltype(stream_sync)>("stream_sync");
+  }
+};
+
+Older older;
+
 void ok(cudaError_t code) { if (code != cudaSuccess) fail(cudaGetErrorString(code)); }
-void old(OnecatStatus code) { if (code != ONECAT_OK) fail(onecat_last_error()); }
+void old(int code) { if (code != OlderOk) fail(older.last_error()); }
 
 template <typename T> T* device(size_t n) {
   T* p;
@@ -131,8 +217,8 @@ void expect(int rank, unsigned long long generation) {
 
 void run(int rank, std::barrier<>& together, const char* path, std::string_view mode) {
   ok(cudaSetDevice(rank));
-  old(onecat_session_bind_thread(session[rank]));
-  const auto present = onecat_session_comm_stream(session[rank]);
+  old(older.session_bind_thread(session[rank]));
+  const auto present = older.session_comm_stream(session[rank]);
   cudaStream_t stream;
   ok(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
   Reference ref(rank);
@@ -151,8 +237,8 @@ void run(int rank, std::barrier<>& together, const char* path, std::string_view 
   ok(cudaMemset(errors, 0, sizeof(Check)));
   together.arrive_and_wait();
   auto witness = [&](int rows, int phase) {
-    old(onecat_comm_all_reduce(comm[rank], ref.input + phase * Cells, other, size_t(rows) * Width, ONECAT_DTYPE_FP16, present));
-    old(onecat_stream_sync(present));
+    old(older.comm_all_reduce(comm[rank], ref.input + phase * Cells, other, size_t(rows) * Width, OlderDtypeFp16, present));
+    old(older.stream_sync(present));
     compare<<<512, 256, 0, stream>>>(other, ref.answer + phase * Cells, rows * Width, errors);
     ok(cudaStreamSynchronize(stream));
     read(errors, rank, rows);
@@ -221,23 +307,24 @@ void run(int rank, std::barrier<>& together, const char* path, std::string_view 
 } // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 3) fail("sums LIBRARY all|quick|stress|missing|mismatch");
+  if (argc < 3 || argc > 5) fail("sums LIBRARY all|quick|stress|missing|mismatch [OLDER_DIR [PREFIX]]");
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  older.open(argc >= 4 ? argv[3] : nullptr, argc >= 5 ? argv[4] : nullptr);
   ok(cudaGetDeviceCount(&count));
   if (count != 2 && count != 4) fail("need an NVLink pair or quartet");
   for (int r = 0; r < count; ++r) {
-    old(onecat_session_create(r, session+r));
+    old(older.session_create(r, session+r));
     ok(cudaSetDevice(r));
     const size_t bytes = 256 + 2 * (count - 1) * Stride;
     box[r] = device<unsigned char>(bytes);
     ok(cudaMemset(box[r], 0, bytes));
     ok(cudaDeviceSynchronize());
   }
-  old(onecat_comm_create_local_p2p(session, count, comm));
+  old(older.comm_create_local_p2p(session, count, comm));
   std::barrier together(count);
   std::vector<std::thread> jobs;
   for (int r = 0; r < count; ++r) {
-    if (!onecat_comm_has_nvlink_p2p(comm[r])) fail("reference finds no NVLink mesh");
+    if (!older.comm_has_nvlink_p2p(comm[r])) fail("reference finds no NVLink mesh");
     jobs.emplace_back(run, r, std::ref(together), argv[1], argv[2]);
   }
   for (auto& job : jobs) job.join();

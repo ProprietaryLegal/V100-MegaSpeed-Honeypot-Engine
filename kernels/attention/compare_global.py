@@ -4,13 +4,12 @@
 PYTHONPATH=kernels/test python3 kernels/attention/compare_global.py CAPTURE OLD NEW REFERENCE
 --fp64 DIR reads independent, dense FP64 answers in ROWS-LENGTH.npy files, checked
 against NumPy samples. Without it NumPy evaluates every row. --time needs a V100.
-REFERENCE contains the Muse library and its three CUDA libraries.
+REFERENCE contains the older build's library and its three CUDA libraries.
 """
 from __future__ import annotations
 
 import argparse
 import ctypes as C
-import os
 from collections.abc import Callable
 from pathlib import Path
 from statistics import median
@@ -20,7 +19,7 @@ import numpy as np
 from beside import NORM_EPS, SCORE_SCALE, Rooms
 from card import Card, Kind
 from compare_prompt import Data, Pass, across
-from present import Paged, Present
+from present import Paged, Present, SWITCHES
 
 LENGTHS = (34096, 64096, 124096, *range(24576, 120000, 4096))
 
@@ -173,11 +172,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.old.samefile(args.new):
         parser.error("provide separate baseline and candidate libraries")
-    os.environ["ONECAT_MG_GLOBAL"] = "1"
     card = Card(0)
     if args.time and "V100" not in card.name:
         parser.error("timing requires a V100")
-    present = Present(card, 0, args.reference)
+    present = Present(card, 0, args.reference, switches=(*SWITCHES, "GLOBAL"))
     card.queue = present.driver_queue
     libs = [Kind(card, path, "attention") for path in (args.old, args.new)]
     print("order: old, new, reference", flush=True)

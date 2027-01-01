@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pack/tests"))
 from qwen4_panels import Card, Image, Room, compare
 from card import Kind
+from older import Older
 
 
 class Scan(C.Structure):
@@ -21,14 +22,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("capture", type=Path)
-    parser.add_argument("library", type=Path)
+    parser.add_argument("library", type=Path, help="folder with the older build's library")
     parser.add_argument("test", type=Path)
     parser.add_argument("--slices", action="store_true", help="check all one-, two- and four-rank slices of the TP1 head")
     args = parser.parse_args()
     image = Image(args.image, False)
     card = Card(0)
     head = Kind(card, args.test, "head")
-    ref = C.CDLL(str(args.library))
+    ref = Older(args.library)
     x = np.fromfile(args.capture / "head_greedy_half.input.in", np.float16).reshape(8, 2048)
     raw = image.data("lm_head.weight")
     data = image.data("lm_head.qpn4")
@@ -49,7 +50,7 @@ def main() -> None:
         verify(card, head, ref, x, raw, data, columns, columns * image.head["rank"])
 
 
-def verify(card: Card, head: Kind, ref: C.CDLL, x: np.ndarray, weights: np.ndarray, packed: np.ndarray,
+def verify(card: Card, head: Kind, ref: Older, x: np.ndarray, weights: np.ndarray, packed: np.ndarray,
            columns: int, first: int) -> None:
     matrix = Room(card, weights)
     panel = Room(card, packed)
@@ -62,9 +63,9 @@ def verify(card: Card, head: Kind, ref: C.CDLL, x: np.ndarray, weights: np.ndarr
         desc = Scan(src.at, panel.at, panel.at + columns * 2048 // 2, matrix.at,
                     None, scores.at, ids.at, 8, columns, 2048, first)
         if take == 1:
-            rc = ref.onecat_lm_head_int4_qpn4_certify_fp16_sm70(C.byref(desc), None)
+            rc = ref.fn("lm_head_int4_qpn4_certify_fp16_sm70")(C.byref(desc), None)
         else:
-            rc = ref.onecat_lm_head_int4_qpn4_topk_sm70(C.byref(desc), take, None)
+            rc = ref.fn("lm_head_int4_qpn4_topk_sm70")(C.byref(desc), take, None)
         if rc:
             raise ValueError(f"the reference head returned {rc}")
         card("cuCtxSynchronize")

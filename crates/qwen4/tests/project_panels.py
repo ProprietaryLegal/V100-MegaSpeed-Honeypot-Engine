@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pack/tests"))
 from qwen4_panels import Card, Image, Room, compare
 from card import Kind
+from older import Older
 
 
 class Projection(C.Structure):
@@ -22,7 +23,7 @@ class Projection(C.Structure):
     ]
 
 
-def external(card: Card, lib: C.CDLL, matrix: Room, x: Room, ba: Room | None, n: int) -> np.ndarray:
+def external(card: Card, ref: Older, matrix: Room, x: Room, ba: Room | None, n: int) -> np.ndarray:
     rows, width = x.shape
     assert len(matrix.shape) == 1 and matrix.bytes == width * n * 65 // 64
     y = Room(card, np.full((rows, n), np.nan, np.float16))
@@ -32,7 +33,7 @@ def external(card: Card, lib: C.CDLL, matrix: Room, x: Room, ba: Room | None, n:
         sizes = (C.c_int32 * 1)(n)
         call = Projection(x.at, matrix.at, matrix.at + n * width, C.addressof(outputs), C.addressof(sizes), 1,
                           ba.at if ba else None, gates.at if ba else None, None, 64 if ba else 0, rows, width, 1.)
-        rc = lib.onecat_gemm_int8_qpn8_sm70(C.byref(call), None)
+        rc = ref.fn("gemm_int8_qpn8_sm70")(C.byref(call), None)
         if rc:
             raise RuntimeError(f"the reference projection {n} x {width} returned {rc}")
         card("cuCtxSynchronize")
@@ -57,7 +58,7 @@ def main() -> None:
     ap.add_argument("capture", type=Path)
     ap.add_argument("expected", type=Path)
     mode = ap.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--record", type=Path, help="1CatRT's lib1cat_sm70.so")
+    mode.add_argument("--record", type=Path, help="folder with the older build's library")
     mode.add_argument("--test", type=Path, help="directory with staged libraries")
     ap.add_argument("--time", type=Path, help="FP16 pack on the same card")
     args = ap.parse_args()
@@ -65,7 +66,7 @@ def main() -> None:
     card = Card(0)
     if args.record:
         args.expected.mkdir()
-        lib = C.CDLL(str(args.record))
+        ref = Older(args.record)
     else:
         doors = Kind(card, args.test, "multiply")
     assert not args.time or args.test
@@ -91,7 +92,7 @@ def main() -> None:
         samples = {2048: raw, 4096: seen, 6144: np.hstack((raw, seen)), 10240: np.hstack((raw, seen, seen))}[width]
         if args.record:
             x = Room(card, samples)
-            external(card, lib, matrix, x, ba, n).tofile(path)
+            external(card, ref, matrix, x, ba, n).tofile(path)
             x.free()
         else:
             expected = np.fromfile(path, np.float16).reshape(8, n + gates)

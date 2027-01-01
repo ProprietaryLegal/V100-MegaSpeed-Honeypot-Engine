@@ -15,6 +15,7 @@ sys.path[:0] = [str(ROOT / "crates/nano/tests"), str(ROOT / "kernels/state")]
 from compare import rows
 from cut import Card, Image, Kind, Room
 from nano_read_nemo import Gemm, I, P
+from older import Older
 from proof import read
 
 
@@ -66,19 +67,19 @@ def trial(kernels: Path, data: Path, pack: Path, library: Path, rank: int,
     card = Card(rank)
     prior = Kind(card, kernels, "multiply") if previous is None else Kind(card, previous, "experts")
     prompt = Kind(card, kernels, "experts")
-    lib = C.CDLL(str(library.resolve(strict=True)))
-    lib.onecat_last_error.restype = C.c_char_p
-    lib.onecat_session_compute_stream.restype = P
+    older = Older(library)
+    compute_stream = older.fn("session_compute_stream")
+    compute_stream.restype = P
 
     def call(symbol: str, *args: object) -> None:
-        if getattr(lib, "onecat_" + symbol)(*args):
-            raise RuntimeError((symbol, lib.onecat_last_error()))
+        if older.fn(symbol)(*args):
+            raise RuntimeError((symbol, older.why()))
 
     with ExitStack() as outer:
         sess = P()
         call("session_create", rank, C.byref(sess))
-        outer.callback(lib.onecat_session_destroy, sess)
-        stream = P(lib.onecat_session_compute_stream(sess))
+        outer.callback(older.fn("session_destroy"), sess)
+        stream = P(compute_stream(sess))
         assert stream.value
         for columns in widths:
             x, w = inputs[columns]
@@ -151,8 +152,9 @@ def trial(kernels: Path, data: Path, pack: Path, library: Path, rank: int,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("kernels", "data", "pack", "library"):
+    for name in ("kernels", "data", "pack"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("library", type=Path, help="folder with the older build's library")
     parser.add_argument("--rank", type=int, choices=range(4), required=True)
     parser.add_argument("--sizes", type=int, nargs="+", default=[65, 513, 1024, 4095, 4096])
     parser.add_argument("--widths", type=int, nargs="+", default=[4632, 1024, 3072, 512])

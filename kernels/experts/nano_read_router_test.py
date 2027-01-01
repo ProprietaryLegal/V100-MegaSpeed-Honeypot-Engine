@@ -12,6 +12,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "crates/nano/tests"))
 from nemo import Card, Float, Int, Kind, Ptr, Room
+from older import Older
 
 
 class Gemm(C.Structure):
@@ -46,19 +47,19 @@ def replay(kernels: Path, vectors: Path, library: Path | None, sizes: list[int],
         gains = store(np.full((4096, 10), np.nan, np.float32))
         logits = store(np.full((4096, 512), np.nan, np.float32))
         if library is not None:
-            lib = C.CDLL(str(library.resolve(strict=True)))
-            lib.onecat_last_error.restype = C.c_char_p
-            lib.onecat_session_compute_stream.restype = Ptr
+            older = Older(library)
+            compute_stream = older.fn("session_compute_stream")
+            compute_stream.restype = Ptr
 
             def checked(name: str, *args: object) -> None:
-                code = getattr(lib, "onecat_" + name)(*args)
+                code = older.fn(name)(*args)
                 if code:
-                    raise RuntimeError((name, code, lib.onecat_last_error()))
+                    raise RuntimeError((name, code, older.why()))
 
             session = Ptr()
             checked("session_create", 0, C.byref(session))
-            scope.callback(lib.onecat_session_destroy, session)
-            stream = Ptr(lib.onecat_session_compute_stream(session))
+            scope.callback(older.fn("session_destroy"), session)
+            stream = Ptr(compute_stream(session))
             assert stream.value
             product = Gemm((Ptr*4)(shortcut.at, gate.at, None, logits.at), (Int*3)(4096, 512, 3072),
                            1, 0, True, True)
@@ -115,7 +116,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kernels", type=Path)
     parser.add_argument("vectors", type=Path)
-    parser.add_argument("--library", type=Path, help="the reference library on V100. Omit for the FP32 vector test on 3090.")
+    parser.add_argument("--library", type=Path, help="folder with the older build's library on V100. Omit for the FP32 vector test on 3090.")
     parser.add_argument("--sizes", type=int, nargs="+", default=[65, 127, 256, 1024, 4095, 4096])
     for option in ("spoil", "baseline", "bench"):
         parser.add_argument("--" + option, action="store_true")

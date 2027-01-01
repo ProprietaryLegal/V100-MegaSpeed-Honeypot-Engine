@@ -10,19 +10,20 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "pack/tests"))
 from qwen4_panels import Card, Image, Room, compare
 from card import Kind
+from older import Older
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("capture", type=Path)
-    parser.add_argument("library", type=Path)
+    parser.add_argument("library", type=Path, help="folder with the older build's library")
     parser.add_argument("test", type=Path)
     args = parser.parse_args()
     image = Image(args.image, False)
     card = Card(0)
     state = Kind(card, args.test, "state")
-    ref = C.CDLL(str(args.library))
+    ref = Older(args.library)
     raw = np.fromfile(args.capture / "state_mix.wide.in", np.float32).reshape(8, 4, 2048)
     result = np.fromfile(args.capture / "state_inject.result.in", np.float16).reshape(8, 2048)
     gains = np.fromfile(args.capture / "state_inject.gains.in", np.float32).reshape(8, 4)
@@ -59,11 +60,11 @@ def main() -> None:
                     b = Room(card, np.full((8, 4), np.nan, np.float16))
                     out = Room(card, np.full_like(got, np.nan))
                     ptr = C.c_void_p
-                    rc = ref.onecat_hc_down_silu_inj_m8_packed(ptr(scratch.at), ptr(down.at), ptr(a.at),
-                                                               ptr(b.at), 8, int(inject), None)
+                    rc = ref.fn("hc_down_silu_inj_m8_packed")(ptr(scratch.at), ptr(down.at), ptr(a.at),
+                                                              ptr(b.at), 8, int(inject), None)
                     if rc:
                         raise ValueError(f"reference down {rc}")
-                    rc = ref.onecat_hc_up_mix_m8_packed(ptr(a.at), ptr(up.at), ptr(scratch.at), ptr(out.at), 8, None)
+                    rc = ref.fn("hc_up_mix_m8_packed")(ptr(a.at), ptr(up.at), ptr(scratch.at), ptr(out.at), 8, None)
                     if rc:
                         raise ValueError(f"reference up {rc}")
                     card("cuCtxSynchronize")
